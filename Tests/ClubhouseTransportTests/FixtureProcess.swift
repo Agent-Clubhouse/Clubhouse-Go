@@ -4,7 +4,8 @@ import Foundation
 import Testing
 import ClubhouseTransport
 
-final class FixtureProcess {
+/// Its state is a Process, a Pipe and a DispatchGroup, each safe to use from any thread.
+final class FixtureProcess: @unchecked Sendable {
     let process = Process()
     let output = Pipe()
     private let termination = DispatchGroup()
@@ -63,20 +64,29 @@ final class FixtureProcess {
         }
     }
 
-    func waitForExit(timeout: DispatchTimeInterval) -> Bool {
-        termination.wait(timeout: .now() + timeout) == .success
-    }
-
-    func stop(gracePeriod: DispatchTimeInterval = .seconds(2), killTimeout: DispatchTimeInterval = .seconds(2)) {
+    /// SIGTERM, then SIGKILL after `gracePeriod`. Both waits for the exit run on a Dispatch thread (`exited(within:)`), so the
+    /// test suspends instead of holding a cooperative-pool thread while the fixture shuts down.
+    func stop(gracePeriod: DispatchTimeInterval = .seconds(2), killTimeout: DispatchTimeInterval = .seconds(2)) async {
         defer { closeOutput() }
         if process.isRunning { process.terminate() }
-        if waitForExit(timeout: gracePeriod) { return }
+        if await exited(within: gracePeriod) { return }
         if process.isRunning, Darwin.kill(process.processIdentifier, SIGKILL) != 0, errno != ESRCH {
             Issue.record("Could not kill fixture process \(process.processIdentifier): errno \(errno)")
         }
-        if !waitForExit(timeout: killTimeout) {
+        if !(await exited(within: killTimeout)) {
             Issue.record("Fixture process \(process.processIdentifier) did not report termination before the deadline")
         }
+    }
+
+    /// Runs `body`, then awaits `stop()` on every exit path, thrown or not. A synchronous `defer` cannot await.
+    func stopping<T>(after body: () async throws -> T) async throws -> T {
+        let result: T
+        do { result = try await body() } catch {
+            await stop()
+            throw error
+        }
+        await stop()
+        return result
     }
 
     private func closeOutput() {
