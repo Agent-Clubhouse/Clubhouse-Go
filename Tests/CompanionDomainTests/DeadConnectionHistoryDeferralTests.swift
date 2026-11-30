@@ -162,9 +162,19 @@ import Testing
     // MARK: A failed catalog refresh on a live connection
 
     /// A catalog read fails during the refresh, so the host shows `.failed` while its connection is still live.
+    /// The catalog read waits until the reconnect's reload of the selection has finished. Otherwise that reload, retired by
+    /// the failure but already issued, can still be on its way to the desktop when a test takes its read baseline: on a
+    /// busy runner it reached the fixture after the baseline and was counted as the Refresh's (CI run 46418127821).
     static func failCatalogRefresh(_ h: H) async throws -> CompanionConnection? {
         await h.transport.failProjects(.rejected(status: 500, code: "projects_failed", message: "The desktop couldn't list projects."))
+        await h.transport.pauseNextRead("projects")
         await h.transport.emit(.resyncRequired(.reconnected))
+        try await h.waitUntil { await h.transport.isReadPaused("projects") }
+        try await h.waitUntil {
+            let c = h.store.conversation(for: h.target)
+            return h.host?.connection == .synchronizing && h.host?.canReadHistory == true && c.isLoaded && !c.isLoading && !c.requiresResync
+        }
+        await h.transport.resumeRead("projects")
         try await h.waitUntil { if case .failed = h.host?.connection { true } else { false } }
         try await h.waitUntil { !h.store.conversation(for: h.target).isLoading }
         return h.host?.connection
