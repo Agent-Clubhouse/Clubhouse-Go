@@ -182,6 +182,49 @@ import Testing
         #expect(!h.store.canOperate(h.target), "Commands still wait for a connected desktop")
     }
 
+    /// The store's side of a reconnect whose catalog refresh fails, applied in one main-actor turn as a loaded runner
+    /// delivers it: history becomes readable (which starts the selection's reload), then the catalog failure retires that
+    /// reload before its task has run. The store stops listening first, so only these reports reach it.
+    static func retireTheReconnectReloadBeforeItRuns(_ h: H) throws {
+        h.store.stop()
+        var host = try #require(h.host)
+        h.store.apply(.resyncRequired(hostID: H.hostID))
+        host.connection = .synchronizing
+        host.historyReadable = false
+        h.store.apply(.hosts([host]))
+        host.historyReadable = true
+        h.store.apply(.hosts([host]))
+        #expect(h.store.conversation(for: h.target).isLoading, "Readable history starts the selection's reload")
+        host.connection = .failed("The desktop couldn't list projects.")
+        host.catalogRefreshFailed = true
+        h.store.apply(.hosts([host]))
+        #expect(!h.store.conversation(for: h.target).isLoading && h.store.conversation(for: h.target).requiresResync)
+    }
+
+    @Test func aReloadRetiredBeforeItRunsIssuesNoRead() async throws {
+        let h = try await Self.selectedAndLoaded()
+        defer { h.stop() }
+        try Self.retireTheReconnectReloadBeforeItRuns(h)
+        let chats = await h.transport.chatReads.count
+        await h.store.load(h.target, force: true)
+        #expect(await h.transport.chatReads.count - chats == 1, "A retired reload still read history")
+        let c = h.store.conversation(for: h.target)
+        #expect(c.isLoaded && !c.isLoading && !c.requiresResync && c.error == nil)
+    }
+
+    @Test func aReloadRetiredBeforeItRunsCannotFailTheRefreshAfterIt() async throws {
+        let h = try await Self.selectedAndLoaded()
+        defer { h.stop() }
+        let chats = await h.transport.chatReads.count
+        try Self.retireTheReconnectReloadBeforeItRuns(h)
+        // No suspension between the retirement and the user's Refresh.
+        await h.store.load(h.target, force: true)
+        let c = h.store.conversation(for: h.target)
+        #expect(c.error == nil, "The retired reload superseded the Refresh's read")
+        #expect(c.isLoaded && !c.isLoading && !c.requiresResync)
+        #expect(await h.transport.chatReads.count - chats == 1)
+    }
+
     @Test(arguments: [Dead.failed, .notPaired]) func aTransportFailureAfterACatalogRefreshFailureIsStillDeferred(_ dead: Dead) async throws {
         let h = try await Self.selectedAndLoaded()
         defer { h.stop() }
