@@ -432,6 +432,9 @@ import Observation
     }
 
     private func finishLoad(_ target: CompanionTarget, owner generation: HistoryLoadOwner) async {
+        // A load retired before its task first ran (a reconnect's reload that the failure behind it ended) reads nothing:
+        // its read would supersede a newer load's at the service and fail that load instead.
+        guard historyGenerations[target] == generation else { return }
         do {
             var history = try await service.history(for: target)
             guard historyGenerations[target] == generation else { return }
