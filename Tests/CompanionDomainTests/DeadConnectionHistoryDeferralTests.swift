@@ -174,9 +174,14 @@ import Testing
         let h = try await Self.selectedAndLoaded()
         defer { h.stop() }
         _ = try await Self.failCatalogRefresh(h)
-        let chats = await h.transport.chatReads.count
+        let before = await h.transport.chatReads
+        let baselineHost = h.host.map { "\($0.connection), catalogRefreshFailed: \($0.catalogRefreshFailed)" } ?? "none"
         await h.store.load(h.target, force: true)
-        #expect(await h.transport.chatReads.count - chats == 1, "a live connection's history read was deferred")
+        let after = await h.transport.chatReads
+        #expect(after.count - before.count == 1, """
+            a live connection's history read was deferred or repeated: \(before.count) reads before, \(after.count) after \
+            (\(after.dropFirst(before.count))); host at the baseline: \(baselineHost)
+            """)
         let c = h.store.conversation(for: h.target)
         #expect(c.isLoaded && !c.isLoading && !c.requiresResync && c.error == nil)
         #expect(!h.store.canOperate(h.target), "Commands still wait for a connected desktop")
