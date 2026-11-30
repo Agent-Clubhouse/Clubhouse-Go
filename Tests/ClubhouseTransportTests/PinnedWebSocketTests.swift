@@ -242,14 +242,26 @@ private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self
     #expect(telemetry.snapshot().records.contains { $0.events.contains("socketCancelCompleted") })
     let url = try #require(URL(string: "http://127.0.0.1:\(fixture.info.httpPort)/closes"))
     var closeCode: Int?
+    var polls = 0, peerCloses = ""
     for _ in 0..<200 {
         let (data, _) = try await URLSession.shared.data(from: url)
+        polls += 1; peerCloses = String(decoding: data, as: UTF8.self)
         let closes = try JSONDecoder().decode(AnnexJSON.self, from: data)
         if case .array(let rows) = closes { closeCode = rows.first?["code"]?.int }
         if closeCode != nil, telemetry.snapshot().records.contains(where: { $0.events.contains("socketTaskCompleted") }) { break }
         try await Task.sleep(for: .milliseconds(10))
     }
-    #expect(closeCode == 1001, "The loopback peer must actually receive goingAway, not merely observe a local cancel call")
+    // On a failure, how the peer saw the socket end tells a close frame that was never sent from one not yet delivered.
+    var peerEndings = "not read"
+    if closeCode != 1001, let endings = URL(string: "http://127.0.0.1:\(fixture.info.httpPort)/endings"),
+       let (data, _) = try? await URLSession.shared.data(from: endings) {
+        peerEndings = String(decoding: data, as: UTF8.self)
+    }
+    let clientCompletion = telemetry.snapshot().records.first { $0.events.contains("socketTaskCompleted") }
+    #expect(closeCode == 1001, """
+        The loopback peer must actually receive goingAway, not merely observe a local cancel call. \
+        After \(polls) polls, peer closes: \(peerCloses); peer endings: \(peerEndings); client completion failure: \(String(describing: clientCompletion?.failure))
+        """)
     let completion = try #require(telemetry.snapshot().records.first { $0.events.contains("socketTaskCompleted") })
     #expect(completion.measurements["webSocketCloseCode"] == 1001)
 }
