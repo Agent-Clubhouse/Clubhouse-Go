@@ -34,6 +34,8 @@ jobs:
             gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'test-results-*' --dir "results/$run" \
               || echo "::notice::run $run has no test results left"
           done
+          # The table costs iPhone shards; iPad timings of the same UI methods would skew it.
+          rm -rf results/*/test-results-ipad-*
           find results -name tests.json | wc -l
 
       - name: Fold

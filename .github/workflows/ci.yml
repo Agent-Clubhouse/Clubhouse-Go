@@ -298,8 +298,8 @@ jobs:
     needs: [changes, build]
     if: needs.changes.outputs.ui == 'true'
     runs-on: macos-26
-    # Eight lanes balance whole UI classes within the existing job budget.
-    # Keep per-test hang deadlines and retry reporting unchanged; see ui_shards.py.
+    # Shards are balanced by measured time (scripts/ci/ui_scope.py pack; the full matrix from ui_shards.py).
+    # Keep per-test hang deadlines and retry reporting unchanged.
     # The deadline is on the test step (45 minutes), so verification and uploads always run inside the job:
     # about 7 minutes of setup + 45 + verification and upload. scripts/ci/tests checks these numbers.
     timeout-minutes: 60

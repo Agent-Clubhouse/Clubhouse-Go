@@ -30,6 +30,9 @@ from pathlib import Path
 import re
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_selection  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 UI_DIR, HOSTED_DIR, PRODUCT_DIR = "Annex/AnnexUITests/", "Annex/AnnexTests/", "Annex/Annex/"
 UI_TARGET, UNIT_TARGET = "ClubhouseGoUITests", "ClubhouseGoTests"
@@ -37,7 +40,7 @@ UI_TARGET, UNIT_TARGET = "ClubhouseGoUITests", "ClubhouseGoTests"
 # Each extra shard pays about 7 minutes of setup on one of the 5 shared Mac runners (300 runner-minutes an hour for
 # 2-5 merges an hour), so PR shards are sized for throughput first and wall-clock second.
 PR_SHARD_TARGET_MINUTES = 20.0     # pull requests and pushes
-FULL_SHARD_TARGET_MINUTES = 25.0   # scheduled, ci:full and manual runs
+FULL_SHARD_TARGET_MINUTES = 30.0   # scheduled, ci:full and manual runs (fewer setups on the shared runners)
 SHARD_TEST_MINUTES = 37.0          # plan-time guard: no shard may plan more (the test step's deadline less the reserve)
 # The hosted bundle runs in its own job (the "Hosted unit tests" job), never inside a UI shard. Measured in 71 jobs
 # (Nov 22-30): 227 XCTest cases p90 15.3 minutes plus about 1.6 of Swift Testing.
@@ -173,7 +176,9 @@ class Inventory:
         self.methods = {}
         self.files = {}
         for path in sorted((root / UI_DIR).glob("*.swift")):
-            text = path.read_text(errors="replace")
+            # Read code only (comments and strings blanked), exactly as verify_selection.py does, so a commented-out
+            # test is never planned and then reported as missing.
+            text = verify_selection.code_only(path.read_text(errors="replace"))
             classes = TEST_CLASS.findall(text)
             methods = re.findall(r"\bfunc\s+(test\w+)\s*\(\s*\)", text)
             if classes and methods:

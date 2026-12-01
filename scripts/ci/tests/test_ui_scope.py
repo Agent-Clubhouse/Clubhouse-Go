@@ -102,6 +102,17 @@ class PreMergeScopeTests(unittest.TestCase):
         self.assertEqual(inventory.seconds(cls, "testNotMeasuredYet"), costs[len(costs) // 2])
         self.assertEqual(inventory.seconds("NoSuchClassUITests", "testX"), scope.UNSAMPLED_SECONDS)
 
+    def test_the_planner_and_the_selection_check_read_the_same_methods(self):
+        inventory = scope.Inventory(ROOT)
+        for cls, methods in inventory.methods.items():
+            self.assertEqual(set(scope.verify_selection.declared(ROOT, scope.UI_TARGET, cls)), methods, cls)
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / scope.UI_DIR / "CommentedUITests.swift"
+            source.parent.mkdir(parents=True)
+            source.write_text("final class CommentedUITests: ReliableUITestCase {\n    func testLive() {}\n"
+                              "    // func testRetired() {}\n}\n")
+            self.assertEqual(scope.Inventory(Path(directory)).methods, {"CommentedUITests": {"testLive"}})
+
     def test_the_inventory_finds_every_ui_test_method(self):
         import re
         declared = sum(len(re.findall(r"\bfunc\s+test\w+\s*\(\s*\)", p.read_text(errors="replace")))
