@@ -53,7 +53,7 @@ const server = https.createServer({ cert, key, requestCert: true, rejectUnauthor
   res.writeHead(404); res.end();
 });
 
-server.on('upgrade', (req, socket) => {
+server.on('upgrade', (req, socket, head) => {
   const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write(['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', `Sec-WebSocket-Accept: ${accept}`, '', ''].join('\r\n'));
   const peer = socket.getPeerCertificate();
@@ -64,13 +64,14 @@ server.on('upgrade', (req, socket) => {
   let muted = false;
   let sizeSent;
   let sentAt;
-  let buffer = Buffer.alloc(0);
+  // Bytes that arrived with the upgrade request are the start of the frame stream, not something to drop.
+  let buffer = Buffer.from(head);
+  const headBytes = head.length;
   let closeFrame = false;
   const openedAt = performance.now();
-  socket.on('end', () => endings.push({ event: 'end', closeFrame, ms: performance.now() - openedAt }));
-  socket.on('close', (hadError) => endings.push({ event: 'close', closeFrame, hadError, ms: performance.now() - openedAt }));
-  socket.on('data', (chunk) => {
-    buffer = Buffer.concat([buffer, chunk]);
+  socket.on('end', () => endings.push({ event: 'end', closeFrame, buffered: buffer.length, headBytes, ms: performance.now() - openedAt }));
+  socket.on('close', (hadError) => endings.push({ event: 'close', closeFrame, hadError, buffered: buffer.length, headBytes, ms: performance.now() - openedAt }));
+  function parse() {
     for (;;) {
       if (buffer.length < 2) return;
       const opcode = buffer[0] & 0x0f;
@@ -116,8 +117,10 @@ server.on('upgrade', (req, socket) => {
         else socket.write(frame(1, payload));
       }
     }
-  });
+  }
+  socket.on('data', (chunk) => { buffer = Buffer.concat([buffer, chunk]); parse(); });
   socket.on('error', () => {});
+  if (headBytes > 0) parse();
 });
 
 const collector = http.createServer((req, res) => {
