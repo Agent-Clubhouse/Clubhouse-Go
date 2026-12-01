@@ -51,6 +51,7 @@ struct ClubhouseGoApp: App {
     }
 
     init() {
+        AnnexClientInfo.configure()
         #if DEBUG
         // Hosting ClubhouseGoTests (XCTest injected; never set in the app UI tests launch): no Keychain feedback
         // client, telemetry bridge or feedback pump sharing notifications and AnnexTelemetry.shared with the tests (#340).

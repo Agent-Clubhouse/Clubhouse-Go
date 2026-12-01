@@ -514,6 +514,7 @@ extension AnnexTransportRegistry {
         var path = ["api", "v1", "mobile", "network"]
         if members != nil { path.append("members") }
         var request = URLRequest(url: try registration.host.endpoint.url(path: path))
+        request.setValue(AnnexClientInfo.currentHeader(), forHTTPHeaderField: AnnexClientInfo.headerName)
         if let members {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

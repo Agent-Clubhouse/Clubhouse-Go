@@ -267,6 +267,10 @@ private func pairedNetwork(joined: Bool = true) async throws -> (AnnexTransportR
     await registry.introduceNetworkMembers()
     let toA = try #require(await ioA.requests.first { $0.httpMethod == "POST" && $0.url?.path.hasSuffix("/members") == true })
     let toB = try #require(await ioB.requests.first { $0.httpMethod == "POST" && $0.url?.path.hasSuffix("/members") == true })
+    let expectedClient = AnnexClientInfo.currentHeader()
+    for request in await ioA.requests + ioB.requests {
+        #expect(request.value(forHTTPHeaderField: AnnexClientInfo.headerName) == expectedClient)
+    }
     #expect(try JSONDecoder().decode(AnnexJSON.self, from: toA.httpBody!)["members"]?.decode([AnnexNetworkMember].self) == [b])
     #expect(try JSONDecoder().decode(AnnexJSON.self, from: toB.httpBody!)["members"]?.decode([AnnexNetworkMember].self) == [a])
     #expect(toA.value(forHTTPHeaderField: "Authorization") == nil && toB.value(forHTTPHeaderField: "Authorization") == nil)

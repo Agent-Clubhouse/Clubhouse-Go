@@ -55,6 +55,7 @@ nonisolated public struct AnnexPairingClient: Sendable {
                 let selfPairing: AnnexNetworkPairing?
             }
             var request = URLRequest(url: try host.endpoint.url(path: ["pair"]))
+            request.setValue(AnnexClientInfo.currentHeader(), forHTTPHeaderField: AnnexClientInfo.headerName)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(Request(pin: pin, publicKey: clientIdentity.pairingIdentity.publicKeyBase64, alias: alias, pairingMode: mode.rawValue, network: mode == .persistent ? 1 : nil, selfPairing: mode == .persistent ? selfPairing : nil))
