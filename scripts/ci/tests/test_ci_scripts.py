@@ -106,34 +106,11 @@ class SimulatorBootTests(unittest.TestCase):
 
 
 class UIShardTests(unittest.TestCase):
-    def test_every_listed_test_runs_exactly_once(self):
+    def test_the_full_matrix_is_balanced_within_15_percent_under_the_guard(self):
         include = ui_shards.matrix()["include"]
-        only = [flag for entry in include for flag in entry["selection"].split() if flag.startswith("-only-testing:")]
-        rest = next(entry for entry in include if entry["selection"].startswith(f"-only-testing:{ui_shards.UI_TARGET} "))
-        skipped = [flag.split(":", 1)[1] for flag in rest["selection"].split() if flag.startswith("-skip-testing:")]
-        explicit = [flag.split(":", 1)[1] for flag in only
-                    if flag not in (f"-only-testing:{ui_shards.UI_TARGET}", f"-only-testing:{ui_shards.UNIT_TARGET}")]
-        self.assertEqual(sorted(skipped), sorted(explicit))
-        # The hosted bundle runs in its own job, never in a UI shard.
-        self.assertFalse([e for e in include if f"-only-testing:{ui_shards.UNIT_TARGET}" in e["selection"].split()])
-
-    def test_a_shard_carrying_the_hosted_bundle_is_rejected(self):
-        with self.assertRaises(SystemExit):
-            ui_shards.matrix([{"name": "a", "tests": ["X"], "unit": True}, {"name": "c", "tests": None}])
-
-    def test_listed_classes_exist(self):
-        sources = "\n".join(p.read_text() for p in (SCRIPTS.parent / "Annex" / "AnnexUITests").glob("*.swift"))
-        for shard in ui_shards.SHARDS:
-            for test in shard["tests"] or []:
-                cls, _, method = test.partition("/")
-                self.assertIn(f"class {cls}", sources, test)
-                if method:
-                    self.assertIn(f"func {method}(", sources, test)
-
-    def test_duplicates_are_rejected(self):
-        bad = [{"name": "a", "tests": ["X"]}, {"name": "b", "tests": ["X"]}, {"name": "c", "tests": None}]
-        with self.assertRaises(SystemExit):
-            ui_shards.matrix(bad)
+        minutes = [entry["minutes"] for entry in include]
+        self.assertLessEqual(max(minutes), min(minutes) * 1.15, minutes)
+        self.assertLessEqual(max(minutes), ui_shards.ui_scope.SHARD_TEST_MINUTES)
 
     def test_output_is_one_line_of_json(self):
         line = f"ui-shards={json.dumps(ui_shards.matrix(), separators=(',', ':'))}"

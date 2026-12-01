@@ -59,7 +59,7 @@ def main(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, root=ui_sc
     if missing:
         raise SystemExit(f"ui_tiers.py names UI tests that don't exist: {missing}")
     selectors = plan(inventory, day)
-    matrix = ui_scope.pack(selectors, inventory)
+    matrix = ui_scope.pack(selectors, inventory, ui_scope.FULL_SHARD_TARGET_MINUTES)
     slices = [sum(inventory.minutes(s) for s in extended(inventory) if bucket(s) == b) for b in range(ROTATION_DAYS)]
     print(f"Scheduled run, day {day} (bucket {day % ROTATION_DAYS} of {ROTATION_DAYS}): fast core {len(fast())} methods "
           f"~{sum(inventory.minutes(s) for s in fast()):.1f} test-min, extended slice {len(selectors) - len(fast())} methods "
