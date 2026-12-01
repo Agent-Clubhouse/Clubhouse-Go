@@ -10,11 +10,33 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 
 
 FILING_CONCURRENCY_GROUP = "ci-flake-filing"
+
+
+def swift_testing_selector(test_target, function_name, *, suite=None, source_file=None):
+    """Canonical Swift Testing target/Suite/function; collapse parameterized cases.
+
+    Supply the SwiftPM test target, suite type (if any), raw function identifier,
+    and source file for free functions. Suite-less functions never use a generic
+    XML suite: their source file stem supplies the stable identity.
+    """
+    function = function_name.split('(', 1)[0].split('[', 1)[0].strip().strip('`')
+    if not re.fullmatch(r'[^\W\d]\w*', function):
+        raise ValueError('Expected a Swift function name, optionally with parameters')
+    if suite:
+        suite = suite.removeprefix(test_target + '.')
+    elif source_file:
+        suite = Path(str(source_file).replace('\\', '/')).stem
+    else:
+        raise ValueError('Free Swift Testing functions require their source file')
+    selector = test_target + '/' + suite + '/' + function
+    issue_key(test_target, suite + '/' + function)  # reuse the public selector shape check
+    return selector
 
 
 def issue_key(bundle, test_id):

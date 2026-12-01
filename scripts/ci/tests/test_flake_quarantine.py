@@ -122,6 +122,19 @@ class FlakeTests(unittest.TestCase):
                     selector += '/testFutureProof'
                 self.assertTrue(q.protected('ClubhouseGoUITests/' + selector), selector)
 
+    def test_swift_testing_identifier_mapping(self):
+        from flake_filing import swift_testing_selector
+        canonical = 'ClubhouseTransportTests/SocketTests/closeSocket'
+        self.assertEqual(swift_testing_selector('ClubhouseTransportTests', 'closeSocket(code:reason:)', suite='SocketTests'), canonical)
+        self.assertEqual(swift_testing_selector('ClubhouseTransportTests', 'closeSocket(code: 1001, reason: "bye") [case 2]', suite='ClubhouseTransportTests.SocketTests'), canonical)
+        free = swift_testing_selector('ClubhouseTransportTests', 'explicitSocketCancelReachesNativeCompletionAndSendsGoingAway()', source_file='Tests/ClubhouseTransportTests/PinnedWebSocketTests.swift')
+        self.assertEqual(free, 'ClubhouseTransportTests/PinnedWebSocketTests/explicitSocketCancelReachesNativeCompletionAndSendsGoingAway')
+        self.assertTrue(q.protected(free))
+        with self.assertRaises(ValueError):
+            swift_testing_selector('Target', 'function()')
+        with self.assertRaises(ValueError):
+            swift_testing_selector('Target', 'Suite/function()', suite='Suite')
+
     def test_known_main_socket_flake_remains_protected(self):
         evidence = json.loads((CI/'flake_evidence.json').read_text())['tests'][0]
         self.assertEqual(evidence['observed_failures'][0]['branch'], 'main')

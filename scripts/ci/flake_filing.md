@@ -56,3 +56,19 @@ module's `ci-flake:` namespace. A queued filing waits and never cancels another.
 the previous pending job even with `cancel-in-progress: false`. GitHub queues up
 to 100 pending jobs; overflow is canceled by the platform. See
 [concurrency documentation](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
+
+Swift Testing identifier seam (#659/#665):
+
+```python
+swift_testing_selector(test_target, function_name, *, suite=None, source_file=None)
+```
+
+Returns `<SwiftPM test target>/<Suite type name>/<function name>`. Parameters and
+parameterized case suffixes are removed, so all cases share one function issue.
+A module-qualified suite drops the test target's module prefix. Free functions
+require `source_file` and use its file stem as Suite; a generic XML suite must not
+replace that identity. Missing source identity fails explicitly. Example:
+`swift_testing_selector("ClubhouseTransportTests", "closeSocket(code:)",
+suite="SocketTests")` yields `ClubhouseTransportTests/SocketTests/closeSocket`.
+This helper is included in the #659 integration PR, leaving #676's accepted head
+unchanged.
