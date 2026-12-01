@@ -70,13 +70,19 @@ class PortableControls(unittest.TestCase):
 
     def test_nonempty_passing_discovered_run_required(self):
         good = {'exit_code': 0, 'test_summaries': [('1', '1', 'passed')]}
-        self.assertTrue(portable.test_verdict(good, 'Suite/actual()', ['actual'])['passed'])
+        self.assertTrue(portable.test_verdict(good, 'Suite/actual()', ['actual'], '✔ Test actual() passed after 0.001 seconds.')['passed'])
         for row, listing in [({'exit_code': 1, 'test_summaries': good['test_summaries']}, 'actual()'),
                              ({'exit_code': 0, 'test_summaries': []}, 'actual()'),
                              ({'exit_code': 0, 'test_summaries': [('0', '0', 'passed')]}, 'actual()'),
                              (good, 'Suite/someOtherTest()')]:
             with self.subTest(row=row, listing=listing):
-                self.assertFalse(portable.test_verdict(row, listing, ['actual'])['passed'])
+                self.assertFalse(portable.test_verdict(row, listing, ['actual'], '✔ Test actual() passed after 0.001 seconds.')['passed'])
+
+    def test_discovered_but_disabled_or_unfinished_is_not_passing(self):
+        good = {'exit_code': 0, 'test_summaries': [('2', '1', 'passed')]}
+        self.assertTrue(portable.test_verdict(good, 'Suite/actual()', ['actual'], '✔ Test actual(cols:) with 2 test cases passed after 0.001 seconds.')['passed'])
+        for log in ['◇ Test actual() skipped.', '◇ Test actual() started.', '✔ Test other() passed after 0.001 seconds.']:
+            self.assertFalse(portable.test_verdict(good, 'Suite/actual()', ['actual'], log)['passed'])
 
 
 if __name__ == '__main__':
