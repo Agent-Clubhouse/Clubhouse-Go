@@ -213,6 +213,11 @@ struct CompanionConversationHeaderFixture: View {
             if arguments.contains("--companion-header-reconnecting") { host.connection = .reconnecting }
             if arguments.contains("--companion-header-synchronizing") { host.connection = .synchronizing }
             store.apply(.hosts([host]))
+            // Synthetic setup only: this entire fixture is DEBUG-only and requires both preview/header flags.
+            let draftPrefix = "--companion-preview-draft="
+            if let draft = arguments.first(where: { $0.hasPrefix(draftPrefix) }) {
+                store.drafts[target] = String(draft.dropFirst(draftPrefix.count))
+            }
             ready = true
             // `--companion-header-stream` (#554): a reply grows and the context ring moves, four ticks a second for 20s.
             guard arguments.contains("--companion-header-stream") else { return }
