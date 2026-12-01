@@ -66,3 +66,37 @@ import os
         #expect(value.utf8.count <= 512)
     }
 }
+
+@Test func desktopInfoRetainsHeadersAndPrefersCapabilitiesUntilDisconnect() async throws {
+    let header = AnnexPeerClientInfo.header("version=1.0; build=10")
+    var first = AnnexHTTPResponse(status: 200, data: Data("{}".utf8))
+    first.serverClient = header
+    let missing = AnnexHTTPResponse(status: 200, data: Data("{}".utf8))
+    guard case .object(var body)? = try AnnexContract.json("capabilities.json")["response"]?["body"] else {
+        Issue.record("Missing capability fixture"); return
+    }
+    body["client"] = .object(["version": .string("2.0"), "build": .string("20")])
+    let caps = AnnexHTTPResponse(status: 200, data: try AnnexContract.encode(.object(body)))
+    var later = first
+    later.serverClient = AnnexPeerClientInfo.header("version=3.0; build=30")
+    var nextEpoch = body
+    nextEpoch["epoch"] = .string("new-epoch")
+    nextEpoch["client"] = nil
+    let changed = AnnexHTTPResponse(status: 200, data: try AnnexContract.encode(.object(nextEpoch)))
+    let transport = try await annexContractTransport(AnnexContractIO([first, missing, caps, later, missing, changed, first]))
+    _ = try await transport.read(.identity)
+    #expect(await transport.desktopClientInfo() == header)
+    _ = try await transport.read(.identity)
+    #expect(await transport.desktopClientInfo() == header)
+    _ = try await transport.read(.capabilities)
+    #expect(await transport.desktopClientInfo()?.version == "2.0")
+    _ = try await transport.read(.identity)
+    _ = try await transport.read(.identity)
+    #expect(await transport.desktopClientInfo()?.version == "2.0")
+    _ = try await transport.read(.capabilities)
+    #expect(await transport.desktopClientInfo() == nil)
+    _ = try await transport.read(.identity)
+    #expect(await transport.desktopClientInfo() == header)
+    await transport.disconnect()
+    #expect(await transport.desktopClientInfo() == nil)
+}

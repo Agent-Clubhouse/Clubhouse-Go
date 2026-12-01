@@ -1385,6 +1385,7 @@ import ClubhouseTransport
             let desktopClient = (try? rawCaps?["client"]?.decode(AnnexPeerClientInfo.self)) ?? headerClient
             guard eventGenerations[hostID] == generation else { return }
             hosts[hostID]?.desktopClient = desktopClient
+            emitHosts()
             let newCapabilities = rawCaps == nil ? capabilities[hostID]
                 : (rawCaps?["controlAvailable"]).boolValue == true ? try rawCaps?.decode(AnnexCapabilities.self) : nil
             if newCapabilities?.supportsNetwork == true,
