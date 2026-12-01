@@ -12,8 +12,9 @@ import UIKit
         ("full_access", "Full access, No prompts · bypassPermissions"),
     ]
 
-    private func openMenu(_ flags: [String] = [], landscape: Bool = false, pasteDraft: Bool = false) -> XCUIApplication {
-        let app = launchApp(["--companion-preview", "--companion-preview-header-fixture"] + flags, attempts: 1)
+    private func openMenu(_ flags: [String] = [], landscape: Bool = false, seedDraft: Bool = false) -> XCUIApplication {
+        let draft = seedDraft ? ["--companion-preview-draft=Permission menu draft"] : []
+        let app = launchApp(["--companion-preview", "--companion-preview-header-fixture"] + flags + draft, attempts: 1)
         XCTAssertTrue(app.buttons["companion-chat-header"].waitForExistence(timeout: 10))
         if landscape {
             XCUIDevice.shared.orientation = .landscapeLeft
@@ -34,20 +35,12 @@ import UIKit
         }
         XCTAssertTrue(waitFor(app, NSPredicate { _, _ in self.visibleKeyboardFrame(app) != nil }, timeout: 5),
                       "A software keyboard must visibly occupy the screen, not merely exist in AX")
-        if pasteDraft {
-            // This smoke proves permission consequences, not edit-menu hit testing or a sequence of keystrokes.
-            // Paste through the focused field's native keyboard action: XCTest can finish tapping the
-            // transient Paste menu without an observed draft (#691). Keep the exact draft and keyboard checks.
-            XCTAssertEqual(composer.value as? String, "", "The isolated fixture starts with an empty draft")
-            UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: "Permission menu draft"]], options: [.localOnly: true])
-            composer.typeKey("v", modifierFlags: .command)
+        if seedDraft {
+            // This security proof needs an existing draft, not clipboard delivery. The DEBUG-only header
+            // fixture seeds it before exposing the conversation; still observe the exact value within five seconds.
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             let complete = waitFor(composer, NSPredicate(format: "value == %@", "Permission menu draft"), timeout: 5)
             XCTAssertTrue(complete && ContinuousClock.now < deadline, "The complete setup draft must be observed within five seconds")
-            let systemUI = XCTAttachment(string: XCUIApplication(bundleIdentifier: "com.apple.springboard").debugDescription)
-            systemUI.name = "Permission draft system UI after native paste"
-            systemUI.lifetime = .keepAlways
-            add(systemUI)
         } else {
             composer.typeText("Permission menu draft")
         }
@@ -326,7 +319,7 @@ import UIKit
     }
 
     func testFullAccessConfirmationExplainsUnpromptedEditsAndCommands() {
-        let app = openMenu(["--companion-header-light"], pasteDraft: true)
+        let app = openMenu(["--companion-header-light"], seedDraft: true)
         let agentName = app.buttons["companion-chat-header"].label.components(separatedBy: ",")[0]
         XCTAssertFalse(agentName.isEmpty)
         let confirmation = app.buttons["Switch to Full access"]
