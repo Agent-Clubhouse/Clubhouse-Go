@@ -38,6 +38,8 @@ def prepare(root, output, scope, template):
         ('tests', 'Tests/CompanionDomainTests', 'Tests/CompanionDomainTests'),
     ]:
         target = output / destination
+        if not target.resolve().is_relative_to(output):
+            raise ValueError('Generated source directory escapes the private projection')
         target.mkdir(parents=True, exist_ok=True)
         for stale in target.glob('*.swift'):
             stale.unlink()
@@ -128,7 +130,7 @@ def main():
             raise RuntimeError('Missing test discovery or nonpassing/empty test result')
     except Exception as error:
         report['error'] = str(error)
-        report['verdict'] = report.get('verdict', {'passed': False})
+        report['verdict'] = {**report.get('verdict', {}), 'passed': False}
     save()
     summary = ['## Portable Swift logic (advisory, partial)', '',
                '**This is not the root package or Darwin acceptance.** Security/CryptoKit block the unchanged root/vendor packages.',
