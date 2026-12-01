@@ -228,7 +228,7 @@ import UIKit
         waitAndTap(app.buttons["Conversation actions"], until: app.buttons["companion-context-settings-menu"])
         let picker = app.buttons["agent-settings-context-window"]
         let sheetTitle = app.navigationBars["Context and limits"]
-        waitAndTap(app.buttons["companion-context-settings-menu"], until: sheetTitle, attempts: 1)
+        scrollMenuAndTap("companion-context-settings-menu", in: app, until: sheetTitle)
         let settings = app.buttons["companion-context-settings-row"]
         let list = app.collectionViews.firstMatch
         XCTAssertTrue(list.waitForExistence(timeout: 5))
@@ -253,6 +253,23 @@ import UIKit
         afterScroll.lifetime = .keepAlways; add(afterScroll)
         waitAndTap(settings, until: picker, attempts: 1)
         XCTAssertTrue(picker.isHittable, "Context remains reachable from Conversation actions")
+    }
+
+    /// Native menus scroll at AX sizes, but waitAndTap deliberately requires a hittable target.
+    private func scrollMenuAndTap(_ identifier: String, in app: XCUIApplication, until expected: XCUIElement,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        let item = app.buttons[identifier]
+        let menu = app.collectionViews.containing(.button, identifier: identifier).firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), file: file, line: line)
+        for _ in 0..<4 {
+            if item.isHittable { break }
+            // UIKit reports the collection's full content height, beyond the clipped panel.
+            // Drag in its upper portion so the gesture stays inside the visible native menu.
+            menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+                .press(forDuration: 0.05, thenDragTo: menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)))
+        }
+        XCTAssertTrue(item.isHittable, "Scrolling the native menu exposes \(identifier)", file: file, line: line)
+        waitAndTap(item, until: expected, attempts: 1, file: file, line: line)
     }
 
     private func focus(_ composer: XCUIElement, in app: XCUIApplication) {
