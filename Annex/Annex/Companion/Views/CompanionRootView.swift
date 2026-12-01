@@ -65,13 +65,7 @@ struct CompanionRootView: View {
             mirrorSelection()
         })) {
             Tab("Home", systemImage: "house", value: CompanionTab.home) {
-                stack(.home) {
-                    CompanionHomeView(store: store, preferences: preferences, onPair: { navigation.interact(); onPair() }, onSettings: { navigation.interact(); CompanionUIActions.record(.openSettings, on: .home); onSettings() },
-                                      onNewAgent: { target, hostID in navigation.interact(); spawnLaunch = .init(project: target, hostID: hostID) }, isPreview: isPreview,
-                                      onInteraction: { navigation.interact() },
-                                      isVisible: navigation.tab == .home,
-                                      isPushed: !(navigation.paths[.home] ?? []).isEmpty)
-                }
+                stack(.home) { homeRoot }
             }
             if navigation.tabs.contains(.dispatcher) {
                 Tab("Dispatch", systemImage: "point.3.connected.trianglepath.dotted", value: CompanionTab.dispatcher) {
@@ -175,6 +169,24 @@ struct CompanionRootView: View {
             mirrorSelection()
             handleDispatcherLaunch()
         }
+    }
+
+    /// Home's root, built apart from the tab view's `body` so that expression stays cheap to type-check.
+    private var homeRoot: some View {
+        let pair: () -> Void = { navigation.interact(); onPair() }
+        let settings: () -> Void = {
+            navigation.interact()
+            CompanionUIActions.record(.openSettings, on: .home)
+            onSettings()
+        }
+        let newAgent: (CompanionProjectTarget, String?) -> Void = { target, hostID in
+            navigation.interact()
+            spawnLaunch = .init(project: target, hostID: hostID)
+        }
+        let isPushed = !(navigation.paths[.home] ?? []).isEmpty
+        return CompanionHomeView(store: store, preferences: preferences, onPair: pair, onSettings: settings,
+                                 onNewAgent: newAgent, isPreview: isPreview, onInteraction: { navigation.interact() },
+                                 isVisible: navigation.tab == .home, isPushed: isPushed)
     }
 
     private func stack<Content: View>(_ which: CompanionTab, @ViewBuilder _ content: () -> Content) -> some View {
@@ -1911,7 +1923,7 @@ struct CompanionGrantRequestActions: View {
                 if request.update != nil {
                     // Three different-length labels never sit side by side: one full-width stack at every text size,
                     // so the widths and alignment match (#643).
-                    VStack(spacing: 10) { decisions(busy: busy) }
+                    VStack(spacing: 8) { decisions(busy: busy) }
                 } else {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) { decisions(busy: busy) }
@@ -1944,12 +1956,12 @@ struct CompanionGrantRequestActions: View {
         if request.update != nil {
             if request.allowAnswer == .allowOnce {
                 Button { Task { await store.answer(request, with: .allowOnce, updateMode: .now) } } label: {
-                    Text("Restart now").frame(maxWidth: .infinity, minHeight: 28)
+                    Text("Restart now").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).companionProminentLabel()
                     .accessibilityIdentifier("app-update-restart-now")
                 Button { Task { await store.answer(request, with: .allowOnce, updateMode: .whenIdle) } } label: {
-                    Text("Restart when idle").frame(maxWidth: .infinity, minHeight: 28)
+                    Text("Restart when idle").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                     .accessibilityIdentifier("app-update-restart-when-idle")

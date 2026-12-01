@@ -54,6 +54,9 @@ import XCTest
         XCTAssertFalse(app.buttons["grant-request-allow"].exists)
         XCTAssertTrue(app.navigationBars["Desktop update"].exists)
         attach(app, "Desktop update - approval choices")
+        // Reaching Cancel says nothing about the control above it: one swipe can leave Restart when idle under the
+        // navigation bar, depending on the stack's geometry. Bring the control that is tapped on screen first.
+        XCTAssertTrue(scrollTo(whenIdle, in: app, up: false), "Restart when idle must be reachable before it is tapped")
         waitAndTap(whenIdle, untilGone: whenIdle)
         XCTAssertTrue(scrollTo(app.staticTexts["app-update-request-state"], in: app, up: false))
         XCTAssertTrue(app.staticTexts["app-update-request-state"].label.contains("Waiting for every agent"))
