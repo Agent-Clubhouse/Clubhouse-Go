@@ -24,7 +24,23 @@ PROTECTED_CLASSES = (
     'CompanionDispatcherSettings*',
 )
 PROTECTED_METHODS = ('*/CompanionDispatcherUITests/testBehaviorClearChatAndForgetEverything',
-    '*/CompanionAppUpdateUITests/testSettingsWithoutUpdateShowsPlainVersionAndDestructiveForgetKeepsItsConfirmation')
+    '*/CompanionAppUpdateUITests/testSettingsWithoutUpdateShowsPlainVersionAndDestructiveForgetKeepsItsConfirmation',
+    'ClubhouseTransportTests/TransportFailureModeTests/capabilityDowngradesAreRefusedAndNeverEnableCommands',
+    'ClubhouseTransportTests/TransportFailureModeTests/aRefusedCapabilityReReadWithdrawsTheEarlierAuthority',
+    'ClubhouseTransportTests/TransportFailureModeTests/aCapabilityReadLostInTransitKeepsTheConfirmedAuthority',
+    'ClubhouseTransportTests/TransportFailureModeTests/commandsWithoutCredentialFailBeforeDispatch',
+    'ClubhouseTransportTests/TransportFailureModeTests/receiptsThatDoNotProveTheOutcomeAreUnknownAndNeverResent',
+    'ClubhouseTransportTests/TransportFailureModeTests/commandsOlderThanTheDesktopsRetentionAreUnknownAndNeverSent',
+    'ClubhouseTransportTests/TransportFailureModeTests/failedReceiptOn5xxIsDefinitive',
+    'ClubhouseTransportTests/TransportFailureModeTests/tlsClassURLErrorsStopWithTrustRequired',
+    'ClubhouseTransportTests/TransportFailureModeTests/snapshotFromAnotherEpochFailsClosed',
+    'ClubhouseTransportTests/TransportFailureModeTests/invalidTelemetryAcksAreIgnoredUntilAValidOneBinds',
+    'ClubhouseTransportTests/TransportFailureModeTests/failedTelemetryHelloSendReconnectsAndRecordsFailure',
+    'ClubhouseTransportTests/TransportFailureModeTests/anUnansweredTelemetryHelloTimesOutAfterFiveSeconds',
+    'ClubhouseTransportTests/TransportFailureModeTests/nonJSONReadBodyIsMalformed',
+    'ClubhouseTransportTests/TransportFailureModeTests/malformedFrameFailsClosedWithoutReconnecting',
+)
+
 DEFAULT_PATH = Path(__file__).with_name('quarantine.json')
 
 
