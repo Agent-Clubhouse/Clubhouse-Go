@@ -6,8 +6,10 @@ owns only what the interface leaves to its caller: classification, counting cons
 protected and quarantined flags, the failure excerpt and the evidence. It never copies or edits the helper, and it
 imports the helper only when the tested commit has it.
 
-DRY RUN ONLY until the cross-lane apply contract is agreed (#659 via Navi): every call passes dry_run=True, so it reads
-issues and returns the planned change but never writes. With or without the helper, every record, filed or not, is
+DRY RUN ONLY: every call passes dry_run=True, so it reads issues and returns the planned change but never writes, and
+its job takes no concurrency group. Applying, when enabled, follows #659's serialisation contract: the job takes the
+helper's FILING_CONCURRENCY_GROUP ("ci-flake-filing") with `cancel-in-progress: false` and `queue: max`, and the calls
+below already run one at a time. With or without the helper, every record, filed or not, is
 kept in the output (an artifact), so no failure evidence is dropped.
 
 Which tests it passes to the helper:
@@ -125,6 +127,7 @@ def run(results, failures, history, repo, run_id, helper):
     else:
         planned = [{"input": call, "planned": None} for call in calls]
     return {"dry_run": True, "helper": "scripts/ci/flake_filing.py" if helper else None,
+            "concurrency_group": getattr(helper, "FILING_CONCURRENCY_GROUP", None) if helper else None,
             "queued": planned, "not_filed": not_filed}
 
 

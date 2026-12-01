@@ -37,8 +37,13 @@ on a pass after retry, else `hard-red`), consecutive complete green nights from 
 quarantined and protected flags, the failure excerpt and evidence (attempts, run, last green nightly). It imports the
 helper only when the tested commit has it, and is **dry run only** (`dry_run=True` on every call) until the
 cross-lane apply contract is agreed. Every record is kept in the `nightly-filing` artifact, filed or not; a shard's
-missing results are reported at job level, not filed per test. The `file-issues` job runs in the proposed
-repository-wide concurrency group `ci-test-issue-filing`, shared with lane B and #664.
+missing results are reported at job level, not filed per test. As a dry run, the `file-issues` job takes no
+concurrency group. When applying is enabled it takes #659's canonical lock, the helper's `FILING_CONCURRENCY_GROUP`
+(`ci-flake-filing`) with `cancel-in-progress: false` and `queue: max`. GitHub keeps up to 100 pending jobs there and
+cancels overflow. A cancelled filing job reports itself in the summary and the `nightly-filing` artifact. The failures
+themselves stay in `nightly-results`, so a cancelled filing can be re-filed from that artifact:
+`file_failures.py --results <downloaded nightly-results> --history <earlier nights> ...`. The next night also
+re-reports any test that is still failing.
 
 ## Proof run
 

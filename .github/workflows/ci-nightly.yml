@@ -583,18 +583,18 @@ jobs:
           retention-days: 30
 
   # Dry run of #659's shared filer (scripts/ci/flake_filing.py, lane B) through a thin adapter: it plans issue changes
-  # for tonight's failures and recoveries and writes nothing. Every record is kept in the `nightly-filing` artifact.
-  # The concurrency group is the proposed repository-wide serialisation for filing (this lane, #659 lane B and #664);
-  # writes wait for that agreement.
+  # for tonight's failures and recoveries and writes nothing, so it takes no concurrency group (#659's contract).
+  # The failure evidence is already preserved by the collector's `nightly-results` artifact; this job's plan is kept in
+  # `nightly-filing`. When applying is enabled, this job takes the canonical #659 lock, using the helper's
+  # FILING_CONCURRENCY_GROUP value, and makes its calls one at a time:
+  #   concurrency: {group: ci-flake-filing, cancel-in-progress: false, queue: max}
+  # GitHub keeps up to 100 pending jobs in a group and cancels overflow; a cancelled filing is reported below.
   file-issues:
     name: Issue filing (dry run)
     needs: [plan, collect]
     if: always() && needs.plan.outputs.mac == 'true' && needs.collect.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    concurrency:
-      group: ci-test-issue-filing
-      cancel-in-progress: false
     permissions:
       contents: read
       actions: read
@@ -628,9 +628,21 @@ jobs:
         run: |
           python3 scripts/ci/nightly/file_failures.py --results nightly --history history --repo "$GITHUB_REPOSITORY" \
             --run-id "$GITHUB_RUN_ID" --out nightly-filing.json --summary "$GITHUB_STEP_SUMMARY"
+      # A cancelled filing (overflowed queue, timeout or a manual cancel) must be visible, never silent.
+      - name: Report a cancelled filing
+        if: cancelled()
+        run: |
+          echo "::warning::Issue filing was cancelled before it finished; tonight's failures are in the nightly-results artifact and were not filed"
+          printf '%s\n' "## Issue filing CANCELLED" "" \
+            "This run's filing did not finish (cancelled). Its failures are preserved in the \`nightly-results\` artifact and were not filed; re-file them from that artifact with scripts/ci/nightly/file_failures.py." \
+            >> "$GITHUB_STEP_SUMMARY"
+          printf '{"cancelled": true, "reason": "filing job cancelled before completion; see nightly-results/failures.json"}\n' > nightly-filing-cancelled.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: nightly-filing
-          path: nightly-filing.json
+          path: |
+            nightly-filing.json
+            nightly-filing-cancelled.json
+          if-no-files-found: warn
           retention-days: 30
