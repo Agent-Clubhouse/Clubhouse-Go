@@ -13,6 +13,7 @@ def from_health(data):
     runs = {r['id']: r for r in data['runs']}
     jobs = {j['id']: j for j in data['jobs']}
     missing = {r['run'] for r in data['missing_logs']}
+    missing.update(r['run'] for r in data.get('swift_testing', []) if r.get('gaps'))
     groups = collections.defaultdict(list)
     for a in data['attempts']:
         groups[(a['run'], a['bundle'] + '/' + a['test'], jobs[a['job']].get('name', 'unknown'))].append(a)

@@ -11,6 +11,7 @@ CI = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CI))
 import swift_test_results as swift
 import health_report as health
+from flake_observations import from_health
 
 JOB = {'id': 1, 'run_id': 2, 'run_attempt': 1, 'started_at': '2026-11-29T00:00:00Z'}
 FIXTURES = CI/'tests/fixtures'
@@ -110,6 +111,19 @@ class SwiftResultsTests(unittest.TestCase):
         self.assertEqual(report['swift_testing_coverage']['status'], 'unknown')
         self.assertEqual(report['test_observation_status'], 'partial')
         self.assertIn('not_collected', report['swift_testing_coverage']['gaps_by_category'])
+
+    def test_partial_package_inventory_is_incomplete_for_filing(self):
+        data = json.loads((FIXTURES/'ci-health.json').read_text())
+        data['missing_logs'] = []
+        for run in data['runs']:
+            run.update(head_sha='fixture', html_url='https://example.test/run', status='completed')
+        run_id = data['attempts'][0]['run']
+        data['swift_testing'] = [{'run': run_id, 'gaps': [{'category': 'unmapped_log_case'}]}]
+        observations = [r for r in from_health(data) if r['run_id'] == run_id]
+        self.assertTrue(observations)
+        self.assertTrue(all(not r['complete'] for r in observations))
+        data['swift_testing'][0]['gaps'] = []
+        self.assertTrue(all(r['complete'] for r in from_health(data) if r['run_id'] == run_id))
 
     def test_collection_receipt_is_bound_to_its_own_attempt(self):
         first = dict(JOB, name='Swift packages', status='completed', conclusion='failure',
