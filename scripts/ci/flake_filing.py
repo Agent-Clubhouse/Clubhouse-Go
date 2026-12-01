@@ -2,7 +2,7 @@
 """Shared, read/write GitHub test-issue filing API; dry-run by default.
 
 Call file_test_issue(api, test_id=..., bundle=..., run_id=..., job_id=...,
-failure_excerpt=..., classification='flaky'|'hard-red'|'slow-flaky',
+failure_excerpt=..., classification='flaky'|'hard-red'|'slow-flaky'|'recovered/pending',
 consecutive_green=0, quarantined=False, protected=False, dry_run=True).
 No test selection or quarantine changes are performed by this module.
 """
@@ -90,7 +90,7 @@ def file_test_issue(api, *, test_id, bundle, run_id, job_id=None, failure_excerp
     Return {action, issue, key, body}. Issue is the API issue object, or None when
     a dry-run would create it. Existing human text outside our marker is kept.
     """
-    if classification not in ('flaky', 'hard-red', 'slow-flaky'):
+    if classification not in ('flaky', 'hard-red', 'slow-flaky', 'recovered/pending'):
         raise ValueError('Unsupported test classification: ' + classification)
     if consecutive_green < 0:
         raise ValueError('consecutive_green must be nonnegative')
@@ -121,13 +121,18 @@ def file_test_issue(api, *, test_id, bundle, run_id, job_id=None, failure_excerp
         # Never discard human text if a historical block lacks an end marker.
         body = old[:start] + block + (old[end+len('<!-- /ci-flake -->'):] if end >= 0 else '\n\n' + old[start+len(key):])
     action = 'update' if issue else 'open'
+    title = ('[protected] ' if protected else '') + f'CI {classification}: {selector}'
     if not dry_run:
         labels = ['bug', 'help wanted']
         if issue:
             labels = sorted(set(labels + [label['name'] for label in issue.get('labels', [])]))
-            issue = api.request(f"/issues/{issue['number']}", 'PATCH', {'body': body, 'state': 'open', 'labels': labels})
+            patch = {'body': body, 'state': 'open', 'labels': labels}
+            managed = {(prefix + f'CI {kind}: {selector}')[:256] for prefix in ('', '[protected] ')
+                       for kind in ('flaky', 'hard-red', 'slow-flaky', 'recovered/pending')}
+            if issue.get('title') in managed:
+                patch['title'] = title[:256]
+            issue = api.request(f"/issues/{issue['number']}", 'PATCH', patch)
         else:
-            title = ('[protected] ' if protected else '') + f'CI {classification}: {selector}'
             issue = api.request('/issues', 'POST', {'title': title[:256], 'body': body, 'labels': labels})
     return {'action': action, 'issue': issue, 'key': key, 'body': body}
 

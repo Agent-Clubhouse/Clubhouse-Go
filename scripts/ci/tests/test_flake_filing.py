@@ -57,6 +57,15 @@ class FilingTests(unittest.TestCase):
         self.assertIn('/runs/44/job/43', body)
         self.assertIn('assertion failed', body)
 
+    def test_classification_updates_managed_title_but_preserves_custom_title(self):
+        self.file(classification='hard-red', dry_run=False)
+        self.file(classification='recovered/pending', dry_run=False)
+        self.assertIn('CI recovered/pending:', self.api.issues[0]['title'])
+        self.assertIn('Classification: **recovered/pending**', self.api.issues[0]['body'])
+        self.api.issues[0]['title'] = 'Human diagnosis and context'
+        self.file(classification='flaky', dry_run=False)
+        self.assertEqual(self.api.issues[0]['title'], 'Human diagnosis and context')
+
     def test_closed_issue_reopens_and_labels_survive(self):
         self.file(dry_run=False)
         self.api.issues[0].update(state='closed', labels=[{'name': 'human-label'}])
