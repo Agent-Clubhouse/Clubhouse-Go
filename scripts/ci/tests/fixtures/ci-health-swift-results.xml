@@ -1,0 +1,6 @@
+<testsuites><testsuite tests="4" failures="2">
+  <testcase classname="ClubhouseTransportTests" name="aSameSocketSnapshotCancelsSnapshotFailureGrace()" time="10.4"><failure message="ScheduledConditionTimeout">deadline expired</failure></testcase>
+  <testcase classname="ClubhouseTransportTests.ExampleSuite" name="parameterized(value: first)" time="2"><failure message="first case failed"/></testcase>
+  <testcase classname="ClubhouseTransportTests.ExampleSuite" name="parameterized(value: second)" time="3"/>
+  <testcase classname="ClubhouseTransportTests.ExampleSuite" name="clean()" time="1"/>
+</testsuite></testsuites>

@@ -13,6 +13,7 @@ def from_health(data):
     runs = {r['id']: r for r in data['runs']}
     jobs = {j['id']: j for j in data['jobs']}
     missing = {r['run'] for r in data['missing_logs']}
+    missing.update(r['run'] for r in data.get('swift_testing', []) if r.get('gaps'))
     groups = collections.defaultdict(list)
     for a in data['attempts']:
         groups[(a['run'], a['bundle'] + '/' + a['test'], jobs[a['job']].get('name', 'unknown'))].append(a)
@@ -95,7 +96,7 @@ def main():
     else:
         data = collect(api, (end-dt.timedelta(days=args.days)).replace(hour=0, minute=0, second=0, microsecond=0), end, 'ci.yml')
     for attempt in data['attempts']:
-        attempt['failure_excerpt'] = api.failure_excerpts.get((attempt['job'], attempt['bundle'] + '/' + attempt['test']))
+        attempt['failure_excerpt'] = attempt.get('failure_excerpt') or api.failure_excerpts.get((attempt['job'], attempt['bundle'] + '/' + attempt['test']))
     current = from_health(data)
     # A rerun supersedes the previous record, rather than counting it twice.
     refreshed_runs = {r['id'] for r in data['runs']}

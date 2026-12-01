@@ -143,6 +143,38 @@ class FlakeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             q.validate({'schema_version': 1, 'tests': [entry(evidence['selector'])]})
 
+    def test_mixed_transport_file_security_proofs_never_enter_quarantine(self):
+        proofs = [
+            'capabilityDowngradesAreRefusedAndNeverEnableCommands',
+            'aRefusedCapabilityReReadWithdrawsTheEarlierAuthority',
+            'aCapabilityReadLostInTransitKeepsTheConfirmedAuthority',
+            'commandsWithoutCredentialFailBeforeDispatch',
+            'receiptsThatDoNotProveTheOutcomeAreUnknownAndNeverResent',
+            'commandsOlderThanTheDesktopsRetentionAreUnknownAndNeverSent',
+            'failedReceiptOn5xxIsDefinitive',
+            'tlsClassURLErrorsStopWithTrustRequired',
+            'snapshotFromAnotherEpochFailsClosed',
+            'invalidTelemetryAcksAreIgnoredUntilAValidOneBinds',
+            'failedTelemetryHelloSendReconnectsAndRecordsFailure',
+            'anUnansweredTelemetryHelloTimesOutAfterFiveSeconds',
+            'nonJSONReadBodyIsMalformed',
+            'malformedFrameFailsClosedWithoutReconnecting',
+        ]
+        source = (CI.parents[1]/'Tests/ClubhouseTransportTests/TransportFailureModeTests.swift').read_text()
+        for method in proofs:
+            selector = 'ClubhouseTransportTests/TransportFailureModeTests/'+method
+            with self.subTest(method=method):
+                self.assertIn('func '+method+'(', source)
+                with self.assertRaisesRegex(ValueError, 'Protected test'):
+                    q.validate({'schema_version': 1, 'tests': [entry(selector)]})
+        for method in ('silenceAloneDoesNotPutASlowInitialSnapshotOnADeadline',
+                       'aSameSocketSnapshotCancelsSnapshotFailureGrace',
+                       'snapshotFailureKeepsCommandsUsableDuringGraceThenRecoversThroughBackoff'):
+            selector = 'ClubhouseTransportTests/TransportFailureModeTests/'+method
+            self.assertFalse(q.protected(selector))
+            rows = [observation(i, ['failed', 'passed'], selector=selector) for i in (1, 2)]
+            self.assertEqual(f.plan(rows, EMPTY, TODAY)[0]['action'], 'add')
+
     def test_open_issue_required(self):
         with self.assertRaises(ValueError):
             q.validate({'schema_version': 1, 'tests': [entry()]}, lambda number: False)

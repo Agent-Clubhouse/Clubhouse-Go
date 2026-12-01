@@ -2,6 +2,7 @@
 """Read-only CI health collector. See health_report.md for metric definitions."""
 import argparse
 import collections
+import io
 import concurrent.futures
 import datetime as dt
 import json
@@ -11,6 +12,11 @@ import re
 import statistics
 import subprocess
 import tempfile
+import zipfile
+
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from swift_test_results import SourceIndex, log_results as swift_log_results, xml_results as swift_xml_results
 
 
 def ts(value):
@@ -157,6 +163,12 @@ def compute(data, start, end):
     fetched_logs = max(0, expected_logs-len(missing_logs))
     gaps = collections.Counter((x.get('category', 'unknown'), x.get('http_status')) for x in missing_logs)
     tests = test_table([a for a in data['attempts'] if a['run'] in runs], {j['id']: j for j in jobs})
+    package = [r for r in data.get('swift_testing', []) if r['run'] in runs]
+    package_ids = {r['job'] for r in package}
+    package += [{'job': j['id'], 'run': j['run_id'], 'cases': 0, 'source': 'unknown',
+                 'gaps': [{'category': 'not_collected'}]} for j in jobs if package_job(j) and
+                j.get('runner_name') and j.get('status') == 'completed' and j['id'] not in package_ids]
+    swift_gaps = [dict(gap, job=r['job'], run=r['run']) for r in package for gap in r['gaps']]
     total = sum(by_event.values())
     return {'start': start.isoformat(), 'end_exclusive': end.isoformat(), 'runs': len(runs), 'merges': merges,
         'merged_head_gate': merged_gate(merged), 'rolling_breakages_already_red_on_pr': rolling_pr_red(),
@@ -170,10 +182,15 @@ def compute(data, start, end):
         'mac_queue_minutes': distribution([max(0, (ts(j['started_at']) - ts(j['created_at'])).total_seconds()/60) for j in mac]),
         'push_to_verdict_minutes': {k: distribution(v) for k, v in wall.items()},
         'tests': tests,
-        'test_observation_status': 'unknown' if not tests else 'partial' if missing_logs else 'observed',
+        'test_observation_status': 'unknown' if not tests else 'partial' if missing_logs or swift_gaps else 'observed',
         'log_coverage': {'expected': expected_logs, 'fetched': fetched_logs, 'missing': len(missing_logs),
                          'failures': [{'category': category, 'http_status': status, 'count': count}
                                       for (category, status), count in sorted(gaps.items(), key=lambda item: str(item[0]))]},
+        'swift_testing_coverage': {'jobs': len(package), 'receipt_jobs': sum(r['source'] in ('receipt', 'mixed') for r in package),
+            'log_jobs': sum(r['source'] in ('log', 'mixed') for r in package), 'mapped_cases': sum(r['cases'] for r in package),
+            'status': 'not_applicable' if not package else 'unknown' if not any(r['cases'] for r in package) else 'partial' if swift_gaps else 'observed',
+            'gaps_by_category': dict(collections.Counter(g['category'] for g in swift_gaps))},
+        'swift_testing_gaps': swift_gaps,
         'missing_logs': missing_logs,
         'escapes_per_week': None}
 
@@ -187,8 +204,8 @@ def safe_log_error(stderr):
     return text.strip()[:1200]
 
 
-def log_response(returncode, stdout, stderr=b''):
-    """Decode gh --include output without retaining credentials or signed URLs."""
+def response_parts(stdout):
+    """Split gh's final status/headers/body; never publish raw headers."""
     status = None
     headers = {}
     body = stdout
@@ -203,6 +220,12 @@ def log_response(returncode, stdout, stderr=b''):
                 headers[key.decode('ascii', errors='ignore').lower()] = value.strip().decode('ascii', errors='ignore')
         if not found:
             body = b''
+    return status, headers, body
+
+
+def log_response(returncode, stdout, stderr=b''):
+    """Decode gh --include output without retaining credentials or signed URLs."""
+    status, headers, body = response_parts(stdout)
     info = {'http_status': status, 'category': None, 'error_body_category': None, 'client_exit_code': returncode, 'bytes_received': len(body)}
     for key in ('x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset', 'retry-after'):
         if headers.get(key, '').isdigit():
@@ -287,6 +310,59 @@ class API:
         self.log_results[job_id] = info
         return sanitize_log_text(log) if log is not None else None
 
+    def receipt(self, artifact):
+        """Read only the small XML entries; never extract an archive to disk."""
+        if artifact.get('expired'):
+            return None, {'category': 'expired_receipt'}
+        if artifact.get('size_in_bytes', 0) > 32 * 1024 * 1024:
+            return None, {'category': 'oversized_receipt'}
+        try:
+            response = subprocess.run(['gh', 'api', '--include', *self.log_flags,
+                self.base + f"/actions/artifacts/{artifact['id']}/zip"], capture_output=True, timeout=60)
+            status, _, body = response_parts(response.stdout)
+            if response.returncode or status != 200:
+                _, error = log_response(response.returncode, response.stdout, response.stderr)
+                return None, {'category': 'receipt_download', 'http_status': status,
+                              'detail': error.get('category'), 'error_detail': error.get('error_detail', '')}
+            documents, total = [], 0
+            with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                for entry in archive.infolist():
+                    name = Path(entry.filename).name
+                    if not name.startswith('swift-package-results') or not name.endswith('.xml'):
+                        continue
+                    with archive.open(entry) as stream:
+                        xml = stream.read(16*1024*1024+1)
+                    total += len(xml)
+                    if total > 16*1024*1024:
+                        return None, {'category': 'oversized_xml'}
+                    documents.append(xml)
+            return (documents, None) if documents else (None, {'category': 'missing_xml_receipt'})
+        except subprocess.TimeoutExpired:
+            return None, {'category': 'receipt_timeout'}
+        except (zipfile.BadZipFile, OSError, RuntimeError):
+            return None, {'category': 'invalid_receipt'}
+
+
+def package_job(job):
+    return job.get('name', '').startswith('Swift packages')
+
+
+def package_rows(log, documents, job, index):
+    """Receipts win per selector; older runs retain their log evidence."""
+    rows, gaps = [], []
+    if documents is not None:
+        try:
+            rows, gaps = swift_xml_results(documents, job, index)
+        except (ValueError, TypeError):
+            gaps = [{'category': 'malformed_xml_receipt'}]
+    if documents is None or gaps:
+        fallback, log_gaps = swift_log_results(log, job, index) if log is not None else ([], [{'category': 'missing_package_log'}])
+        covered = {(r['bundle'], r['test']) for r in rows}
+        rows += [r for r in fallback if (r['bundle'], r['test']) not in covered]
+        gaps += log_gaps
+    return rows, gaps
+
+
 
 def collect(api, start, end, workflow):
     repo = api.get('')
@@ -317,7 +393,7 @@ def collect(api, start, end, workflow):
                 head_checks[head] = api.get(f'/commits/{head}/check-runs?check_name=CI%20result&filter=all&per_page=100', 'check_runs')
             pull['gate_checks'] = head_checks[head]
     data = {'runs': runs, 'jobs': [], 'attempts': [], 'merges': merges,
-            'default_branch': repo['default_branch'], 'missing_logs': []}
+            'default_branch': repo['default_branch'], 'missing_logs': [], 'swift_testing': []}
     for r in runs:
         if not start <= ts(r['created_at']) < end:
             continue
@@ -328,13 +404,41 @@ def collect(api, start, end, workflow):
                 check_id = j['check_run_url'].rsplit('/', 1)[-1]
                 j['annotations'] = api.get(f'/check-runs/{check_id}/annotations?per_page=100', array=True)
         data['jobs'].extend(jobs)
+    index = SourceIndex(Path(__file__).resolve().parents[2])
+    receipts = {}
+    # Attribute each receipt to the job attempt that uploaded it; never reuse an
+    # old attempt's XML as a later rerun's passing result.
+    package_runs = {j['run_id'] for j in data['jobs'] if package_job(j) and j.get('runner_name') and j.get('status') == 'completed'}
+    artifacts = api.get('/actions/artifacts?name=swift-package-test-receipts&per_page=100', 'artifacts') if package_runs else []
+    for artifact in artifacts:
+        run = artifact.get('workflow_run', {}).get('id')
+        if artifact['name'] != 'swift-package-test-receipts' or run not in package_runs:
+            continue
+        candidates = [j for j in data['jobs'] if j['run_id'] == run and package_job(j) and j.get('runner_name') and
+                      j.get('started_at') and j.get('completed_at') and
+                      ts(j['started_at']) <= ts(artifact['created_at']) <= ts(j['completed_at'])]
+        if len(candidates) == 1:
+            job_id = candidates[0]['id']
+            prior = receipts.get(job_id)
+            if prior is None or (artifact['created_at'], artifact['id']) > (prior['created_at'], prior['id']):
+                receipts[job_id] = artifact
     eligible = [j for j in data['jobs'] if j.get('runner_name') and j['status'] == 'completed']
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         for j, log in zip(eligible, pool.map(lambda j: api.log(j['id']), eligible)):
             if log is None:
                 data['missing_logs'].append({'job': j['id'], 'run': j['run_id'], **api.log_results[j['id']]})
-            else:
-                data['attempts'].extend(parse_log(log, j))
+            xctest = parse_log(log, j) if log is not None else []
+            if package_job(j):
+                documents, receipt_error = api.receipt(receipts[j['id']]) if j['id'] in receipts else (None, None)
+                package, gaps = package_rows(log, documents, j, index)
+                if receipt_error and not package:
+                    gaps.append(receipt_error)
+                covered = {(r['bundle'], r['test']) for r in package}
+                xctest = [r for r in xctest if (r['bundle'], r['test']) not in covered]
+                data['attempts'].extend(package)
+                data['swift_testing'].append({'job': j['id'], 'run': j['run_id'], 'cases': len(package),
+                    'source': 'mixed' if {r['source'] for r in package} == {'package-xml', 'swift-testing-log'} else 'receipt' if any(r['source'] == 'package-xml' for r in package) else 'log', 'gaps': gaps})
+            data['attempts'].extend(xctest)
     return data
 
 
@@ -363,6 +467,10 @@ def markdown(reports):
                   '| Missing-log category | HTTP status | Count |', '| --- | --- | --- |']
         for gap in r['log_coverage']['failures']:
             lines.append(f"| {gap['category']} | {gap['http_status'] if gap['http_status'] is not None else 'unknown'} | {gap['count']} |")
+        coverage = r['swift_testing_coverage']
+        lines += ['', f"Swift Testing packages: **{coverage['status']}**; {coverage['mapped_cases']} mapped observations "
+                  f"from {coverage['receipt_jobs']} receipt jobs and {coverage['log_jobs']} historical-log jobs; "
+                  f"gaps: {coverage['gaps_by_category']}."]
         lines += ['', 'Observed flaky tests:', '',
                   '| Test | Runs | First failures | Failed all | Recovered | Median s | p75 s | Retry min |',
                   '| --- | --- | --- | --- | --- | --- | --- | --- |']
@@ -370,7 +478,7 @@ def markdown(reports):
             if s['passed_after_failure']:
                 lines.append(f"| {test} | {s['runs']} | {s['first_failures']} | {s['failed_all']} | {s['passed_after_failure']} | {s['median_seconds']:.1f} | {s['p75_seconds']:.1f} | {s['retry_minutes']:.1f} |")
         lines += ['', '<details><summary>Event, lane, queue and verdict details</summary>', '',
-                  '```json', json.dumps({k: v for k, v in r.items() if k not in ('tests', 'missing_logs')}, indent=2), '```', '</details>', '']
+                  '```json', json.dumps({k: v for k, v in r.items() if k not in ('tests', 'missing_logs', 'swift_testing_gaps')}, indent=2), '```', '</details>', '']
     return '\n'.join(lines)
 
 

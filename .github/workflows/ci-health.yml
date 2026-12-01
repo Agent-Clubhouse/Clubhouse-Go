@@ -17,8 +17,11 @@ on:
     paths:
       - '.github/workflows/ci-health.yml'
       - 'scripts/ci/health_report*'
+      - 'scripts/ci/swift_test_results.py'
       - 'scripts/ci/tests/test_health_report.py'
+      - 'scripts/ci/tests/test_swift_test_results.py'
       - 'scripts/ci/tests/fixtures/ci-health*.json'
+      - 'scripts/ci/tests/fixtures/ci-health*.xml'
 permissions:
   contents: read
   actions: read
@@ -31,7 +34,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test metrics
-        run: python3 -m unittest discover -s scripts/ci/tests -p test_health_report.py
+        run: |
+          python3 -m unittest discover -s scripts/ci/tests -p test_health_report.py
+          python3 -m unittest discover -s scripts/ci/tests -p test_swift_test_results.py
+          python3 -m unittest discover -s scripts/ci/tests -p test_flake_quarantine.py
       - name: Diagnose one job log
         if: github.event_name == 'workflow_dispatch' && inputs.diagnostic_job != ''
         env:
