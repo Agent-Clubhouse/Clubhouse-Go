@@ -77,6 +77,16 @@ class FilingTests(unittest.TestCase):
         self.assertEqual(self.file(consecutive_green=20, quarantined=True, dry_run=False)['action'], 'none')
         self.assertEqual(self.api.issues[0]['state'], 'open')
 
+    def test_issue_excerpt_removes_terminal_controls_without_touching_human_text(self):
+        self.file(dry_run=False)
+        self.api.issues[0]['body'] = 'Human prefix\n' + self.api.issues[0]['body'] + '\nHuman suffix'
+        result = self.file(failure_excerpt='\x1b[31massertion failed\x1b[0m\x1b]52;c;NEVER_CLIPBOARD\x07', dry_run=False)
+        self.assertIn('assertion failed', result['body'])
+        self.assertNotIn('\x1b', result['body'])
+        self.assertNotIn('NEVER_CLIPBOARD', result['body'])
+        self.assertTrue(result['body'].startswith('Human prefix'))
+        self.assertTrue(result['body'].endswith('Human suffix'))
+
     def test_key_includes_bundle_and_protected_priority(self):
         self.assertNotEqual(f.issue_key('A', 'C/m'), f.issue_key('B', 'C/m'))
         self.file(protected=True, classification='hard-red', dry_run=False)

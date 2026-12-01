@@ -16,6 +16,9 @@ from pathlib import Path
 import re
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from quarantine import load as load_quarantine, validate as validate_quarantine
+
 SOURCES = {"ClubhouseGoUITests": "Annex/AnnexUITests", "ClubhouseGoTests": "Annex/AnnexTests"}
 SKIP_GUARDS = ("XCTSkip", "requireFullAppearanceMatrix(")
 
@@ -72,7 +75,10 @@ def declared(root, bundle, suite):
     return None
 
 
-def problems(selection, tests_json, root):
+def problems(selection, tests_json, root, quarantine_registry=None):
+    # Quarantine changes verdicts, never execution requirements. Validate the
+    # registry here too: a protected entry cannot slip through inventory checks.
+    validate_quarantine(quarantine_registry if quarantine_registry is not None else load_quarantine())
     ran = results(tests_json)
     issues = []
     for flag in selection.split():

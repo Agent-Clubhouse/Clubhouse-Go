@@ -21,6 +21,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
+from quarantine import DEFAULT_PATH as QUARANTINE_PATH, load as load_quarantine
+
 
 def xcresult(kind, path):
     return json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", kind, "--path", path]))
@@ -43,10 +46,45 @@ def all_cases(tests):
         yield from test_cases(root)
 
 
-def flaky_tests(tests, bundles=None):
+def case_selector(bundle, suite, case):
+    name = (case.get("name") or case.get("nodeIdentifier", "").split("/")[-1]).removesuffix("()")
+    return f"{bundle}/{suite}/{name}" if bundle and suite and name else None
+
+
+def quarantine_only_failure(summary, tests, selectors):
+    """Only excuse individually identified failures with complete matching counts."""
+    cases = list(all_cases(tests)) if tests is not None else []
+    failed = [(case_selector(b, c, case), case) for b, c, case in cases if case.get("result") == "Failed"]
+    passed = sum(case.get("result") == "Passed" for _, _, case in cases)
+    return (summary.get("result") == "Failed" and summary.get("failedTests", 0) > 0
+            and len(failed) == summary["failedTests"] and passed == summary.get("passedTests", 0)
+            and all(selector in selectors for selector, _ in failed))
+
+
+def report_quarantine(title, tests, registry):
+    entries = {entry["selector"]: entry for entry in registry["tests"]}
+    lines = []
+    for bundle, suite, case in all_cases(tests):
+        selector = case_selector(bundle, suite, case)
+        if selector in entries:
+            # JSON quoting keeps SDK text from injecting annotation lines/controls.
+            label = json.dumps(selector, ensure_ascii=True)
+            outcome = json.dumps(case.get("result"), ensure_ascii=True)
+            message = f"{label}: {outcome}; issue #{entries[selector]['issue']}; still selected and executed"
+            annotation = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::warning title=Quarantined test::{annotation}")
+            lines.append(f"- {message}")
+    if lines and os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
+            output.write("\n### Quarantined test observations\n\n" + "\n".join(lines) + "\n")
+
+
+def flaky_tests(tests, bundles=None, excluded=()):
     """(suite, test, failed attempts) for tests that passed after failing at least once."""
     flaky = []
     for bundle, suite, case in all_cases(tests):
+        if case_selector(bundle, suite, case) in excluded:
+            continue
         if bundles is not None and bundle not in bundles:
             continue
         runs = [c for c in case.get("children", []) if c.get("nodeType") == "Repetition"]
@@ -110,7 +148,7 @@ def export_details(tests, output):
             temporary.unlink()
 
 
-def main(path, title, strict_bundles=(), tests_json_output=None):
+def main(path, title, strict_bundles=(), tests_json_output=None, quarantine_path=None):
     output = Path(tests_json_output) if tests_json_output else None
     if output is not None:
         # A failed SDK read must not let inventory consume a previous invocation.
@@ -147,12 +185,20 @@ def main(path, title, strict_bundles=(), tests_json_output=None):
         raise SystemExit(f"Could not read complete XCTest summary: {summary_error}")
     if output is not None and details_error is not None:
         raise SystemExit("Could not export fresh test details for inventory verification")
+    try:
+        registry = load_quarantine(quarantine_path or QUARANTINE_PATH)
+    except (ValueError, KeyError, OSError) as error:
+        raise SystemExit(f"Invalid quarantine registry: {error}")
+    quarantined = {entry["selector"] for entry in registry["tests"]}
+    if tests is not None:
+        report_quarantine(title, tests, registry)
     if result != "Passed" or passed <= 0 or failed != 0:
-        raise SystemExit("XCTest did not produce a nonempty passing result")
+        if not quarantine_only_failure(summary, tests, quarantined):
+            raise SystemExit("XCTest did not produce a nonempty passing result")
     if strict_bundles:
         if tests is None:
             raise SystemExit(f"Could not check {', '.join(strict_bundles)} for retries")
-        retried = flaky_tests(tests, set(strict_bundles))
+        retried = flaky_tests(tests, set(strict_bundles), quarantined)
         if retried:
             names = ", ".join(f"{suite}/{name}" for suite, name, _ in retried)
             raise SystemExit(f"Tests in {', '.join(strict_bundles)} must pass without a retry: {names}")
@@ -163,6 +209,7 @@ if __name__ == "__main__":
     parser.add_argument("path")
     parser.add_argument("title", nargs="?")
     parser.add_argument("--no-retries-in", action="append", default=[], metavar="BUNDLE")
+    parser.add_argument("--quarantine", help="Quarantine registry (default: scripts/ci/quarantine.json)")
     parser.add_argument("--tests-json-output", help="Atomically export the same fresh details used for retry checks")
     args = parser.parse_args()
-    main(args.path, args.title or os.path.basename(args.path), args.no_retries_in, args.tests_json_output)
+    main(args.path, args.title or os.path.basename(args.path), args.no_retries_in, args.tests_json_output, args.quarantine)

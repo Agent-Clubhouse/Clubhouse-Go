@@ -10,12 +10,47 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 
 
+FILING_CONCURRENCY_GROUP = "ci-flake-filing"
+
+
+def swift_testing_selector(test_target, function_name, *, suite=None, source_file=None):
+    """Canonical Swift Testing target/Suite/function; collapse parameterized cases.
+
+    Supply the SwiftPM test target, suite type (if any), raw function identifier,
+    and source file for free functions. Suite-less functions never use a generic
+    XML suite: their source file stem supplies the stable identity.
+    """
+    function = function_name.split('(', 1)[0].split('[', 1)[0].strip().strip('`')
+    if not re.fullmatch(r'[^\W\d]\w*', function):
+        raise ValueError('Expected a Swift function name, optionally with parameters')
+    if suite:
+        suite = suite.removeprefix(test_target + '.')
+    elif source_file:
+        suite = Path(str(source_file).replace('\\', '/')).stem
+    else:
+        raise ValueError('Free Swift Testing functions require their source file')
+    selector = test_target + '/' + suite + '/' + function
+    issue_key(test_target, suite + '/' + function)  # reuse the public selector shape check
+    return selector
+
+
+def safe_issue_text(text):
+    """Normalize untrusted test excerpts before writing managed issue content."""
+    text = re.sub(r'(?:\x1b\]|\x9d)[^\r\n]*?(?:\x07|\x1b\\|\x9c|(?=\r?$))', '', text, flags=re.MULTILINE)
+    text = re.sub(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]', '', text)
+    text = re.sub(r'\x1b[ -/]*[0-~]', '', text)
+    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', '', text)
+
+
 def issue_key(bundle, test_id):
     selector = bundle + '/' + test_id
+    if any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in selector):
+        raise ValueError('Control characters are not valid in test selectors')
     if len(selector.split('/')) != 3 or any(not p for p in selector.split('/')):
         raise ValueError('Expected bundle and Class/method test_id')
     return '<!-- ci-flake:' + hashlib.sha256(selector.encode()).hexdigest() + ' -->'
@@ -77,6 +112,7 @@ def file_test_issue(api, *, test_id, bundle, run_id, job_id=None, failure_excerp
         f'[Observed run/job]({link})', '', 'Failure excerpt:', '```text',
         (failure_excerpt or 'No excerpt retained; see run logs.')[:8000].replace('```', "'''"), '```',
         '', evidence or '', '<!-- /ci-flake -->'])
+    block = safe_issue_text(block)
     body = block
     if issue:
         old = issue.get('body') or ''
