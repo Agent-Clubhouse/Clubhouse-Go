@@ -44,8 +44,11 @@ The separate Linux workflow is advisory, serialized, and uses a write token only
 on default-branch runs. PR execution tests inert fixtures with read-only contents
 access and uploads explicitly named fixture decisions. No `ci:full` is requested.
 GitHub must allow Actions to create PRs; denied writes fail the advisory job and
-leave its observations/actions artifacts for diagnosis. Registry PRs run the
-existing checks and require the project's existing landing process. They are not
+leave its observations/actions artifacts for diagnosis. Registry PRs opened with `GITHUB_TOKEN` need a human to approve their CI runs
+([GitHub token behavior](https://docs.github.com/en/actions/concepts/security/github_token)).
+They then run existing checks and follow the project's existing landing process.
+An App token for unattended CI starts is a later user decision; this change makes
+no token/settings changes and forces no workflow dispatches. They are not
 auto-merged by this helper.
 
 Verifier integration waits for #656. Until then this branch is work in progress;
