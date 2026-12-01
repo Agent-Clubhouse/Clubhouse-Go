@@ -1,0 +1,648 @@
+name: CI nightly (whole inventory)
+
+# Issue #665 (epic #653). Every night, every UI test method in the source runs exactly once, in time-balanced shards
+# (scripts/ci/nightly/plan.py), plus the hosted unit bundle on iPhone and on iPad, the Release build and the quarantined
+# tests in their own non-gating job. A Linux job then publishes every test's outcome as data (results, timings and
+# failure records for #654, #657 and #659) and decides one verdict.
+#
+# Run by hand on a release candidate commit (workflow_dispatch, `ref`), the same workflow is the candidate gate: the
+# candidate is green only if this verdict is green; quarantined failures are listed separately for the release owner.
+#
+# Not a required check; it changes no ruleset. It uses only the existing macOS runners (five at a time) and free Linux.
+# 02:41 UTC keeps it clear of Live E2E (08:17 UTC, a 75-minute slot) and the daily CI run (10:23 UTC): the plan
+# predicts about 2.5 hours of wall time. A pull request that edits this lane runs only the Linux plan job.
+on:
+  schedule:
+    - cron: '41 2 * * *' # 02:41 UTC nightly
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit SHA, branch or tag to test (a release candidate); empty tests the default branch
+        default: ''
+        required: false
+      plan_only:
+        description: Plan only (Linux); runs no macOS job
+        type: boolean
+        default: false
+        required: false
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/ci-nightly.yml
+      - scripts/ci/nightly/**
+
+concurrency:
+  group: ci-nightly-${{ github.event_name == 'pull_request' && github.ref || 'run' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read   # read the previous nightly's timings artifact
+
+env:
+  PROJECT: Annex/Annex.xcodeproj
+  SCHEME: ClubhouseGo
+
+jobs:
+  plan:
+    name: Nightly plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read   # a pull request's labels, for the opt-in proof run
+    outputs:
+      ref: ${{ steps.sha.outputs.sha }}
+      ui-shards: ${{ steps.plan.outputs.ui-shards }}
+      shards: ${{ steps.plan.outputs.shards }}
+      quarantine: ${{ steps.plan.outputs.quarantine }}
+      quarantine-selection: ${{ steps.plan.outputs.quarantine-selection }}
+      ipad-selection: ${{ steps.plan.outputs.ipad-selection }}
+      hosted-selection: ${{ steps.plan.outputs.hosted-selection }}
+      proof: ${{ steps.plan.outputs.proof }}
+      mac: ${{ steps.ref.outputs.mac }}
+    steps:
+      - name: Resolve the commit to test
+        id: ref
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          PLAN_ONLY: ${{ inputs.plan_only }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REF="${INPUT_REF:-$GITHUB_SHA}"
+          if ! printf '%s' "$REF" | grep -Eq '^[A-Za-z0-9._/-]{1,200}$'; then
+            echo "::error::ref must be a commit SHA, branch or tag name"; exit 1
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          PROOF=false
+          if [ "$EVENT" = pull_request ]; then
+            # Labels are read now (read-only), as ci.yml does: add `ci:nightly-proof`, then push or re-run. Without it a
+            # pull request runs only this plan job. The proof is narrow by design; the nightly itself never is.
+            LABELS=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')
+            if printf '%s\n' "$LABELS" | grep -qx 'ci:nightly-proof'; then PROOF=true; fi
+          fi
+          echo "proof=$PROOF" >> "$GITHUB_OUTPUT"
+          if [ "$PLAN_ONLY" = true ] || { [ "$EVENT" = pull_request ] && [ "$PROOF" = false ]; }; then
+            echo "mac=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "mac=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+
+      # Every later job checks out this exact commit, even if the branch moves during the run.
+      - name: Pin the commit
+        id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Test the nightly scripts
+        run: python3 -m unittest discover -s scripts/ci/nightly/tests
+
+      # Tonight's costs come from the last nightly's measured timings when there are any; the committed table otherwise.
+      - name: Fetch the previous nightly's timings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          mkdir -p previous
+          RUNS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci-nightly.yml/runs?status=completed&per_page=30" \
+            --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | .id' 2>/dev/null | head -n 5 || true)
+          for RUN in $RUNS; do
+            if gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n nightly-timings -D previous 2>/dev/null; then
+              echo "Using measured timings from nightly run $RUN"; exit 0
+            fi
+          done
+          echo "No previous nightly timings; planning from scripts/ci/ui_timings.json"
+
+      - name: Plan the whole inventory
+        id: plan
+        env:
+          PROOF: ${{ steps.ref.outputs.proof }}
+        run: |
+          set -euo pipefail
+          MODE=()
+          if [ "$PROOF" = true ]; then MODE=(--proof); fi
+          python3 scripts/ci/nightly/plan.py --timings-overlay previous/nightly-timings.json \
+            --plan nightly-plan.json --summary "$GITHUB_STEP_SUMMARY" "${MODE[@]}" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-plan
+          path: nightly-plan.json
+          retention-days: 30
+
+  build:
+    name: Build for testing
+    needs: plan
+    if: needs.plan.outputs.mac == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    outputs:
+      xcode: ${{ steps.xcode.outputs.xcode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - id: xcode
+        uses: ./.github/actions/setup-xcode
+
+      - name: Restore Swift package checkouts
+        uses: actions/cache/restore@v4
+        with:
+          path: SourcePackages
+          key: xcode-spm-${{ hashFiles('Package.resolved', 'Annex/Annex.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Build for testing
+        run: |
+          xcodebuild build-for-testing \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath DerivedData \
+            -clonedSourcePackagesDirPath SourcePackages \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            ASSETCATALOG_COMPILER_SKIP_MIGRATION_CHECK=YES \
+            -quiet
+
+      - name: Check reviewed deinit field-affinity policy
+        run: |
+          python3 -m unittest discover -s scripts/deinit/tests
+          python3 scripts/check-isolated-deinits.py DerivedData/Build/Products/Debug-iphonesimulator/ClubhouseGo.app/ClubhouseGo.debug.dylib
+
+      - name: Package test products
+        run: tar -C DerivedData/Build -cf - Products | zstd -T0 -3 -q -o test-products.tar.zst
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-test-products
+          path: test-products.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+  release-build:
+    name: Release build
+    needs: plan
+    if: needs.plan.outputs.mac == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - uses: ./.github/actions/setup-xcode
+
+      - name: Restore Swift package checkouts
+        uses: actions/cache/restore@v4
+        with:
+          path: SourcePackages
+          key: xcode-spm-${{ hashFiles('Package.resolved', 'Annex/Annex.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Build Release
+        run: |
+          xcodebuild build \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedData-Release \
+            -clonedSourcePackagesDirPath SourcePackages \
+            CODE_SIGNING_ALLOWED=NO \
+            ASSETCATALOG_COMPILER_SKIP_MIGRATION_CHECK=YES \
+            -quiet
+
+  # The whole UI inventory, balanced. Same per-test policy as ci.yml's UI lanes: up to two retries, reported;
+  # 120-second hang allowance; every planned selection must produce a result.
+  ui-shards:
+    name: ${{ matrix.name }}
+    needs: [plan, build]
+    if: needs.plan.outputs.mac == 'true'
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix: ${{ fromJSON(needs.plan.outputs.ui-shards) }}
+    env:
+      SELECTION: ${{ matrix.selection }}
+      JOB_NAME: ${{ matrix.name }}
+      JOB_KEY: ui:${{ matrix.index }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-test-products
+      - name: Unpack test products
+        run: |
+          mkdir -p DerivedData/Build
+          zstd -dc test-products.tar.zst | tar -C DerivedData/Build -xf -
+          echo "XCTESTRUN=$(ls DerivedData/Build/Products/*.xctestrun)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-xcode
+        with:
+          xcode: ${{ needs.build.outputs.xcode }}
+          boot-simulator: 'true'
+      - name: Wait for simulator boot
+        timeout-minutes: 5
+        run: python3 scripts/ci/wait_simulator.py "$SIMULATOR_UDID"
+      - name: Skip first-use keyboard education on the test simulator
+        run: xcrun simctl spawn "$SIMULATOR_UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool YES
+      - name: Run tests
+        run: |
+          set -uo pipefail
+          printf '%s' "$SELECTION" | grep -Eq '^(-only-testing:ClubhouseGo(UI)?Tests(/[A-Za-z0-9_]+){0,2} ?)+$' \
+            || { echo "::error::unexpected selection"; exit 1; }
+          read -r -a FLAGS <<< "$SELECTION"
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "$DEST" \
+            "${FLAGS[@]}" \
+            -parallel-testing-enabled NO \
+            -retry-tests-on-failure \
+            -test-iterations 3 \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 \
+            -resultBundlePath TestResults/UITests.xcresult \
+            2>&1 | tee xcodebuild-ui.log || true
+      - name: Record test outcomes
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p TestResults outcomes
+          xcrun xcresulttool get test-results tests --path TestResults/UITests.xcresult > TestResults/tests.json || true
+          python3 scripts/ci/nightly/shard_results.py TestResults/tests.json --job "$JOB_NAME" --kind ui --key "$JOB_KEY" \
+            --selection "$SELECTION" --out "outcomes/nightly-outcomes-${{ strategy.job-index }}.json"
+      - name: Verify results and selection
+        run: |
+          python3 scripts/verify-xcresult.py TestResults/UITests.xcresult "$JOB_NAME"
+          python3 scripts/ci/verify_selection.py "$SELECTION" TestResults/tests.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-outcomes-ui-${{ matrix.index }}
+          path: outcomes
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-test-results-ui-${{ matrix.index }}
+          path: |
+            TestResults
+            xcodebuild-*.log
+          retention-days: 7
+
+  # The whole hosted bundle on an iPhone, alone and without retries (#655).
+  hosted-iphone:
+    name: Hosted bundle (iPhone)
+    needs: [plan, build]
+    if: needs.plan.outputs.mac == 'true'
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      SELECTION: ${{ needs.plan.outputs.hosted-selection }}
+      JOB_NAME: Hosted bundle (iPhone)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-test-products
+      - name: Unpack test products
+        run: |
+          mkdir -p DerivedData/Build
+          zstd -dc test-products.tar.zst | tar -C DerivedData/Build -xf -
+          echo "XCTESTRUN=$(ls DerivedData/Build/Products/*.xctestrun)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-xcode
+        with:
+          xcode: ${{ needs.build.outputs.xcode }}
+          boot-simulator: 'true'
+      - name: Wait for simulator boot
+        timeout-minutes: 5
+        run: python3 scripts/ci/wait_simulator.py "$SIMULATOR_UDID"
+      - name: Skip first-use keyboard education on the test simulator
+        run: xcrun simctl spawn "$SIMULATOR_UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool YES
+      - name: Run hosted tests without retries
+        run: |
+          set -uo pipefail
+          printf '%s' "$SELECTION" | grep -Eq '^-only-testing:ClubhouseGoTests(/[A-Za-z0-9_]+)?$' \
+            || { echo "::error::unexpected selection"; exit 1; }
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "$DEST" \
+            "$SELECTION" \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 \
+            -resultBundlePath TestResults/Hosted.xcresult \
+            2>&1 | tee xcodebuild-hosted.log || true
+      - name: Record test outcomes
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p TestResults outcomes
+          xcrun xcresulttool get test-results tests --path TestResults/Hosted.xcresult > TestResults/tests.json || true
+          python3 scripts/ci/nightly/shard_results.py TestResults/tests.json --job "$JOB_NAME" --kind hosted-iphone \
+            --key hosted-iphone --selection "$SELECTION" --out outcomes/nightly-outcomes-hosted-iphone.json
+      - name: Verify results and selection
+        run: |
+          python3 scripts/verify-xcresult.py TestResults/Hosted.xcresult "$JOB_NAME" --no-retries-in ClubhouseGoTests
+          python3 scripts/ci/verify_selection.py "$SELECTION" TestResults/tests.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-outcomes-hosted-iphone
+          path: outcomes
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-test-results-hosted-iphone
+          path: |
+            TestResults
+            xcodebuild-*.log
+          retention-days: 7
+
+  # The whole hosted bundle on an iPad, plus ci.yml's iPad UI regressions, without retries.
+  hosted-ipad:
+    name: Hosted bundle + iPad UI (iPad)
+    needs: [plan, build]
+    if: needs.plan.outputs.mac == 'true'
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      SELECTION: ${{ needs.plan.outputs.ipad-selection }}
+      JOB_NAME: Hosted bundle + iPad UI (iPad)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-test-products
+      - name: Unpack test products
+        run: |
+          mkdir -p DerivedData/Build
+          zstd -dc test-products.tar.zst | tar -C DerivedData/Build -xf -
+          echo "XCTESTRUN=$(ls DerivedData/Build/Products/*.xctestrun)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-xcode
+        with:
+          xcode: ${{ needs.build.outputs.xcode }}
+      - name: Create iPad simulator
+        run: |
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "
+          import json, sys
+          runtimes = [r for r in json.load(sys.stdin)['runtimes'] if 'iOS' in r['name'] and r.get('isAvailable')]
+          print(max(runtimes, key=lambda r: tuple(map(int, r['version'].split('.'))))['identifier'])
+          ")
+          SIMULATOR_UDID=$(xcrun simctl create "CI iPad" com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-8GB "$RUNTIME")
+          echo "SIMULATOR_UDID=$SIMULATOR_UDID" >> "$GITHUB_ENV"
+          echo "DEST=platform=iOS Simulator,id=$SIMULATOR_UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIMULATOR_UDID"
+      - name: Wait for simulator boot
+        timeout-minutes: 5
+        run: python3 scripts/ci/wait_simulator.py "$SIMULATOR_UDID"
+      - name: Skip first-use keyboard education on the test simulator
+        run: xcrun simctl spawn "$SIMULATOR_UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool YES
+      - name: Run iPad tests without retries
+        run: |
+          set -uo pipefail
+          printf '%s' "$SELECTION" | grep -Eq '^(-only-testing:ClubhouseGo(UI)?Tests(/[A-Za-z0-9_]+){0,2} ?)+$' \
+            || { echo "::error::unexpected selection"; exit 1; }
+          read -r -a FLAGS <<< "$SELECTION"
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -configuration Debug \
+            -destination "$DEST" \
+            -jobs 2 \
+            "${FLAGS[@]}" \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 \
+            -resultBundlePath TestResults/iPad.xcresult \
+            2>&1 | tee xcodebuild-ipad.log || true
+      - name: Record test outcomes
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p TestResults outcomes
+          xcrun xcresulttool get test-results tests --path TestResults/iPad.xcresult > TestResults/tests.json || true
+          python3 scripts/ci/nightly/shard_results.py TestResults/tests.json --job "$JOB_NAME" --kind hosted-ipad \
+            --key hosted-ipad --selection "$SELECTION" --out outcomes/nightly-outcomes-hosted-ipad.json
+      - name: Verify results and selection
+        run: |
+          python3 scripts/verify-xcresult.py TestResults/iPad.xcresult "$JOB_NAME" \
+            --no-retries-in ClubhouseGoTests --no-retries-in ClubhouseGoUITests
+          python3 scripts/ci/verify_selection.py "$SELECTION" TestResults/tests.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-outcomes-hosted-ipad
+          path: outcomes
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-test-results-hosted-ipad
+          path: |
+            TestResults
+            xcodebuild-*.log
+          retention-days: 7
+      - name: Delete iPad simulator
+        if: ${{ always() && env.SIMULATOR_UDID != '' }}
+        run: |
+          xcrun simctl shutdown "$SIMULATOR_UDID"
+          xcrun simctl delete "$SIMULATOR_UDID"
+
+  # Quarantined UI tests (scripts/ci/quarantine.json, #659) still run every night, here, with ci.yml's retry policy.
+  # Their failures are reported separately; this job never decides the verdict.
+  quarantine:
+    name: Quarantined UI tests (not gating)
+    needs: [plan, build]
+    if: needs.plan.outputs.mac == 'true' && needs.plan.outputs.quarantine == 'true'
+    runs-on: macos-26
+    timeout-minutes: 45
+    continue-on-error: true
+    env:
+      SELECTION: ${{ needs.plan.outputs.quarantine-selection }}
+      JOB_NAME: Quarantined UI tests
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-test-products
+      - name: Unpack test products
+        run: |
+          mkdir -p DerivedData/Build
+          zstd -dc test-products.tar.zst | tar -C DerivedData/Build -xf -
+          echo "XCTESTRUN=$(ls DerivedData/Build/Products/*.xctestrun)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-xcode
+        with:
+          xcode: ${{ needs.build.outputs.xcode }}
+          boot-simulator: 'true'
+      - name: Wait for simulator boot
+        timeout-minutes: 5
+        run: python3 scripts/ci/wait_simulator.py "$SIMULATOR_UDID"
+      - name: Skip first-use keyboard education on the test simulator
+        run: xcrun simctl spawn "$SIMULATOR_UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool YES
+      - name: Run quarantined tests
+        run: |
+          set -uo pipefail
+          printf '%s' "$SELECTION" | grep -Eq '^(-only-testing:ClubhouseGoUITests(/[A-Za-z0-9_]+){1,2} ?)+$' \
+            || { echo "::error::unexpected selection"; exit 1; }
+          read -r -a FLAGS <<< "$SELECTION"
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "$DEST" \
+            "${FLAGS[@]}" \
+            -parallel-testing-enabled NO \
+            -retry-tests-on-failure \
+            -test-iterations 3 \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 \
+            -resultBundlePath TestResults/Quarantine.xcresult \
+            2>&1 | tee xcodebuild-quarantine.log || true
+      - name: Record test outcomes
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p TestResults outcomes
+          xcrun xcresulttool get test-results tests --path TestResults/Quarantine.xcresult > TestResults/tests.json || true
+          python3 scripts/ci/nightly/shard_results.py TestResults/tests.json --job "$JOB_NAME" --kind quarantine \
+            --key quarantine --selection "$SELECTION" --out outcomes/nightly-outcomes-quarantine.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-outcomes-quarantine
+          path: outcomes
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-test-results-quarantine
+          path: |
+            TestResults
+            xcodebuild-*.log
+          retention-days: 7
+
+  # Linux: every outcome as data, and one verdict. Quarantined failures are listed separately and never decide it.
+  # Filing (#659 lane B) consumes failures.json; this lane does not file issues itself.
+  collect:
+    name: Nightly result
+    needs: [plan, build, release-build, ui-shards, hosted-iphone, hosted-ipad, quarantine]
+    if: always() && needs.plan.outputs.mac == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          sparse-checkout: scripts/ci/nightly
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-plan
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nightly-outcomes-*
+          path: outcomes
+      - name: Collect outcomes and decide the verdict
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT: ${{ needs.plan.outputs.ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -uo pipefail
+          printf '%s' "$NEEDS" > needs.json
+          python3 scripts/ci/nightly/collect.py --plan nightly-plan.json --results outcomes --needs needs.json \
+            --out nightly --run-url "$RUN_URL" --commit "$COMMIT" --event "$EVENT" --verdict
+          STATUS=$?
+          cat nightly/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit $STATUS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-results
+          path: |
+            nightly/nightly-results.json
+            nightly/failures.json
+            nightly/summary.md
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-timings
+          path: nightly/nightly-timings.json
+          retention-days: 30
+
+  # Dry run of #659's shared filer (scripts/ci/flake_filing.py, lane B) through a thin adapter: it plans issue changes
+  # for tonight's failures and recoveries and writes nothing, so it takes no concurrency group (#659's contract).
+  # The failure evidence is already preserved by the collector's `nightly-results` artifact; this job's plan is kept in
+  # `nightly-filing`. When applying is enabled, this job takes the canonical #659 lock, using the helper's
+  # FILING_CONCURRENCY_GROUP value, and makes its calls one at a time:
+  #   concurrency: {group: ci-flake-filing, cancel-in-progress: false, queue: max}
+  # GitHub keeps up to 100 pending jobs in a group and cancels overflow; a cancelled filing is reported below.
+  file-issues:
+    name: Issue filing (dry run)
+    needs: [plan, collect]
+    if: always() && needs.plan.outputs.mac == 'true' && needs.collect.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          sparse-checkout: scripts/ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-results
+          path: nightly
+      - name: Fetch recent nightly results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          mkdir -p history
+          RUNS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci-nightly.yml/runs?status=completed&per_page=30" \
+            --jq '.workflow_runs[] | select(.event == "schedule") | .id' 2>/dev/null | head -n 10 || true)
+          N=0
+          for RUN in $RUNS; do
+            [ "$RUN" = "$GITHUB_RUN_ID" ] && continue
+            if gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n nightly-results -D "history/$(printf '%02d' "$N")-$RUN" 2>/dev/null; then
+              N=$((N + 1))
+            fi
+          done
+          echo "Earlier nights available: $N"
+      - name: Plan issue changes (dry run)
+        run: |
+          python3 scripts/ci/nightly/file_failures.py --results nightly --history history --repo "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" --out nightly-filing.json --summary "$GITHUB_STEP_SUMMARY"
+      # A cancelled filing (overflowed queue, timeout or a manual cancel) must be visible, never silent.
+      - name: Report a cancelled filing
+        if: cancelled()
+        run: |
+          echo "::warning::Issue filing was cancelled before it finished; tonight's failures are in the nightly-results artifact and were not filed"
+          printf '%s\n' "## Issue filing CANCELLED" "" \
+            "This run's filing did not finish (cancelled). Its failures are preserved in the \`nightly-results\` artifact and were not filed; re-file them from that artifact with scripts/ci/nightly/file_failures.py." \
+            >> "$GITHUB_STEP_SUMMARY"
+          printf '{"cancelled": true, "reason": "filing job cancelled before completion; see nightly-results/failures.json"}\n' > nightly-filing-cancelled.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-filing
+          path: |
+            nightly-filing.json
+            nightly-filing-cancelled.json
+          if-no-files-found: warn
+          retention-days: 30
