@@ -327,10 +327,15 @@ import Vision
         attach(render(window), name)
     }
 
-    /// The same whole-window readback as `capture`, without an attachment.
+    /// Read the committed whole-window hierarchy, without asking UIKit to update it during capture.
+    /// Each visibility change already yields before readback. Forcing another screen update here can
+    /// materialize the glass card's shadow between shown and restored, even after identical preparation
+    /// frames. The same-state audit, full-window paint isolation and paired baseline still reject stale,
+    /// incomplete or genuinely overflowing renders; no pixels are cropped or filtered.
     private func render(_ window: UIWindow) -> UIImage {
         UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            let complete = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+            XCTAssertTrue(complete, "The complete hosted window must render")
         }
     }
 
