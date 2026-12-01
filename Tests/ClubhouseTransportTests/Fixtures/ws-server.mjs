@@ -7,6 +7,7 @@
 //                  then: text "binary" -> binary reply, "mute" -> stop answering pings and
 //                  report each ping as a "got-ping" text frame, any other text -> echoed.
 //                  Pings are answered with pongs; a close frame is answered and the socket ends.
+// Plain HTTP GET /closes and /endings report the close frames received and how each socket ended.
 // Plain HTTP server (OTLP collector stand-in): POST /ok, /empty, /busy, /bad, /huge, /redirect.
 import https from 'node:https';
 import http from 'node:http';
@@ -37,6 +38,8 @@ function frame(opcode, payload) {
 }
 
 const closes = [];
+// How each WebSocket ended at the peer, so a missing close frame can be told from one that never arrived.
+const endings = [];
 const server = https.createServer({ cert, key, requestCert: true, rejectUnauthorized: false }, (req, res) => {
   if (req.url === '/hold-command') { req.resume(); return; }
   if (req.url === '/trace') {
@@ -50,7 +53,7 @@ const server = https.createServer({ cert, key, requestCert: true, rejectUnauthor
   res.writeHead(404); res.end();
 });
 
-server.on('upgrade', (req, socket) => {
+server.on('upgrade', (req, socket, head) => {
   const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write(['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', `Sec-WebSocket-Accept: ${accept}`, '', ''].join('\r\n'));
   const peer = socket.getPeerCertificate();
@@ -61,9 +64,14 @@ server.on('upgrade', (req, socket) => {
   let muted = false;
   let sizeSent;
   let sentAt;
-  let buffer = Buffer.alloc(0);
-  socket.on('data', (chunk) => {
-    buffer = Buffer.concat([buffer, chunk]);
+  // Bytes that arrived with the upgrade request are the start of the frame stream, not something to drop.
+  let buffer = Buffer.from(head);
+  const headBytes = head.length;
+  let closeFrame = false;
+  const openedAt = performance.now();
+  socket.on('end', () => endings.push({ event: 'end', closeFrame, buffered: buffer.length, headBytes, ms: performance.now() - openedAt }));
+  socket.on('close', (hadError) => endings.push({ event: 'close', closeFrame, hadError, buffered: buffer.length, headBytes, ms: performance.now() - openedAt }));
+  function parse() {
     for (;;) {
       if (buffer.length < 2) return;
       const opcode = buffer[0] & 0x0f;
@@ -79,6 +87,7 @@ server.on('upgrade', (req, socket) => {
       if (masked) for (let i = 0; i < payload.length; i++) payload[i] ^= buffer[maskOffset + (i % 4)];
       buffer = buffer.subarray(offset + length);
       if (opcode === 0x8) {
+        closeFrame = true;
         closes.push({ code: payload.length >= 2 ? payload.readUInt16BE(0) : null, size: sizeSent,
           elapsedMs: sentAt === undefined ? null : performance.now() - sentAt });
         socket.end(frame(0x8, payload.subarray(0, 2))); return;
@@ -108,8 +117,10 @@ server.on('upgrade', (req, socket) => {
         else socket.write(frame(1, payload));
       }
     }
-  });
+  }
+  socket.on('data', (chunk) => { buffer = Buffer.concat([buffer, chunk]); parse(); });
   socket.on('error', () => {});
+  if (headBytes > 0) parse();
 });
 
 const collector = http.createServer((req, res) => {
@@ -117,6 +128,7 @@ const collector = http.createServer((req, res) => {
   req.on('end', () => {
     switch (req.url) {
       case '/closes': res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(closes)); break;
+      case '/endings': res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(endings)); break;
       case '/ok': res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ partialSuccess: { rejectedSpans: 2 } })); break;
       case '/empty': res.writeHead(200); res.end(); break;
       case '/busy': res.writeHead(429, { 'Retry-After': '7' }); res.end('slow down'); break;
