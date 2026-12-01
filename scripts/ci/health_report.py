@@ -75,6 +75,12 @@ def test_table(attempts, jobs):
     return table
 
 
+def timed_out(job):
+    return bool(job.get('runner_name')) and (job.get('conclusion') == 'timed_out' or any(
+        'exceeded the maximum execution time' in a.get('message', '').lower()
+        for a in job.get('annotations', [])))
+
+
 def compute(data, start, end):
     runs = {r['id']: r for r in data['runs'] if start <= ts(r['created_at']) < end}
     jobs = [j for j in data['jobs'] if j['run_id'] in runs]
@@ -85,7 +91,7 @@ def compute(data, start, end):
     by_event, outcomes = collections.Counter(), collections.Counter()
     for j in mac:
         by_event[runs[j['run_id']]['event']] += minutes(j)
-        outcomes[j['conclusion']] += minutes(j)
+        outcomes['timed_out' if timed_out(j) else j['conclusion']] += minutes(j)
     green = {}
     lanes = {}
     for scope in ('overall', 'main'):
@@ -110,7 +116,7 @@ def compute(data, start, end):
         'mac_minutes_by_outcome': dict(outcomes),
         'mac_minutes_share_by_outcome': {k: v / total if total else None for k, v in outcomes.items()},
         'green': green, 'lanes': lanes,
-        'timeouts_by_lane': dict(collections.Counter(j['name'] for j in jobs if j['conclusion'] == 'timed_out')),
+        'timeouts_by_lane': dict(collections.Counter(j['name'] for j in jobs if timed_out(j))),
         'mac_queue_minutes': distribution([max(0, (ts(j['started_at']) - ts(j['created_at'])).total_seconds()/60) for j in mac]),
         'push_to_verdict_minutes': {k: distribution(v) for k, v in wall.items()},
         'tests': test_table([a for a in data['attempts'] if a['run'] in runs], {j['id']: j for j in jobs}),
@@ -122,11 +128,12 @@ class API:
     def __init__(self, repo):
         self.base = 'repos/' + repo
 
-    def get(self, path, key=None):
-        result = subprocess.run(['gh', 'api', *(['--paginate', '--slurp'] if key else []), self.base + path],
+    def get(self, path, key=None, array=False):
+        result = subprocess.run(['gh', 'api', *(['--paginate', '--slurp'] if key or array else []), self.base + path],
                                 capture_output=True, text=True, check=True)
         pages = json.loads(result.stdout)
-        return [row for page in pages for row in page[key]] if key else pages
+        return ([row for page in pages for row in page[key]] if key else
+                [row for page in pages for row in page] if array else pages)
 
     def log(self, job_id):
         result = subprocess.run(['gh', 'api', self.base + f'/actions/jobs/{job_id}/logs'],
@@ -163,6 +170,11 @@ def collect(api, start, end, workflow):
         if not start <= ts(r['created_at']) < end:
             continue
         jobs = api.get(f"/actions/runs/{r['id']}/jobs?per_page=100&filter=all", 'jobs')
+        for j in jobs:
+            if j.get('runner_name') and j.get('conclusion') in ('cancelled', 'failure', 'timed_out'):
+                # Actions reports job deadlines as cancelled. Check annotations carry the cause.
+                check_id = j['check_run_url'].rsplit('/', 1)[-1]
+                j['annotations'] = api.get(f'/check-runs/{check_id}/annotations?per_page=100', array=True)
         data['jobs'].extend(jobs)
     eligible = [j for j in data['jobs'] if j.get('runner_name') and j['status'] == 'completed']
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:

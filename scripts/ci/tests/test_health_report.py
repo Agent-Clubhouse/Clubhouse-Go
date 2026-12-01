@@ -24,6 +24,16 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(r['mac_queue_minutes']['p90'], 2)
         self.assertEqual(len(r['missing_logs']), 1)
 
+    def test_cancel_cause_and_runner_guard(self):
+        cancelled = dict(self.data['jobs'][2])
+        self.assertTrue(h.timed_out(cancelled))
+        cancelled['runner_name'] = ''
+        self.assertFalse(h.timed_out(cancelled))
+        cancelled['runner_name'] = 'Mac-1'
+        cancelled['annotations'] = [{'message': 'The operation was canceled.'}]
+        self.assertFalse(h.timed_out(cancelled))
+        self.assertEqual(self.report()['mac_minutes_by_outcome']['timed_out'], 10)
+
     def test_retry_parser_and_table(self):
         self.assertEqual(h.parse_log(self.data['fixture_log'], self.data['jobs'][0]), self.data['attempts'])
         s = self.report()['tests']['ClubhouseGoUITests/Example/testA']

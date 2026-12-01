@@ -1,7 +1,7 @@
 # Daily CI health
 
 `python3 scripts/ci/health_report.py` uses authenticated `gh api` GET requests
-(actions, contents and pull-requests read). Defaults: `ci.yml`, previous 7/30
+(actions, checks, contents and pull-requests read). Defaults: `ci.yml`, previous 7/30
 complete UTC days. `--end 2026-12-01T00:00:00Z --days 9` selects the issue's
 Nov 22–Dec 1 baseline; `--fixture FILE --output DIR` runs offline.
 
@@ -16,8 +16,9 @@ Mac minutes use macOS labels and require runner_name for every outcome, excludin
 queued cancellations. Event contributions divide by the same merge count; no
 merges produces null. Run green rates use latest conclusions; lane rates include
 all job attempts, excluding skipped/neutral/incomplete observations. Main means
-head_branch equals the default branch. Timeout counts use GitHub's timed_out
-conclusion. Queue wait is created→started for assigned, completed Mac jobs.
+head_branch equals the default branch. Timeout counts require an assigned runner and use GitHub's timed_out
+conclusion or check-run annotations containing `exceeded the maximum execution time`.
+Timeout runner minutes are reclassified from cancelled to timed_out. Queue wait is created→started for assigned, completed Mac jobs.
 Verdict time is run creation→last completed job of the latest attempt, grouped by
 event/outcome. Percentiles use the plan tools' nearest ranked observation.
 
