@@ -3,6 +3,8 @@ import json
 import sys
 import unittest
 import tempfile
+import shutil
+import subprocess
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -76,6 +78,72 @@ class ScopeControls(unittest.TestCase):
             m=self.select([path],diff)
         self.assertIn('-only-testing:ClubhouseGoUITests/CompanionGrantRequestUITests',m['selection'])
         self.assertNotIn(path,m['unmapped_product_files'])
+
+    def test_default_closures_do_not_hide_the_function_owner(self):
+        clean=plan.module(plan.ROOT/'scripts/ci/verify_selection.py','closure_clean').code_only
+        source=('extension CompanionStore {\n'
+                ' class func updateGrant(done: () -> Void = { let x = "}" }) {\n'
+                '  let generic = 1\n }\n'
+                ' func unrelated() {\n  let other = 2\n }\n}\n')
+        self.assertEqual(plan.enclosing_names(source,[(3,1)],clean),['CompanionStore','updateGrant'])
+        self.assertEqual(plan.enclosing_names(source,[(6,1)],clean),['CompanionStore','unrelated'])
+
+    def test_every_hub_protected_owner_routes_whole_classes_after_or_before_edit(self):
+        scope=plan.module(plan.ROOT/'scripts/ci/ui_scope.py','hub_protected_scope')
+        path='Annex/Annex/Companion/Domain/CompanionStore.swift'
+        for area,owner in [('privacy','captureScreenshot'),('security','updateGrant'),
+                           ('destructive','forgetEverything'),('data','restoreDraft')]:
+            for side in ['after','before']:
+                with self.subTest(area=area,side=side),tempfile.TemporaryDirectory() as directory:
+                    root=Path(directory)
+                    (root/'scripts/ci').mkdir(parents=True)
+                    for name in ['ui_scope.py','verify_selection.py']:
+                        shutil.copyfile(plan.ROOT/'scripts/ci'/name,root/'scripts/ci'/name)
+                    source=f'extension CompanionStore {{\n func {owner}() {{\n  let generic = 1\n }}\n}}\n'
+                    target=root/path;target.parent.mkdir(parents=True)
+                    target.write_text(source if side=='after' else '')
+                    counts='-3,0 +3,1' if side=='after' else '-3,1 +3,0'
+                    diff=f'--- a/{path}\n+++ b/{path}\n@@ {counts} @@\n'
+                    with patch.object(plan,'inventory',return_value=(self.suites,self.files)):
+                        m=plan.select(root,[path],diff,self.timing,{path:source} if side=='before' else {})
+                    self.assertIn(area,m['areas'])
+                    self.assertIn(owner,m['hub_mapping'][0]['enclosing_names'])
+                    self.assertNotIn(path,m['unmapped_product_files'])
+                    selected={r['selector']:r for r in m['selected']}
+                    for proof in scope.JOURNEYS[area][1]:
+                        key='ClubhouseGoUITests/'+proof.split('/')[0]
+                        self.assertEqual(selected[key]['methods'],self.suites[key]['methods'])
+                    keywords=list(scope.JOURNEYS[area][0])+list(plan.EXTRA_RISK.get(area,()))
+                    for key in self.suites:
+                        if key.startswith('ClubhouseGoTests/') and any(k.lower() in key.lower() for k in keywords):
+                            self.assertEqual(selected[key]['methods'],self.suites[key]['methods'])
+                    self.assertTrue(m['estimate']['over_target'])
+
+    def test_a_mapped_hunk_does_not_hide_a_second_unplaced_hunk(self):
+        path='Annex/Annex/Companion/Domain/CompanionStore.swift'
+        source='extension CompanionStore {\n func updateGrant() {\n  let a = 1\n }\n func genericWork() {\n  let b = 2\n }\n}\n'
+        scope=plan.module(plan.ROOT/'scripts/ci/ui_scope.py','mixed_hub_scope')
+        diff=f'--- a/{path}\n+++ b/{path}\n@@ -3,1 +3,0 @@\n-a\n@@ -6,1 +6,0 @@\n-b'
+        mapping=plan.hub_mapping(plan.ROOT,[path],diff,scope,{path:source})[0]
+        self.assertIn('security',mapping['areas'])
+        self.assertTrue(mapping['unplaced'])
+        self.assertTrue(any(row['side']=='before' and row['lines']==[6,1] and row['unplaced'] for row in mapping['owners']))
+
+    def test_old_source_read_failure_is_not_silently_deferred(self):
+        path='Annex/Annex/Companion/Domain/CompanionStore.swift'
+        def git(command,**kwargs):
+            if command[1:3]==['diff','--name-status']:
+                return ('M\0'+path+'\0').encode()
+            if command[1:3]==['diff','-U0']:
+                return f'--- a/{path}\n+++ b/{path}\n@@ -3,1 +3,0 @@'
+            if command[1]=='ls-tree':
+                return path+'\n'
+            if command[1]=='show':
+                raise subprocess.CalledProcessError(128,command)
+            self.fail('Unexpected Git command: '+repr(command))
+        with patch.object(plan.subprocess,'check_output',side_effect=git),patch.object(sys,'argv',['plan.py']):
+            with self.assertRaises(subprocess.CalledProcessError):
+                plan.main()
 
     def test_ordinary_hosted_never_exceeds_discretionary_budget(self):
         m=self.select(['Annex/Annex/Companion/Domain/CompanionProjectPage.swift'])

@@ -56,7 +56,6 @@ def cost(selector, suites, timing):
     return sum(v.get('p75', 60) if v else 60 for v in values), sum(v is None for v in values)
 
 
-
 def hunk_ranges(diff, parse_path):
     """New and old line ranges; a deletion still maps through its old owner."""
     found, path, old_path = {}, None, None
@@ -76,18 +75,38 @@ def hunk_ranges(diff, parse_path):
 
 
 def enclosing_names(text, ranges, clean):
-    """Brace-bounded declaration names, not the whole hub body/area list."""
+    """Brace-bounded declaration names; parameter closures are not bodies."""
     code = clean(text)
+    declarations = list(re.finditer(
+        r'\b(class(?!\s+(?:func|var)\b)|struct|enum|actor|extension|func|var)\s+(\w+)', code))
+    starts = {match.start() for match in declarations}
+    pairs, stack = {}, []
+    for index, char in enumerate(code):
+        if char == '{':
+            stack.append(index)
+        elif char == '}' and stack:
+            pairs[stack.pop()] = index
     names = set()
-    for match in re.finditer(r'\b(?:(?:class|struct|enum|actor|extension|func)\s+(\w+)[^{};]*|var\s+(\w+)[^\n{};]*)\{', code):
-        depth, index = 1, match.end()
-        while depth and index < len(code):
-            depth += {'{':1, '}':-1}.get(code[index],0)
+    for match in declarations:
+        index, depth, body = match.end(), 0, None
+        while index < len(code):
+            char = code[index]
+            if depth == 0:
+                if index in starts or char in ';}':
+                    break
+                if match[1] == 'var' and char == '\n':
+                    break
+                if char == '{':
+                    body = index
+                    break
+            depth += {'(': 1, '[': 1, ')': -1, ']': -1}.get(char, 0)
             index += 1
-        start = code.count('\n',0,match.start())+1
-        end = code.count('\n',0,index)+1
-        if any(count and first <= end and first+count-1 >= start for first,count in ranges):
-            names.add(match[1] or match[2])
+        if body not in pairs:
+            continue
+        start = code.count('\n', 0, match.start()) + 1
+        end = code.count('\n', 0, pairs[body]) + 1
+        if any(count and first <= end and first + count - 1 >= start for first, count in ranges):
+            names.add(match[2])
     return sorted(names)
 
 
@@ -101,11 +120,22 @@ def hub_mapping(root, changed, diff, scope, before=None):
         line_ranges = ranges.get(path, {'before':[], 'after':[]})
         after = (root/path).read_text() if (root/path).is_file() else ''
         old = (before or {}).get(path,'')
-        names = sorted(set(enclosing_names(after,line_ranges['after'],clean) + enclosing_names(old,line_ranges['before'],clean)))
-        areas = [area for area,(keywords,_,_,_) in scope.JOURNEYS.items()
-                 if any(k.lower() in n.lower() for k in list(keywords)+list(EXTRA_RISK.get(area,())) for n in names)]
-        mapping.append({'path':path,'enclosing_names':names,'areas':sorted(areas),
-                        'unplaced':not bool(areas),'line_ranges':line_ranges})
+        owners = []
+        for side, source in [('before', old), ('after', after)]:
+            for first, count in line_ranges[side]:
+                if not count:
+                    continue
+                names = enclosing_names(source, [(first, count)], clean)
+                areas = [area for area, (keywords, _, _, _) in scope.JOURNEYS.items()
+                         if any(k.lower() in n.lower()
+                                for k in list(keywords) + list(EXTRA_RISK.get(area, ())) for n in names)]
+                owners.append({'side': side, 'lines': [first, count], 'enclosing_names': names,
+                               'areas': sorted(areas), 'unplaced': not bool(areas)})
+        mapping.append({'path': path,
+                        'enclosing_names': sorted({n for row in owners for n in row['enclosing_names']}),
+                        'areas': sorted({a for row in owners for a in row['areas']}),
+                        'unplaced': not owners or any(row['unplaced'] for row in owners),
+                        'line_ranges': line_ranges, 'owners': owners})
     return mapping
 
 
@@ -199,9 +229,11 @@ def main():
     scope = module(ROOT/'scripts/ci/ui_scope.py', 'fast_before_scope')
     for path in changed:
         if Path(path).name in scope.HUBS:
-            old = subprocess.run(['git','show',args.base+':'+path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            if old.returncode == 0:
-                before[path] = old.stdout
+            exists = subprocess.check_output(['git', 'ls-tree', '--name-only', args.base, '--', path], text=True)
+            if exists.strip():
+                # A real read error must fail the plan, not silently drop the
+                # protected owner of a deleted line. Newly added files have no old entry.
+                before[path] = subprocess.check_output(['git', 'show', args.base + ':' + path], text=True)
     manifest = select(ROOT, sorted(set(changed)), diff, timing, before)
     manifest['checkout_sha'] = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
     manifest['base_sha'] = subprocess.check_output(['git','rev-parse',args.base], text=True).strip()
