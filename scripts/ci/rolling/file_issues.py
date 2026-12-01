@@ -21,14 +21,16 @@ are read once per run.
 
 #659 seam (thin adapter, flake_receipts): a non-reproducing UI or hosted failure becomes one receipt with the keyword
 arguments of `file_test_issue` (classification `flaky`). If scripts/ci/flake_filing.py exists in the checkout, its CLI
-is called per receipt (`--apply` only when this run applies); otherwise, and always for `swift:` keys, which have no
-bundle/Class/method selector, the receipts are kept in the `rolling-flake-receipts` artifact. Nothing is dropped.
+is called per receipt (`--apply` only when this run applies); otherwise the receipts are kept in the
+`rolling-flake-receipts` artifact. `swift:` keys map to #659's Swift Testing form, bundle = the target and test_id =
+target/Suite/function (swift_selector); one that can't be resolved uniquely stays queued. Nothing is dropped.
 
 Usage: file_issues.py verdict --repo R --verdict verdict.json --run-url URL [--apply] --out actions.json
        file_issues.py bisect  --repo R --verdict verdict.json --bisect bisect.json --run-url URL
                               [--reverts reverts.json] [--apply] --out actions.json
 """
 import argparse
+import importlib.util
 from pathlib import Path
 import re
 import subprocess
@@ -184,16 +186,74 @@ def bisect_actions(result, verdict, existing, run_url, details, reverts):
     return actions
 
 
-def flake_receipts(result, verdict, run_id, protected):
+TYPE_HEADER = re.compile(r"\b(?:struct|class|actor|enum|extension)\s+([A-Za-z_][A-Za-z0-9_]*)[^{;]*$")
+SWIFT_FILE = re.compile(r"([A-Za-z0-9_+]+)\.swift:\d+")
+
+
+def enclosing_type(code, offset):
+    """The innermost type (or extension) whose braces contain `offset` in blanked Swift code, or None at file scope."""
+    stack, header_start = [], 0
+    for index, char in enumerate(code[:offset]):
+        if char == "{":
+            match = TYPE_HEADER.search(code[header_start:index])
+            stack.append(match[1] if match else None)
+            header_start = index + 1
+        elif char == "}":
+            if stack:
+                stack.pop()
+            header_start = index + 1
+        elif char == ";":
+            header_start = index + 1
+    return next((name for name in reversed(stack) if name), None)
+
+
+def swift_selector(key, message, root=common.ROOT):
+    """(bundle, test_id) in #659's Swift Testing form, target/Suite/function, or None if it can't be resolved uniquely.
+
+    Parameters are dropped and parameterized cases collapse into their function (the key already holds only the
+    name). A free function uses its file stem as the Suite. XCTest keys (`swift:Module.Class/method`) map directly.
+    The function is found in the package sources under Tests/<target>/, preferring the file named in the failure.
+    """
+    name = key.partition(":")[2]
+    xctest = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)/([A-Za-z_][A-Za-z0-9_]*)$", name)
+    if xctest:
+        return xctest[1], f"{xctest[1]}/{xctest[2]}/{xctest[3]}"
+    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+        return None
+    tests = Path(root) / "Tests"
+    stems = list(dict.fromkeys(SWIFT_FILE.findall(message or "")))
+    files = [f for stem in stems for f in sorted(tests.glob(f"*/**/{stem}.swift"))] or sorted(tests.glob("*/**/*.swift"))
+    verify = importlib.util.spec_from_file_location("verify_selection", common.CI_DIR / "verify_selection.py")
+    module = importlib.util.module_from_spec(verify)
+    verify.loader.exec_module(module)
+    found = []
+    for path in files:
+        code = module.code_only(path.read_text(errors="replace"))
+        for match in re.finditer(rf"\bfunc\s+{re.escape(name)}\s*[(<]", code):
+            target = path.relative_to(tests).parts[0]
+            found.append((target, enclosing_type(code, match.start()) or path.stem))
+    found = list(dict.fromkeys(found))
+    if len(found) != 1:
+        return None
+    target, suite = found[0]
+    return target, f"{target}/{suite}/{name}"
+
+
+def flake_receipts(result, verdict, run_id, protected, root=common.ROOT):
     receipts = []
     for key, entry in sorted(result.get("keys", {}).items()):
         if entry["class"] != "flaky":
             continue
         kind, _, name = key.partition(":")
+        message = verdict.get("failed", {}).get(key, "")
         bundle = {"ui": common.UI_TARGET, "hosted": common.UNIT_TARGET}.get(kind)
+        test_id = name
+        if kind == "swift":
+            resolved = swift_selector(key, message, root)
+            bundle, test_id = resolved if resolved else (None, name)
         receipts.append({"key": key, "routable": bundle is not None, "kwargs": {
-            "test_id": name, "bundle": bundle or "swift-package", "run_id": int(run_id or 0), "job_id": None,
-            "failure_excerpt": common.neutralize(verdict.get("failed", {}).get(key, ""), 1000),
+            "test_id": test_id, "bundle": bundle or "unresolved", "run_id": int(run_id or 0), "job_id": None,
+            "failure_excerpt": common.neutralize(message, 1000),
             "classification": "flaky", "consecutive_green": 0, "quarantined": False,
             "protected": name in protected or name.split("/")[0] in protected,
             "evidence": f"Rolling run failed on `{verdict['head']}`; the re-run on the same commit passed "
@@ -208,7 +268,7 @@ def route_flakes(receipts, github, apply, workdir):
     for index, receipt in enumerate(receipts):
         if not receipt["routable"] or not FLAKE_FILER.is_file():
             outcomes.append({"key": receipt["key"], "action": "queued",
-                             "why": "no bundle/Class/method selector" if not receipt["routable"]
+                             "why": "no unique target/Suite/function for this Swift test" if not receipt["routable"]
                              else "scripts/ci/flake_filing.py is not on main yet (#676)"})
             continue
         path = Path(workdir) / f"flake-receipt-{index}.json"

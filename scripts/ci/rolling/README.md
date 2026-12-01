@@ -65,9 +65,19 @@ the same range. Tests removed from the source are listed, not silently dropped.
   (`rolling-filing-*`, `rolling-reverts`) and the run summary.
 - Applying writers take #659's shared lock: job-level `concurrency: {group: ci-flake-filing, cancel-in-progress:
   false, queue: max}` (lane B exports `FILING_CONCURRENCY_GROUP`; a test checks the two match once #676 lands).
-  Dry-run jobs take a group of their own. GitHub keeps up to 100 pending jobs per group and cancels overflow; the
-  "Filing status" job reports any writer that was cancelled or failed, the inputs stay in `rolling-verdict` /
-  `rolling-bisect` (90 days), and the next run re-files any still-failing key without an open issue.
+  Dry-run jobs take no shared group: a job-level `concurrency` can't be omitted by an expression, so a dry run gets
+  `ci-rolling-dry-run-<run id>-<job>`, unique to that one job, which never contends with anything and so behaves as
+  no group. Consequently **while dry-run, the apply serialization (the shared lock and its queue) is not exercised**.
+- GitHub keeps up to 100 pending jobs per group and cancels overflow; nothing here promises a writer is never
+  cancelled. "Filing status" reads `needs.<job>.result`, so it reports a writer that was cancelled or failed, even
+  one cancelled while still pending, which never started and so wrote no in-job record or artifact of its own. The
+  recovery source is the `rolling-verdict` and `rolling-bisect` artifacts (90 days); the next run re-files any
+  still-failing key without an open issue.
+- **Write scopes in dry run.** The writer jobs' GITHUB_TOKEN carries the same write scopes (`issues`, or `contents` +
+  `pull-requests`) whether or not they apply; job permissions can't depend on a variable. What keeps a dry run from
+  writing is the code: without `--apply` the scripts only read and record planned writes, and the revert checkout
+  keeps no credentials (`persist-credentials` is false unless applying). Apply stays off until the user chooses the
+  token (GITHUB_TOKEN or an App token).
 - The revert job pushes exactly `refs/heads/ci-rolling/revert-<12 hex>` (asserted), never main, never forced, and
   opens a PR. Its checkout keeps credentials only when applying.
 
@@ -83,17 +93,21 @@ the same range. Tests removed from the source are listed, not silently dropped.
 ## #659 seam (non-reproducing failures)
 
 `file_issues.flake_receipts` turns each `flaky` key into the keyword arguments of #659's `file_test_issue`
-(`classification="flaky"`, `protected` from `ui_scope.JOURNEYS`). If `scripts/ci/flake_filing.py` exists on main
-(#676), its CLI is called per receipt, with `--apply` only when this run applies. Until then, and always for `swift:`
-keys (no `bundle/Class/method` selector; open question for #659), receipts are kept in the `rolling-flake-receipts`
-artifact (90 days). Nothing is copied from or written to `flake_filing.py`.
+(`classification="flaky"`, `protected` from `ui_scope.JOURNEYS`). UI and hosted keys use `bundle/Class/method`.
+`swift:` keys use #659's Swift Testing form (`file_issues.swift_selector`): bundle = the SwiftPM test target and
+test_id = `target/Suite/function`, parameters dropped and parameterized cases collapsed into the function, a free
+function's Suite being its file stem (e.g. `CompanionDomainTests/CompanionTerminalTests/aBusyDesktopIsRetriableUnderTheSameIDAndNeverSpawns`).
+The function is located under `Tests/<target>/`, preferring the file named in the failure; one that can't be resolved
+uniquely stays queued. If `scripts/ci/flake_filing.py` exists on main (#676), its CLI is called per receipt, with
+`--apply` only when this run applies. Until then receipts are kept in the `rolling-flake-receipts` artifact
+(90 days). Nothing is copied from or written to `flake_filing.py`.
 
 ## #657 seam (timing table)
 
 Costs come from `ui_scope.Inventory.minutes`, so #657's table (`cost = p75 + retry`, class-median fallback) is used
 as soon as it lands, with no change here. Shards upload `TestResults/tests.json` in `rolling-test-results-*`, which
-#657's `fold` reads. When #657's `ui_scope.pack(selectors, inventory, target_minutes)` lands, `plan.balance` can defer
-to it; until then this lane balances with the same algorithm and a 4-shard cap.
+#657's `fold` reads. `ui_scope.pack` is lane A's; when its balanced form lands, `plan.balance` can defer to it. Until
+then this lane balances with the same algorithm and a 4-shard cap.
 
 ## Known limits (honest)
 
@@ -101,12 +115,12 @@ to it; until then this lane balances with the same algorithm and a 4-shard cap.
   until someone with write access closes and reopens it or pushes to its branch. The PR body says so. Dispatching
   ci.yml automatically would run its manual (every lane) mode, far over budget, so it isn't done. No PAT is used.
 - If the repository doesn't allow Actions to create PRs, the branch is pushed and the issue gets a compare link.
-- `workflow_dispatch` and `schedule` only work once this file is on main; before that, the only hosted proof is the
-  Linux PR dry run.
-- `ci.yml` still runs on every push to main (#664 asks for no tests on push); changing that is the ci.yml owner's
-  call. `changes.py` treats `scripts/ci/rolling/**` and this workflow as unknown, so PRs editing them take the broad
+- **No hosted Mac proving run yet.** `workflow_dispatch` and `schedule` only work once this file is on main; before
+  that, the only hosted proof is the Linux plan-only PR dry run (the planner and its tests ran hosted; no Mac job did).
+- `ci.yml` still runs on every push to main (#664 asks for no tests on push); lane A removes that once this lane is
+  proven on main. `changes.py` treats `scripts/ci/rolling/**` and this workflow as unknown, so PRs editing them take the broad
   tier in ci.yml (#662 seam).
-- iPad failures are filed but not bisected. Swift Testing names are matched by function name (`swift test --filter`).
+- iPad failures are filed but not bisected. Bisect probes match Swift Testing tests by function name (`swift test --filter`).
 - "Post the breakage to the Dispatcher" (#664) isn't possible from Actions; the auto-filed issue is the signal.
 
 ## Tests

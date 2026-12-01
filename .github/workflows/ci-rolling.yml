@@ -501,9 +501,11 @@ jobs:
         run: exit 1
 
   # Applying writers share #659's lock (FILING_CONCURRENCY_GROUP = "ci-flake-filing", queue: max) with #665 and lane B;
-  # a dry run takes a group of its own. GitHub keeps up to 100 pending jobs per group and cancels overflow: a cancelled
-  # writer shows in "Filing status" below, its inputs stay in the rolling-verdict and rolling-bisect artifacts, and
-  # the next run re-files every still-failing key that has no open issue.
+  # a dry run gets a group unique to that job (equivalent to no group; while dry-run the shared lock isn't exercised).
+  # Writer tokens hold their write scopes even in a dry run; only --apply in the scripts writes. GitHub keeps up to
+  # 100 pending jobs per group and cancels overflow: "Filing status" reports a cancelled writer from needs.<job>.result
+  # (a pending one cancelled before start writes nothing itself); the rolling-verdict and rolling-bisect artifacts are
+  # the recovery source, and the next run re-files every still-failing key that has no open issue.
   file-breakage:
     name: File breakage issues
     needs: [plan, verdict]

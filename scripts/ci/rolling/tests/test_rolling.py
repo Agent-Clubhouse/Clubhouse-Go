@@ -409,7 +409,7 @@ class FilingTests(unittest.TestCase):
         self.assertFalse(common.MARKER.format("ui:A/testB").startswith("<!-- ci-flake:"))
         self.assertIsNone(common.MARKER_RE.search("<!-- ci-flake:0123abcd -->"))
 
-    def test_flaky_keys_become_659_receipts_and_swift_ones_stay_queued(self):
+    def test_flaky_keys_become_659_receipts_and_unresolved_swift_ones_stay_queued(self):
         result = {"keys": {"ui:FeedbackTriggersUITests/testX": {"class": "flaky", "observed": {}},
                            "swift:y": {"class": "flaky", "observed": {}},
                            "ui:A/testB": {"class": "pinned", "culprit": SHAS[3]}}}
@@ -427,6 +427,60 @@ class FilingTests(unittest.TestCase):
             finally:
                 file_issues.FLAKE_FILER = original
         self.assertEqual([r["action"] for r in routed], ["queued", "queued"])
+
+    def test_swift_keys_map_to_659s_target_suite_function_form_on_the_real_sources(self):
+        cases = {
+            # MBP's example: a free @MainActor @Test function uses its file stem as the Suite.
+            ("swift:aBusyDesktopIsRetriableUnderTheSameIDAndNeverSpawns", ""):
+                ("CompanionDomainTests", "CompanionDomainTests/CompanionTerminalTests/aBusyDesktopIsRetriableUnderTheSameIDAndNeverSpawns"),
+            # A parameterized free function: parameters dropped, cases collapsed into the function.
+            ("swift:aRefusedReattachSaysWhyAndNeverSpawns", ""):
+                ("CompanionDomainTests", "CompanionDomainTests/CompanionTerminalTests/aRefusedReattachSaysWhyAndNeverSpawns"),
+            # From a real failing log line, with the file named in the issue.
+            ("swift:explicitSocketCancelReachesNativeCompletionAndSendsGoingAway", "PinnedWebSocketTests.swift:252:5: Expectation failed"):
+                ("ClubhouseTransportTests", "ClubhouseTransportTests/PinnedWebSocketTests/explicitSocketCancelReachesNativeCompletionAndSendsGoingAway"),
+        }
+        for (key, message), expected in cases.items():
+            self.assertEqual(file_issues.swift_selector(key, message), expected, key)
+
+    def test_swift_suite_members_nested_extensions_xctest_and_ambiguity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "Tests" / "CompanionDomainTests"
+            target.mkdir(parents=True)
+            (target / "ShellTests.swift").write_text(
+                'import Testing\n'
+                '// struct Decoy { func memberCase() }\n'
+                '@Suite(.serialized) struct ShellSuite: Sendable,\n    Equatable {\n'
+                '    let note = "struct Fake {"\n'
+                '    @Test(arguments: [1, 2]) func memberCase(value: Int) async { if value > 0 { } }\n'
+                '    struct Inner { @Test func innerCase() {} }\n'
+                '}\n'
+                'extension ShellSuite { @Test func extendedCase() {} }\n'
+                '@Test func freeCase() {}\n'
+                '@Test func twice() {}\n')
+            (target / "OtherTests.swift").write_text('@Test func twice() {}\n')
+            resolve = lambda name, message="": file_issues.swift_selector(f"swift:{name}", message, root)
+            self.assertEqual(resolve("memberCase"), ("CompanionDomainTests", "CompanionDomainTests/ShellSuite/memberCase"))
+            self.assertEqual(resolve("innerCase"), ("CompanionDomainTests", "CompanionDomainTests/Inner/innerCase"))
+            self.assertEqual(resolve("extendedCase"), ("CompanionDomainTests", "CompanionDomainTests/ShellSuite/extendedCase"))
+            self.assertEqual(resolve("freeCase"), ("CompanionDomainTests", "CompanionDomainTests/ShellTests/freeCase"))
+            self.assertIsNone(resolve("twice"), "ambiguous without the failing file stays queued")
+            self.assertEqual(resolve("twice", "OtherTests.swift:1:1: Issue recorded"),
+                             ("CompanionDomainTests", "CompanionDomainTests/OtherTests/twice"))
+            self.assertIsNone(resolve("missing"))
+            self.assertEqual(file_issues.swift_selector("swift:ClubhouseTransportTests.FooTests/testBar", "", root),
+                             ("ClubhouseTransportTests", "ClubhouseTransportTests/FooTests/testBar"))
+
+    def test_a_resolved_swift_flake_is_a_routable_659_receipt(self):
+        key = "swift:explicitSocketCancelReachesNativeCompletionAndSendsGoingAway"
+        result = {"keys": {key: {"class": "flaky", "observed": {}}}}
+        verdict = self.verdict(failed={key: "PinnedWebSocketTests.swift:252:5: Expectation failed"})
+        receipt = file_issues.flake_receipts(result, verdict, 1, set())[0]
+        self.assertTrue(receipt["routable"])
+        self.assertEqual((receipt["kwargs"]["bundle"], receipt["kwargs"]["test_id"]),
+                         ("ClubhouseTransportTests",
+                          "ClubhouseTransportTests/PinnedWebSocketTests/explicitSocketCancelReachesNativeCompletionAndSendsGoingAway"))
 
     def test_bisect_comment_names_culprit_without_pinging_and_closes_only_all_flaky_issues(self):
         result = {"keys": {"ui:A/testB": {"class": "pinned", "culprit": SHAS[3], "observed": {}},
