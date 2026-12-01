@@ -183,7 +183,7 @@ public actor AnnexTransport: AnnexTransporting {
     private func authorizedRequest(path: [String], query: [URLQueryItem] = [], encodedQuery: String? = nil, webSocket: Bool = false) async throws -> URLRequest {
         guard let credential = try await credentials.credential(for: host.hostID) else { throw AnnexTransportError.credentialMissing }
         var request = URLRequest(url: try host.endpoint.url(path: path, query: query, encodedQuery: encodedQuery, webSocket: webSocket))
-        request.setValue(await AnnexClientInfo.currentHeader(), forHTTPHeaderField: AnnexClientInfo.headerName)
+        request.setValue(AnnexClientInfo.currentHeader(), forHTTPHeaderField: AnnexClientInfo.headerName)
         request.setValue("Bearer \(credential.bearerToken)", forHTTPHeaderField: "Authorization")
         if telemetry.isEnabled, let telemetryBinding {
             telemetryBinding.annotate(AnnexTelemetry.current)

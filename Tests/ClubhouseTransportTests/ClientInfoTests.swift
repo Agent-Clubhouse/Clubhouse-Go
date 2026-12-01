@@ -1,4 +1,5 @@
 import Testing
+import os
 @testable import ClubhouseTransport
 
 @Test func clientInfoValidValuesAndPlatforms() {
@@ -18,4 +19,22 @@ import Testing
     let longest = AnnexClientInfo.header(version: String(repeating: "a", count: 64), build: String(repeating: "b", count: 64), isPad: true, protocolVersion: 1000)
     #expect(longest.contains("version="))
     #expect(longest.utf8.count <= 512)
+}
+
+@Test func clientInfoCacheComputesOnlyOnce() {
+    let cache = OSAllocatedUnfairLock<String?>(initialState: nil)
+    let computations = OSAllocatedUnfairLock(initialState: 0)
+    let first = AnnexClientInfo.cachedHeader(using: cache) {
+        computations.withLock { $0 += 1 }
+        return AnnexClientInfo.header(version: "2", build: "125", isPad: true)
+    }
+    for _ in 0..<100 {
+        let next = AnnexClientInfo.cachedHeader(using: cache) {
+            computations.withLock { $0 += 1 }
+            return "unexpected recomputation"
+        }
+        #expect(next == first)
+    }
+    #expect(computations.withLock { $0 } == 1)
+    #expect(first.contains("platform=ipados"))
 }

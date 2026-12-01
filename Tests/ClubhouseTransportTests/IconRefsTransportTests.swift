@@ -55,14 +55,14 @@ private actor IconBindings {
         for _ in 0..<2000 { if await bindings.values.count == index + 1 { break }; try await Task.sleep(for: .milliseconds(1)) }
         #expect(await bindings.values.last == (index < 2))
         let request = try #require(await io.opens.last)
-        #expect(request.value(forHTTPHeaderField: AnnexClientInfo.headerName) == (await AnnexClientInfo.currentHeader()))
+        #expect(request.value(forHTTPHeaderField: AnnexClientInfo.headerName) == (AnnexClientInfo.currentHeader()))
         let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
         #expect(query.contains(.init(name: "client", value: "mobile")))
         #expect(query.contains(.init(name: "iconRefs", value: "1")) == (index < 2))
         if index < 2 {
             let version = String(repeating: "a", count: 64)
             let response = try await transport.icon(kind: "agent", id: "a/b?", version: version, ifNoneMatch: "\"" + version + "\"")
-            #expect(await io.requests.last?.value(forHTTPHeaderField: AnnexClientInfo.headerName) == (await AnnexClientInfo.currentHeader()))
+            #expect(await io.requests.last?.value(forHTTPHeaderField: AnnexClientInfo.headerName) == (AnnexClientInfo.currentHeader()))
             #expect(response.status == 304); #expect(response.etag == "\"" + version + "\"")
             #expect(await io.limits.last == 73728)
             #expect(await io.requests.last?.url?.absoluteString.contains("a%2Fb%3F?v=") == true)
