@@ -31,10 +31,11 @@ def classify(observations, default_branch='main'):
     recovered = sum('failed' in o['outcomes'] and o['outcomes'][-1] == 'passed' for o in rows)
     by_commit = collections.defaultdict(list)
     for o in rows:
-        by_commit[o['head_sha']].append(o)
+        by_commit[(o['head_sha'], o.get('lane'))].append(o)
     rerun = any(any('failed' in o['outcomes'] for o in group[:i]) and o['outcomes'][-1] == 'passed'
                 for group in by_commit.values() for i, o in enumerate(group))
-    broken = len(rows) >= 3 and all(all(x == 'failed' for x in o['outcomes']) for o in rows[-3:])
+    broken = (len(recent) >= 3 and len({o['run_id'] for o in recent[-3:]}) == 3 and
+              all(o.get('complete') and o.get('outcomes') and all(x == 'failed' for x in o['outcomes']) for o in recent[-3:]))
     slow = sum(o.get('test_timed_out', False) for o in rows) >= 2
     kind = 'flaky' if recovered >= 2 or rerun else 'slow-flaky' if slow else 'broken' if broken else None
     # Broken tests require explicit bisect evidence; absence of #664 is not proof.

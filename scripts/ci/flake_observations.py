@@ -15,15 +15,15 @@ def from_health(data):
     missing = {r['run'] for r in data['missing_logs']}
     groups = collections.defaultdict(list)
     for a in data['attempts']:
-        groups[(a['run'], a['bundle'] + '/' + a['test'])].append(a)
+        groups[(a['run'], a['bundle'] + '/' + a['test'], jobs[a['job']].get('name', 'unknown'))].append(a)
     observations = []
-    for (run_id, selector), attempts in groups.items():
+    for (run_id, selector, lane), attempts in groups.items():
         run = runs[run_id]
         attempts.sort(key=lambda a: (jobs[a['job']].get('run_attempt', 1), jobs[a['job']]['started_at']))
         attempts = [a for a in attempts if a['outcome'] != 'skipped']
         if not attempts:
             continue
-        observations.append({'selector': selector, 'run_id': run_id, 'run_attempt': run.get('run_attempt', 1),
+        observations.append({'selector': selector, 'lane': lane, 'run_id': run_id, 'run_attempt': run.get('run_attempt', 1),
             'job_id': attempts[-1]['job'], 'head_sha': run['head_sha'], 'branch': run['head_branch'], 'event': run['event'],
             'created_at': run['created_at'], 'outcomes': [a['outcome'] for a in attempts],
             'complete': run['status'] == 'completed' and run_id not in missing,
@@ -94,8 +94,9 @@ def main():
         attempt['failure_excerpt'] = api.failure_excerpts.get((attempt['job'], attempt['bundle'] + '/' + attempt['test']))
     current = from_health(data)
     # A rerun supersedes the previous record, rather than counting it twice.
-    combined = {(o['selector'], o['run_id']): o for o in baseline}
-    combined.update(((o['selector'], o['run_id']), o) for o in current)
+    refreshed_runs = {r['id'] for r in data['runs']}
+    combined = {(o['selector'], o['run_id'], o.get('lane')): o for o in baseline if o['run_id'] not in refreshed_runs}
+    combined.update(((o['selector'], o['run_id'], o.get('lane')), o) for o in current)
     grouped = collections.defaultdict(list)
     for row in combined.values():
         grouped[(row['selector'], row['branch'])].append(row)

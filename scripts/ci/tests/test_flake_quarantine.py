@@ -58,6 +58,12 @@ class FlakeTests(unittest.TestCase):
         self.assertEqual(f.classify([observation(i, ['failed', 'passed']) for i in (1, 2)])['kind'], 'flaky')
         self.assertTrue(f.classify([observation(1, ['failed']), observation(2, head_sha='commit1')])['same_commit_recovery'])
 
+    def test_cross_device_results_are_not_rerun_recovery(self):
+        rows = [observation(1, ['failed'], lane='iPad'), observation(2, head_sha='commit1', lane='iPhone')]
+        self.assertFalse(f.classify(rows)['same_commit_recovery'])
+        rows[1]['lane'] = 'iPad'
+        self.assertTrue(f.classify(rows)['same_commit_recovery'])
+
     def test_main_complete_last20_only(self):
         self.assertIsNone(f.classify([observation(i, ['failed', 'passed'], branch='feature') for i in (1, 2)])['kind'])
         self.assertIsNone(f.classify([observation(i, ['failed', 'passed'], complete=False) for i in (1, 2)])['kind'])
