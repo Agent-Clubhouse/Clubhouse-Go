@@ -144,6 +144,7 @@ private func configured(io: StubIO, capacity: Int = 256) async throws -> AnnexTr
     }
     let request = try #require(await io.last())
     #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fake-token")
+    #expect(request.value(forHTTPHeaderField: AnnexClientInfo.headerName) == (await AnnexClientInfo.currentHeader()))
     #expect(request.url?.query == nil)
 }
 
@@ -179,6 +180,7 @@ private func configured(io: StubIO, capacity: Int = 256) async throws -> AnnexTr
     let store = MemoryAnnexCredentialStore()
     let result = try await AnnexPairingClient(host: host, clientIdentity: client, credentials: store, io: io).pair(pin: "123456", alias: "Mobile")
     #expect(result.publicKey == server.publicKeyBase64)
+    #expect(await io.last()?.value(forHTTPHeaderField: AnnexClientInfo.headerName) == (await AnnexClientInfo.currentHeader()))
     #expect(await store.credential(for: host.hostID) != nil)
     #expect(await io.last()?.url?.scheme == "https")
     let pairRequest = try JSONDecoder().decode(AnnexJSON.self, from: #require(await io.last()?.httpBody))

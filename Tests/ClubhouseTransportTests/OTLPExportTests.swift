@@ -58,6 +58,7 @@ private func exportConfiguration() throws -> AnnexOTLPConfiguration {
     #expect(await transport.requests.count == 1)
     let sent = try #require(await transport.requests.first)
     #expect(sent.url == config.endpoint)
+    #expect(sent.value(forHTTPHeaderField: AnnexClientInfo.headerName) == nil)
     #expect(sent.value(forHTTPHeaderField: "Authorization") == nil)
     #expect(sent.value(forHTTPHeaderField: "traceparent") == nil)
     #expect(!String(decoding: sent.httpBody!, as: UTF8.self).contains("pairing"))
