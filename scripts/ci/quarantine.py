@@ -13,7 +13,7 @@ PROTECTED_CLASSES = (
     'CompanionGrantRequestUITests', 'QA368GrantLayoutUITests', 'CompanionAppLifetimeUITests',
     'CompanionRecoveryIntegrationUITests', 'CompanionUnicodeFocusUITests', 'CompanionComposerPasteUITests',
     '*Privacy*', '*Diagnostic*', '*Keychain*', '*Certificate*', '*Pinning*', '*Pinned*',
-    '*Grant*', '*Permission*', '*Recovery*', '*Persistence*', '*LocalStorage*',
+    '*Pairing*', '*Trust*', '*Identity*', '*DataLoss*', '*Grant*', '*Permission*', '*Recovery*', '*Persistence*', '*LocalStorage*',
     'CompanionRedesignTests', 'CompanionContentTests', 'CompanionIconStoreTests',
     'CompanionNetworkTests', 'RediscoveryTests', 'ProviderControlV2ValueTests',
     '*Telemetry*', '*Feedback*', '*ComposerPaste*', '*UnicodeFocus*', '*Reset*',
@@ -21,7 +21,8 @@ PROTECTED_CLASSES = (
     'FramebriarIntegrationTests', 'AdversarialTests', 'AnnexNetworkTests',
     'CompanionDispatcherSettings*',
 )
-PROTECTED_METHODS = ('*/CompanionDispatcherUITests/testBehaviorClearChatAndForgetEverything',)
+PROTECTED_METHODS = ('*/CompanionDispatcherUITests/testBehaviorClearChatAndForgetEverything',
+    '*/CompanionAppUpdateUITests/testSettingsWithoutUpdateShowsPlainVersionAndDestructiveForgetKeepsItsConfirmation')
 DEFAULT_PATH = Path(__file__).with_name('quarantine.json')
 
 
@@ -31,7 +32,7 @@ def protected(selector):
         raise ValueError('Expected exact bundle/class/method selector: ' + selector)
     method = parts[2].lower()
     sensitive_method = any(word in method for word in ('keychain', 'certificate', 'privatekey', 'publickey',
-        'pinning', 'credential', 'privacy', 'redact', 'dataloss', 'forgeteverything', 'clearchat'))
+        'pinning', 'credential', 'privacy', 'redact', 'dataloss', 'forgeteverything', 'clearchat', 'pairing', 'trustedhost'))
     return sensitive_method or any(fnmatch.fnmatchcase(parts[1], p) for p in PROTECTED_CLASSES) or any(
         fnmatch.fnmatchcase(selector, p) for p in PROTECTED_METHODS)
 

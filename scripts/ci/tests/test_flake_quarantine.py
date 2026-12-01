@@ -108,6 +108,15 @@ class FlakeTests(unittest.TestCase):
         rows[10]['complete'] = False
         self.assertFalse(f.classify(rows)['passes20'])
 
+    def test_planner_protected_journeys_cannot_be_quarantined(self):
+        import ui_scope
+        for area in ('privacy', 'security', 'destructive', 'data'):
+            _, selectors, _, representative = ui_scope.JOURNEYS[area]
+            for selector in selectors + ([representative] if representative else []):
+                if '/' not in selector:
+                    selector += '/testFutureProof'
+                self.assertTrue(q.protected('ClubhouseGoUITests/' + selector), selector)
+
     def test_open_issue_required(self):
         with self.assertRaises(ValueError):
             q.validate({'schema_version': 1, 'tests': [entry()]}, lambda number: False)
