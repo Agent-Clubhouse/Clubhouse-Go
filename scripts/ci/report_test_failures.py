@@ -119,7 +119,7 @@ def main(argv=None):
             try:
                 reporter.consume(line)
             except Exception as error:  # noqa: BLE001 - report and keep streaming
-                sys.stdout.write(line)
+                # consume() writes the line before parsing it, so only the warning is added here.
                 sys.stdout.write(f'::warning title=First-failure reporter::could not parse a log line: {error}\n')
     return 0
 

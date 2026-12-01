@@ -157,3 +157,21 @@ class UndecodableOutputTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b'after', result.stdout)
             self.assertIn(b'::warning', result.stdout)
+
+
+
+class ParseErrorTests(unittest.TestCase):
+    def test_a_line_that_fails_to_parse_is_streamed_once_with_a_warning(self):
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location('rtf', Path(__file__).resolve().parents[1] / 'report_test_failures.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        out = io.StringIO()
+        stdin = io.TextIOWrapper(io.BytesIO(b"Test Case '-[A.B testC]' failed (1.0 seconds).\nnext\n"))
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(sys, 'stdin', stdin), \
+                mock.patch.object(sys, 'stdout', out), \
+                mock.patch.object(module.Reporter, 'failure', side_effect=RuntimeError('boom')):
+            self.assertEqual(module.main(['--label', 'lane', '--events', f'{directory}/e.jsonl']), 0)
+        self.assertEqual(out.getvalue().count("Test Case '-[A.B testC]' failed"), 1)
+        self.assertIn('could not parse a log line: boom', out.getvalue())
+        self.assertIn('next', out.getvalue())
