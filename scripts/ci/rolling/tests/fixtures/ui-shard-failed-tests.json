@@ -1,0 +1,718 @@
+{
+  "devices" : [
+    {
+      "architecture" : "arm64",
+      "deviceId" : "A6703320-223E-45AD-9A81-05D07BD09591",
+      "deviceName" : "iPhone 17",
+      "modelName" : "iPhone 17",
+      "osBuildNumber" : "23F77",
+      "osVersion" : "26.5",
+      "platform" : "iOS Simulator"
+    }
+  ],
+  "testNodes" : [
+    {
+      "children" : [
+        {
+          "children" : [
+            {
+              "children" : [
+                {
+                  "duration" : "1m 29s",
+                  "durationInSeconds" : 89.7228569984436,
+                  "name" : "testCheckFlowsThroughLiveDownloadToRestartAndOwnReview()",
+                  "nodeIdentifier" : "CompanionAppUpdateUITests/testCheckFlowsThroughLiveDownloadToRestartAndOwnReview()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionAppUpdateUITests/testCheckFlowsThroughLiveDownloadToRestartAndOwnReview",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                },
+                {
+                  "duration" : "43s",
+                  "durationInSeconds" : 43.5151150226593,
+                  "name" : "testRestartNowAndCancelAreExplicitChoices()",
+                  "nodeIdentifier" : "CompanionAppUpdateUITests/testRestartNowAndCancelAreExplicitChoices()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionAppUpdateUITests/testRestartNowAndCancelAreExplicitChoices",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionAppUpdateUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionAppUpdateUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "2m 10s",
+                  "durationInSeconds" : 130.60987603664398,
+                  "name" : "testDarkModeDraftTextAndKeyboardStayDark()",
+                  "nodeIdentifier" : "CompanionCompactComposerUITests/testDarkModeDraftTextAndKeyboardStayDark()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionCompactComposerUITests/testDarkModeDraftTextAndKeyboardStayDark",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                },
+                {
+                  "children" : [
+                    {
+                      "name" : "A wrongly collapsed tray must fail the invariant",
+                      "nodeType" : "Expected Failure"
+                    },
+                    {
+                      "name" : "A wrongly full tray must fail the invariant",
+                      "nodeType" : "Expected Failure"
+                    }
+                  ],
+                  "duration" : "2s",
+                  "durationInSeconds" : 2.3415809869766235,
+                  "name" : "testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays()",
+                  "nodeIdentifier" : "CompanionCompactComposerUITests/testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionCompactComposerUITests/testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays",
+                  "nodeType" : "Test Case",
+                  "result" : "Expected Failure"
+                },
+                {
+                  "duration" : "50s",
+                  "durationInSeconds" : 50.64433205127716,
+                  "name" : "testIdleControlsStayCollapsedBeforeAndAfterTyping()",
+                  "nodeIdentifier" : "CompanionCompactComposerUITests/testIdleControlsStayCollapsedBeforeAndAfterTyping()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionCompactComposerUITests/testIdleControlsStayCollapsedBeforeAndAfterTyping",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionCompactComposerUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionCompactComposerUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "1m 14s",
+                  "durationInSeconds" : 74.07061994075775,
+                  "name" : "testUnknownContextAndUndatedReadingsRemainExplicit()",
+                  "nodeIdentifier" : "CompanionContextLimitsUITests/testUnknownContextAndUndatedReadingsRemainExplicit()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionContextLimitsUITests/testUnknownContextAndUndatedReadingsRemainExplicit",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionContextLimitsUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionContextLimitsUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "31s",
+                  "durationInSeconds" : 31.41619896888733,
+                  "name" : "testReportedContextIsReadOnlyAndAwakePendingChoiceIsLocked()",
+                  "nodeIdentifier" : "CompanionContextWindowUITests/testReportedContextIsReadOnlyAndAwakePendingChoiceIsLocked()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionContextWindowUITests/testReportedContextIsReadOnlyAndAwakePendingChoiceIsLocked",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionContextWindowUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionContextWindowUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "1m 47s",
+                  "durationInSeconds" : 107.40658795833588,
+                  "name" : "testGroupedQuestionJumpsAnswerableReviewAndDetentsInLightXXXLAndDark()",
+                  "nodeIdentifier" : "CompanionDesktopQuestionsUITests/testGroupedQuestionJumpsAnswerableReviewAndDetentsInLightXXXLAndDark()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionDesktopQuestionsUITests/testGroupedQuestionJumpsAnswerableReviewAndDetentsInLightXXXLAndDark",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionDesktopQuestionsUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionDesktopQuestionsUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "44s",
+                  "durationInSeconds" : 44.9125759601593,
+                  "name" : "testPermissionMidTurnKeepsChipsAndShowChoice()",
+                  "nodeIdentifier" : "CompanionDispatchChipsUITests/testPermissionMidTurnKeepsChipsAndShowChoice()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionDispatchChipsUITests/testPermissionMidTurnKeepsChipsAndShowChoice",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                },
+                {
+                  "duration" : "50s",
+                  "durationInSeconds" : 50.82746398448944,
+                  "name" : "testReconnectingBlipKeepsTurnAndShowChoice()",
+                  "nodeIdentifier" : "CompanionDispatchChipsUITests/testReconnectingBlipKeepsTurnAndShowChoice()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionDispatchChipsUITests/testReconnectingBlipKeepsTurnAndShowChoice",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                },
+                {
+                  "duration" : "1m 37s",
+                  "durationInSeconds" : 97.3696219921112,
+                  "name" : "testScrollingBackKeepsChipsHeaderAndTranscriptStill()",
+                  "nodeIdentifier" : "CompanionDispatchChipsUITests/testScrollingBackKeepsChipsHeaderAndTranscriptStill()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionDispatchChipsUITests/testScrollingBackKeepsChipsHeaderAndTranscriptStill",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionDispatchChipsUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionDispatchChipsUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "53s",
+                  "durationInSeconds" : 53.719244956970215,
+                  "name" : "testDraftSurvivesTabSwitchAndDisconnectAndOffMovesHomeOnce()",
+                  "nodeIdentifier" : "CompanionDispatcherUITests/testDraftSurvivesTabSwitchAndDisconnectAndOffMovesHomeOnce()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionDispatcherUITests/testDraftSurvivesTabSwitchAndDisconnectAndOffMovesHomeOnce",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                },
+                {
+                  "duration" : "42s",
+                  "durationInSeconds" : 42.819952964782715,
+                  "name" : "testPinnedRowOpensTheDispatchersChatAndSettings()",
+                  "nodeIdentifier" : "CompanionDispatcherUITests/testPinnedRowOpensTheDispatchersChatAndSettings()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionDispatcherUITests/testPinnedRowOpensTheDispatchersChatAndSettings",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionDispatcherUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionDispatcherUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "48s",
+                  "durationInSeconds" : 48.810187101364136,
+                  "name" : "testDarkPaletteWithLightWindowOfflineHeaderContrast()",
+                  "nodeIdentifier" : "CompanionGlassSchemeUITests/testDarkPaletteWithLightWindowOfflineHeaderContrast()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionGlassSchemeUITests/testDarkPaletteWithLightWindowOfflineHeaderContrast",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionGlassSchemeUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionGlassSchemeUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "27s",
+                  "durationInSeconds" : 27.575432062149048,
+                  "name" : "testOnScreenReturnStillInsertsANewline()",
+                  "nodeIdentifier" : "CompanionHardwareKeyboardUITests/testOnScreenReturnStillInsertsANewline()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionHardwareKeyboardUITests/testOnScreenReturnStillInsertsANewline",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionHardwareKeyboardUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionHardwareKeyboardUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "48s",
+                  "durationInSeconds" : 48.545048117637634,
+                  "name" : "testHeaderActionsChooseOneMachineForAllAndSelectedWakeIsDirect()",
+                  "nodeIdentifier" : "CompanionLinkedHomeUITests/testHeaderActionsChooseOneMachineForAllAndSelectedWakeIsDirect()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLinkedHomeUITests/testHeaderActionsChooseOneMachineForAllAndSelectedWakeIsDirect",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                },
+                {
+                  "children" : [
+                    {
+                      "children" : [
+                        {
+                          "name" : "XCTAssertTrue failed - Expansion survives tab changes for this session",
+                          "nodeType" : "Failure Message",
+                          "sourceLocation" : {
+                            "filePath" : "/Users/runner/work/Clubhouse-Go/Clubhouse-Go/Annex/AnnexUITests/CompanionLinkedHomeUITests.swift",
+                            "lineNumber" : 115
+                          }
+                        }
+                      ],
+                      "duration" : "34s",
+                      "durationInSeconds" : 34.31396996974945,
+                      "name" : "First Run",
+                      "nodeIdentifier" : "1",
+                      "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLinkedHomeUITests/testOfflineDisclosureIsSessionOnlyAndCachedRowsCannotNavigate",
+                      "nodeType" : "Repetition",
+                      "result" : "Failed"
+                    },
+                    {
+                      "children" : [
+                        {
+                          "name" : "XCTAssertTrue failed - Expansion survives tab changes for this session",
+                          "nodeType" : "Failure Message",
+                          "sourceLocation" : {
+                            "filePath" : "/Users/runner/work/Clubhouse-Go/Clubhouse-Go/Annex/AnnexUITests/CompanionLinkedHomeUITests.swift",
+                            "lineNumber" : 115
+                          }
+                        }
+                      ],
+                      "duration" : "24s",
+                      "durationInSeconds" : 24.24876296520233,
+                      "name" : "Retry 1",
+                      "nodeIdentifier" : "2",
+                      "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLinkedHomeUITests/testOfflineDisclosureIsSessionOnlyAndCachedRowsCannotNavigate",
+                      "nodeType" : "Repetition",
+                      "result" : "Failed"
+                    },
+                    {
+                      "children" : [
+                        {
+                          "name" : "XCTAssertTrue failed - Expansion survives tab changes for this session",
+                          "nodeType" : "Failure Message",
+                          "sourceLocation" : {
+                            "filePath" : "/Users/runner/work/Clubhouse-Go/Clubhouse-Go/Annex/AnnexUITests/CompanionLinkedHomeUITests.swift",
+                            "lineNumber" : 115
+                          }
+                        }
+                      ],
+                      "duration" : "46s",
+                      "durationInSeconds" : 46.52648103237152,
+                      "name" : "Retry 2",
+                      "nodeIdentifier" : "3",
+                      "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLinkedHomeUITests/testOfflineDisclosureIsSessionOnlyAndCachedRowsCannotNavigate",
+                      "nodeType" : "Repetition",
+                      "result" : "Failed"
+                    }
+                  ],
+                  "details" : "Failed after 3 retries",
+                  "duration" : "35s",
+                  "durationInSeconds" : 35.029737989107765,
+                  "name" : "testOfflineDisclosureIsSessionOnlyAndCachedRowsCannotNavigate()",
+                  "nodeIdentifier" : "CompanionLinkedHomeUITests/testOfflineDisclosureIsSessionOnlyAndCachedRowsCannotNavigate()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLinkedHomeUITests/testOfflineDisclosureIsSessionOnlyAndCachedRowsCannotNavigate",
+                  "nodeType" : "Test Case",
+                  "result" : "Failed"
+                }
+              ],
+              "name" : "CompanionLinkedHomeUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLinkedHomeUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Failed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "19s",
+                  "durationInSeconds" : 19.157482981681824,
+                  "name" : "testMixedVersionGroupShowsDisabledSharedControlsAndExplains()",
+                  "nodeIdentifier" : "CompanionLinkedProjectStateUITests/testMixedVersionGroupShowsDisabledSharedControlsAndExplains()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLinkedProjectStateUITests/testMixedVersionGroupShowsDisabledSharedControlsAndExplains",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                },
+                {
+                  "duration" : "20s",
+                  "durationInSeconds" : 20.17895805835724,
+                  "name" : "testOldHostDaysIdleMemberOffersMarkActiveWithoutAnExplicitInactiveMark()",
+                  "nodeIdentifier" : "CompanionLinkedProjectStateUITests/testOldHostDaysIdleMemberOffersMarkActiveWithoutAnExplicitInactiveMark()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLinkedProjectStateUITests/testOldHostDaysIdleMemberOffersMarkActiveWithoutAnExplicitInactiveMark",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionLinkedProjectStateUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLinkedProjectStateUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "children" : [
+                    {
+                      "name" : "Test skipped - Run through scripts/e2e-live.sh, which launches the desktop fixture",
+                      "nodeType" : "Skip Message"
+                    }
+                  ],
+                  "duration" : "0.26s",
+                  "durationInSeconds" : 0.26355206966400146,
+                  "name" : "test4ModelAndLevelSwitch()",
+                  "nodeIdentifier" : "CompanionLiveE2ETests/test4ModelAndLevelSwitch()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLiveE2ETests/test4ModelAndLevelSwitch",
+                  "nodeType" : "Test Case",
+                  "result" : "Skipped"
+                },
+                {
+                  "children" : [
+                    {
+                      "name" : "Test skipped - Run through scripts/e2e-live.sh, which launches the desktop fixture",
+                      "nodeType" : "Skip Message"
+                    }
+                  ],
+                  "duration" : "0.12s",
+                  "durationInSeconds" : 0.11503899097442627,
+                  "name" : "test5CreateDurableAgentAndSettings()",
+                  "nodeIdentifier" : "CompanionLiveE2ETests/test5CreateDurableAgentAndSettings()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLiveE2ETests/test5CreateDurableAgentAndSettings",
+                  "nodeType" : "Test Case",
+                  "result" : "Skipped"
+                },
+                {
+                  "children" : [
+                    {
+                      "name" : "Test skipped - Run through scripts/e2e-live.sh, which launches the desktop fixture",
+                      "nodeType" : "Skip Message"
+                    }
+                  ],
+                  "duration" : "0.12s",
+                  "durationInSeconds" : 0.12456691265106201,
+                  "name" : "test9dDispatcherSettingsSaveAndLockedFieldsRefuse()",
+                  "nodeIdentifier" : "CompanionLiveE2ETests/test9dDispatcherSettingsSaveAndLockedFieldsRefuse()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLiveE2ETests/test9dDispatcherSettingsSaveAndLockedFieldsRefuse",
+                  "nodeType" : "Test Case",
+                  "result" : "Skipped"
+                }
+              ],
+              "name" : "CompanionLiveE2ETests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionLiveE2ETests",
+              "nodeType" : "Test Suite",
+              "result" : "Skipped"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "28s",
+                  "durationInSeconds" : 28.335915088653564,
+                  "name" : "testPendingPermissionHasOneStateAndFullToolNameAtNarrowWidth()",
+                  "nodeIdentifier" : "CompanionPermissionStatusUITests/testPendingPermissionHasOneStateAndFullToolNameAtNarrowWidth()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionPermissionStatusUITests/testPendingPermissionHasOneStateAndFullToolNameAtNarrowWidth",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionPermissionStatusUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionPermissionStatusUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "31s",
+                  "durationInSeconds" : 31.125895977020264,
+                  "name" : "testIncompleteRequestDisablesAllowButKeepsDenyAvailable()",
+                  "nodeIdentifier" : "CompanionPinnedDecisionUITests/testIncompleteRequestDisablesAllowButKeepsDenyAvailable()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionPinnedDecisionUITests/testIncompleteRequestDisablesAllowButKeepsDenyAvailable",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionPinnedDecisionUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionPinnedDecisionUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "25s",
+                  "durationInSeconds" : 25.94870400428772,
+                  "name" : "testLinkedProjectInfoKeepsEachDesktopAndDoesNotInventUnsupportedDefaults()",
+                  "nodeIdentifier" : "CompanionProjectInfoUITests/testLinkedProjectInfoKeepsEachDesktopAndDoesNotInventUnsupportedDefaults()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionProjectInfoUITests/testLinkedProjectInfoKeepsEachDesktopAndDoesNotInventUnsupportedDefaults",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionProjectInfoUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionProjectInfoUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "43s",
+                  "durationInSeconds" : 43.20111799240112,
+                  "name" : "testLinkedToolbarOldHostsRetainPerCopyStateFallback()",
+                  "nodeIdentifier" : "CompanionProjectPageUITests/testLinkedToolbarOldHostsRetainPerCopyStateFallback()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionProjectPageUITests/testLinkedToolbarOldHostsRetainPerCopyStateFallback",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                },
+                {
+                  "duration" : "37s",
+                  "durationInSeconds" : 37.78080701828003,
+                  "name" : "testLinkedToolbarUsesSharedPinAndInactiveEvenInASelectedDesktopScope()",
+                  "nodeIdentifier" : "CompanionProjectPageUITests/testLinkedToolbarUsesSharedPinAndInactiveEvenInASelectedDesktopScope()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionProjectPageUITests/testLinkedToolbarUsesSharedPinAndInactiveEvenInASelectedDesktopScope",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionProjectPageUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionProjectPageUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "1m 25s",
+                  "durationInSeconds" : 85.54786098003387,
+                  "name" : "testProviderV2ApplyDoesNotImplyStartCapability()",
+                  "nodeIdentifier" : "CompanionProviderV2UITests/testProviderV2ApplyDoesNotImplyStartCapability()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionProviderV2UITests/testProviderV2ApplyDoesNotImplyStartCapability",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionProviderV2UITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionProviderV2UITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "30s",
+                  "durationInSeconds" : 30.3989040851593,
+                  "name" : "testRecordedSEPortraitFirstPausedFrameKeepsEarlierBelowThePinnedBanner()",
+                  "nodeIdentifier" : "CompanionReadingOpeningUITests/testRecordedSEPortraitFirstPausedFrameKeepsEarlierBelowThePinnedBanner()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionReadingOpeningUITests/testRecordedSEPortraitFirstPausedFrameKeepsEarlierBelowThePinnedBanner",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionReadingOpeningUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionReadingOpeningUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "21s",
+                  "durationInSeconds" : 21.115610003471375,
+                  "name" : "testPrefixTrimDuringPinnedRestorePreservesTheReadingEntry()",
+                  "nodeIdentifier" : "CompanionReadingRestoreUITests/testPrefixTrimDuringPinnedRestorePreservesTheReadingEntry()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionReadingRestoreUITests/testPrefixTrimDuringPinnedRestorePreservesTheReadingEntry",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionReadingRestoreUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionReadingRestoreUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "28s",
+                  "durationInSeconds" : 28.666285037994385,
+                  "name" : "testLatestIsOneCenteredActionAndReachesStreamingTail()",
+                  "nodeIdentifier" : "CompanionReadingUITests/testLatestIsOneCenteredActionAndReachesStreamingTail()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionReadingUITests/testLatestIsOneCenteredActionAndReachesStreamingTail",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                },
+                {
+                  "duration" : "57s",
+                  "durationInSeconds" : 57.54174196720123,
+                  "name" : "testRotationKeepsNewestLineInsideViewportWhileFollowing()",
+                  "nodeIdentifier" : "CompanionReadingUITests/testRotationKeepsNewestLineInsideViewportWhileFollowing()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionReadingUITests/testRotationKeepsNewestLineInsideViewportWhileFollowing",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                },
+                {
+                  "duration" : "29s",
+                  "durationInSeconds" : 29.294039011001587,
+                  "name" : "testStreamingKeepsFollowingWhenNobodyScrolls()",
+                  "nodeIdentifier" : "CompanionReadingUITests/testStreamingKeepsFollowingWhenNobodyScrolls()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionReadingUITests/testStreamingKeepsFollowingWhenNobodyScrolls",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionReadingUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionReadingUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "42s",
+                  "durationInSeconds" : 42.25406801700592,
+                  "name" : "testReviewSwipesBetweenChatsAndApprovesInPlace()",
+                  "nodeIdentifier" : "CompanionReviewUITests/testReviewSwipesBetweenChatsAndApprovesInPlace()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionReviewUITests/testReviewSwipesBetweenChatsAndApprovesInPlace",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionReviewUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionReviewUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "23s",
+                  "durationInSeconds" : 23.35628306865692,
+                  "name" : "testDark()",
+                  "nodeIdentifier" : "CompanionSettingsRegroupUITests/testDark()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionSettingsRegroupUITests/testDark",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionSettingsRegroupUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionSettingsRegroupUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "31s",
+                  "durationInSeconds" : 31.81925106048584,
+                  "name" : "testTerminalFollowsRotation()",
+                  "nodeIdentifier" : "CompanionTerminalUITests/testTerminalFollowsRotation()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionTerminalUITests/testTerminalFollowsRotation",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionTerminalUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionTerminalUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "21s",
+                  "durationInSeconds" : 21.42470097541809,
+                  "name" : "testTableAndMarkdownFileExternalLinksDoNotSwallowOrDuplicateTaps()",
+                  "nodeIdentifier" : "CompanionTextLinkUITests/testTableAndMarkdownFileExternalLinksDoNotSwallowOrDuplicateTaps()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionTextLinkUITests/testTableAndMarkdownFileExternalLinksDoNotSwallowOrDuplicateTaps",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionTextLinkUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionTextLinkUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "30s",
+                  "durationInSeconds" : 30.018121004104614,
+                  "name" : "testLatte()",
+                  "nodeIdentifier" : "CompanionToolbarUITests/testLatte()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionToolbarUITests/testLatte",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionToolbarUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionToolbarUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "33s",
+                  "durationInSeconds" : 33.31245696544647,
+                  "name" : "testTerminalAutofocusAndKeyboardTogglePreserveUnicodeInputBytes()",
+                  "nodeIdentifier" : "CompanionUnicodeFocusUITests/testTerminalAutofocusAndKeyboardTogglePreserveUnicodeInputBytes()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionUnicodeFocusUITests/testTerminalAutofocusAndKeyboardTogglePreserveUnicodeInputBytes",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                },
+                {
+                  "duration" : "40s",
+                  "durationInSeconds" : 40.59848499298096,
+                  "name" : "testUserTapAndSendPreserveUnicodeBytes()",
+                  "nodeIdentifier" : "CompanionUnicodeFocusUITests/testUserTapAndSendPreserveUnicodeBytes()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionUnicodeFocusUITests/testUserTapAndSendPreserveUnicodeBytes",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                },
+                {
+                  "duration" : "44s",
+                  "durationInSeconds" : 44.44549489021301,
+                  "name" : "testWakeSheetAutofocusReactivationRotationAndSendPreserveUnicodeBytes()",
+                  "nodeIdentifier" : "CompanionUnicodeFocusUITests/testWakeSheetAutofocusReactivationRotationAndSendPreserveUnicodeBytes()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionUnicodeFocusUITests/testWakeSheetAutofocusReactivationRotationAndSendPreserveUnicodeBytes",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionUnicodeFocusUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionUnicodeFocusUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            },
+            {
+              "children" : [
+                {
+                  "duration" : "1m 6s",
+                  "durationInSeconds" : 66.92440903186798,
+                  "name" : "testToolBoundariesKeepWorkingFooterAtStandardText()",
+                  "nodeIdentifier" : "CompanionWorkingActivityUITests/testToolBoundariesKeepWorkingFooterAtStandardText()",
+                  "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionWorkingActivityUITests/testToolBoundariesKeepWorkingFooterAtStandardText",
+                  "nodeType" : "Test Case",
+                  "result" : "Passed"
+                }
+              ],
+              "name" : "CompanionWorkingActivityUITests",
+              "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests/CompanionWorkingActivityUITests",
+              "nodeType" : "Test Suite",
+              "result" : "Passed"
+            }
+          ],
+          "name" : "ClubhouseGoUITests",
+          "nodeIdentifierURL" : "test://com.apple.xcode/Annex/ClubhouseGoUITests",
+          "nodeType" : "UI test bundle",
+          "result" : "Failed"
+        }
+      ],
+      "name" : "ClubhouseGo",
+      "nodeType" : "Test Plan",
+      "result" : "Failed"
+    }
+  ],
+  "testPlanConfigurations" : [
+    {
+      "configurationId" : "1",
+      "configurationName" : "Test Scheme Action"
+    }
+  ]
+}

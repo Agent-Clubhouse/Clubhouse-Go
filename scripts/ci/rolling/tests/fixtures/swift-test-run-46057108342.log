@@ -1,0 +1,8 @@
+2026-11-27T19:35:13.2745610Z ✘ Test silenceAloneDoesNotPutASlowInitialSnapshotOnADeadline() recorded an issue at TransportFailureModeTests.swift:621:17: Issue recorded
+2026-11-27T19:35:13.2763760Z ✘ Test aSameSocketSnapshotCancelsSnapshotFailureGrace() recorded an issue at TransportFailureModeTests.swift:621:17: Issue recorded
+2026-11-27T19:35:13.2801770Z ✘ Test silenceAloneDoesNotPutASlowInitialSnapshotOnADeadline() recorded an issue at TransportFailureModeTests.swift:776:2: Caught error: ScheduledConditionTimeout()
+2026-11-27T19:35:13.2803810Z ✘ Test aSameSocketSnapshotCancelsSnapshotFailureGrace() recorded an issue at TransportFailureModeTests.swift:751:2: Caught error: ScheduledConditionTimeout()
+2026-11-27T19:35:13.2812360Z ✘ Test silenceAloneDoesNotPutASlowInitialSnapshotOnADeadline() failed after 21.357 seconds with 2 issues.
+2026-11-27T19:35:13.2813840Z ✘ Test aSameSocketSnapshotCancelsSnapshotFailureGrace() failed after 21.339 seconds with 2 issues.
+2026-11-27T19:35:38.0014500Z ✘ Test run with 1884 tests in 217 suites failed after 51.781 seconds with 4 issues.
+2026-11-27T19:35:38.0073380Z ##[error]Process completed with exit code 1.
