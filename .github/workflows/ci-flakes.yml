@@ -36,6 +36,9 @@ jobs:
     # Advisory job; PR code never receives a write token or performs filing.
     if: github.event_name != 'pull_request'
     needs: test
+    concurrency:
+      group: ci-flake-filing
+      cancel-in-progress: false
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 55

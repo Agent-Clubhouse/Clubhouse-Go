@@ -14,6 +14,9 @@ from pathlib import Path
 import subprocess
 
 
+FILING_CONCURRENCY_GROUP = "ci-flake-filing"
+
+
 def issue_key(bundle, test_id):
     selector = bundle + '/' + test_id
     if len(selector.split('/')) != 3 or any(not p for p in selector.split('/')):

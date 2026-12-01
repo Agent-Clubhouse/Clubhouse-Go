@@ -37,3 +37,16 @@ write. CLI always controls dry-run; an input JSON field cannot override it.
 Writes require `issues: write`; reads require issue access. No contents/PR writes
 or merge permissions are needed by this shared helper. Callers must serialize
 filing runs for a repository to prevent simultaneous first-create races.
+
+All jobs performing apply calls must use job-level concurrency:
+
+```yaml
+concurrency:
+  group: ci-flake-filing
+  cancel-in-progress: false
+```
+
+The module exports `FILING_CONCURRENCY_GROUP = "ci-flake-filing"`. Inside a job,
+apply calls run sequentially. The same lock is shared with #664 rolling-breakage
+filing, which uses its own `ci-break:` marker namespace, distinct from this
+module's `ci-flake:` namespace. A queued filing waits and never cancels another.
