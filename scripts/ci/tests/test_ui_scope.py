@@ -71,12 +71,47 @@ class PreMergeScopeTests(unittest.TestCase):
             self.assertEqual(scope.conditional_compilation('--- "a/\\303\\251.swift"\n+++ "b/\\303\\251.swift"\n@@ -0,0 +1 @@\n+#endif\n', root),
                              ["\u00e9.swift"])
 
-    def test_packed_shards_stay_inside_the_budget(self):
+    def test_packing_balances_to_the_target_within_15_percent_and_places_every_test_once(self):
         inventory = scope.Inventory(ROOT)
-        everything = [f"{c}/{m}" for c, methods in inventory.methods.items() for m in methods]
-        for entry in scope.pack(everything, inventory)["include"]:
-            self.assertLessEqual(entry["minutes"], scope.SHARD_TEST_MINUTES + scope.MIN_SHARD_MINUTES)
-            self.assertGreaterEqual(entry["minutes"], scope.MIN_SHARD_MINUTES)
+        everything = sorted(inventory.methods)  # whole classes; ones over the target split into methods
+        for target in (scope.PR_SHARD_TARGET_MINUTES, scope.FULL_SHARD_TARGET_MINUTES):
+            include = scope.pack(everything, inventory, target)["include"]
+            minutes = [entry["minutes"] for entry in include]
+            largest = max(inventory.minutes(f"{c}/{m}") for c, ms in inventory.methods.items() for m in ms)
+            # Within 15% of each other, except where one indivisible method is itself over the target.
+            self.assertLessEqual(max(minutes), max(min(minutes) * 1.15, largest + 0.1), (target, minutes))
+            self.assertLessEqual(max(minutes), scope.SHARD_TEST_MINUTES)
+            placed = [f.split("/", 1)[1] for e in include for f in e["selection"].split()]
+            self.assertEqual(len(placed), len(set(placed)))
+            covered = {p if "/" in p else None for p in placed} - {None}
+            covered |= {f"{c}/{m}" for p in placed if "/" not in p for c in [p] for m in inventory.methods[c]}
+            self.assertEqual(covered, {f"{c}/{m}" for c, ms in inventory.methods.items() for m in ms})
+
+    def test_the_plan_refuses_a_shard_over_the_step_budget(self):
+        class Huge(scope.Inventory):
+            def minutes(self, selector):
+                return 60.0
+        inventory = Huge(ROOT)
+        with self.assertRaises(SystemExit):
+            scope.pack([scope.SMOKE[0]], inventory)
+
+    def test_unsampled_methods_cost_their_class_median(self):
+        inventory = scope.Inventory(ROOT)
+        cls = next(c for c in inventory.timings if len(inventory.timings[c]) >= 3)
+        costs = sorted(v[0] for v in inventory.timings[cls].values())
+        self.assertEqual(inventory.seconds(cls, "testNotMeasuredYet"), costs[len(costs) // 2])
+        self.assertEqual(inventory.seconds("NoSuchClassUITests", "testX"), scope.UNSAMPLED_SECONDS)
+
+    def test_the_planner_and_the_selection_check_read_the_same_methods(self):
+        inventory = scope.Inventory(ROOT)
+        for cls, methods in inventory.methods.items():
+            self.assertEqual(set(scope.verify_selection.declared(ROOT, scope.UI_TARGET, cls)), methods, cls)
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / scope.UI_DIR / "CommentedUITests.swift"
+            source.parent.mkdir(parents=True)
+            source.write_text("final class CommentedUITests: ReliableUITestCase {\n    func testLive() {}\n"
+                              "    // func testRetired() {}\n}\n")
+            self.assertEqual(scope.Inventory(Path(directory)).methods, {"CommentedUITests": {"testLive"}})
 
     def test_the_inventory_finds_every_ui_test_method(self):
         import re
@@ -125,10 +160,12 @@ class PreMergeScopeTests(unittest.TestCase):
                         "M\tAnnex/Annex/Companion/Views/CompanionConversationComposer.swift\n")
         self.assertTrue(decision["unit"])
         matrix = scope.pack(decision["ui"], scope.Inventory(ROOT))
-        self.assertTrue(all(entry["minutes"] <= scope.SHARD_TEST_MINUTES + scope.MIN_SHARD_MINUTES for entry in matrix["include"]))
+        self.assertTrue(all(entry["minutes"] <= scope.SHARD_TEST_MINUTES for entry in matrix["include"]))
         self.assertFalse([e for e in matrix["include"] if "ClubhouseGoTests" in e["selection"]])
-        planned = {s for e in matrix["include"] for s in e["selection"].split() if s.startswith("-only-testing:ClubhouseGoUITests/")}
-        self.assertEqual(planned, {f"-only-testing:ClubhouseGoUITests/{s}" for s in decision["ui"]})
+        inventory = scope.Inventory(ROOT)
+        expand = lambda s: {s} if "/" in s else {f"{s}/{m}" for m in inventory.methods[s]}
+        planned = set().union(*(expand(s.split("/", 1)[1]) for e in matrix["include"] for s in e["selection"].split()))
+        self.assertEqual(planned, set().union(*(expand(s) for s in decision["ui"])))
 
     def test_main_output_contract_and_placeholder(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -153,7 +190,7 @@ class PreMergeScopeTests(unittest.TestCase):
             self.assertRegex(block, r"if: \$\{\{ !cancelled\(\) && steps.run-tests.outcome != 'skipped' \}\}")
             return job_limit, float(step.group(1))
 
-        predicted = {"ui-tests": scope.SHARD_TEST_MINUTES + scope.MIN_SHARD_MINUTES, "hosted-tests": scope.HOSTED_MINUTES}
+        predicted = {"ui-tests": scope.SHARD_TEST_MINUTES, "hosted-tests": scope.HOSTED_MINUTES}
         for job, minutes in predicted.items():
             job_limit, step_limit = limits(job)
             self.assertLessEqual(minutes, step_limit - scope.JOB_RESERVE_MINUTES, job)

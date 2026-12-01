@@ -1,0 +1,59 @@
+name: UI timings
+
+# Weekly: fold the per-test results of the last week's main and scheduled CI runs into scripts/ci/ui_timings.json,
+# which the UI shard packer costs tests by (p75 first attempt + retry share). Uploads the refreshed table as an
+# artifact with a summary; commit it with a pull request. Read-only: no write access to the repository.
+on:
+  schedule:
+    - cron: '47 5 * * 1' # Mondays 05:47 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  fold:
+    name: Fold UI test timings
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the last week's UI test results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SINCE=$(date -u -d '7 days ago' +%Y-%m-%d)
+          mkdir -p results
+          for event in push schedule; do
+            gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event "$event" \
+              --created ">=$SINCE" --limit 100 --json databaseId --jq '.[].databaseId'
+          done | sort -u | while read -r run; do
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'test-results-*' --dir "results/$run" \
+              || echo "::notice::run $run has no test results left"
+          done
+          # The table costs iPhone shards; iPad timings of the same UI methods would skew it.
+          rm -rf results/*/test-results-ipad-*
+          find results -name tests.json | wc -l
+
+      - name: Fold
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/ui_timings.py fold scripts/ci/ui_timings.json results > ui_timings.json
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          old = json.load(open("scripts/ci/ui_timings.json"))["methods"]
+          new = json.load(open("ui_timings.json"))
+          count = lambda t: sum(len(m) for m in t.values())
+          print(f"### UI timings, {new['updated']}\n\nRe-measured {new['refolded']} methods; "
+                f"{count(new['methods'])} in the table (was {count(old)}). Commit `ui_timings.json` from the artifact "
+                "as scripts/ci/ui_timings.json.")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-timings
+          path: ui_timings.json
+          retention-days: 30

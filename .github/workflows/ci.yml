@@ -59,6 +59,18 @@ jobs:
       - name: Test CI scripts
         run: python3 -m unittest discover -s scripts/ci/tests
 
+      # The shard packer costs UI tests by this table; .github/workflows/ui-timings.yml refreshes it weekly.
+      - name: Check the UI timing table's age
+        run: |
+          python3 -c "
+          import datetime, json
+          updated = datetime.date.fromisoformat(json.load(open('scripts/ci/ui_timings.json'))['updated'])
+          age = (datetime.date.today() - updated).days
+          print(f'UI timing table updated {updated} ({age} days ago)')
+          if age > 14:
+              print(f'::warning::scripts/ci/ui_timings.json is {age} days old; commit the latest UI timings artifact')
+          "
+
       - name: Choose lanes and UI shards
         id: plan
         env:
@@ -286,8 +298,8 @@ jobs:
     needs: [changes, build]
     if: needs.changes.outputs.ui == 'true'
     runs-on: macos-26
-    # Eight lanes balance whole UI classes within the existing job budget.
-    # Keep per-test hang deadlines and retry reporting unchanged; see ui_shards.py.
+    # Shards are balanced by measured time (scripts/ci/ui_scope.py pack; the full matrix from ui_shards.py).
+    # Keep per-test hang deadlines and retry reporting unchanged.
     # The deadline is on the test step (45 minutes), so verification and uploads always run inside the job:
     # about 7 minutes of setup + 45 + verification and upload. scripts/ci/tests checks these numbers.
     timeout-minutes: 60

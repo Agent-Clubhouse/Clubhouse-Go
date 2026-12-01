@@ -30,10 +30,18 @@ from pathlib import Path
 import re
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_selection  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 UI_DIR, HOSTED_DIR, PRODUCT_DIR = "Annex/AnnexUITests/", "Annex/AnnexTests/", "Annex/Annex/"
 UI_TARGET, UNIT_TARGET = "ClubhouseGoUITests", "ClubhouseGoTests"
-SHARD_TEST_MINUTES = 35.0   # leaves room for retries and setup under the 55-minute job timeout
+# UI shards are balanced, not filled: K = ceil(planned minutes / target), longest first onto the lightest shard.
+# Each extra shard pays about 7 minutes of setup on one of the 5 shared Mac runners (300 runner-minutes an hour for
+# 2-5 merges an hour), so PR shards are sized for throughput first and wall-clock second.
+PR_SHARD_TARGET_MINUTES = 20.0     # pull requests and pushes
+FULL_SHARD_TARGET_MINUTES = 30.0   # scheduled, ci:full and manual runs (fewer setups on the shared runners)
+SHARD_TEST_MINUTES = 37.0          # plan-time guard: no shard may plan more (the test step's deadline less the reserve)
 # The hosted bundle runs in its own job (the "Hosted unit tests" job), never inside a UI shard. Measured in 71 jobs
 # (Nov 22-30): 227 XCTest cases p90 15.3 minutes plus about 1.6 of Swift Testing.
 HOSTED_MINUTES = 17.0
@@ -43,8 +51,7 @@ JOB_SETUP_MINUTES = 7.0
 JOB_RESERVE_MINUTES = 8.0
 # After a test step's deadline, verification and the result uploads still need this long inside the job.
 UPLOAD_MINUTES = 3.0
-MIN_SHARD_MINUTES = 2.0    # a shard under this rides another one instead of paying ~4.4 minutes of setup
-UNSAMPLED_SECONDS = 60.0
+UNSAMPLED_SECONDS = 60.0   # a method of a class with no measured method at all
 
 SMOKE = [
     "CompanionAppLifetimeUITests/testRootSettingsActionCanOpenCloseAndReopen",
@@ -169,7 +176,9 @@ class Inventory:
         self.methods = {}
         self.files = {}
         for path in sorted((root / UI_DIR).glob("*.swift")):
-            text = path.read_text(errors="replace")
+            # Read code only (comments and strings blanked), exactly as verify_selection.py does, so a commented-out
+            # test is never planned and then reported as missing.
+            text = verify_selection.code_only(path.read_text(errors="replace"))
             classes = TEST_CLASS.findall(text)
             methods = re.findall(r"\bfunc\s+(test\w+)\s*\(\s*\)", text)
             if classes and methods:
@@ -182,10 +191,18 @@ class Inventory:
         cls, _, method = selector.partition("/")
         return cls in self.methods and (not method or method in self.methods[cls])
 
+    def seconds(self, cls, method):
+        """Measured cost (p75 first attempt + retry share); an unsampled method costs its class's median."""
+        measured = self.timings.get(cls, {})
+        if method in measured:
+            return measured[method][0]
+        costs = sorted(value[0] for value in measured.values())
+        return costs[len(costs) // 2] if costs else UNSAMPLED_SECONDS
+
     def minutes(self, selector):
         cls, _, method = selector.partition("/")
         names = [method] if method else sorted(self.methods.get(cls, ()))
-        return sum(self.timings.get(cls, {}).get(n, [UNSAMPLED_SECONDS])[0] for n in names) / 60
+        return sum(self.seconds(cls, n) for n in names) / 60
 
     def ipad_classes(self):
         workflow = (self.root / ".github/workflows/ci.yml").read_text()
@@ -311,26 +328,28 @@ def plan(entries, root, changes, diff_text=None):
             "areas": sorted(areas), "reasons": reasons}
 
 
-def pack(selectors, inventory):
-    """First-fit-decreasing UI shards of at most SHARD_TEST_MINUTES."""
-    items = sorted(selectors, key=lambda s: -inventory.minutes(s))
-    shards = []
-    for selector in items:
-        cost = inventory.minutes(selector)
-        for shard in shards:
-            if shard["minutes"] + cost <= SHARD_TEST_MINUTES:
-                shard["tests"].append(selector); shard["minutes"] += cost; break
+def pack(selectors, inventory, target=PR_SHARD_TARGET_MINUTES, name="UI scope"):
+    """Balanced UI shards: K = ceil(total / target), longest first onto the lightest shard. A whole class costing more
+    than the target is placed method by method. Refuses (SystemExit) a shard planned over SHARD_TEST_MINUTES."""
+    items = []
+    for selector in selectors:
+        cls, _, method = selector.partition("/")
+        if not method and inventory.minutes(selector) > target and len(inventory.methods.get(cls, ())) > 1:
+            items += [f"{cls}/{m}" for m in sorted(inventory.methods[cls])]
         else:
-            shards.append({"tests": [selector], "minutes": cost})
-    # A sliver of a shard costs a whole job's setup; fold it into the lightest other shard (a little over budget).
-    if len(shards) > 1 and shards[-1]["minutes"] < MIN_SHARD_MINUTES:
-        sliver = shards.pop()
-        lightest = min(shards, key=lambda shard: shard["minutes"])
-        lightest["tests"] += sliver["tests"]; lightest["minutes"] += sliver["minutes"]
+            items.append(selector)
+    total = sum(inventory.minutes(s) for s in items)
+    shards = [{"tests": [], "minutes": 0.0} for _ in range(max(1, math.ceil(total / target))) if items]
+    for selector in sorted(items, key=lambda s: (-inventory.minutes(s), s)):
+        shard = min(shards, key=lambda shard: shard["minutes"])
+        shard["tests"].append(selector); shard["minutes"] += inventory.minutes(selector)
+    over = [round(shard["minutes"], 1) for shard in shards if shard["minutes"] > SHARD_TEST_MINUTES]
+    if over:
+        raise SystemExit(f"A UI shard would plan {over} test-minutes, over the {SHARD_TEST_MINUTES} the test step allows")
     include = []
-    for index, shard in enumerate(shards):
+    for index, shard in enumerate(sorted(shards, key=lambda shard: -shard["minutes"])):
         flags = [f"-only-testing:{UI_TARGET}/{s}" for s in sorted(shard["tests"])]
-        include.append({"name": f"UI scope {index + 1}", "selection": " ".join(flags), "minutes": round(shard["minutes"], 1)})
+        include.append({"name": f"{name} {index + 1}", "selection": " ".join(flags), "minutes": round(shard["minutes"], 1)})
     return {"include": include}
 
 
