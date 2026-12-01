@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "tests": [
+    {
+      "selector": "ClubhouseTransportTests/PinnedWebSocketTests/explicitSocketCancelReachesNativeCompletionAndSendsGoingAway",
+      "classification": "verified-main-flake",
+      "confirmed_by": "Clubhouse-Go-Orchestrator",
+      "protected": true,
+      "failure_excerpt": "PinnedWebSocketTests.swift:252:5: Expectation failed: (closeCode → nil) == 1001",
+      "observed_failures": [
+        {
+          "run_id": 46557867251,
+          "job_id": 142337510673,
+          "head_sha": "395a7cb1e9e913985bfe4814e7aae877b8f7722d",
+          "branch": "main",
+          "url": "https://github.com/Agent-Clubhouse/Clubhouse-Go/actions/runs/46557867251/job/142337510673"
+        },
+        {
+          "run_id": 46576336869,
+          "job_id": 142400021727,
+          "head_sha": "eb8986bb36dc70793690723991433eb7c4e53fff",
+          "branch": "go-ci-health/daily-report",
+          "url": "https://github.com/Agent-Clubhouse/Clubhouse-Go/actions/runs/46576336869/job/142400021727"
+        }
+      ],
+      "notes": "Main and PR failure excerpts verified against API job logs. Additional #647 branch failures were reported by the Orchestrator. No passing execution is invented from this evidence. Pinning proof stays gating and cannot be quarantined."
+    }
+  ]
+}

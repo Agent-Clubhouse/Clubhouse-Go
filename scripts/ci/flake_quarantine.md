@@ -56,3 +56,8 @@ do not land the automation before quarantine-aware result verdicts are present.
 Selection must remain unchanged: quarantined tests run and report, with only their
 individual failures excluded from the verdict. Missing or unexplained skipped
 results must remain failures, including for quarantined tests.
+
+`flake_evidence.json` keeps explicitly verified historical flake evidence separate
+from measured threshold observations. The protected PinnedWebSocket close-code
+flake is recorded with main/PR run IDs and matching excerpts; it cannot enter the
+quarantine registry. Historical failure-only evidence does not invent a recovery.

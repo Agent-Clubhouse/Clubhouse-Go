@@ -122,6 +122,13 @@ class FlakeTests(unittest.TestCase):
                     selector += '/testFutureProof'
                 self.assertTrue(q.protected('ClubhouseGoUITests/' + selector), selector)
 
+    def test_known_main_socket_flake_remains_protected(self):
+        evidence = json.loads((CI/'flake_evidence.json').read_text())['tests'][0]
+        self.assertEqual(evidence['observed_failures'][0]['branch'], 'main')
+        self.assertTrue(q.protected(evidence['selector']))
+        with self.assertRaises(ValueError):
+            q.validate({'schema_version': 1, 'tests': [entry(evidence['selector'])]})
+
     def test_open_issue_required(self):
         with self.assertRaises(ValueError):
             q.validate({'schema_version': 1, 'tests': [entry()]}, lambda number: False)
