@@ -1,0 +1,36 @@
+name: CI Linux (advisory)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-linux-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  compatibility-probe:
+    name: Swift 6.2 Linux compatibility probe (non-required)
+    runs-on: ubuntu-latest
+    container: swift:6.2-noble
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Ensure probe interpreter
+        run: command -v python3 || (apt-get update && apt-get install -y --no-install-recommends python3)
+      - name: Probe unchanged root and vendor packages
+        run: python3 scripts/ci/linux/probe.py
+      - name: Retain full compiler and test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-swift-probe
+          path: linux-results/
+          if-no-files-found: error
+          retention-days: 14
