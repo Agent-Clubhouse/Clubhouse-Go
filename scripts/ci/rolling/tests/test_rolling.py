@@ -12,6 +12,7 @@ import re
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -511,6 +512,32 @@ class RevertTests(unittest.TestCase):
         self.assertIn("No CI has run on this PR yet", text)
         self.assertIn("never merged automatically", text)
         self.assertNotIn("@someone", text)
+
+
+class SelectionArgumentTests(unittest.TestCase):
+    """A single-selector selection starts with '-' and has no space, so argparse reads it as an option."""
+
+    def test_single_selector_selection_parses_only_when_attached(self):
+        argv = ["tests", "--kind", "hosted", "--name", "Rolling hosted unit tests",
+                "--tests-json", "missing.json", "--out", "out.json"]
+        with self.assertRaises(SystemExit):
+            with unittest.mock.patch("sys.stderr"):
+                results.main(argv + ["--selection", "-only-testing:ClubhouseGoTests"])
+        parsed = {}
+        original = results.argparse.ArgumentParser.parse_args
+        def capture(parser, args=None, namespace=None):
+            namespace = original(parser, args, namespace)
+            parsed["selection"] = getattr(namespace, "selection", None)
+            raise SystemExit(0)
+        with unittest.mock.patch.object(results.argparse.ArgumentParser, "parse_args", capture):
+            with self.assertRaises(SystemExit):
+                results.main(argv + ["--selection=-only-testing:ClubhouseGoTests"])
+        self.assertEqual(parsed["selection"], "-only-testing:ClubhouseGoTests")
+
+    def test_workflow_attaches_every_selection_value(self):
+        text = (ROOT / ".github/workflows/ci-rolling.yml").read_text()
+        self.assertNotRegex(text, r'--selection\s+"\$')
+        self.assertIn('--selection="$SELECTION"', text)
 
 
 class WorkflowTests(unittest.TestCase):

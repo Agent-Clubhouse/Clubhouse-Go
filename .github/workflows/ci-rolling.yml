@@ -159,6 +159,7 @@ jobs:
         run: swift test --package-path Vendor/Framebriar
 
       # Only names and bounded messages leave this job; the log itself is not uploaded.
+      # `--selection=` keeps a single selector such as -only-testing:ClubhouseGoTests from parsing as an option.
       - name: Record outcome
         if: always()
         env:
@@ -423,7 +424,7 @@ jobs:
           INDEX: ${{ matrix.index }}
           RUN: ${{ steps.run.outcome }}
         run: |
-          python3 scripts/ci/rolling/results.py tests --kind "$KIND" --name "$TITLE" --selection "$SELECTION" \
+          python3 scripts/ci/rolling/results.py tests --kind "$KIND" --name "$TITLE" --selection="$SELECTION" \
             --tests-json TestResults/tests.json --run-outcome "$RUN" --out "outcome/outcome-tests-$INDEX.json"
 
       # The same kind of upload as ci.yml's test-results-*: the result bundle (with tests.json for #657's fold) and log.
