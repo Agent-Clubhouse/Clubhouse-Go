@@ -50,8 +50,10 @@ def build_for_testing(src):
 
 
 def xctestrun(src):
+    # Absolute: xcodebuild runs with cwd=src, so a src-relative path would resolve to src/src/... and xcodebuild
+    # reports only "There are no test bundles available to test" (every probe key became "error").
     found = sorted((Path(src) / "DerivedData/Build/Products").glob("*.xctestrun"))
-    return str(found[0]) if found else None
+    return str(found[0].resolve()) if found else None
 
 
 def run_tests(src, plan, selectors, destination, retries, bundle_path):

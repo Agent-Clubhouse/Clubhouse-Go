@@ -20,6 +20,7 @@ import common  # noqa: E402
 import bisect_plan as rolling_bisect  # noqa: E402
 import file_issues  # noqa: E402
 import plan as rolling_plan  # noqa: E402
+import probe  # noqa: E402
 import results  # noqa: E402
 import revert  # noqa: E402
 import verdict as rolling_verdict  # noqa: E402
@@ -538,6 +539,25 @@ class SelectionArgumentTests(unittest.TestCase):
         text = (ROOT / ".github/workflows/ci-rolling.yml").read_text()
         self.assertNotRegex(text, r'--selection\s+"\$')
         self.assertIn('--selection="$SELECTION"', text)
+
+
+class ProbePathTests(unittest.TestCase):
+    def test_xctestrun_is_absolute_so_it_survives_cwd_src(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "probe"
+            products = src / "DerivedData/Build/Products"
+            products.mkdir(parents=True)
+            (products / "ClubhouseGo_x.xctestrun").write_text("")
+            previous = Path.cwd()
+            try:
+                import os
+                os.chdir(tmp)
+                found = probe.xctestrun("probe")
+            finally:
+                os.chdir(previous)
+            self.assertTrue(Path(found).is_absolute(), found)
+            self.assertTrue(Path(found).is_file(), found)
+            self.assertIsNone(probe.xctestrun(str(Path(tmp) / "missing")))
 
 
 class WorkflowTests(unittest.TestCase):
