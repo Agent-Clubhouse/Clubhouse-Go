@@ -213,9 +213,21 @@ private func queueTransport(_ io: QueueIO, clock: AnnexClock = .live) async thro
 
 // MARK: Live session fakes
 
+/// Synchronous observations for readiness checks; actor-owned values remain the assertions' source of truth.
+private final class SocketObservation: @unchecked Sendable {
+    struct Snapshot: Sendable { var receiveCalls = 0; var pings = 0; var closed = false }
+    private let lock = NSLock()
+    private var value = Snapshot()
+    var snapshot: Snapshot { lock.withLock { value } }
+    func update(receiveCalls: Int, pings: Int, closed: Bool) {
+        lock.withLock { value = Snapshot(receiveCalls: receiveCalls, pings: pings, closed: closed) }
+    }
+}
+
 private actor FailureSocket: AnnexWebSocket {
     enum Ack: Sendable { case none, badThenGood }
     private let changes: StateChanges
+    private let observation: SocketObservation
     private var messages: [Data]
     private var pending: CheckedContinuation<Data, Error>?
     private(set) var closed = false
@@ -223,8 +235,9 @@ private actor FailureSocket: AnnexWebSocket {
     private let receiveFailure: Error?
     private let ack: Ack
     private(set) var sent: [AnnexJSON] = []
-    init(extra: [String], sendFailure: Error?, ack: Ack, initial: [String]? = nil, receiveFailure: Error? = nil, changes: StateChanges) {
+    init(extra: [String], sendFailure: Error?, ack: Ack, initial: [String]? = nil, receiveFailure: Error? = nil, changes: StateChanges, observation: SocketObservation) {
         self.changes = changes
+        self.observation = observation
         messages = (initial ?? [#"{"type":"snapshot","payload":{"lastSeq":0,"projects":[],"agents":{}}}"#]).map { Data($0.utf8) } + extra.map { Data($0.utf8) }
         self.sendFailure = sendFailure; self.ack = ack
         self.receiveFailure = receiveFailure
@@ -232,7 +245,7 @@ private actor FailureSocket: AnnexWebSocket {
     private(set) var receiveCalls = 0
     func receive() async throws -> Data {
         receiveCalls += 1
-        changes.signal()
+        notify()
         if closed { throw AnnexTransportError.disconnected }
         if !messages.isEmpty { return messages.removeFirst() }
         if let receiveFailure { throw receiveFailure }
@@ -246,7 +259,7 @@ private actor FailureSocket: AnnexWebSocket {
         if let sendFailure { throw sendFailure }
         let message = try JSONDecoder().decode(AnnexJSON.self, from: data)
         sent.append(message)
-        changes.signal()
+        notify()
         guard message["type"]?.string == "telemetry:hello", let hello = message["payload"], ack == .badThenGood else { return }
         func ackFrame(_ payload: AnnexJSON) throws -> Data {
             try JSONEncoder().encode(AnnexJSON.object(["type": .string("telemetry:hello:ack"), "payload": payload]))
@@ -262,18 +275,24 @@ private actor FailureSocket: AnnexWebSocket {
         messages.insert(contentsOf: frames, at: 0)
     }
     private(set) var pings = 0
-    func ping() throws { if closed { throw AnnexTransportError.disconnected }; pings += 1; changes.signal() }
+    func ping() throws { if closed { throw AnnexTransportError.disconnected }; pings += 1; notify() }
     func close() {
         closed = true
-        changes.signal()
+        notify()
         pending?.resume(throwing: AnnexTransportError.disconnected); pending = nil
     }
+    private func notify() {
+        observation.update(receiveCalls: receiveCalls, pings: pings, closed: closed)
+        changes.signal()
+    }
+
 }
 
 private actor FailureSessionIO: AnnexIO {
     let identity = AnnexPairingIdentity()
     /// Signalled after every change to this IO's or its sockets' observable state.
     nonisolated let changes = StateChanges()
+    nonisolated let firstSocketObservation = SocketObservation()
     private let capabilities: String
     private var openFailures: [Error]
     private let firstExtra: [String]
@@ -316,7 +335,8 @@ private actor FailureSessionIO: AnnexIO {
         let initial = sessionInitials.indices.contains(index) ? sessionInitials[index] : (first ? firstInitial : nil)
         let failure = sessionReceiveFailures.indices.contains(index) ? sessionReceiveFailures[index] : nil
         let socket = FailureSocket(extra: first ? firstExtra : [], sendFailure: first ? firstSendFailure : nil,
-                                   ack: ack, initial: initial, receiveFailure: failure, changes: changes)
+                                   ack: ack, initial: initial, receiveFailure: failure, changes: changes,
+                                   observation: first ? firstSocketObservation : SocketObservation())
         sockets.append(socket)
         changes.signal()
         return socket
@@ -492,13 +512,16 @@ private final class StateChanges: @unchecked Sendable {
     private let lock = NSLock()
     private var generation = 0
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var conditionObservers: [UUID: @Sendable () -> Void] = [:]
     var current: Int { lock.withLock { generation } }
     func signal() {
-        let ready: [CheckedContinuation<Void, Never>] = lock.withLock {
+        let (ready, observers) = lock.withLock {
             generation += 1
             defer { waiters.removeAll() }
-            return Array(waiters.values)
+            return (Array(waiters.values), Array(conditionObservers.values))
         }
+        // Capture readiness on the publisher, before suspended tasks have to be scheduled again.
+        observers.forEach { $0() }
         ready.forEach { $0.resume() }
     }
     /// Returns once a change newer than `seen` has been signalled, or the waiting task is cancelled.
@@ -516,6 +539,13 @@ private final class StateChanges: @unchecked Sendable {
             lock.withLock { waiters.removeValue(forKey: id) }?.resume()
         }
     }
+    func observeCondition(_ observer: @escaping @Sendable () -> Void) -> UUID {
+        let id = UUID()
+        lock.withLock { conditionObservers[id] = observer }
+        observer()
+        return id
+    }
+    func removeConditionObserver(_ id: UUID) { _ = lock.withLock { conditionObservers.removeValue(forKey: id) } }
     func observe(_ telemetry: AnnexTelemetry) { telemetry.observeRecords { [weak self] _ in self?.signal() } }
 }
 
@@ -622,6 +652,88 @@ private func settle(on changes: StateChanges, _ done: () async -> Bool, state: (
     throw ScheduledConditionTimeout()
 }
 
+/// Retain the first observed outcome, even when the awaiting test is not scheduled until after its deadline.
+/// The ten-second guard is unchanged; readiness itself must be captured before it, not merely become true later.
+private final class ObservedConditionWait: Sendable {
+    let stream: AsyncStream<Bool>
+    private let changes: StateChanges
+    private let observer: UUID
+    private let timer: Task<Void, Never>
+    private let continuation: AsyncStream<Bool>.Continuation
+    init(on changes: StateChanges, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+         _ ready: @escaping @Sendable () -> Bool) {
+        self.changes = changes
+        let deadline = now().advanced(by: .seconds(10))
+        let channel = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        stream = channel.stream
+        continuation = channel.continuation
+        observer = changes.observeCondition {
+            guard ready() else { return }
+            channel.continuation.yield(now() < deadline)
+            channel.continuation.finish()
+        }
+        timer = Task {
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            channel.continuation.yield(false)
+            channel.continuation.finish()
+        }
+    }
+    func stop() {
+        changes.removeConditionObserver(observer)
+        timer.cancel()
+        continuation.finish()
+    }
+}
+
+private func settleObserved(on changes: StateChanges, _ ready: @escaping @Sendable () -> Bool,
+                            state: (() async -> String)? = nil) async throws {
+    try Task.checkCancellation()
+    let wait = ObservedConditionWait(on: changes, ready)
+    defer { wait.stop() }
+    var iterator = wait.stream.makeAsyncIterator()
+    let passed = await iterator.next()
+    try Task.checkCancellation()
+    if passed == true { return }
+    let observed = await state?() ?? ""
+    Issue.record("Scheduled condition did not become true within 10 seconds (publisher-observed readiness)\(observed.isEmpty ? "" : "; " + observed)")
+    throw ScheduledConditionTimeout()
+}
+
+private final class ReadinessProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var instant: ContinuousClock.Instant
+    private var ready = false
+    init(_ instant: ContinuousClock.Instant) { self.instant = instant }
+    var now: ContinuousClock.Instant { lock.withLock { instant } }
+    var isReady: Bool { lock.withLock { ready } }
+    func publish(at instant: ContinuousClock.Instant) { lock.withLock { self.instant = instant; ready = true } }
+}
+
+@Test func observedConditionRetainsOnTimeReadinessWhenItsReaderResumesAfterTheDeadline() async {
+    let origin = ContinuousClock.now
+    let probe = ReadinessProbe(origin), changes = StateChanges()
+    let wait = ObservedConditionWait(on: changes, now: { probe.now }) { probe.isReady }
+    defer { wait.stop() }
+    probe.publish(at: origin.advanced(by: .seconds(9)))
+    changes.signal()
+    // No reader has been started. Scheduling it late cannot replace the recorded success.
+    probe.publish(at: origin.advanced(by: .seconds(11)))
+    changes.signal()
+    var reader = wait.stream.makeAsyncIterator()
+    #expect(await reader.next() == true)
+}
+
+@Test func observedConditionStillRejectsReadinessThatFirstArrivesAfterTenSeconds() async {
+    let origin = ContinuousClock.now
+    let probe = ReadinessProbe(origin), changes = StateChanges()
+    let wait = ObservedConditionWait(on: changes, now: { probe.now }) { probe.isReady }
+    defer { wait.stop() }
+    probe.publish(at: origin.advanced(by: .seconds(11)))
+    changes.signal()
+    var reader = wait.stream.makeAsyncIterator()
+    #expect(await reader.next() == false)
+}
+
 /// The live socket and clock state the snapshot-grace tests wait on.
 private func graceState(_ io: FailureSessionIO, _ clock: SignallingClock) async -> String {
     guard let socket = await io.sockets.first else { return "sockets=0 openAttempts=\(await io.openAttempts) sleepers=\(clock.sleeperCount)" }
@@ -723,10 +835,9 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     let stream = await transport.events()
     defer { Task { await transport.disconnect() } }
     try await transport.connect()
-    try await settle(on: io.changes, {
-        guard let socket = await io.sockets.first else { return false }
-        let calls = await socket.receiveCalls, closed = await socket.closed
-        return closed || (calls >= 2 && clock.sleeperCount == 2)
+    try await settleObserved(on: io.changes, {
+        let socket = io.firstSocketObservation.snapshot
+        return socket.closed || (socket.receiveCalls >= 2 && clock.sleeperCount == 2)
     }, state: { await graceState(io, clock) })
     try #require(await io.sockets.first?.closed == false, "Keep the authenticated socket open during grace")
     let before = try await collect(stream) { if case .message(let frame) = $0 { frame.type == "error" } else { false } }
@@ -737,7 +848,7 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     #expect(await io.sockets.first?.closed == false)
     #expect(await io.openAttempts == 1)
     clock.advance(by: .seconds(1))
-    try await settle(on: io.changes) { await io.sockets.first?.closed == true }
+    try await settleObserved(on: io.changes) { io.firstSocketObservation.snapshot.closed }
     let waiting = try await collect(stream) { if case .connection(.reconnecting) = $0 { true } else { false } }
     #expect(reconnectAttempts(waiting) == [1])
     await clock.waitForSleepers(1)
@@ -755,10 +866,9 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     let stream = await transport.events()
     defer { Task { await transport.disconnect() } }
     try await transport.connect()
-    try await settle(on: io.changes, {
-        guard let socket = await io.sockets.first else { return false }
-        let calls = await socket.receiveCalls, closed = await socket.closed
-        return closed || (calls >= 2 && clock.sleeperCount == 2)
+    try await settleObserved(on: io.changes, {
+        let socket = io.firstSocketObservation.snapshot
+        return socket.closed || (socket.receiveCalls >= 2 && clock.sleeperCount == 2)
     }, state: { await graceState(io, clock) })
     let socket = try #require(await io.sockets.first)
     try #require(await socket.closed == false)
@@ -766,7 +876,7 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     await socket.push(initialSnapshot)
     let events = try await collect(stream) { $0 == .connection(.connected) }
     #expect(reconnectAttempts(events).isEmpty)
-    try await settle(on: io.changes) { clock.sleeperCount == 1 }
+    try await settleObserved(on: io.changes) { clock.sleeperCount == 1 }
     clock.advance(by: .seconds(31))
     #expect(await io.openAttempts == 1)
     #expect(await socket.closed == false)
@@ -780,11 +890,11 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     let stream = await transport.events()
     defer { Task { await transport.disconnect() } }
     try await transport.connect()
-    try await settle(on: io.changes, { clock.sleeperCount >= 1 }, state: { await graceState(io, clock) })
+    try await settleObserved(on: io.changes, { clock.sleeperCount >= 1 }, state: { await graceState(io, clock) })
     #expect(clock.sleeperCount == 1, "Only the ping interval runs before any explicit snapshot failure")
     clock.advance(by: .seconds(31))
     let socket = try #require(await io.sockets.first)
-    try await settle(on: io.changes) { await socket.pings == 1 }
+    try await settleObserved(on: io.changes) { io.firstSocketObservation.snapshot.pings == 1 }
     #expect(await socket.closed == false)
     await socket.push(initialSnapshot)
     _ = try await collect(stream) { $0 == .connection(.connected) }
