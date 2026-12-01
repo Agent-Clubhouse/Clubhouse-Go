@@ -1,0 +1,6 @@
+2026-12-01T02:04:54.2962910Z ◇ Test aSameSocketSnapshotCancelsSnapshotFailureGrace() started.
+2026-12-01T02:04:54.3141530Z ◇ Test explicitSocketCancelReachesNativeCompletionAndSendsGoingAway() started.
+2026-12-01T02:05:17.0533550Z ✘ Test explicitSocketCancelReachesNativeCompletionAndSendsGoingAway() recorded an issue at PinnedWebSocketTests.swift:252:5: Expectation failed: (closeCode → nil) == 1001
+2026-12-01T02:05:17.0535340Z ✘ Test explicitSocketCancelReachesNativeCompletionAndSendsGoingAway() failed after 20.549 seconds with 1 issue.
+2026-12-01T02:05:27.8661860Z ✘ Test run with 1903 tests in 218 suites failed after 33.539 seconds with 1 issue.
+2026-12-01T02:05:27.8687220Z ##[error]Process completed with exit code 1.

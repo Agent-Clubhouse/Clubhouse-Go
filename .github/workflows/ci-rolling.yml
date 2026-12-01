@@ -1,0 +1,912 @@
+name: CI rolling
+
+# Rolling post-merge runs on main (#664, sections 2 and 3). Not a required check; changes no ruleset or setting.
+# Design, bounds, costs and limits: scripts/ci/rolling/README.md.
+#
+# plan ─┬─ swift-packages ─┐                     (Mac: full `swift test`, coverage ratchet, vendor, icon hold, Framebriar)
+#       ├─ build ──────────┼─ tests × ≤6         (Mac, max 3 at once: hosted bundle, ≤4 balanced UI shards, iPad)
+#       │                  └─ release-build      (Mac, only for release-sensitive ranges)
+#       └──────────────────── verdict ─┬─ file-breakage                     (Linux; dry-run unless CI_ROLLING_APPLY)
+#                                      └─ bisect-plan-1 → probe-1 → … probe-3 → bisect-final ─┬─ revert (dry-run …)
+#                                                                                              └─ file-bisect
+on:
+  schedule:
+    - cron: '17 * * * *' # hourly; plan.py turns a run into a no-op if main hasn't moved or the last ran < 55 min ago
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Run even if the last rolling run started less than 55 minutes ago
+        type: boolean
+        default: false
+      base:
+        description: Optional full SHA to cover from instead of the last covered run
+        type: string
+        default: ''
+      plan_only:
+        description: Plan on Linux only; start no Mac job and record no verdict
+        type: boolean
+        default: false
+  # Linux-only dry run of the planner and its tests when the lane itself is edited. No Mac job runs on this event.
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/ci-rolling.yml
+      - scripts/ci/rolling/**
+
+# One rolling run at a time, and never cancelled by the next: a queued run waits for the current one to finish.
+concurrency:
+  group: ci-rolling${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+env:
+  PROJECT: Annex/Annex.xcodeproj
+  SCHEME: ClubhouseGo
+
+jobs:
+  plan:
+    name: Rolling plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # earlier runs' verdict artifacts
+    outputs:
+      cycle: ${{ steps.plan.outputs.cycle }}
+      mac: ${{ steps.plan.outputs.mac }}
+      swift: ${{ steps.plan.outputs.swift }}
+      release: ${{ steps.plan.outputs.release }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test rolling scripts
+        run: python3 -m unittest discover -s scripts/ci/rolling/tests
+
+      - name: Plan the range and scope
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          FORCE: ${{ inputs.force }}
+          BASE: ${{ inputs.base }}
+          PLAN_ONLY: ${{ inputs.plan_only }}
+        run: |
+          set -euo pipefail
+          args=(--repo "$GITHUB_REPOSITORY" --head "$HEAD_SHA" --run-id "$RUN_ID" --event "$GITHUB_EVENT_NAME"
+                --manifest rolling-plan.json)
+          [ "$FORCE" = true ] && args+=(--force)
+          [ -n "$BASE" ] && args+=(--base "$BASE")
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$PLAN_ONLY" = true ] || [ "$GITHUB_REF" != refs/heads/main ]; then
+            args+=(--dry-run)
+          fi
+          python3 scripts/ci/rolling/plan.py "${args[@]}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rolling-plan
+          path: rolling-plan.json
+          retention-days: 30
+
+  swift-packages:
+    name: Rolling Swift packages
+    needs: plan
+    if: needs.plan.outputs.swift == 'true'
+    runs-on: macos-26
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify vendored Framebriar against SOURCE.json
+        id: vendor
+        continue-on-error: true
+        run: scripts/verify-framebriar-vendor.sh
+
+      - name: Set up Node for transport TLS tests
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - id: xcode
+        uses: ./.github/actions/setup-xcode
+
+      - name: Cache SwiftPM build
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build
+            !.build/coverage
+            !.build/*/*/codecov
+          key: swiftpm-build-cov-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+
+      - name: Test transport package
+        id: swift_test
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          swift test --enable-code-coverage 2>&1 | tee swift-test.log
+
+      - name: Check coverage ratchet
+        id: ratchet
+        if: steps.swift_test.outcome == 'success'
+        continue-on-error: true
+        run: scripts/coverage.sh --skip-tests --check
+
+      - name: Verify icon holds on a constrained cooperative pool
+        id: icon_hold
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash {0}
+        run: |
+          set -euo pipefail
+          BIN_PATH=$(env -u COPILOT_CONNECTION_TOKEN GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all swift build -c debug -j 2 --show-bin-path)
+          python3 scripts/ci/run_icon_hold_probe.py "$BIN_PATH" 2>&1 | tee icon-hold-tests.log
+          python3 scripts/ci/check_icon_hold_execution.py icon-hold-tests.log
+
+      - name: Test bundled Framebriar package
+        id: framebriar
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: swift test --package-path Vendor/Framebriar
+
+      # Only names and bounded messages leave this job; the log itself is not uploaded.
+      - name: Record outcome
+        if: always()
+        env:
+          VENDOR: ${{ steps.vendor.outcome }}
+          SWIFT_TEST: ${{ steps.swift_test.outcome }}
+          RATCHET: ${{ steps.ratchet.outcome }}
+          ICON_HOLD: ${{ steps.icon_hold.outcome }}
+          FRAMEBRIAR: ${{ steps.framebriar.outcome }}
+        run: |
+          python3 scripts/ci/rolling/results.py swift --log swift-test.log --vendor "$VENDOR" --swift-test "$SWIFT_TEST" \
+            --ratchet "$RATCHET" --icon-hold "$ICON_HOLD" --framebriar "$FRAMEBRIAR" --out outcome/outcome-swift.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-outcome-swift
+          path: outcome/
+          retention-days: 14
+
+      - name: Fail on any failed check
+        env:
+          OUTCOMES: ${{ steps.vendor.outcome }} ${{ steps.swift_test.outcome }} ${{ steps.ratchet.outcome }} ${{ steps.icon_hold.outcome }} ${{ steps.framebriar.outcome }}
+        run: |
+          case " $OUTCOMES " in *" failure "*) echo "::error::A Swift package check failed: $OUTCOMES"; exit 1;; esac
+
+  build:
+    name: Rolling build for testing
+    needs: plan
+    if: needs.plan.outputs.mac == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      xcode: ${{ steps.xcode.outputs.xcode }}
+      built: ${{ steps.build.outcome == 'success' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: xcode
+        uses: ./.github/actions/setup-xcode
+
+      - name: Cache Swift package checkouts
+        uses: actions/cache@v4
+        with:
+          path: SourcePackages
+          key: xcode-spm-${{ hashFiles('Package.resolved', 'Annex/Annex.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Build for testing
+        id: build
+        continue-on-error: true
+        run: |
+          xcodebuild build-for-testing \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath DerivedData \
+            -clonedSourcePackagesDirPath SourcePackages \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            ASSETCATALOG_COMPILER_SKIP_MIGRATION_CHECK=YES \
+            -quiet
+
+      - name: Check reviewed deinit field-affinity policy
+        id: deinit
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          python3 -m unittest discover -s scripts/deinit/tests
+          python3 scripts/check-isolated-deinits.py DerivedData/Build/Products/Debug-iphonesimulator/ClubhouseGo.app/ClubhouseGo.debug.dylib
+
+      - name: Package test products
+        if: steps.build.outcome == 'success'
+        run: tar -C DerivedData/Build -cf - Products | zstd -T0 -3 -q -o test-products.tar.zst
+
+      - uses: actions/upload-artifact@v4
+        if: steps.build.outcome == 'success'
+        with:
+          name: rolling-test-products
+          path: test-products.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+      - name: Record outcome
+        if: always()
+        env:
+          BUILD: ${{ steps.build.outcome }}
+          DEINIT: ${{ steps.deinit.outcome }}
+        run: |
+          lanes=(--lane "lane:build-for-testing=$BUILD")
+          [ "$BUILD" = success ] && lanes+=(--lane "lane:deinit-policy=$DEINIT")
+          python3 scripts/ci/rolling/results.py lanes --name "Rolling build for testing" "${lanes[@]}" --out outcome/outcome-build.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-outcome-build
+          path: outcome/
+          retention-days: 14
+
+      - name: Fail on a failed build or policy check
+        env:
+          OUTCOMES: ${{ steps.build.outcome }} ${{ steps.deinit.outcome }}
+        run: |
+          case " $OUTCOMES " in *" failure "*) echo "::error::Build or deinit policy failed: $OUTCOMES"; exit 1;; esac
+
+  release-build:
+    name: Rolling Release build
+    # After the Swift lane, so the run holds at most 4 of the 5 Mac runners (3 test jobs + this).
+    needs: [plan, build, swift-packages]
+    if: ${{ !cancelled() && needs.plan.outputs.release == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-xcode
+
+      - name: Restore Swift package checkouts
+        uses: actions/cache/restore@v4
+        with:
+          path: SourcePackages
+          key: xcode-spm-${{ hashFiles('Package.resolved', 'Annex/Annex.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Build Release
+        id: release
+        continue-on-error: true
+        run: |
+          xcodebuild build \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedData-Release \
+            -clonedSourcePackagesDirPath SourcePackages \
+            CODE_SIGNING_ALLOWED=NO \
+            ASSETCATALOG_COMPILER_SKIP_MIGRATION_CHECK=YES \
+            -quiet
+
+      - name: Record outcome
+        if: always()
+        env:
+          RELEASE: ${{ steps.release.outcome }}
+        run: python3 scripts/ci/rolling/results.py lanes --name "Rolling Release build" --lane "lane:release-build=$RELEASE" --out outcome/outcome-release.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-outcome-release
+          path: outcome/
+          retention-days: 14
+
+      - name: Fail on a failed Release build
+        if: steps.release.outcome == 'failure'
+        run: exit 1
+
+  tests:
+    name: ${{ matrix.name }}
+    needs: [plan, build]
+    # Tests need only the build; a failed deinit policy check is its own red key and doesn't block them.
+    if: ${{ !cancelled() && needs.plan.outputs.mac == 'true' && needs.build.outputs.built == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 3 # with the Release build, at most 4 of the 5 Mac runners; one stays free for PR gates
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: rolling-test-products
+
+      - name: Unpack test products
+        run: |
+          mkdir -p DerivedData/Build
+          zstd -dc test-products.tar.zst | tar -C DerivedData/Build -xf -
+          echo "XCTESTRUN=$(ls DerivedData/Build/Products/*.xctestrun)" >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/setup-xcode
+        with:
+          xcode: ${{ needs.build.outputs.xcode }}
+          boot-simulator: ${{ matrix.kind != 'ipad' }}
+
+      - name: Create iPad simulator
+        if: matrix.kind == 'ipad'
+        run: |
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "
+          import json, sys
+          runtimes = [r for r in json.load(sys.stdin)['runtimes'] if 'iOS' in r['name'] and r.get('isAvailable')]
+          print(max(runtimes, key=lambda r: tuple(map(int, r['version'].split('.'))))['identifier'])
+          ")
+          SIMULATOR_UDID=$(xcrun simctl create "CI iPad" com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-8GB "$RUNTIME")
+          echo "SIMULATOR_UDID=$SIMULATOR_UDID" >> "$GITHUB_ENV"
+          echo "DEST=platform=iOS Simulator,id=$SIMULATOR_UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIMULATOR_UDID"
+
+      - name: Wait for simulator boot
+        timeout-minutes: 5
+        run: python3 scripts/ci/wait_simulator.py "$SIMULATOR_UDID"
+
+      - name: Skip first-use keyboard education on the test simulator
+        run: xcrun simctl spawn "$SIMULATOR_UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool YES
+
+      # Same oracles as the gate: UI tests retried up to twice (a pass on retry is reported); hosted and iPad tests get
+      # no retries; the complete result bundle is verified, then every planned test must have a result.
+      # tests.json is exported before verifying, so a failing run still yields per-test results.
+      - name: Run tests
+        id: run
+        continue-on-error: true
+        env:
+          SELECTION: ${{ matrix.selection }}
+          KIND: ${{ matrix.kind }}
+          TITLE: ${{ matrix.name }}
+        run: |
+          set -o pipefail
+          read -ra SEL <<< "$SELECTION"
+          extra=()
+          strict=()
+          case "$KIND" in
+            ui) extra=(-retry-tests-on-failure -test-iterations 3) ;;
+            hosted) strict=(--no-retries-in ClubhouseGoTests) ;;
+            ipad) extra=(-configuration Debug -jobs 2); strict=(--no-retries-in ClubhouseGoTests --no-retries-in ClubhouseGoUITests) ;;
+          esac
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "$DEST" \
+            "${SEL[@]}" \
+            -parallel-testing-enabled NO \
+            "${extra[@]}" \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 \
+            -resultBundlePath TestResults/Rolling.xcresult \
+            2>&1 | tee xcodebuild-rolling.log || true
+          xcrun xcresulttool get test-results tests --path TestResults/Rolling.xcresult > TestResults/tests.json || rm -f TestResults/tests.json
+          status=0
+          python3 scripts/verify-xcresult.py TestResults/Rolling.xcresult "$TITLE" "${strict[@]}" || status=1
+          if [ -f TestResults/tests.json ]; then
+            python3 scripts/ci/verify_selection.py "$SELECTION" TestResults/tests.json || status=1
+          else
+            status=1
+          fi
+          exit $status
+
+      - name: Record outcome
+        if: always()
+        env:
+          SELECTION: ${{ matrix.selection }}
+          KIND: ${{ matrix.kind }}
+          TITLE: ${{ matrix.name }}
+          INDEX: ${{ matrix.index }}
+          RUN: ${{ steps.run.outcome }}
+        run: |
+          python3 scripts/ci/rolling/results.py tests --kind "$KIND" --name "$TITLE" --selection "$SELECTION" \
+            --tests-json TestResults/tests.json --run-outcome "$RUN" --out "outcome/outcome-tests-$INDEX.json"
+
+      # The same kind of upload as ci.yml's test-results-*: the result bundle (with tests.json for #657's fold) and log.
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rolling-test-results-${{ matrix.index }}
+          path: |
+            TestResults
+            xcodebuild-*.log
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-outcome-tests-${{ matrix.index }}
+          path: outcome/
+          retention-days: 14
+
+      - name: Delete iPad simulator
+        if: ${{ always() && matrix.kind == 'ipad' && env.SIMULATOR_UDID != '' }}
+        run: |
+          xcrun simctl shutdown "$SIMULATOR_UDID" || true
+          xcrun simctl delete "$SIMULATOR_UDID"
+
+      - name: Fail on failed tests
+        if: steps.run.outcome == 'failure'
+        run: exit 1
+
+  verdict:
+    name: Rolling verdict
+    needs: [plan, swift-packages, build, release-build, tests]
+    if: ${{ always() && needs.plan.outputs.cycle == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.verdict.outputs.result }}
+      file: ${{ steps.verdict.outputs.file }}
+      bisect: ${{ steps.verdict.outputs.bisect }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: rolling-plan
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rolling-outcome-*
+          path: outcomes
+          merge-multiple: true
+
+      - name: Decide
+        id: verdict
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s' "$NEEDS" > needs.json
+          python3 scripts/ci/rolling/verdict.py --plan rolling-plan.json --outcomes outcomes --needs needs.json --out verdict/verdict.json
+
+      # The next run reads this to find its base, carried work and still-failing keys.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rolling-verdict
+          path: verdict/verdict.json
+          retention-days: 90
+
+      - name: Fail a red run
+        if: steps.verdict.outputs.result == 'red'
+        run: exit 1
+
+  # Applying writers share #659's lock (FILING_CONCURRENCY_GROUP = "ci-flake-filing", queue: max) with #665 and lane B;
+  # a dry run takes a group of its own. GitHub keeps up to 100 pending jobs per group and cancels overflow: a cancelled
+  # writer shows in "Filing status" below, its inputs stay in the rolling-verdict and rolling-bisect artifacts, and
+  # the next run re-files every still-failing key that has no open issue.
+  file-breakage:
+    name: File breakage issues
+    needs: [plan, verdict]
+    if: ${{ always() && needs.verdict.outputs.file == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: ${{ vars.CI_ROLLING_APPLY == 'true' && 'ci-flake-filing' || format('ci-rolling-dry-run-{0}-{1}', github.run_id, github.job) }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: rolling-verdict
+
+      - name: File or update issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLY: ${{ vars.CI_ROLLING_APPLY == 'true' && 'true' || 'false' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          args=()
+          [ "$APPLY" = true ] && args+=(--apply)
+          python3 scripts/ci/rolling/file_issues.py verdict --repo "$GITHUB_REPOSITORY" --verdict verdict.json \
+            --run-url "$RUN_URL" --run-id "$GITHUB_RUN_ID" --out filing/verdict-filing.json "${args[@]}"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-filing-verdict
+          path: filing/
+          retention-days: 30
+
+  bisect-plan-1:
+    name: Bisect plan, round 1
+    needs: verdict
+    if: ${{ always() && needs.verdict.outputs.bisect == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.next.outputs.matrix }}
+      more: ${{ steps.next.outputs.more }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rolling-verdict
+      - id: next
+        run: python3 scripts/ci/rolling/bisect_plan.py next --verdict verdict.json --round 1
+
+  probe-1:
+    name: ${{ matrix.name }}
+    needs: [plan, bisect-plan-1]
+    if: ${{ always() && needs.bisect-plan-1.outputs.more == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.bisect-plan-1.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          path: probe
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.swift
+        with:
+          node-version-file: probe/.nvmrc
+      - uses: ./.github/actions/setup-xcode
+        with:
+          boot-simulator: ${{ matrix.app }}
+      - name: Wait for simulator boot
+        if: matrix.app
+        timeout-minutes: 5
+        run: python3 scripts/ci/wait_simulator.py "$SIMULATOR_UDID"
+      - name: Re-run the failing keys on this commit
+        env:
+          KEYS: ${{ matrix.keys }}
+          SHA: ${{ matrix.sha }}
+          POSITION: ${{ matrix.position }}
+        run: python3 scripts/ci/rolling/probe.py --src probe --keys "$KEYS" --sha "$SHA" --position "$POSITION" --out "probes/probe-1-$POSITION.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-probe-1-${{ matrix.position }}
+          path: probes/
+          retention-days: 14
+
+  bisect-plan-2:
+    name: Bisect plan, round 2
+    needs: [bisect-plan-1, probe-1]
+    if: ${{ always() && needs.bisect-plan-1.outputs.more == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.next.outputs.matrix }}
+      more: ${{ steps.next.outputs.more }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rolling-verdict
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rolling-probe-*
+          path: probes
+          merge-multiple: true
+      - id: next
+        run: python3 scripts/ci/rolling/bisect_plan.py next --verdict verdict.json --probes probes --round 2
+
+  probe-2:
+    name: ${{ matrix.name }}
+    needs: [plan, bisect-plan-2]
+    if: ${{ always() && needs.bisect-plan-2.outputs.more == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.bisect-plan-2.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          path: probe
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.swift
+        with:
+          node-version-file: probe/.nvmrc
+      - uses: ./.github/actions/setup-xcode
+        with:
+          boot-simulator: ${{ matrix.app }}
+      - name: Wait for simulator boot
+        if: matrix.app
+        timeout-minutes: 5
+        run: python3 scripts/ci/wait_simulator.py "$SIMULATOR_UDID"
+      - name: Re-run the failing keys on this commit
+        env:
+          KEYS: ${{ matrix.keys }}
+          SHA: ${{ matrix.sha }}
+          POSITION: ${{ matrix.position }}
+        run: python3 scripts/ci/rolling/probe.py --src probe --keys "$KEYS" --sha "$SHA" --position "$POSITION" --out "probes/probe-2-$POSITION.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-probe-2-${{ matrix.position }}
+          path: probes/
+          retention-days: 14
+
+  bisect-plan-3:
+    name: Bisect plan, round 3
+    needs: [bisect-plan-2, probe-2]
+    if: ${{ always() && needs.bisect-plan-2.outputs.more == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.next.outputs.matrix }}
+      more: ${{ steps.next.outputs.more }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rolling-verdict
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rolling-probe-*
+          path: probes
+          merge-multiple: true
+      - id: next
+        run: python3 scripts/ci/rolling/bisect_plan.py next --verdict verdict.json --probes probes --round 3
+
+  probe-3:
+    name: ${{ matrix.name }}
+    needs: [plan, bisect-plan-3]
+    if: ${{ always() && needs.bisect-plan-3.outputs.more == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.bisect-plan-3.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          path: probe
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.swift
+        with:
+          node-version-file: probe/.nvmrc
+      - uses: ./.github/actions/setup-xcode
+        with:
+          boot-simulator: ${{ matrix.app }}
+      - name: Wait for simulator boot
+        if: matrix.app
+        timeout-minutes: 5
+        run: python3 scripts/ci/wait_simulator.py "$SIMULATOR_UDID"
+      - name: Re-run the failing keys on this commit
+        env:
+          KEYS: ${{ matrix.keys }}
+          SHA: ${{ matrix.sha }}
+          POSITION: ${{ matrix.position }}
+        run: python3 scripts/ci/rolling/probe.py --src probe --keys "$KEYS" --sha "$SHA" --position "$POSITION" --out "probes/probe-3-$POSITION.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-probe-3-${{ matrix.position }}
+          path: probes/
+          retention-days: 14
+
+  bisect-final:
+    name: Bisect result
+    needs: [verdict, bisect-plan-1, probe-1, bisect-plan-2, probe-2, bisect-plan-3, probe-3]
+    if: ${{ always() && needs.verdict.outputs.bisect == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      revert: ${{ steps.final.outputs.revert }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rolling-verdict
+      - uses: actions/download-artifact@v4
+        continue-on-error: true # no probe ran (e.g. every key's head probe was cancelled)
+        with:
+          pattern: rolling-probe-*
+          path: probes
+          merge-multiple: true
+      - id: final
+        run: python3 scripts/ci/rolling/bisect_plan.py final --verdict verdict.json --probes probes --out bisect/bisect.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rolling-bisect
+          path: bisect/bisect.json
+          retention-days: 90
+
+  # The one job that can push: only refs/heads/ci-rolling/revert-<sha> (asserted in revert.py), never main, never forced.
+  # It opens the PR and never merges it. Dry-run unless CI_ROLLING_APPLY is 'true'.
+  revert:
+    name: Open revert PR
+    needs: [bisect-final]
+    if: ${{ always() && needs.bisect-final.outputs.revert == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: ${{ vars.CI_ROLLING_APPLY == 'true' && 'ci-flake-filing' || format('ci-rolling-dry-run-{0}-{1}', github.run_id, github.job) }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: ${{ vars.CI_ROLLING_APPLY == 'true' }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: rolling-verdict
+          path: state
+      - uses: actions/download-artifact@v4
+        with:
+          name: rolling-bisect
+          path: state
+      - name: Revert the pinned commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLY: ${{ vars.CI_ROLLING_APPLY == 'true' && 'true' || 'false' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          args=()
+          [ "$APPLY" = true ] && args+=(--apply)
+          python3 scripts/ci/rolling/revert.py --repo "$GITHUB_REPOSITORY" --bisect state/bisect.json \
+            --verdict state/verdict.json --run-url "$RUN_URL" --out reverts/reverts.json "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-reverts
+          path: reverts/
+          retention-days: 30
+
+  file-bisect:
+    name: Update breakage issues
+    needs: [file-breakage, bisect-final, revert]
+    if: ${{ always() && needs.bisect-final.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: ${{ vars.CI_ROLLING_APPLY == 'true' && 'ci-flake-filing' || format('ci-rolling-dry-run-{0}-{1}', github.run_id, github.job) }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rolling-verdict
+          path: state
+      - uses: actions/download-artifact@v4
+        with:
+          name: rolling-bisect
+          path: state
+      - uses: actions/download-artifact@v4
+        continue-on-error: true # no revert job ran
+        with:
+          name: rolling-reverts
+          path: state
+      - name: Comment the bisect result and route flakes to #659
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLY: ${{ vars.CI_ROLLING_APPLY == 'true' && 'true' || 'false' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          args=()
+          [ "$APPLY" = true ] && args+=(--apply)
+          [ -f state/reverts.json ] && args+=(--reverts state/reverts.json)
+          python3 scripts/ci/rolling/file_issues.py bisect --repo "$GITHUB_REPOSITORY" --verdict state/verdict.json \
+            --bisect state/bisect.json --run-url "$RUN_URL" --run-id "$GITHUB_RUN_ID" --out filing/bisect-filing.json "${args[@]}"
+      # Non-reproducing failures not yet filed through #659's helper stay here as receipts, never dropped.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-flake-receipts
+          path: filing/
+          retention-days: 90
+
+  # Makes a writer that was cancelled (queue overflow, timeout) or failed visible on the run page.
+  filing-status:
+    name: Filing status
+    needs: [verdict, file-breakage, bisect-final, revert, file-bisect]
+    if: ${{ always() && needs.verdict.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Report writers that did not finish
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s' "$NEEDS" | python3 -c '
+          import json, os, sys
+          needs = json.load(sys.stdin)
+          lines = ["### Filing status", ""]
+          bad = []
+          for job in ("file-breakage", "revert", "file-bisect"):
+              result = needs.get(job, {}).get("result", "unknown")
+              lines.append(f"- {job}: {result}")
+              if result in ("cancelled", "failure"):
+                  bad.append(job)
+          if bad:
+              lines += ["", "**Not finished: " + ", ".join(bad) + ".** Inputs are kept in the rolling-verdict and rolling-bisect "
+                        "artifacts; the next rolling run re-files still-failing keys with no open issue."]
+              for job in bad:
+                  print(f"::warning title=Rolling filing::{job} did not finish (cancelled or failed); see the run summary")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write("\n".join(lines) + "\n")
+          '
