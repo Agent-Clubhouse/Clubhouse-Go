@@ -1,0 +1,100 @@
+from pathlib import Path
+import json
+import sys
+import unittest
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import plan
+import run
+
+
+class ScopeControls(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.timing=json.loads((plan.ROOT/'scripts/ci/fast/timings.json').read_text())
+        cls.suites,cls.files=plan.inventory(plan.ROOT)
+
+    def select(self, paths, diff=''):
+        return plan.select(plan.ROOT,paths,diff,self.timing)
+
+    def test_fixed_smoke_retains_security_regression_and_no_broad_escalation(self):
+        m=self.select(['scripts/ci/fast/run.py'],'diff --git a/scripts/ci/fast/run.py b/scripts/ci/fast/run.py\n+privacy Grant Recovery Unicode')
+        self.assertEqual(len(m['selection']),11)
+        self.assertEqual(m['areas'],[])
+        self.assertIn('-only-testing:ClubhouseGoUITests/CompanionPermissionMenuUITests/testFullAccessConfirmationExplainsUnpromptedEditsAndCommands',m['selection'])
+        self.assertEqual(m['estimate']['unknown_methods_at_60s'],0)
+        self.assertGreater(len(m['deferred']),50)
+
+    def test_every_protected_area_keeps_whole_proofs_over_budget(self):
+        scope=plan.module(plan.ROOT/'scripts/ci/ui_scope.py','scope_for_test')
+        for area in plan.PROTECTED:
+            with self.subTest(area=area):
+                keyword=scope.JOURNEYS[area][0][0]
+                m=self.select(['Annex/Annex/Companion/Domain/'+keyword+'.swift'])
+                for proof in scope.JOURNEYS[area][1]:
+                    self.assertIn('-only-testing:ClubhouseGoUITests/'+proof.split('/')[0],m['selection'])
+                self.assertTrue(m['estimate']['over_target'])
+
+    def test_edited_hosted_and_ui_classes_are_whole_and_subsume_smoke(self):
+        m=self.select(['Annex/AnnexUITests/CompanionPreviewSmokeTests.swift',
+                       'Annex/AnnexTests/CompanionDispatcherNameTests.swift'])
+        selected={r['selector']:r for r in m['selected']}
+        for key in ['ClubhouseGoUITests/CompanionPreviewSmokeTests','ClubhouseGoTests/CompanionDispatcherNameTests']:
+            self.assertEqual(selected[key]['methods'],self.suites[key]['methods'])
+        self.assertFalse(any(s.startswith('-only-testing:ClubhouseGoUITests/CompanionPreviewSmokeTests/') for s in m['selection']))
+
+    def test_hub_protected_hunk_and_unknown_are_not_silently_lost(self):
+        path='Annex/Annex/Companion/Domain/CompanionStore.swift'
+        m=self.select([path],f'diff --git a/{path} b/{path}\n@@ -1 +1 @@ func updateGrantPermissions\n+change')
+        self.assertIn('security',m['areas'])
+        self.assertIn(path,m['unmapped_product_files'])
+        self.assertIn('-only-testing:ClubhouseGoUITests/CompanionGrantRequestUITests',m['selection'])
+
+    def test_ordinary_hosted_never_exceeds_discretionary_budget(self):
+        m=self.select(['Annex/Annex/Companion/Domain/CompanionProjectPage.swift'])
+        self.assertLessEqual(m['estimate']['ordinary_hosted_seconds'],180)
+        self.assertTrue(m['existing_ci_unchanged'])
+        self.assertTrue(m['advisory'])
+        self.assertTrue(any(r['suite']=='ClubhouseGoUITests/CompanionHeaderReflowUITests' for r in m['deferred']))
+
+    def test_unknown_timing_reserves_sixty_and_missing_smoke_fails(self):
+        empty={'methods':{},'hosted':{}}
+        m=plan.select(plan.ROOT,[], '',empty)
+        self.assertEqual(m['estimate']['test_p75_seconds'],660)
+        self.assertEqual(m['estimate']['unknown_methods_at_60s'],11)
+        with self.assertRaises(KeyError):
+            plan.cost('ClubhouseGoTests/NoSuchClass',self.suites,empty)
+
+
+class VerdictControls(unittest.TestCase):
+    def test_tool_errors_missing_inventory_and_red_are_not_success(self):
+        self.assertTrue(run.verdict_ok(0,0,0,0,[]))
+        self.assertTrue(run.verdict_ok(0,65,0,0,[]))
+        for args in [(0,17,0,0,[]),(0,0,1,0,[]),(0,0,0,9,[]),(0,0,0,0,['missing']),(1,0,0,0,[])]:
+            self.assertFalse(run.verdict_ok(*args))
+
+    def test_real_swift_suite_identity_must_have_every_terminal(self):
+        suite='CompanionDispatcherNameTests'
+        methods=plan.inventory(plan.ROOT)[0]['ClubhouseGoTests/'+suite]['methods']
+        manifest={'selection':['-only-testing:ClubhouseGoTests/'+suite],
+                  'selected':[{'selector':'ClubhouseGoTests/'+suite,'methods':methods}]}
+        def result(names):
+            return {'testNodes':[{'nodeType':'Unit test bundle','name':'ClubhouseGoTests','children':[
+                {'nodeType':'Test Suite','name':suite,'children':[
+                    {'nodeType':'Test Case','nodeIdentifier':suite+'/'+m+'()','name':m+'()', 'result':'Passed'} for m in names]}]}]}
+        self.assertEqual(run.inventory_issues(manifest,result(methods)),[])
+        self.assertTrue(any(methods[0] in s for s in run.inventory_issues(manifest,result(methods[1:]))))
+        self.assertTrue(run.inventory_issues(manifest,{}))
+
+    def test_workflow_is_advisory_ready_pr_only_and_owned_files(self):
+        text=(plan.ROOT/'.github/workflows/ci-fast.yml').read_text()
+        self.assertIn('types: [opened, reopened, synchronize, ready_for_review]',text)
+        self.assertIn('github.event.pull_request.draft == false',text)
+        self.assertNotIn('auto_merge',text)
+        self.assertNotIn('pull_request_target',text)
+        self.assertEqual(text.count('runs-on: macos-26'),1)
+        self.assertNotIn('workflow_dispatch',text)
+        self.assertNotIn('continue-on-error',text)
+
+
+if __name__=='__main__':unittest.main()

@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Advisory experiment only: do not change the existing CI selection."""
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import re
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[3]
+PROTECTED = ('privacy', 'security', 'destructive', 'data')
+EXTRA_RISK = {'security': ('Security', 'Credential', 'Certificate', 'Identity', 'Keychain', 'PinnedIO'),
+              'privacy': ('Screenshot', 'Telemetry', 'Capture'),
+              'destructive': ('Clear', 'Forget', 'Delete', 'Reset'), 'data': ('Persistence', 'Restoration')}
+
+
+def module(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    value = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(value)
+    return value
+
+
+def inventory(root):
+    """Own only genuine suite declarations, including hosted Swift Testing suites."""
+    clean = module(root / 'scripts/ci/verify_selection.py', 'fast_selection').code_only
+    rows = {}
+    files = {}
+    for bundle, directory in [('ClubhouseGoUITests', 'Annex/AnnexUITests'), ('ClubhouseGoTests', 'Annex/AnnexTests')]:
+        for path in sorted((root / directory).glob('*.swift')):
+            code = clean(path.read_text())
+            for match in re.finditer(r'\b(?:class|struct)\s+(\w+)[^{]*\{', code):
+                i, depth = match.end(), 1
+                while i < len(code) and depth:
+                    depth += {'{':1, '}':-1}.get(code[i], 0)
+                    i += 1
+                body = code[match.end():i-1]
+                xctest = re.findall(r'\bfunc\s+(test\w+)\s*\(\s*\)', body)
+                swift = [re.search(r'\bfunc\s+(\w+)\s*\(', body[m.end():]).group(1)
+                         for m in re.finditer(r'@Test\b', body)]
+                methods = sorted(set(xctest + swift))
+                if methods:
+                    key = bundle + '/' + match[1]
+                    if key in rows:
+                        raise ValueError('Duplicate suite identity: ' + key)
+                    rows[key] = {'methods': methods, 'swift_testing': bool(swift), 'file': str(path.relative_to(root))}
+                    files.setdefault(str(path.relative_to(root)), []).append(key)
+    return rows, files
+
+
+def cost(selector, suites, timing):
+    bundle, cls, *method = selector.split('/')
+    methods = method or suites[bundle + '/' + cls]['methods']
+    table = timing['methods'] if bundle == 'ClubhouseGoUITests' else None
+    values = [(table.get(cls, {}).get(m) if table is not None else timing.get('hosted', {}).get(cls+'/'+m)) for m in methods]
+    return sum(v.get('p75', 60) if v else 60 for v in values), sum(v is None for v in values)
+
+
+def select(root, changed, diff, timing):
+    scope = module(root / 'scripts/ci/ui_scope.py', 'existing_scope')
+    suites, files = inventory(root)
+    selected, reasons = set(), {}
+
+    def add(selector, why):
+        parts = selector.split('/')
+        key = '/'.join(parts[:2])
+        if key not in suites or (len(parts) == 3 and parts[2] not in suites[key]['methods']):
+            raise ValueError('Configured selection no longer exists: ' + selector)
+        selected.add(selector)
+        reasons.setdefault(selector, []).append(why)
+
+    for item in scope.SMOKE:
+        add('ClubhouseGoUITests/' + item, 'fixed smoke; never quarantined')
+    for path in changed:
+        for suite in files.get(path, []):
+            add(suite, 'edited test class; whole, over budget if necessary')
+    product = [p for p in changed if p.startswith(('Annex/Annex/', 'Tests/', 'Vendor/'))]
+    areas = set()
+    product_diff = '\n'.join(block for block in diff.split('diff --git ') if any(('a/' + p + ' b/' + p) in block.split('\n', 1)[0] for p in product))
+    risk_context = '\n'.join(product) + '\n' + product_diff
+    # A protected symbol in a hub hunk still selects its whole proof classes.
+    for area, (keywords, _, _, _) in scope.JOURNEYS.items():
+        names = list(keywords) + list(EXTRA_RISK.get(area, ()))
+        if any(word.lower() in risk_context.lower() for word in names):
+            areas.add(area)
+    for area in sorted(areas & set(PROTECTED)):
+        keywords, proofs, _, _ = scope.JOURNEYS[area]
+        for proof in proofs:
+            add('ClubhouseGoUITests/' + proof.split('/')[0], f'protected {area}; whole class')
+        names = list(keywords) + list(EXTRA_RISK.get(area, ()))
+        for suite in suites:
+            if suite.startswith('ClubhouseGoTests/') and any(k.lower() in suite.lower() for k in names):
+                add(suite, f'protected {area}; whole hosted class')
+    # Unplaceable hub lines are explicit deferrals. The original CI still covers
+    # them. Protected names above are never subject to the discretionary budget.
+    budget, used = 180.0, 0.0
+    candidates = []
+    for suite in suites:
+        if suite.startswith('ClubhouseGoTests/') and any(any(k.lower() in suite.lower() for k in scope.JOURNEYS[a][0]) for a in areas):
+            if suite not in selected:
+                seconds, _ = cost(suite, suites, timing)
+                candidates.append((seconds, suite))
+    for seconds, suite in sorted(candidates):
+        if used + seconds <= budget:
+            add(suite, 'ordinary area hosted class; fits discretionary 180s budget')
+            used += seconds
+    # Whole class subsumes its smoke/individual selectors, never duplicate-run it.
+    selected = {s for s in selected if '/'.join(s.split('/')[:2]) == s or '/'.join(s.split('/')[:2]) not in selected}
+    expected = {s: suites['/'.join(s.split('/')[:2])]['methods'] if len(s.split('/')) == 2 else [s.split('/')[2]] for s in sorted(selected)}
+    deferred = []
+    for suite, row in suites.items():
+        covered = set(row['methods']) if suite in selected else {s.split('/')[2] for s in selected if s.startswith(suite+'/')}
+        remaining = sorted(set(row['methods']) - covered)
+        if remaining:
+            deferred.append({'suite':suite, 'methods':remaining, 'reason':'Advisory experiment omission; unchanged existing CI coverage remains authoritative; rolling #664 not assumed'})
+    estimates = [cost(s, suites, timing) for s in selected]
+    seconds = sum(c for c, _ in estimates)
+    return {'advisory':True, 'existing_ci_unchanged':True, 'changed':changed, 'areas':sorted(areas),
+            'selected':[{'selector':s,'reasons':reasons[s], 'methods':expected[s]} for s in sorted(selected)],
+            'deferred':deferred, 'unmapped_product_files':[p for p in product if Path(p).name in scope.HUBS or not any(k.lower() in p.lower() for v in scope.JOURNEYS.values() for k in v[0])],
+            'selection':['-only-testing:'+s for s in sorted(selected)],
+            'estimate':{'test_p75_seconds':seconds,'unknown_methods_at_60s':sum(n for _,n in estimates),
+                        'ordinary_hosted_seconds':used,'build_setup_reserve_seconds':420,
+                        'total_seconds':seconds+420,'target_seconds':900,
+                        'over_target':seconds+420>900,'not_a_runtime_bound':True}}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--base', default='HEAD^1')
+    parser.add_argument('--output', default='fast-results/manifest.json')
+    args = parser.parse_args()
+    names = subprocess.check_output(['git','diff','--name-status','-z','-M',args.base,'HEAD']).decode().split('\0')
+    changed, i = [], 0
+    while i < len(names) and names[i]:
+        status, path = names[i:i+2]; i += 2
+        changed.append(path)
+        if status.startswith(('R','C')):
+            changed.append(names[i]); i += 1
+    diff = subprocess.check_output(['git','diff','-U0',args.base,'HEAD'], text=True)
+    timing = json.loads((ROOT/'scripts/ci/fast/timings.json').read_text())
+    manifest = select(ROOT, sorted(set(changed)), diff, timing)
+    manifest['checkout_sha'] = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
+    manifest['base_sha'] = subprocess.check_output(['git','rev-parse',args.base], text=True).strip()
+    out = ROOT/args.output; out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(manifest,indent=2)+'\n')
+    print(json.dumps({'selected':len(manifest['selection']), 'estimate':manifest['estimate']},indent=2))
+
+
+if __name__ == '__main__':
+    main()
