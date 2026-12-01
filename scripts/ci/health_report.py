@@ -37,9 +37,19 @@ def rate(rows):
 CASE = re.compile(r"Test Case '-\[(\w+)\.(\w+) (\w+)\]' (passed|failed|skipped) \(([\d.]+) seconds\)\.")
 
 
+def sanitize_log_text(text):
+    """Remove terminal commands and controls before any parsing or reporting."""
+    # OSC title/hyperlink/clipboard commands, including C1 forms; never retain
+    # their payload. Bound unterminated sequences to the current log line.
+    text = re.sub(r'(?:\x1b\]|\x9d)[^\r\n]*?(?:\x07|\x1b\\|\x9c|(?=\r?$))', '', text, flags=re.MULTILINE)
+    text = re.sub(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]', '', text)
+    text = re.sub(r'\x1b[ -/]*[0-~]', '', text)
+    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', '', text)
+
+
 def parse_log(log, job):
     rows = []
-    for line in log.splitlines():
+    for line in sanitize_log_text(log).splitlines():
         match = CASE.search(line)
         if match:
             bundle, cls, method, outcome, seconds = match.groups()
@@ -51,7 +61,7 @@ def parse_log(log, job):
 def test_table(attempts, jobs):
     groups = collections.defaultdict(list)
     for a in attempts:
-        groups[(a['run'], a['bundle'], a['test'])].append(a)
+        groups[(a['run'], sanitize_log_text(a['bundle']), sanitize_log_text(a['test']))].append(a)
     table = {}
     for (_, bundle, test), rows in groups.items():
         # Log order within each job, chronological job attempts across workflow reruns.
@@ -170,7 +180,7 @@ def compute(data, start, end):
 
 def safe_log_error(stderr):
     """Keep actionable CLI errors while removing credentials and signed URLs."""
-    text = stderr.decode('utf-8', errors='replace')
+    text = sanitize_log_text(stderr.decode('utf-8', errors='replace'))
     text = re.sub(r'https?://[^\s<>\"\']+', '[redacted URL]', text)
     text = re.sub(r'(?i)authorization:[^\r\n]*', 'Authorization: [redacted]', text)
     text = re.sub(r'(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)', '[redacted token]', text)
@@ -193,7 +203,7 @@ def log_response(returncode, stdout, stderr=b''):
                 headers[key.decode('ascii', errors='ignore').lower()] = value.strip().decode('ascii', errors='ignore')
         if not found:
             body = b''
-    info = {'http_status': status, 'category': None, 'error_body_category': None, 'client_exit_code': returncode}
+    info = {'http_status': status, 'category': None, 'error_body_category': None, 'client_exit_code': returncode, 'bytes_received': len(body)}
     for key in ('x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset', 'retry-after'):
         if headers.get(key, '').isdigit():
             info[key] = int(headers[key])
@@ -208,7 +218,7 @@ def log_response(returncode, stdout, stderr=b''):
         return text, info
     error = (text + '\n' + stderr.decode('utf-8', errors='replace')).lower()
     body_kind = next((kind for pattern, kind in (
-        ('blobnotfound', 'blob_not_found'), ('rate limit', 'rate_limit'),
+        ('terminal escape sequences', 'terminal_escape_sequences'), ('blobnotfound', 'blob_not_found'), ('rate limit', 'rate_limit'),
         ('resource not accessible by integration', 'integration_forbidden'),
         ('accessdenied', 'access_denied'), ('authenticationfailed', 'authentication_failed'),
         ('expired', 'expired'), ('not found', 'not_found')) if pattern in error), 'other')
@@ -221,6 +231,8 @@ def log_response(returncode, stdout, stderr=b''):
         category = 'expired'
     elif body_kind == 'rate_limit' or status == 429:
         category = 'rate_limited'
+    elif body_kind == 'terminal_escape_sequences':
+        category = 'client_escape_sequences'
     elif download and (returncode or status != 200):
         category = 'redirect_download'
     elif status == 403:
@@ -244,6 +256,13 @@ class API:
     def __init__(self, repo):
         self.base = 'repos/' + repo
         self.log_results = {}
+        # New gh releases reject ANSI in piped responses. Opt in only for log
+        # bytes captured in memory, then sanitize before returning to callers.
+        try:
+            help_result = subprocess.run(['gh', 'api', '--help'], capture_output=True, timeout=10)
+            self.log_flags = ['--allow-escape-sequences'] if b'--allow-escape-sequences' in help_result.stdout else []
+        except (subprocess.TimeoutExpired, OSError):
+            self.log_flags = []
 
     def get(self, path, key=None, array=False):
         result = subprocess.run(['gh', 'api', *(['--paginate', '--slurp'] if key or array else []), self.base + path],
@@ -254,7 +273,7 @@ class API:
 
     def log(self, job_id):
         try:
-            result = subprocess.run(['gh', 'api', '--include', self.base + f'/actions/jobs/{job_id}/logs'],
+            result = subprocess.run(['gh', 'api', '--include', *self.log_flags, self.base + f'/actions/jobs/{job_id}/logs'],
                                     capture_output=True, timeout=60)
         except subprocess.TimeoutExpired as error:
             _, info = log_response(1, error.stdout or b'')
@@ -266,7 +285,7 @@ class API:
             return None
         log, info = log_response(result.returncode, result.stdout, result.stderr)
         self.log_results[job_id] = info
-        return log
+        return sanitize_log_text(log) if log is not None else None
 
 
 def collect(api, start, end, workflow):
@@ -393,7 +412,7 @@ def main():
         version = subprocess.run(['gh', '--version'], capture_output=True, text=True, check=True).stdout.splitlines()[0]
         comparison = compare_log_client(args.repo, args.diagnostic_job)
         diagnostic = {'gh_version': version, 'curl': comparison, 'mode': 'single_log_diagnostic', 'job': args.diagnostic_job,
-                      'fetched': log is not None, 'bytes': len(log.encode()) if log is not None else 0,
+                      'fetched': log is not None, 'bytes': api.log_results[args.diagnostic_job].get('bytes_received', 0) if log is not None else 0,
                       **api.log_results[args.diagnostic_job]}
         args.output.mkdir(parents=True, exist_ok=True)
         (args.output/'diagnostic.json').write_text(json.dumps(diagnostic, indent=2)+'\n')

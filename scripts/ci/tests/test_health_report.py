@@ -100,6 +100,35 @@ class HealthTests(unittest.TestCase):
         self.assertIsNone(info['category'])
         self.assertNotIn('secret', json.dumps(info))
 
+    def test_old_and_new_gh_capture_logs_and_strip_terminal_sequences(self):
+        fixture = json.loads((Path(__file__).parent/'fixtures/ci-health-log-escapes.json').read_text())
+        response = b'HTTP/1.1 200 OK\r\nX-Ms-Request-Id: fixture\r\n\r\n'+fixture['log'].encode()
+        for help_text, expected_flag in ((b'old api help', False), (b'--allow-escape-sequences', True)):
+            with self.subTest(new_cli=expected_flag):
+                def run(args, **kwargs):
+                    if args[-1] == '--help':
+                        return subprocess.CompletedProcess(args, 0, help_text, b'')
+                    self.assertEqual('--allow-escape-sequences' in args, expected_flag)
+                    self.assertTrue(kwargs['capture_output'])
+                    self.assertEqual(kwargs['timeout'], 60)
+                    return subprocess.CompletedProcess(args, 0, response, b'')
+                with mock.patch.object(h.subprocess, 'run', side_effect=run):
+                    api = h.API('owner/repo')
+                    log = api.log(10)
+                self.assertNotIn('\x1b', log)
+                self.assertNotIn('NEVER_', log)
+                attempts = h.parse_log(log, self.data['jobs'][0])
+                self.assertEqual(attempts[0]['test'], fixture['expected_test'])
+                self.data['attempts'] = attempts
+                report = self.report()
+                output = h.markdown({'fixture': report}) + json.dumps(report)
+                self.assertNotIn('\x1b', output)
+                self.assertNotIn('NEVER_', output)
+        detail = h.safe_log_error(fixture['stderr'].encode())
+        self.assertIn('download failed', detail)
+        self.assertNotIn('\x1b', detail)
+        self.assertNotIn('NEVER_', detail)
+
     def test_client_error_preserves_cause_and_redacts_signed_urls_and_tokens(self):
         stderr = b'gh: failed to write response: resource temporarily unavailable https://blob.invalid/log?sig=SECRET\nAuthorization: token ghp_NEVERKEEP\ngithub_pat_NEVERKEEP'
         log, info = h.log_response(1, b'HTTP/1.1 200 OK\r\nX-Ms-Request-Id: fixture\r\n\r\npartial log', stderr)
@@ -109,6 +138,19 @@ class HealthTests(unittest.TestCase):
         self.assertNotIn('NEVERKEEP', info['error_detail'])
         self.assertEqual(info['client_exit_code'], 1)
         self.assertEqual(info['category'], 'redirect_download')
+
+    def test_comparison_client_keeps_token_off_argv_and_out_of_results(self):
+        def run(args, **kwargs):
+            self.assertNotIn('NEVER_TOKEN', ' '.join(args))
+            self.assertNotIn('--location-trusted', args)
+            self.assertIn(b'Authorization: Bearer NEVER_TOKEN', kwargs['input'])
+            Path(args[args.index('--output')+1]).write_bytes(b'log\n')
+            return subprocess.CompletedProcess(args, 0, b'200', b'')
+        with mock.patch.dict(h.os.environ, {'GH_TOKEN': 'NEVER_TOKEN'}):
+            with mock.patch.object(h.subprocess, 'run', side_effect=run):
+                result = h.compare_log_client('owner/repo', 42)
+        self.assertEqual(result, {'http_status': 200, 'exit_status': 0, 'bytes': 4})
+        self.assertNotIn('NEVER_TOKEN', json.dumps(result))
 
     def test_missing_logs_report_unknown_instead_of_zero_flakes(self):
         self.data['attempts'] = []
