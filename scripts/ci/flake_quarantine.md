@@ -1,0 +1,55 @@
+# Advisory flake detection and quarantine (#659)
+
+`flake_filing.py` is the stable shared issue API for nightly consumers (#665).
+`flake_quarantine.py` adds registry decisions; it does not select or skip tests.
+`quarantine.py` validates exact bundle/class/method entries and rejects protected
+security, privacy and data-loss proof classes/methods. The checked-in registry
+starts empty. Entries contain `selector`, positive issue number, ISO `date`, and
+`reason`; applying changes requires every referenced issue to be open.
+
+Observation JSON is `{schema_version: 1, observations: [...]}`. Each record has
+`selector`, `run_id`, optional `job_id`/`run_attempt`, `head_sha`, `branch`,
+`created_at`, `url`, `complete`, and ordered `outcomes` (`failed`/`passed`). Optional
+`failing_output` retains an excerpt. Optional `test_timed_out` is per-test evidence,
+never inferred from job timeout. Optional `bisect_no_revert: true` must come from
+#664's bisect result, never from missing evidence.
+
+`plan(observations, registry, today, default_branch='main')` returns actions without
+network writes. `reconcile(..., api, ...)` opens/updates test issues and proposes a
+quarantine PR, never merges it. CLI is dry-run unless `--apply` is supplied:
+
+```sh
+python3 scripts/ci/flake_quarantine.py --observations flake-observations.json
+```
+
+Thresholds examine the last 20 main observations: two failed-first/retry recoveries
+or a failed-then-passing rerun on the same commit classify flaky; three consecutive
+all-failed executions classify broken, with quarantine withheld until explicit
+bisect evidence rules out a revert; two explicit test timeouts classify slow-flaky.
+Protected selectors only file priority issues. PR-only signals only file issues.
+Twenty consecutive complete all-pass main observations propose removal. Incomplete
+observations break the passing streak. The issue stays open while removal is a PR,
+and closes on a subsequent run after removal lands. Quarantines are reflagged at
+14 days. No seed failures are asserted from historical prose.
+
+`flake_observations.py` reuses the daily health API/log measurement logic, including
+all attempts. It reads only trusted main-branch observation artifacts from the
+filing workflow, replaces rerun records, and retains the last 20 observations per
+selector/branch. Bootstrap and weekly refresh fetch seven days; CI completion
+updates only that run. Missing logs make its observations incomplete. XCTest logs
+provide retry ordering, failing context and run/job links; Swift Testing formats
+without XCTest records remain unavailable until their receipts are integrated.
+
+The separate Linux workflow is advisory, serialized, and uses a write token only
+on default-branch runs. PR execution tests inert fixtures with read-only contents
+access and uploads explicitly named fixture decisions. No `ci:full` is requested.
+GitHub must allow Actions to create PRs; denied writes fail the advisory job and
+leave its observations/actions artifacts for diagnosis. Registry PRs run the
+existing checks and require the project's existing landing process. They are not
+auto-merged by this helper.
+
+Verifier integration waits for #656. Until then this branch is work in progress;
+do not land the automation before quarantine-aware result verdicts are present.
+Selection must remain unchanged: quarantined tests run and report, with only their
+individual failures excluded from the verdict. Missing or unexplained skipped
+results must remain failures, including for quarantined tests.

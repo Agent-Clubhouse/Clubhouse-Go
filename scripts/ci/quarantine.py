@@ -1,0 +1,65 @@
+"""Quarantine registry validation shared by reporters, planners and verdict checks."""
+import datetime as dt
+import fnmatch
+import json
+from pathlib import Path
+
+# Conservative class patterns also cover new methods in these proof areas. Entries
+# are always exact bundle/class/method selectors; class/wildcard entries are forbidden.
+PROTECTED_CLASSES = (
+    'FeedbackTriggersUITests', 'FeedbackDiagnosticsWireUITests', 'FeedbackMenuAttachmentUITests',
+    'FramebriarShakeUITests', 'FramebriarShakeDiagnosticsUITests',
+    'CompanionPermissionMenuUITests', 'CompanionPermissionStatusUITests',
+    'CompanionGrantRequestUITests', 'QA368GrantLayoutUITests', 'CompanionAppLifetimeUITests',
+    'CompanionRecoveryIntegrationUITests', 'CompanionUnicodeFocusUITests', 'CompanionComposerPasteUITests',
+    '*Privacy*', '*Diagnostic*', '*Keychain*', '*Certificate*', '*Pinning*', '*Pinned*',
+    '*Grant*', '*Permission*', '*Recovery*', '*Persistence*', '*LocalStorage*',
+    'CompanionRedesignTests', 'CompanionContentTests', 'CompanionIconStoreTests',
+    'CompanionNetworkTests', 'RediscoveryTests', 'ProviderControlV2ValueTests',
+    '*Telemetry*', '*Feedback*', '*ComposerPaste*', '*UnicodeFocus*', '*Reset*',
+    '*Deletion*', '*Delete*', '*Forget*', '*Approval*', '*Access*',
+    'FramebriarIntegrationTests', 'AdversarialTests', 'AnnexNetworkTests',
+    'CompanionDispatcherSettings*',
+)
+PROTECTED_METHODS = ('*/CompanionDispatcherUITests/testBehaviorClearChatAndForgetEverything',)
+DEFAULT_PATH = Path(__file__).with_name('quarantine.json')
+
+
+def protected(selector):
+    parts = selector.split('/')
+    if len(parts) != 3:
+        raise ValueError('Expected exact bundle/class/method selector: ' + selector)
+    method = parts[2].lower()
+    sensitive_method = any(word in method for word in ('keychain', 'certificate', 'privatekey', 'publickey',
+        'pinning', 'credential', 'privacy', 'redact', 'dataloss', 'forgeteverything', 'clearchat'))
+    return sensitive_method or any(fnmatch.fnmatchcase(parts[1], p) for p in PROTECTED_CLASSES) or any(
+        fnmatch.fnmatchcase(selector, p) for p in PROTECTED_METHODS)
+
+
+def validate(registry, issue_is_open=None):
+    if registry.get('schema_version') != 1 or not isinstance(registry.get('tests'), list):
+        raise ValueError('Unsupported quarantine registry')
+    seen = set()
+    for entry in registry['tests']:
+        selector = entry['selector']
+        if any(c in selector for c in '*?[]') or len(selector.split('/')) != 3 or any(not p for p in selector.split('/')):
+            raise ValueError('Quarantine must name an exact test: ' + selector)
+        if protected(selector):
+            raise ValueError('Protected test cannot be quarantined: ' + selector)
+        if selector in seen:
+            raise ValueError('Duplicate quarantine: ' + selector)
+        seen.add(selector)
+        if not isinstance(entry['issue'], int) or entry['issue'] <= 0 or not entry['reason'].strip():
+            raise ValueError('Quarantine needs an issue and reason')
+        dt.date.fromisoformat(entry['date'])
+        if issue_is_open is not None and not issue_is_open(entry['issue']):
+            raise ValueError('Quarantine issue must be open: ' + selector)
+    return registry
+
+
+def load(path=DEFAULT_PATH):
+    return validate(json.loads(Path(path).read_text()))
+
+
+def selectors(path=DEFAULT_PATH):
+    return {entry['selector'] for entry in load(path)['tests']}
