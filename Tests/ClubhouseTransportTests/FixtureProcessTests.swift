@@ -33,6 +33,8 @@ import Testing
 /// stalls every other test, including ones that measure their own deadlines. One fixture per core ignores SIGTERM and exits
 /// only once a probe, which needs a pool thread, has run. If the stops held the pool, the probe could run only after their
 /// grace period, when SIGKILL had already ended them. The oracle is the order of events, not a duration.
+/// Width limit: one fixture per active processor saturates the pool only if the pool is no wider than that. At default width
+/// a regression is caught only then; under LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 (width 1) it is always caught.
 @Test(.timeLimit(.minutes(2))) func stoppingFixturesLeavesTheCooperativePoolFree() async throws {
     final class Events: @unchecked Sendable {
         private let lock = NSLock()
@@ -70,5 +72,28 @@ import Testing
     for fixture in fixtures {
         #expect(fixture.process.terminationReason == .exit && fixture.process.terminationStatus == 0, "Ended by SIGKILL, not by the release")
     }
+}
+
+/// A body that throws still stops its fixture, and a stop whose task is cancelled mid-grace still sends SIGKILL after the
+/// grace period and reaps the exit: cancellation never cuts cleanup short.
+@Test(.timeLimit(.minutes(1))) func stoppingSurvivesAThrowAndACancellationMidGrace() async throws {
+    struct Thrown: Error {}
+    let thrown = try FixtureProcess(executableURL: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "echo ready; exec /bin/sleep 30"])
+    await #expect(throws: Thrown.self) {
+        try await thrown.stopping {
+            #expect(try await thrown.readLine() == Data("ready".utf8))
+            throw Thrown()
+        }
+    }
+    #expect(!thrown.process.isRunning && thrown.process.terminationReason == .uncaughtSignal && thrown.process.terminationStatus == SIGTERM)
+
+    let ignoring = try FixtureProcess(executableURL: URL(fileURLWithPath: "/bin/sh"),
+                                      arguments: ["-c", "trap '' TERM; echo ready; while :; do sleep 0.05; done"])
+    #expect(try await ignoring.readLine() == Data("ready".utf8))
+    let stopping = Task { await ignoring.stop(gracePeriod: .milliseconds(200)) }
+    try await Task.sleep(for: .milliseconds(50))
+    stopping.cancel()
+    await stopping.value
+    #expect(!ignoring.process.isRunning && ignoring.process.terminationReason == .uncaughtSignal && ignoring.process.terminationStatus == SIGKILL)
 }
 #endif

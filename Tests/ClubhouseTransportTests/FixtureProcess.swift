@@ -4,8 +4,7 @@ import Foundation
 import Testing
 import ClubhouseTransport
 
-/// Its state is a Process, a Pipe and a DispatchGroup, each safe to use from any thread.
-final class FixtureProcess: @unchecked Sendable {
+final class FixtureProcess: Sendable {
     let process = Process()
     let output = Pipe()
     private let termination = DispatchGroup()
@@ -56,26 +55,44 @@ final class FixtureProcess: @unchecked Sendable {
         }
     }
 
-    /// `waitForExit` on a Dispatch thread, so an async test suspends instead of blocking a cooperative-pool thread.
+    /// Whether the fixture exits within `timeout` of this call. The wait runs on a Dispatch thread, so an async test suspends
+    /// instead of blocking a cooperative-pool thread; the deadline is taken before dispatching, so a late block start can't extend it.
     func exited(within timeout: DispatchTimeInterval) async -> Bool {
-        let termination = termination
+        let termination = termination, deadline = DispatchTime.now() + timeout
         return await withCheckedContinuation { continuation in
-            DispatchQueue.global().async { continuation.resume(returning: termination.wait(timeout: .now() + timeout) == .success) }
+            DispatchQueue.global().async { continuation.resume(returning: termination.wait(timeout: deadline) == .success) }
         }
     }
 
-    /// SIGTERM, then SIGKILL after `gracePeriod`. Both waits for the exit run on a Dispatch thread (`exited(within:)`), so the
-    /// test suspends instead of holding a cooperative-pool thread while the fixture shuts down.
+    /// SIGTERM, then SIGKILL `gracePeriod` after this call, then up to `killTimeout` more for the exit. Both deadlines are fixed
+    /// here, and the rest of the sequence runs on its own thread, not a cooperative-pool or global-queue one. So when SIGKILL is
+    /// sent depends neither on a busy pool resuming this task nor on Dispatch starting a block, and the wait holds no pool thread.
     func stop(gracePeriod: DispatchTimeInterval = .seconds(2), killTimeout: DispatchTimeInterval = .seconds(2)) async {
         defer { closeOutput() }
+        let graceDeadline = DispatchTime.now() + gracePeriod
+        let killDeadline = graceDeadline + killTimeout
+        let process = process, termination = termination
         if process.isRunning { process.terminate() }
-        if await exited(within: gracePeriod) { return }
-        if process.isRunning, Darwin.kill(process.processIdentifier, SIGKILL) != 0, errno != ESRCH {
-            Issue.record("Could not kill fixture process \(process.processIdentifier): errno \(errno)")
+        let outcome = await withCheckedContinuation { (continuation: CheckedContinuation<StopOutcome, Never>) in
+            Thread.detachNewThread {
+                if termination.wait(timeout: graceDeadline) == .success { return continuation.resume(returning: .init()) }
+                var outcome = StopOutcome()
+                if process.isRunning, Darwin.kill(process.processIdentifier, SIGKILL) != 0, errno != ESRCH { outcome.killErrno = errno }
+                outcome.reaped = termination.wait(timeout: killDeadline) == .success
+                continuation.resume(returning: outcome)
+            }
         }
-        if !(await exited(within: killTimeout)) {
+        // Issues are recorded here, in the test's task, not on the stopping thread.
+        if let killErrno = outcome.killErrno {
+            Issue.record("Could not kill fixture process \(process.processIdentifier): errno \(killErrno)")
+        }
+        if !outcome.reaped {
             Issue.record("Fixture process \(process.processIdentifier) did not report termination before the deadline")
         }
+    }
+    private struct StopOutcome: Sendable {
+        var killErrno: Int32?
+        var reaped = true
     }
 
     /// Runs `body`, then awaits `stop()` on every exit path, thrown or not. A synchronous `defer` cannot await.
