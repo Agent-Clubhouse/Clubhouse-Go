@@ -141,6 +141,11 @@ def compute(data, start, end):
                 j.get('run_attempt', 1) == r.get('run_attempt', 1) and j.get('completed_at')]
         if r.get('conclusion') and ends:
             wall[r['event'] + '/' + r['conclusion']].append((max(ends) - ts(r['created_at'])).total_seconds() / 60)
+    missing_logs = [x for x in data['missing_logs'] if x['run'] in runs]
+    expected_logs = sum(bool(j.get('runner_name')) and j.get('status') == 'completed' for j in jobs)
+    fetched_logs = max(0, expected_logs-len(missing_logs))
+    gaps = collections.Counter((x.get('category', 'unknown'), x.get('http_status')) for x in missing_logs)
+    tests = test_table([a for a in data['attempts'] if a['run'] in runs], {j['id']: j for j in jobs})
     total = sum(by_event.values())
     return {'start': start.isoformat(), 'end_exclusive': end.isoformat(), 'runs': len(runs), 'merges': merges,
         'merged_head_gate': merged_gate(merged), 'rolling_breakages_already_red_on_pr': rolling_pr_red(),
@@ -153,14 +158,82 @@ def compute(data, start, end):
         'timeouts_by_lane': dict(collections.Counter(j['name'] for j in jobs if timed_out(j))),
         'mac_queue_minutes': distribution([max(0, (ts(j['started_at']) - ts(j['created_at'])).total_seconds()/60) for j in mac]),
         'push_to_verdict_minutes': {k: distribution(v) for k, v in wall.items()},
-        'tests': test_table([a for a in data['attempts'] if a['run'] in runs], {j['id']: j for j in jobs}),
-        'missing_logs': [x for x in data['missing_logs'] if x['run'] in runs],
+        'tests': tests,
+        'test_observation_status': 'unknown' if not tests else 'partial' if missing_logs else 'observed',
+        'log_coverage': {'expected': expected_logs, 'fetched': fetched_logs, 'missing': len(missing_logs),
+                         'failures': [{'category': category, 'http_status': status, 'count': count}
+                                      for (category, status), count in sorted(gaps.items(), key=lambda item: str(item[0]))]},
+        'missing_logs': missing_logs,
         'escapes_per_week': None}
+
+
+def log_response(returncode, stdout, stderr=b''):
+    """Decode gh --include output without retaining credentials or signed URLs."""
+    status = None
+    headers = {}
+    body = stdout
+    if stdout.startswith(b'HTTP/'):
+        separator = b'\r\n\r\n' if b'\r\n\r\n' in stdout else b'\n\n'
+        block, found, body = stdout.partition(separator)
+        match = re.match(rb'HTTP/\S+ (\d{3})', block)
+        status = int(match[1]) if match else None
+        for line in block.splitlines()[1:]:
+            key, colon, value = line.partition(b':')
+            if colon:
+                headers[key.decode('ascii', errors='ignore').lower()] = value.strip().decode('ascii', errors='ignore')
+        if not found:
+            body = b''
+    info = {'http_status': status, 'category': None, 'error_body_category': None}
+    for key in ('x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset', 'retry-after'):
+        if headers.get(key, '').isdigit():
+            info[key] = int(headers[key])
+    download = 'x-ms-request-id' in headers or 'azure' in headers.get('server', '').lower()
+    info['stage'] = 'download' if download else 'api_or_transport'
+    try:
+        text = body.decode('utf-8')
+    except UnicodeDecodeError:
+        return None, dict(info, category='decode', error_body_category='non_utf8')
+    blob_error = text.lstrip('\ufeff \r\n').startswith(('<?xml', '<Error>')) and '<Code>BlobNotFound</Code>' in text
+    if returncode == 0 and status == 200 and text.strip() and not blob_error:
+        return text, info
+    error = (text + '\n' + stderr.decode('utf-8', errors='replace')).lower()
+    body_kind = next((kind for pattern, kind in (
+        ('blobnotfound', 'blob_not_found'), ('rate limit', 'rate_limit'),
+        ('resource not accessible by integration', 'integration_forbidden'),
+        ('accessdenied', 'access_denied'), ('authenticationfailed', 'authentication_failed'),
+        ('expired', 'expired'), ('not found', 'not_found')) if pattern in error), 'other')
+    if status is None:
+        match = re.search(r'HTTP (\d{3})', error, re.IGNORECASE)
+        status = int(match[1]) if match else None
+        info['http_status'] = status
+    category = None
+    if blob_error or status in (404, 410):
+        category = 'expired'
+    elif body_kind == 'rate_limit' or status == 429:
+        category = 'rate_limited'
+    elif download and (returncode or status != 200):
+        category = 'redirect_download'
+    elif status == 403:
+        category = 'forbidden'
+    elif status == 401:
+        category = 'unauthorized'
+    elif status is not None and 300 <= status < 400:
+        category = 'redirect_download'
+    elif status is not None and status != 200:
+        category = 'http_error'
+    elif returncode:
+        category = 'redirect_download' if any(x in error for x in ('redirect', 'dial tcp', 'tls', 'connection', 'no such host')) else 'cli_error'
+    elif not text.strip():
+        category = 'empty_log'
+    if category:
+        return None, dict(info, category=category, error_body_category=body_kind)
+    return text, info
 
 
 class API:
     def __init__(self, repo):
         self.base = 'repos/' + repo
+        self.log_results = {}
 
     def get(self, path, key=None, array=False):
         result = subprocess.run(['gh', 'api', *(['--paginate', '--slurp'] if key or array else []), self.base + path],
@@ -170,11 +243,20 @@ class API:
                 [row for page in pages for row in page] if array else pages)
 
     def log(self, job_id):
-        result = subprocess.run(['gh', 'api', self.base + f'/actions/jobs/{job_id}/logs'],
-                                capture_output=True, text=True)
-        if result.returncode or 'BlobNotFound' in result.stdout:
+        try:
+            result = subprocess.run(['gh', 'api', '--include', self.base + f'/actions/jobs/{job_id}/logs'],
+                                    capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired as error:
+            _, info = log_response(1, error.stdout or b'')
+            self.log_results[job_id] = dict(info, category='timeout', error_body_category='timeout')
             return None
-        return result.stdout
+        except OSError:
+            self.log_results[job_id] = {'http_status': None, 'category': 'cli_error',
+                                        'error_body_category': 'client_launch', 'stage': 'client'}
+            return None
+        log, info = log_response(result.returncode, result.stdout, result.stderr)
+        self.log_results[job_id] = info
+        return log
 
 
 def collect(api, start, end, workflow):
@@ -221,7 +303,7 @@ def collect(api, start, end, workflow):
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         for j, log in zip(eligible, pool.map(lambda j: api.log(j['id']), eligible)):
             if log is None:
-                data['missing_logs'].append({'job': j['id'], 'run': j['run_id']})
+                data['missing_logs'].append({'job': j['id'], 'run': j['run_id'], **api.log_results[j['id']]})
             else:
                 data['attempts'].extend(parse_log(log, j))
     return data
@@ -243,8 +325,18 @@ def markdown(reports):
             f"unknown head: {r['merged_head_gate']['unknown']}.", '',
             'Rolling breakages already red on the causal PR: **n/a** (awaiting #664).', '',
             '### Flakes (failed then passed, including reruns)', '',
-            '| Test | Runs | First failures | Failed all | Recovered | Median s | p75 s | Retry min |',
-            '| --- | --- | --- | --- | --- | --- | --- | --- |']
+            ]
+        if r['test_observation_status'] == 'unknown':
+            lines += ['', '**Unknown**: no test observations are available; this is not evidence of zero flakes.', '']
+        elif r['test_observation_status'] == 'partial':
+            lines += ['', '**Partial**: missing logs can hide failures and recoveries; counts below are observations only.', '']
+        lines += [f"Log coverage: {r['log_coverage']['fetched']}/{r['log_coverage']['expected']} fetched.", '',
+                  '| Missing-log category | HTTP status | Count |', '| --- | --- | --- |']
+        for gap in r['log_coverage']['failures']:
+            lines.append(f"| {gap['category']} | {gap['http_status'] if gap['http_status'] is not None else 'unknown'} | {gap['count']} |")
+        lines += ['', 'Observed flaky tests:', '',
+                  '| Test | Runs | First failures | Failed all | Recovered | Median s | p75 s | Retry min |',
+                  '| --- | --- | --- | --- | --- | --- | --- | --- |']
         for test, s in sorted(r['tests'].items(), key=lambda x: -x[1]['passed_after_failure']):
             if s['passed_after_failure']:
                 lines.append(f"| {test} | {s['runs']} | {s['first_failures']} | {s['failed_all']} | {s['passed_after_failure']} | {s['median_seconds']:.1f} | {s['p75_seconds']:.1f} | {s['retry_minutes']:.1f} |")
@@ -259,9 +351,22 @@ def main():
     parser.add_argument('--workflow', default='ci.yml')
     parser.add_argument('--end', help='Exclusive UTC end (default: today at midnight)')
     parser.add_argument('--days', type=int, nargs='+', default=[7, 30])
+    parser.add_argument('--diagnostic-job', type=int, help='Fetch exactly one log; skip all collection')
     parser.add_argument('--fixture', type=Path)
     parser.add_argument('--output', type=Path, default=Path('ci-health'))
     args = parser.parse_args()
+    if args.diagnostic_job is not None:
+        api = API(args.repo)
+        log = api.log(args.diagnostic_job)
+        diagnostic = {'mode': 'single_log_diagnostic', 'job': args.diagnostic_job,
+                      'fetched': log is not None, 'bytes': len(log.encode()) if log is not None else 0,
+                      **api.log_results[args.diagnostic_job]}
+        args.output.mkdir(parents=True, exist_ok=True)
+        (args.output/'diagnostic.json').write_text(json.dumps(diagnostic, indent=2)+'\n')
+        summary = '# CI log diagnostic\n\n```json\n' + json.dumps(diagnostic, indent=2) + '\n```\n'
+        (args.output/'summary.md').write_text(summary)
+        print(summary)
+        return
     end = ts(args.end) if args.end else dt.datetime.now(dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     data = json.loads(args.fixture.read_text()) if args.fixture else collect(API(args.repo), end-dt.timedelta(days=max(args.days)), end, args.workflow)
     reports = {f'{days} days': compute(data, end-dt.timedelta(days=days), end) for days in args.days}

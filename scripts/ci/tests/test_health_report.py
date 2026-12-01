@@ -3,6 +3,8 @@ import importlib.util
 import json
 from pathlib import Path
 import unittest
+from unittest import mock
+import subprocess
 
 spec = importlib.util.spec_from_file_location('health_report', Path(__file__).resolve().parents[1] / 'health_report.py')
 h = importlib.util.module_from_spec(spec)
@@ -72,6 +74,43 @@ class HealthTests(unittest.TestCase):
         self.assertIsNone(metric['breakages'])
         self.assertIn('#664', metric['reason'])
         self.assertIn('**n/a**', h.markdown({'fixture': self.report()}))
+    def test_log_failure_categories_from_fixtures(self):
+        fixtures = json.loads((Path(__file__).parent/'fixtures/ci-health-log-failures.json').read_text())
+        for fixture in fixtures:
+            with self.subTest(fixture=fixture['name']):
+                if fixture.get('timeout'):
+                    api = h.API('owner/repo')
+                    with mock.patch.object(h.subprocess, 'run', side_effect=subprocess.TimeoutExpired('gh', 60)):
+                        self.assertIsNone(api.log(42))
+                    info = api.log_results[42]
+                else:
+                    stdout = fixture['stdout'].encode()+bytes.fromhex(fixture.get('suffix_hex', ''))
+                    log, info = h.log_response(fixture['exit'], stdout, fixture.get('stderr', '').encode())
+                    self.assertIsNone(log)
+                self.assertEqual(info['http_status'], fixture['status'])
+                self.assertEqual(info['category'], fixture['category'])
+                self.assertEqual(info['error_body_category'], fixture['body'])
+                self.assertNotIn('NEVER_PERSIST', json.dumps(info))
+
+    def test_successful_log_is_body_only_even_with_error_words(self):
+        body = 'fixture mentions rate limit and BlobNotFound inside a valid log\n'
+        log, info = h.log_response(0, ('HTTP/1.1 200 OK\r\nLocation: secret\r\n\r\n'+body).encode())
+        self.assertEqual(log, body)
+        self.assertEqual(info['http_status'], 200)
+        self.assertIsNone(info['category'])
+        self.assertNotIn('secret', json.dumps(info))
+
+    def test_missing_logs_report_unknown_instead_of_zero_flakes(self):
+        self.data['attempts'] = []
+        self.data['missing_logs'] = [{'run': 1, 'job': job, 'category': 'forbidden', 'http_status': 403}
+                                     for job in (10, 12)]
+        report = self.report()
+        self.assertEqual(report['test_observation_status'], 'unknown')
+        self.assertEqual(report['log_coverage'], {'expected': 2, 'fetched': 0, 'missing': 2,
+            'failures': [{'category': 'forbidden', 'http_status': 403, 'count': 2}]})
+        summary = h.markdown({'fixture': report})
+        self.assertIn('**Unknown**', summary)
+        self.assertIn('| forbidden | 403 | 2 |', summary)
 
     def test_green_denominator(self):
         self.data['runs'] += [dict(self.data['runs'][0], id=2, conclusion='success'), dict(self.data['runs'][0], id=3, conclusion=None)]
