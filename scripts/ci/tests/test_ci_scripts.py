@@ -105,9 +105,12 @@ class UIShardTests(unittest.TestCase):
         explicit = [flag.split(":", 1)[1] for flag in only
                     if flag not in (f"-only-testing:{ui_shards.UI_TARGET}", f"-only-testing:{ui_shards.UNIT_TARGET}")]
         self.assertEqual(sorted(skipped), sorted(explicit))
-        unit = [entry for entry in include if f"-only-testing:{ui_shards.UNIT_TARGET}" in entry["selection"].split()]
-        self.assertEqual(unit, [entry for entry in include if entry["unit"]])
-        self.assertEqual(len(unit), 1)
+        # The hosted bundle runs in its own job, never in a UI shard.
+        self.assertFalse([e for e in include if f"-only-testing:{ui_shards.UNIT_TARGET}" in e["selection"].split()])
+
+    def test_a_shard_carrying_the_hosted_bundle_is_rejected(self):
+        with self.assertRaises(SystemExit):
+            ui_shards.matrix([{"name": "a", "tests": ["X"], "unit": True}, {"name": "c", "tests": None}])
 
     def test_listed_classes_exist(self):
         sources = "\n".join(p.read_text() for p in (SCRIPTS.parent / "Annex" / "AnnexUITests").glob("*.swift"))
@@ -119,7 +122,7 @@ class UIShardTests(unittest.TestCase):
                     self.assertIn(f"func {method}(", sources, test)
 
     def test_duplicates_are_rejected(self):
-        bad = [{"name": "a", "tests": ["X"], "unit": True}, {"name": "b", "tests": ["X"]}, {"name": "c", "tests": None}]
+        bad = [{"name": "a", "tests": ["X"]}, {"name": "b", "tests": ["X"]}, {"name": "c", "tests": None}]
         with self.assertRaises(SystemExit):
             ui_shards.matrix(bad)
 

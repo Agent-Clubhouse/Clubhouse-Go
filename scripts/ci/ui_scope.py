@@ -34,7 +34,13 @@ ROOT = Path(__file__).resolve().parents[2]
 UI_DIR, HOSTED_DIR, PRODUCT_DIR = "Annex/AnnexUITests/", "Annex/AnnexTests/", "Annex/Annex/"
 UI_TARGET, UNIT_TARGET = "ClubhouseGoUITests", "ClubhouseGoTests"
 SHARD_TEST_MINUTES = 35.0   # leaves room for retries and setup under the 55-minute job timeout
-HOSTED_MINUTES = 4.0
+# The hosted bundle runs in its own job (the "Hosted unit tests" job), never inside a UI shard. Measured in 71 jobs
+# (Nov 22-30): 227 XCTest cases p90 15.3 minutes plus about 1.6 of Swift Testing.
+HOSTED_MINUTES = 17.0
+# Measured per test job: runner and Xcode setup, artifact unpack, simulator boot and the time to the first test.
+JOB_SETUP_MINUTES = 7.0
+# What a job's predicted duration must leave below its timeout, for retries and variance.
+JOB_RESERVE_MINUTES = 8.0
 MIN_SHARD_MINUTES = 2.0    # a shard under this rides another one instead of paying ~4.4 minutes of setup
 UNSAMPLED_SECONDS = 60.0
 
@@ -268,7 +274,7 @@ def plan(entries, root, changes, diff_text=None):
                     broad = True; reasons.append(f"{candidate}: shared, mixed, deleted or renamed UI test file → broad tier")
                 continue
             if candidate.startswith(HOSTED_DIR):
-                unit = True; reasons.append(f"{candidate}: hosted bundle in the unit shard (iPad's run is daily)")
+                unit = True; reasons.append(f"{candidate}: hosted unit tests job (iPad's run is daily)")
                 continue
             if candidate.startswith(PRODUCT_DIR):
                 unit = True
@@ -303,10 +309,10 @@ def plan(entries, root, changes, diff_text=None):
             "areas": sorted(areas), "reasons": reasons}
 
 
-def pack(selectors, unit, inventory):
-    """First-fit-decreasing shards of at most SHARD_TEST_MINUTES; the hosted bundle rides the first shard, inside it."""
+def pack(selectors, inventory):
+    """First-fit-decreasing UI shards of at most SHARD_TEST_MINUTES."""
     items = sorted(selectors, key=lambda s: -inventory.minutes(s))
-    shards = [{"tests": [], "minutes": HOSTED_MINUTES}] if unit else []
+    shards = []
     for selector in items:
         cost = inventory.minutes(selector)
         for shard in shards:
@@ -322,11 +328,7 @@ def pack(selectors, unit, inventory):
     include = []
     for index, shard in enumerate(shards):
         flags = [f"-only-testing:{UI_TARGET}/{s}" for s in sorted(shard["tests"])]
-        runs_unit = unit and index == 0
-        if runs_unit:
-            flags.append(f"-only-testing:{UNIT_TARGET}")
-        include.append({"name": f"UI scope {index + 1}" + (" + unit tests" if runs_unit else ""),
-                        "selection": " ".join(flags), "unit": runs_unit, "minutes": round(shard["minutes"], 1)})
+        include.append({"name": f"UI scope {index + 1}", "selection": " ".join(flags), "minutes": round(shard["minutes"], 1)})
     return {"include": include}
 
 
@@ -349,7 +351,7 @@ def main(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, root=ROOT)
     entries = parse_changes(Path(args[0]).read_text()) if args else []
     decision = plan(entries, root, load_changes(root), Path(diff).read_text(errors="replace") if diff else None)
     inventory = Inventory(root)
-    matrix = pack(decision["ui"], decision["unit"], inventory)
+    matrix = pack(decision["ui"], inventory)
     total = sum(entry["minutes"] for entry in matrix["include"])
     print(f"UI scope: {len(decision['ui'])} selectors, {len(matrix['include'])} shard(s), ~{total:.1f} test-min; "
           f"areas {decision.get('areas') or 'none'}; broad tier {decision.get('broad', False)}; hosted {decision['unit']}; "

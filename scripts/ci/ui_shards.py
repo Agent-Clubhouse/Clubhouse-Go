@@ -16,8 +16,8 @@ UI_TARGET = "ClubhouseGoUITests"
 UNIT_TARGET = "ClubhouseGoTests"
 
 # Estimates use first-attempt method medians from the 2026-11-16 CI audit.
-# Unsampled methods reserve 60s per appearance/checked viewport; add 5m setup and
-# 5m for hosted tests in the unit shard. These are estimates, not timeout gates.
+# Unsampled methods reserve 60s per appearance/checked viewport; add 5m setup.
+# The hosted unit bundle runs in its own job, not in a shard. These are estimates, not timeout gates.
 # See docs/ci-shard-balance.md for the unchanged inventory and measurement limits.
 SHARDS = [
     {
@@ -101,9 +101,8 @@ SHARDS = [
         ],
     },
     {
-        # Estimated elapsed: 40.8 minutes; timeout/retry policy is unchanged.
-        "name": "UI tests (reading, grants) + unit tests",
-        "unit": True,
+        # Estimated elapsed: 35.8 minutes (hosted tests moved to their own job); timeout/retry policy is unchanged.
+        "name": "UI tests (reading, grants)",
         "tests": [
             "CompanionReadingUITests",
             "CompanionAutoQuotaUITests",
@@ -138,11 +137,9 @@ def matrix(shards=SHARDS):
             flags = [f"-only-testing:{UI_TARGET}"] + [f"-skip-testing:{UI_TARGET}/{test}" for test in listed]
         else:
             flags = [f"-only-testing:{UI_TARGET}/{test}" for test in shard["tests"]]
-        if shard.get("unit"):
-            flags.append(f"-only-testing:{UNIT_TARGET}")
-        include.append({"name": shard["name"], "selection": " ".join(flags), "unit": bool(shard.get("unit"))})
-    if sum(entry["unit"] for entry in include) != 1:
-        raise SystemExit(f"Exactly one shard must run {UNIT_TARGET}")
+        if shard.get("unit") or any(test.startswith(UNIT_TARGET) for test in shard["tests"] or []):
+            raise SystemExit(f"{UNIT_TARGET} runs in the hosted unit tests job, not in a UI shard")
+        include.append({"name": shard["name"], "selection": " ".join(flags)})
     return {"include": include}
 
 
