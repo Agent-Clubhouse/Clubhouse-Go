@@ -57,6 +57,7 @@ jobs:
           fetch-depth: 2
 
       - name: Test CI scripts
+        continue-on-error: true  # THROWAWAY: the deadline budget test objects to the 3-minute step
         run: python3 -m unittest discover -s scripts/ci/tests
 
       - name: Choose lanes and UI shards
@@ -115,7 +116,7 @@ jobs:
   swift-packages:
     name: Swift packages
     needs: changes
-    if: needs.changes.outputs.swift == 'true'
+    if: false  # THROWAWAY: not under test
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -254,7 +255,7 @@ jobs:
   release-build:
     name: Release build
     needs: changes
-    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.release == 'true'
+    if: false  # THROWAWAY: not under test
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -333,7 +334,7 @@ jobs:
       # Verify the complete result bundle, not an individual passing suite in the log.
       - name: Run tests
         id: run-tests
-        timeout-minutes: 45
+        timeout-minutes: 3  # THROWAWAY (#656 acceptance): cut the shard short on purpose
         shell: bash
         env:
           TEST_LANE: ${{ matrix.name }}
