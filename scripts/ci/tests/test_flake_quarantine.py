@@ -58,6 +58,11 @@ class FlakeTests(unittest.TestCase):
         self.assertEqual(f.classify([observation(i, ['failed', 'passed']) for i in (1, 2)])['kind'], 'flaky')
         self.assertTrue(f.classify([observation(1, ['failed']), observation(2, head_sha='commit1')])['same_commit_recovery'])
 
+    def test_single_workflow_rerun_recovery_qualifies(self):
+        row = observation(1, ['failed', 'passed'], workflow_rerun_recovered=True)
+        self.assertTrue(f.classify([row])['eligible'])
+        self.assertEqual(f.classify([row])['kind'], 'flaky')
+
     def test_cross_device_results_are_not_rerun_recovery(self):
         rows = [observation(1, ['failed'], lane='iPad'), observation(2, head_sha='commit1', lane='iPhone')]
         self.assertFalse(f.classify(rows)['same_commit_recovery'])
@@ -148,6 +153,9 @@ class FlakeTests(unittest.TestCase):
         rows = o.from_health(data)
         self.assertEqual(rows[0]['outcomes'], ['failed', 'passed'])
         self.assertTrue(rows[0]['complete'])
+        data['jobs'].append({'id': 6, 'run_attempt': 2, 'started_at': '2026-11-02T00:00:00Z'})
+        data['attempts'][1]['job'] = 6
+        self.assertTrue(o.from_health(data)[0]['workflow_rerun_recovered'])
         data['missing_logs'] = [{'run': 1}]
         self.assertFalse(o.from_health(data)[0]['complete'])
 

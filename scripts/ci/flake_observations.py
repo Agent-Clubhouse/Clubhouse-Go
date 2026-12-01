@@ -26,6 +26,9 @@ def from_health(data):
         observations.append({'selector': selector, 'lane': lane, 'run_id': run_id, 'run_attempt': run.get('run_attempt', 1),
             'job_id': attempts[-1]['job'], 'head_sha': run['head_sha'], 'branch': run['head_branch'], 'event': run['event'],
             'created_at': run['created_at'], 'outcomes': [a['outcome'] for a in attempts],
+            'workflow_rerun_recovered': any(a['outcome'] == 'passed' and any(
+                b['outcome'] == 'failed' and jobs[b['job']].get('run_attempt', 1) < jobs[a['job']].get('run_attempt', 1)
+                for b in attempts[:index]) for index, a in enumerate(attempts)),
             'complete': run['status'] == 'completed' and run_id not in missing,
             'url': run['html_url'], 'source': 'health-report-xctest-logs',
             'failing_output': next((a.get('failure_excerpt') for a in reversed(attempts) if a.get('failure_excerpt')), None)})

@@ -32,7 +32,7 @@ def classify(observations, default_branch='main'):
     by_commit = collections.defaultdict(list)
     for o in rows:
         by_commit[(o['head_sha'], o.get('lane'))].append(o)
-    rerun = any(any('failed' in o['outcomes'] for o in group[:i]) and o['outcomes'][-1] == 'passed'
+    rerun = any(o.get('workflow_rerun_recovered', False) for o in rows) or any(any('failed' in o['outcomes'] for o in group[:i]) and o['outcomes'][-1] == 'passed'
                 for group in by_commit.values() for i, o in enumerate(group))
     broken = (len(recent) >= 3 and len({o['run_id'] for o in recent[-3:]}) == 3 and
               all(o.get('complete') and o.get('outcomes') and all(x == 'failed' for x in o['outcomes']) for o in recent[-3:]))
