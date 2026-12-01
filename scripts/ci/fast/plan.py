@@ -56,7 +56,60 @@ def cost(selector, suites, timing):
     return sum(v.get('p75', 60) if v else 60 for v in values), sum(v is None for v in values)
 
 
-def select(root, changed, diff, timing):
+
+def hunk_ranges(diff, parse_path):
+    """New and old line ranges; a deletion still maps through its old owner."""
+    found, path, old_path = {}, None, None
+    for line in diff.splitlines():
+        if line.startswith('+++ '):
+            path = parse_path(line)
+        elif line.startswith('--- '):
+            old_path = parse_path(line)
+        elif line.startswith('@@'):
+            match = re.match(r'@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@', line)
+            if match:
+                for side, key, first, count in [('before', old_path, match[1], match[2]),
+                                                ('after', path, match[3], match[4])]:
+                    if key:
+                        found.setdefault(key, {'before':[], 'after':[]})[side].append((int(first), int(count if count is not None else 1)))
+    return found
+
+
+def enclosing_names(text, ranges, clean):
+    """Brace-bounded declaration names, not the whole hub body/area list."""
+    code = clean(text)
+    names = set()
+    for match in re.finditer(r'\b(?:(?:class|struct|enum|actor|extension|func)\s+(\w+)[^{};]*|var\s+(\w+)[^\n{};]*)\{', code):
+        depth, index = 1, match.end()
+        while depth and index < len(code):
+            depth += {'{':1, '}':-1}.get(code[index],0)
+            index += 1
+        start = code.count('\n',0,match.start())+1
+        end = code.count('\n',0,index)+1
+        if any(count and first <= end and first+count-1 >= start for first,count in ranges):
+            names.add(match[1] or match[2])
+    return sorted(names)
+
+
+def hub_mapping(root, changed, diff, scope, before=None):
+    clean = module(root/'scripts/ci/verify_selection.py','fast_hub_code').code_only
+    ranges = hunk_ranges(diff, scope.diff_path)
+    mapping = []
+    for path in changed:
+        if Path(path).name not in scope.HUBS:
+            continue
+        line_ranges = ranges.get(path, {'before':[], 'after':[]})
+        after = (root/path).read_text() if (root/path).is_file() else ''
+        old = (before or {}).get(path,'')
+        names = sorted(set(enclosing_names(after,line_ranges['after'],clean) + enclosing_names(old,line_ranges['before'],clean)))
+        areas = [area for area,(keywords,_,_,_) in scope.JOURNEYS.items()
+                 if any(k.lower() in n.lower() for k in list(keywords)+list(EXTRA_RISK.get(area,())) for n in names)]
+        mapping.append({'path':path,'enclosing_names':names,'areas':sorted(areas),
+                        'unplaced':not bool(areas),'line_ranges':line_ranges})
+    return mapping
+
+
+def select(root, changed, diff, timing, before=None):
     scope = module(root / 'scripts/ci/ui_scope.py', 'existing_scope')
     suites, files = inventory(root)
     selected, reasons = set(), {}
@@ -77,7 +130,8 @@ def select(root, changed, diff, timing):
     product = [p for p in changed if p.startswith(('Annex/Annex/', 'Tests/', 'Vendor/'))]
     areas = set()
     product_diff = '\n'.join(block for block in diff.split('diff --git ') if any(('a/' + p + ' b/' + p) in block.split('\n', 1)[0] for p in product))
-    risk_context = '\n'.join(product) + '\n' + product_diff
+    hub_owners = hub_mapping(root, changed, diff, scope, before)
+    risk_context = '\n'.join(product) + '\n' + product_diff + '\n' + '\n'.join(n for row in hub_owners for n in row['enclosing_names'])
     # A protected symbol in a hub hunk still selects its whole proof classes.
     for area, (keywords, _, _, _) in scope.JOURNEYS.items():
         names = list(keywords) + list(EXTRA_RISK.get(area, ()))
@@ -113,11 +167,13 @@ def select(root, changed, diff, timing):
         remaining = sorted(set(row['methods']) - covered)
         if remaining:
             deferred.append({'suite':suite, 'methods':remaining, 'reason':'Advisory experiment omission; unchanged existing CI coverage remains authoritative; rolling #664 not assumed'})
+    mapped_hubs = {row['path'] for row in hub_owners if not row['unplaced']}
     estimates = [cost(s, suites, timing) for s in selected]
     seconds = sum(c for c, _ in estimates)
     return {'advisory':True, 'existing_ci_unchanged':True, 'changed':changed, 'areas':sorted(areas),
+            'hub_mapping':hub_owners,
             'selected':[{'selector':s,'reasons':reasons[s], 'methods':expected[s]} for s in sorted(selected)],
-            'deferred':deferred, 'unmapped_product_files':[p for p in product if Path(p).name in scope.HUBS or not any(k.lower() in p.lower() for v in scope.JOURNEYS.values() for k in v[0])],
+            'deferred':deferred, 'unmapped_product_files':[p for p in product if p not in mapped_hubs and (Path(p).name in scope.HUBS or not any(k.lower() in p.lower() for v in scope.JOURNEYS.values() for k in v[0]))],
             'selection':['-only-testing:'+s for s in sorted(selected)],
             'estimate':{'test_p75_seconds':seconds,'unknown_methods_at_60s':sum(n for _,n in estimates),
                         'ordinary_hosted_seconds':used,'build_setup_reserve_seconds':420,
@@ -139,7 +195,14 @@ def main():
             changed.append(names[i]); i += 1
     diff = subprocess.check_output(['git','diff','-U0',args.base,'HEAD'], text=True)
     timing = json.loads((ROOT/'scripts/ci/fast/timings.json').read_text())
-    manifest = select(ROOT, sorted(set(changed)), diff, timing)
+    before = {}
+    scope = module(ROOT/'scripts/ci/ui_scope.py', 'fast_before_scope')
+    for path in changed:
+        if Path(path).name in scope.HUBS:
+            old = subprocess.run(['git','show',args.base+':'+path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if old.returncode == 0:
+                before[path] = old.stdout
+    manifest = select(ROOT, sorted(set(changed)), diff, timing, before)
     manifest['checkout_sha'] = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
     manifest['base_sha'] = subprocess.check_output(['git','rev-parse',args.base], text=True).strip()
     out = ROOT/args.output; out.parent.mkdir(parents=True, exist_ok=True)
