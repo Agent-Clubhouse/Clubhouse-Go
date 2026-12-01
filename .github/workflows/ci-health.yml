@@ -8,7 +8,7 @@ on:
       - '.github/workflows/ci-health.yml'
       - 'scripts/ci/health_report*'
       - 'scripts/ci/tests/test_health_report.py'
-      - 'scripts/ci/tests/fixtures/ci-health.json'
+      - 'scripts/ci/tests/fixtures/ci-health*.json'
 permissions:
   contents: read
   actions: read
