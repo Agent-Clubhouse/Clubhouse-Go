@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "kind": "initial portable source projection; NOT the complete root package",
+  "sources": [
+    "Annex/Annex/Companion/Domain/CompanionComposerReturnKey.swift",
+    "Annex/Annex/Companion/Domain/CompanionComposerSelection.swift",
+    "Annex/Annex/Companion/Domain/CompanionDecisionChatJump.swift",
+    "Annex/Annex/Companion/Domain/CompanionFeedbackTriggers.swift",
+    "Annex/Annex/Companion/Domain/CompanionStateLifetime.swift",
+    "Annex/Annex/Companion/Domain/CompanionTerminalLinks.swift",
+    "Annex/Annex/Companion/Domain/CompanionTerminalScreen.swift"
+  ],
+  "tests": [
+    "Tests/CompanionDomainTests/CompanionComposerReturnKeyTests.swift",
+    "Tests/CompanionDomainTests/CompanionComposerSelectionTests.swift",
+    "Tests/CompanionDomainTests/CompanionDecisionChatJumpTests.swift",
+    "Tests/CompanionDomainTests/CompanionScreenshotFeedbackTests.swift",
+    "Tests/CompanionDomainTests/CompanionStateLifetimeTests.swift",
+    "Tests/CompanionDomainTests/CompanionTerminalLinksTests.swift"
+  ]
+}

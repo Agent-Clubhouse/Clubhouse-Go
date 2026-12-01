@@ -1,0 +1,12 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+// This compiles byte-identical selected production/test files. It is not a port
+// of the root package, and deliberately supplies no replacement/stub types.
+let package = Package(
+    name: "ClubhousePortableLogic",
+    targets: [
+        .target(name: "CompanionDomain"),
+        .testTarget(name: "CompanionDomainTests", dependencies: ["CompanionDomain"])
+    ]
+)

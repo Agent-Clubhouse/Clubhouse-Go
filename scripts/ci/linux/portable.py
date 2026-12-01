@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Run a named whole-file portable slice without rewriting shipped code or tests."""
+import argparse
+from collections import Counter
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+from probe import checkout_sha, run
+
+SCRIPT = Path(__file__).resolve().parent
+ROOT = SCRIPT.parents[2]
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def declarations(text):
+    # Ignore examples/comments, preserving positions of real annotations.
+    code = re.sub(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*[\s\S]*?\*/',
+                  lambda m: re.sub(r'[^\n]', ' ', m.group(0)), text)
+    return [re.search(r'\bfunc\s+(\w+)\s*\(', code[m.end():]).group(1)
+            for m in re.finditer(r'@Test\b', code)]
+
+
+def prepare(root, output, scope, template):
+    root, output = root.resolve(), output.resolve()
+    if not output.is_relative_to(root / 'build') or output == root / 'build':
+        raise ValueError('Projection output must be a private directory below build/')
+    rows, expected = [], []
+    for key, prefix, destination in [
+        ('sources', 'Annex/Annex/Companion/Domain', 'Sources/CompanionDomain'),
+        ('tests', 'Tests/CompanionDomainTests', 'Tests/CompanionDomainTests'),
+    ]:
+        target = output / destination
+        target.mkdir(parents=True, exist_ok=True)
+        for stale in target.glob('*.swift'):
+            stale.unlink()
+        names = set()
+        for name in scope[key]:
+            path = root / name
+            if path.is_symlink() or not path.resolve().is_relative_to(root / prefix) or path.suffix != '.swift':
+                raise ValueError(f'Not a regular source in the owned source family: {name}')
+            if path.name in names:
+                raise ValueError(f'Duplicate destination filename: {path.name}')
+            names.add(path.name)
+            copied = target / path.name
+            shutil.copyfile(path, copied)
+            assert path.read_bytes() == copied.read_bytes()
+            row = {'path': name, 'copy': str(copied.relative_to(root)), 'sha256': digest(path)}
+            if key == 'tests':
+                row['declarations'] = declarations(path.read_text())
+                expected += row['declarations']
+            rows.append(row)
+    duplicate = [n for n, count in Counter(expected).items() if count > 1]
+    if duplicate:
+        raise ValueError(f'Ambiguous bare names need qualified discovery support before expansion: {duplicate}')
+    if not expected:
+        raise ValueError('No test declarations selected')
+    (output / 'Package.swift').write_text(template)
+    selected = {r['path'] for r in rows}
+    deferred = []
+    for folder in ['Annex/Annex/Transport', 'Annex/Annex/Companion/Domain', 'Annex/Annex/Companion/Adapters',
+                   'Tests/ClubhouseTransportTests', 'Tests/CompanionDomainTests']:
+        for path in sorted((root / folder).glob('*.swift')):
+            relative = str(path.relative_to(root))
+            if relative not in selected:
+                deferred.append({'path': relative, 'test_declarations': declarations(path.read_text(errors='replace'))
+                                 if folder.startswith('Tests/') else [],
+                                 'reason': 'Outside initial portable slice; existing full Mac lane retained'})
+    return {'selected': rows, 'expected_declarations': expected, 'deferred_files': deferred}
+
+
+def test_verdict(row, listed, expected):
+    missing = [name for name in expected if not re.search(r'\b' + re.escape(name) + r'\(', listed)]
+    summaries = row['test_summaries']
+    passed = row['exit_code'] == 0 and bool(summaries) and summaries[-1][2] == 'passed' and int(summaries[-1][0]) > 0
+    return {'passed': passed and not missing, 'missing_declarations': missing,
+            'test_run_passed': passed, 'expected_declarations': len(expected)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', default='build/ci-linux-portable')
+    parser.add_argument('--results', default='linux-results')
+    args = parser.parse_args()
+    output = ROOT / args.output
+    results = ROOT / args.results
+    results.mkdir(parents=True, exist_ok=True)
+    report = {'kind': 'PARTIAL portable logic only; root package remains unsupported on Linux',
+              'checkout_sha': checkout_sha(), 'pr_head_sha': os.environ.get('PR_HEAD_SHA'),
+              'swift': subprocess.check_output(['swift', '--version'], text=True).strip(), 'commands': []}
+
+    def save():
+        (results / 'portable.json').write_text(json.dumps(report, indent=2) + '\n')
+
+    try:
+        report.update(prepare(ROOT, output, json.loads((SCRIPT / 'scope.json').read_text()),
+                              (SCRIPT / 'Package.swift.template').read_text()))
+        save()
+        commands = [
+            ('build-cold', ['swift', 'build', '--build-tests', '-j', '4', '--package-path', str(output)]),
+            ('discovery', ['swift', 'test', '--package-path', str(output), 'list', '--skip-build']),
+            ('tests', ['swift', 'test', '--package-path', str(output), '--skip-build']),
+            ('build-warm', ['swift', 'build', '--build-tests', '-j', '4', '--package-path', str(output)]),
+        ]
+        for name, command in commands:
+            row = run(command, results / (name + '.log'))
+            row['name'] = name
+            report['commands'].append(row)
+            save()
+            if row['exit_code']:
+                raise RuntimeError(f'{name} failed; see retained full log')
+        listed = (results / 'discovery.log').read_text()
+        row = next(r for r in report['commands'] if r['name'] == 'tests')
+        report['verdict'] = test_verdict(row, listed, report['expected_declarations'])
+        for file in report['selected']:
+            if digest(ROOT / file['path']) != file['sha256'] or digest(ROOT / file['copy']) != file['sha256']:
+                raise RuntimeError(f'Source/test copy changed during execution: {file["path"]}')
+        if not report['verdict']['passed']:
+            raise RuntimeError('Missing test discovery or nonpassing/empty test result')
+    except Exception as error:
+        report['error'] = str(error)
+        report['verdict'] = report.get('verdict', {'passed': False})
+    save()
+    summary = ['## Portable Swift logic (advisory, partial)', '',
+               '**This is not the root package or Darwin acceptance.** Security/CryptoKit block the unchanged root/vendor packages.',
+               'Existing full Mac tests and coverage are unchanged.', '',
+               f"Verdict: {report['verdict']['passed']}; selected {len(report.get('selected', []))} whole files; "
+               f"discovered declarations expected: {len(report.get('expected_declarations', []))}.", '',
+               '| Command | Exit | Seconds | Tests executed |', '| --- | ---: | ---: | ---: |']
+    summary += [f"| {r['name']} | {r['exit_code']} | {r['seconds']} | {r['tests_executed']} |" for r in report['commands']]
+    summary += ['', 'All omitted files and static test declarations are listed in portable.json; they are deferred to the unchanged Mac lane, not passing/skipped Linux cases.']
+    if report.get('error'):
+        summary += ['', '**Error:** ' + report['error']]
+    text = '\n'.join(summary) + '\n'
+    (results / 'summary.md').write_text(text)
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
+            stream.write(text)
+    print(text)
+    return 0 if report['verdict']['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
