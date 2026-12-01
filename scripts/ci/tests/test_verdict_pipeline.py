@@ -45,7 +45,8 @@ class VerifyStepTests(unittest.TestCase):
             return result.returncode, (root / "calls").read_text().splitlines()
 
     def test_selection_runs_after_a_failed_verdict_and_no_failure_is_waived(self):
-        for job, step in (("ui-tests", "Verify test results"), ("hosted-tests", "Verify hosted test results")):
+        for job, step in (("ui-tests", "Verify test results"), ("hosted-tests", "Verify hosted test results"),
+                          ("ipad-tests", "Verify iPad test results")):
             for verdict, export, selection in ((0, 0, 0), (7, 0, 0), (0, 0, 1), (7, 0, 1), (0, 1, 0)):
                 with self.subTest(job=job, verdict=verdict, export=export, selection=selection):
                     code, calls = self.run_verify(job, step, verdict, export, selection)
