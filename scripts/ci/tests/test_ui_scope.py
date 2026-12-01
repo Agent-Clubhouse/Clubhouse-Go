@@ -149,6 +149,25 @@ class PreMergeScopeTests(unittest.TestCase):
         self.assertTrue(plan("M\tAnnex/AnnexUITests/UITestSupport.swift\n")["broad"])
         self.assertTrue(plan("M\t.github/workflows/ci.yml\n")["release"])
 
+    def test_a_lanes_own_job_definition_runs_that_lane(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text().splitlines()
+        line = lambda job: next(n for n, text in enumerate(workflow, 1) if text == f"  {job}:") + 2
+        hunk = lambda n: f"--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -{n} +{n} @@\n-x\n+y\n"
+        entry = "M\t.github/workflows/ci.yml\n"
+        ipad = plan(entry, hunk(line("ipad-tests")))
+        self.assertTrue(ipad["ipad"]); self.assertFalse(ipad["unit"])
+        hosted = plan(entry, hunk(line("hosted-tests")))
+        self.assertTrue(hosted["unit"]); self.assertFalse(hosted["ipad"])
+        other = plan(entry, hunk(line("release-build")))
+        self.assertFalse(other["ipad"] or other["unit"])
+        self.assertTrue(other["broad"] and other["release"])
+        comment = next(n for n, text in enumerate(workflow, 1) if text == "  ipad-tests:") - 1
+        self.assertTrue(workflow[comment - 1].lstrip().startswith("#"))
+        leading = plan(entry, hunk(comment))
+        self.assertTrue(leading["ipad"]); self.assertFalse(leading["unit"], "a job's leading comment is its own")
+        unknown = scope.plan(scope.parse_changes(entry), ROOT, changes)
+        self.assertTrue(unknown["ipad"] and unknown["unit"], "no line diff: run both")
+
     def test_transport_runs_smoke_with_hosted(self):
         decision = plan("M\tAnnex/Annex/Transport/AnnexWire.swift\n")
         self.assertEqual(set(decision["ui"]), SMOKE)

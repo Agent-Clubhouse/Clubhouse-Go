@@ -264,6 +264,40 @@ def conditional_compilation(diff_text, root):
     return files
 
 
+WORKFLOW = ".github/workflows/ci.yml"
+# A change to a lane's own job definition runs that lane, so the change proves itself. The other lanes already run on
+# any ci.yml change (build, Release and UI through the broad tier; Swift packages through changes.py).
+SELF_PROVING_JOBS = {"ipad-tests": "ipad", "hosted-tests": "unit"}
+
+
+def changed_jobs(diff_text, root):
+    """ci.yml jobs whose block in the new file a -U0 hunk touches."""
+    path = root / WORKFLOW
+    lines = path.read_text(errors="replace").splitlines() if path.is_file() else []
+    starts = []
+    for number, line in enumerate(lines, 1):
+        if match := re.match(r"^  ([\w-]+):\s*$", line):
+            # A job's leading comment lines belong to it, not to the job above.
+            start = number
+            while start > 1 and lines[start - 2].strip().startswith("#"):
+                start -= 1
+            starts.append((start, match[1]))
+    jobs_line = next((n for n, line in enumerate(lines, 1) if line.rstrip() == "jobs:"), len(lines) + 1)
+    owner = lambda number: next((job for start, job in reversed(starts) if start <= number and start > jobs_line), None)
+    found, new = set(), None
+    for line in diff_text.splitlines():
+        if line.startswith("+++ "):
+            new = diff_path(line)
+        elif line.startswith("@@") and new == WORKFLOW:
+            hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+            if hunk:
+                first, count = int(hunk[1]), int(hunk[2] if hunk[2] is not None else 1)
+                for number in range(max(first, 1) - (count == 0), first + max(count, 1)):
+                    if owner(number):
+                        found.add(owner(number))
+    return found
+
+
 def plan(entries, root, changes, diff_text=None):
     inventory = Inventory(root)
     missing = [s for s in configured_selectors() if not inventory.exists(s)]
@@ -313,6 +347,12 @@ def plan(entries, root, changes, diff_text=None):
         release = True; reasons.append("no line diff: Release-only code can't be ruled out")
     for path in conditional_compilation(diff_text or "", root):
         release = True; reasons.append(f"{path}: adds, removes or edits conditionally compiled code → Release build")
+    if any(WORKFLOW in (path, previous) for _, path, previous in entries):
+        jobs = set(SELF_PROVING_JOBS) if diff_text is None else changed_jobs(diff_text, root)
+        for job in sorted(jobs & set(SELF_PROVING_JOBS)):
+            reasons.append(f"{WORKFLOW}: the {job} job's own definition changed → that lane runs")
+        ipad |= "ipad-tests" in jobs
+        unit |= "hosted-tests" in jobs
     if not ui:
         return {"ui": [], "unit": False, "release": release, "ipad": False, "build": app,
                 "reasons": reasons or ["no app lanes"]}
