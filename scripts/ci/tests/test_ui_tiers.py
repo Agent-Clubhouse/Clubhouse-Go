@@ -18,7 +18,7 @@ inventory = scope.Inventory(ROOT)
 class ScheduledTierTests(unittest.TestCase):
     def test_the_fast_core_exists_and_fits_one_shard(self):
         self.assertEqual([s for s in tiers.fast() if not inventory.exists(s)], [])
-        self.assertEqual(len(scope.pack(tiers.fast(), True, inventory)["include"]), 1)
+        self.assertEqual(len(scope.pack(tiers.fast(), inventory)["include"]), 1)
 
     def test_the_rotation_runs_every_ui_method_and_the_core_daily(self):
         everything = {f"{c}/{m}" for c, methods in inventory.methods.items() for m in methods}
@@ -31,12 +31,12 @@ class ScheduledTierTests(unittest.TestCase):
         self.assertEqual(tiers.bucket("CompanionSearchUITests/testX"), tiers.bucket("CompanionSearchUITests/testX"))
         self.assertEqual(tiers.plan(inventory, 3), tiers.plan(inventory, 3 + tiers.ROTATION_DAYS))
 
-    def test_output_runs_every_lane_with_the_hosted_bundle_once(self):
+    def test_output_runs_every_lane_with_the_hosted_bundle_in_its_own_job(self):
         out = io.StringIO()
         tiers.main(["--day", "2"], stdin=io.StringIO('ui-shards={"include":[]}'), stdout=out, stderr=io.StringIO())
         result = dict(line.split("=", 1) for line in out.getvalue().splitlines())
         self.assertEqual({result[k] for k in ("ui", "ipad", "release", "unit")}, {"true"})
-        self.assertEqual(sum(e["unit"] for e in json.loads(result["ui-shards"])["include"]), 1)
+        self.assertFalse([e for e in json.loads(result["ui-shards"])["include"] if "ClubhouseGoTests" in e["selection"]])
 
     def test_the_schedule_plans_with_this_script(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()

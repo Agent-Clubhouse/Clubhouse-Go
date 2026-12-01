@@ -71,10 +71,10 @@ class PreMergeScopeTests(unittest.TestCase):
             self.assertEqual(scope.conditional_compilation('--- "a/\\303\\251.swift"\n+++ "b/\\303\\251.swift"\n@@ -0,0 +1 @@\n+#endif\n', root),
                              ["\u00e9.swift"])
 
-    def test_the_hosted_bundle_is_inside_the_first_shards_budget(self):
+    def test_packed_shards_stay_inside_the_budget(self):
         inventory = scope.Inventory(ROOT)
         everything = [f"{c}/{m}" for c, methods in inventory.methods.items() for m in methods]
-        for entry in scope.pack(everything, True, inventory)["include"]:
+        for entry in scope.pack(everything, inventory)["include"]:
             self.assertLessEqual(entry["minutes"], scope.SHARD_TEST_MINUTES + scope.MIN_SHARD_MINUTES)
             self.assertGreaterEqual(entry["minutes"], scope.MIN_SHARD_MINUTES)
 
@@ -120,12 +120,13 @@ class PreMergeScopeTests(unittest.TestCase):
         self.assertTrue(decision["unit"])
         self.assertFalse(decision["release"])
 
-    def test_shards_stay_under_the_budget_and_carry_the_bundle_once(self):
+    def test_shards_stay_under_the_budget_and_never_carry_the_hosted_bundle(self):
         decision = plan("M\tAnnex/Annex/Companion/Views/CompanionFeedbackPresenter.swift\n"
                         "M\tAnnex/Annex/Companion/Views/CompanionConversationComposer.swift\n")
-        matrix = scope.pack(decision["ui"], decision["unit"], scope.Inventory(ROOT))
-        self.assertTrue(all(entry["minutes"] <= scope.SHARD_TEST_MINUTES + scope.HOSTED_MINUTES for entry in matrix["include"]))
-        self.assertEqual(sum(entry["unit"] for entry in matrix["include"]), 1)
+        self.assertTrue(decision["unit"])
+        matrix = scope.pack(decision["ui"], scope.Inventory(ROOT))
+        self.assertTrue(all(entry["minutes"] <= scope.SHARD_TEST_MINUTES + scope.MIN_SHARD_MINUTES for entry in matrix["include"]))
+        self.assertFalse([e for e in matrix["include"] if "ClubhouseGoTests" in e["selection"]])
         planned = {s for e in matrix["include"] for s in e["selection"].split() if s.startswith("-only-testing:ClubhouseGoUITests/")}
         self.assertEqual(planned, {f"-only-testing:ClubhouseGoUITests/{s}" for s in decision["ui"]})
 
@@ -139,6 +140,21 @@ class PreMergeScopeTests(unittest.TestCase):
             result = dict(line.split("=", 1) for line in out.getvalue().splitlines())
             self.assertEqual(result["ui"], "false")
             self.assertEqual(len(json.loads(result["ui-shards"])["include"]), 1)
+
+    def test_every_test_jobs_predicted_duration_leaves_a_reserve_under_its_limit(self):
+        import re
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+
+        def limit(job):
+            block = re.search(rf"\n  {job}:\n(.*?)(?=\n  [\w-]+:\n)", workflow, re.S).group(1)
+            return float(re.search(r"^    timeout-minutes: (\d+)", block, re.M).group(1))
+
+        predicted = {"ui-tests": scope.JOB_SETUP_MINUTES + scope.SHARD_TEST_MINUTES + scope.MIN_SHARD_MINUTES,
+                     "hosted-tests": scope.JOB_SETUP_MINUTES + scope.HOSTED_MINUTES}
+        for job, minutes in predicted.items():
+            self.assertLessEqual(minutes, limit(job) - scope.JOB_RESERVE_MINUTES, job)
+        self.assertIn("if: needs.changes.outputs.unit == 'true'", workflow)
+        self.assertIn("unit: ${{ steps.plan.outputs.unit }}", workflow)
 
     def test_the_workflow_plans_with_this_script(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
