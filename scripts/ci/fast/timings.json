@@ -1,0 +1,4120 @@
+{
+  "methods": {
+    "CompanionAccessoryUITests": {
+      "testReviewAndSortShareReadableTextAcrossAppearances": {
+        "n": 44,
+        "p50": 212.4,
+        "p75": 267.3,
+        "p90": 304.0
+      }
+    },
+    "CompanionAgentRowMenuUITests": {
+      "testNativeHomeAgentMenuAtAccessibilityXXXLAcrossThemes": {
+        "n": 45,
+        "p50": 328.5,
+        "p75": 384.7,
+        "p90": 423.4
+      },
+      "testNativeHomeAgentMenuAtAccessibilityXXXLDark": {
+        "n": 2,
+        "p50": 168.7,
+        "p75": 306.6,
+        "p90": 306.6
+      },
+      "testNativeHomeAgentMenuAtAccessibilityXXXLLight": {
+        "n": 2,
+        "p50": 139.5,
+        "p75": 219.0,
+        "p90": 219.0
+      },
+      "testNativeHomeAgentMenuAtDefaultTypeAcrossThemes": {
+        "n": 45,
+        "p50": 283.2,
+        "p75": 310.6,
+        "p90": 343.7
+      },
+      "testNativeHomeAgentMenuAtDefaultTypeDark": {
+        "n": 2,
+        "p50": 105.2,
+        "p75": 177.1,
+        "p90": 177.1
+      },
+      "testNativeHomeAgentMenuAtDefaultTypeLight": {
+        "n": 2,
+        "p50": 192.5,
+        "p75": 205.9,
+        "p90": 205.9
+      }
+    },
+    "CompanionAgentSettingsVisualUITests": {
+      "testAccessibility": {
+        "n": 43,
+        "p50": 78.4,
+        "p75": 114.4,
+        "p90": 148.2
+      },
+      "testCatppuccinLatte": {
+        "n": 35,
+        "p50": 57.1,
+        "p75": 73.9,
+        "p90": 99.8
+      },
+      "testDark": {
+        "n": 35,
+        "p50": 42.9,
+        "p75": 68.9,
+        "p90": 85.9
+      },
+      "testLight": {
+        "n": 45,
+        "p50": 47.9,
+        "p75": 54.1,
+        "p90": 87.8
+      },
+      "testSolarizedDark": {
+        "n": 35,
+        "p50": 37.9,
+        "p75": 44.1,
+        "p90": 49.7
+      }
+    },
+    "CompanionAgentSheetsTests": {
+      "testAwakeAgentCanTurnOnOrchestration": {
+        "n": 44,
+        "p50": 47.5,
+        "p75": 58.5,
+        "p90": 78.4
+      },
+      "testAwakeAgentSettingsAreLockedExceptAutoSleep": {
+        "n": 44,
+        "p50": 53.3,
+        "p75": 60.3,
+        "p90": 68.2
+      },
+      "testCreateAccessIsSetByTheCLIWithoutPermissionSupport": {
+        "n": 44,
+        "p50": 20.3,
+        "p75": 23.2,
+        "p90": 34.3
+      },
+      "testNewAgentDefaultsToDurableAndChecksTheName": {
+        "n": 45,
+        "p50": 104.3,
+        "p75": 116.2,
+        "p90": 124.0
+      },
+      "testOrchestrateSectionShowsThePolicyAndToggles": {
+        "n": 45,
+        "p50": 58.7,
+        "p75": 63.7,
+        "p90": 71.0
+      },
+      "testSleepingAgentSettingsOpenFromLongPressAndAreEditable": {
+        "n": 45,
+        "p50": 68.0,
+        "p75": 70.4,
+        "p90": 75.2
+      },
+      "testWorkspaceAndToolsPreservesChangesWhenReturningToTheForm": {
+        "n": 45,
+        "p50": 60.0,
+        "p75": 62.8,
+        "p90": 68.2
+      }
+    },
+    "CompanionAgentTreeUITests": {
+      "testNestedRowsCollapseRollupRelaunchAndNeedsYouNavigation": {
+        "n": 42,
+        "p50": 108.4,
+        "p75": 130.9,
+        "p90": 140.1
+      },
+      "testProjectUsesSameTreeAndCrossProjectCaption": {
+        "n": 52,
+        "p50": 35.4,
+        "p75": 40.1,
+        "p90": 74.9
+      }
+    },
+    "CompanionAppLifetimeUITests": {
+      "testLaunchCanOpenCancelAndReopenPairingWithoutConnecting": {
+        "n": 46,
+        "p50": 43.1,
+        "p75": 72.7,
+        "p90": 96.4
+      },
+      "testPreviewSettingsShowsBuildVersion": {
+        "n": 45,
+        "p50": 24.7,
+        "p75": 42.9,
+        "p90": 78.9
+      },
+      "testRootSettingsActionCanOpenCloseAndReopen": {
+        "n": 110,
+        "p50": 23.3,
+        "p75": 30.2,
+        "p90": 45.6
+      }
+    },
+    "CompanionAppUpdateUITests": {
+      "testCheckFlowsThroughLiveDownloadToRestartAndOwnReview": {
+        "n": 49,
+        "p50": 54.5,
+        "p75": 78.8,
+        "p90": 100.0
+      },
+      "testDispatcherOffOffersExplicitEnableBeforeRequestingRestart": {
+        "n": 49,
+        "p50": 18.8,
+        "p75": 37.6,
+        "p90": 59.8
+      },
+      "testDownloadingAvailableNoneAndUnsupportedHaveClearStatusWithoutDeadActions": {
+        "n": 49,
+        "p50": 67.4,
+        "p75": 78.4,
+        "p90": 84.6
+      },
+      "testOlderDesktopHidesCheckAndAlreadyCheckingIsDisabled": {
+        "n": 49,
+        "p50": 56.4,
+        "p75": 66.5,
+        "p90": 98.0
+      },
+      "testReadyRequestPresentsOwnInterruptionReviewAndRestartWhenIdleWithoutLeavingTheScreen": {
+        "n": 50,
+        "p50": 29.7,
+        "p75": 39.7,
+        "p90": 47.9
+      },
+      "testRestartChoicesShareOneWidthAndStackInOrder": {
+        "n": 3,
+        "p50": 44.3,
+        "p75": 44.8,
+        "p90": 44.8
+      },
+      "testRestartNowAndCancelAreExplicitChoices": {
+        "n": 49,
+        "p50": 43.2,
+        "p75": 50.4,
+        "p90": 58.1
+      },
+      "testSettingsWithoutUpdateShowsPlainVersionAndDestructiveForgetKeepsItsConfirmation": {
+        "n": 100,
+        "p50": 23.4,
+        "p75": 26.6,
+        "p90": 29.5
+      }
+    },
+    "CompanionAutoQuotaUITests": {
+      "testAutoAppScopeAndQuotaKeepDesktopWordsAndRefusedEdit": {
+        "n": 43,
+        "p50": 38.2,
+        "p75": 46.7,
+        "p90": 65.1
+      },
+      "testCopilotIsALastResortAndRefusedOptOutKeepsServerValue": {
+        "n": 43,
+        "p50": 31.7,
+        "p75": 38.4,
+        "p90": 56.9
+      },
+      "testDispatcherAutoScopesAreReadOnly": {
+        "n": 43,
+        "p50": 36.1,
+        "p75": 42.1,
+        "p90": 48.1
+      },
+      "testHeldAndSavedWarningsAreHistoricalInformation": {
+        "n": 42,
+        "p50": 51.1,
+        "p75": 58.7,
+        "p90": 64.7
+      },
+      "testPlanLimitsFromSettingsGroupsMachinesAndKeepsUnknownHonest": {
+        "n": 42,
+        "p50": 42.5,
+        "p75": 49.3,
+        "p90": 56.3
+      },
+      "testPlanLimitsWithAccessibilityTextSize": {
+        "n": 42,
+        "p50": 21.8,
+        "p75": 24.3,
+        "p90": 28.4
+      },
+      "testProjectOffAndNotOrchestratingPreserveSavedAgentOn": {
+        "n": 43,
+        "p50": 55.6,
+        "p75": 63.3,
+        "p90": 71.2
+      },
+      "testReportOnlyBlocksOrchestrationAndAllowsAutoOffAndClear": {
+        "n": 43,
+        "p50": 71.7,
+        "p75": 81.6,
+        "p90": 90.2
+      }
+    },
+    "CompanionChatChromeUITests": {
+      "testDispatcherTranscriptSpaceWithKeyboardDownAndUp": {
+        "n": 55,
+        "p50": 40.8,
+        "p75": 50.2,
+        "p90": 55.5
+      },
+      "testEditingKeepsPermissionConfirmationAndModelAndEffortReachable": {
+        "n": 55,
+        "p50": 89.6,
+        "p75": 99.8,
+        "p90": 108.4
+      },
+      "testLargestTextKeepsSafetyStatusAndControlsReachable": {
+        "n": 55,
+        "p50": 40.6,
+        "p75": 48.5,
+        "p90": 53.0
+      },
+      "testLargestTextWithoutPreviewBannerKeepsSafetyStatusAndControlsReachable": {
+        "n": 54,
+        "p50": 38.5,
+        "p75": 42.5,
+        "p90": 48.8
+      },
+      "testOfflineCaptionAppearsOnlyWhileReconnecting": {
+        "n": 55,
+        "p50": 59.4,
+        "p75": 63.8,
+        "p90": 67.4
+      },
+      "testSlashMenuAvailableHeight": {
+        "n": 55,
+        "p50": 40.9,
+        "p75": 49.8,
+        "p90": 56.2
+      }
+    },
+    "CompanionChatHeaderUITests": {
+      "testAccessibilityKeyboardKeepsIdentityAndUsageActionReachable": {
+        "n": 50,
+        "p50": 49.6,
+        "p75": 57.7,
+        "p90": 62.7
+      },
+      "testIdentityDisclosesDetailsAndUsageOpensContextAndDesktopPlanLimits": {
+        "n": 50,
+        "p50": 58.7,
+        "p75": 67.5,
+        "p90": 79.8
+      },
+      "testReviewHasOneIdentityPrincipalWithPositionDisclosureAndUsage": {
+        "n": 50,
+        "p50": 58.6,
+        "p75": 64.5,
+        "p90": 69.8
+      },
+      "testUnknownContextStillOffersDesktopPlanLimits": {
+        "n": 50,
+        "p50": 16.8,
+        "p75": 19.7,
+        "p90": 22.9
+      },
+      "testWorkingActivityStillShowsItsLabelInTheFooter": {
+        "n": 50,
+        "p50": 10.8,
+        "p75": 11.9,
+        "p90": 13.4
+      }
+    },
+    "CompanionChatHeaderVisualUITests": {
+      "testBooleanOnlyAccessShowsOneAutoOrFullBadge": {
+        "n": 50,
+        "p50": 16.3,
+        "p75": 18.5,
+        "p90": 24.1
+      },
+      "testDarkWorkingKeyboardDownAndUp": {
+        "n": 50,
+        "p50": 96.4,
+        "p75": 118.8,
+        "p90": 138.1
+      },
+      "testDesktopThemesKeepHeaderAndLabeledComposerReadable": {
+        "n": 50,
+        "p50": 60.9,
+        "p75": 69.4,
+        "p90": 74.4
+      },
+      "testDetailScrollReturnsToAnUnreadSpanAfterOvershoot": {
+        "n": 8,
+        "p50": 0.2,
+        "p75": 0.2,
+        "p90": 0.2
+      },
+      "testEverySavedAccessLevelUsesTheSingleExistingBadge": {
+        "n": 50,
+        "p50": 64.8,
+        "p75": 74.4,
+        "p90": 78.5
+      },
+      "testIdleFallbackCustomImageVersionAndContextQuota": {
+        "n": 50,
+        "p50": 28.3,
+        "p75": 33.4,
+        "p90": 35.5
+      },
+      "testLandscapeKeyboardDetailsStayBetweenBarAndComposer": {
+        "n": 49,
+        "p50": 58.0,
+        "p75": 66.0,
+        "p90": 84.3
+      },
+      "testLightAccentDarkThemeSendGlyphContrastWithKeyboard": {
+        "n": 12,
+        "p50": 88.0,
+        "p75": 98.8,
+        "p90": 115.0
+      },
+      "testLightAppearanceSendGlyphContrastWithKeyboard": {
+        "n": 13,
+        "p50": 82.8,
+        "p75": 97.4,
+        "p90": 115.1
+      },
+      "testLightLongNameAccessibilityExpandedWithKeyboard": {
+        "n": 50,
+        "p50": 121.0,
+        "p75": 134.9,
+        "p90": 146.4
+      },
+      "testLongIdentityCentersWithAndWithoutBackAtAccessibilitySizes": {
+        "n": 49,
+        "p50": 66.9,
+        "p75": 76.1,
+        "p90": 81.3
+      },
+      "testLongIdentityIsScreenCenteredAndClearsBothSides": {
+        "n": 49,
+        "p50": 21.8,
+        "p75": 24.0,
+        "p90": 27.5
+      },
+      "testOfflineHeaderKeepsFloatingGlassInLightAndDark": {
+        "n": 47,
+        "p50": 22.5,
+        "p75": 24.1,
+        "p90": 25.0
+      },
+      "testReconnectingHeaderKeepsFloatingGlassInLightAndDark": {
+        "n": 47,
+        "p50": 22.8,
+        "p75": 26.3,
+        "p90": 28.0
+      },
+      "testRefreshRequiredHeaderKeepsFloatingGlassInLightAndDark": {
+        "n": 47,
+        "p50": 27.9,
+        "p75": 29.9,
+        "p90": 33.9
+      },
+      "testTerminalSendGlyphContrastWithKeyboardForIdleQueueAndSteering": {
+        "n": 11,
+        "p50": 83.3,
+        "p75": 86.0,
+        "p90": 98.5
+      }
+    },
+    "CompanionCombinedLinkedHomeUITests": {
+      "testCombinedActiveTreesAndQuietFoldLightDarkAndXXXL": {
+        "n": 35,
+        "p50": 198.1,
+        "p75": 235.3,
+        "p90": 324.9
+      },
+      "testDismissThenClearAffectOnlyRetainedRunsAcrossMachines": {
+        "n": 33,
+        "p50": 36.4,
+        "p75": 42.9,
+        "p90": 46.7
+      },
+      "testOfflineDisclosureKeepsCachedRowsNonActionable": {
+        "n": 32,
+        "p50": 20.5,
+        "p75": 22.3,
+        "p90": 29.5
+      },
+      "testSameMachineLinkedCopiesKeepProjectOriginsInAllAndStudioScope": {
+        "n": 31,
+        "p50": 38.6,
+        "p75": 42.5,
+        "p90": 49.3
+      },
+      "testSingleDesktopScopeHidesOriginAndQuietOnlyScopeKeepsItsRows": {
+        "n": 32,
+        "p50": 25.5,
+        "p75": 29.5,
+        "p90": 33.8
+      }
+    },
+    "CompanionCompactComposerUITests": {
+      "testCircleMenuAccessibilityXXXL": {
+        "n": 43,
+        "p50": 25.3,
+        "p75": 35.6,
+        "p90": 47.4
+      },
+      "testCircleMenuDark": {
+        "n": 42,
+        "p50": 23.5,
+        "p75": 30.1,
+        "p90": 39.2
+      },
+      "testCircleMenuLight": {
+        "n": 41,
+        "p50": 22.4,
+        "p75": 25.3,
+        "p90": 38.0
+      },
+      "testDarkModeDraftTextAndKeyboardStayDark": {
+        "n": 41,
+        "p50": 58.6,
+        "p75": 64.2,
+        "p90": 79.7
+      },
+      "testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays": {
+        "n": 99,
+        "p50": 1.4,
+        "p75": 3.0,
+        "p90": 7.0
+      },
+      "testForcedTrayStatesAreCaughtAndFitMetricsMatchRenderedGeometry": {
+        "n": 42,
+        "p50": 110.5,
+        "p75": 131.1,
+        "p90": 162.7
+      },
+      "testGrantFooterKeepsReviewFirstAndScrollsBelowItsMinimumFloor": {
+        "n": 42,
+        "p50": 50.6,
+        "p75": 59.9,
+        "p90": 61.6
+      },
+      "testIdleControlsStayCollapsedBeforeAndAfterTyping": {
+        "n": 46,
+        "p50": 35.2,
+        "p75": 40.0,
+        "p90": 44.1
+      },
+      "testLargestTextWorkingAttachmentRowFits": {
+        "n": 42,
+        "p50": 111.7,
+        "p75": 126.4,
+        "p90": 133.8
+      },
+      "testLightModeDraftPromptAndTextStayReadable": {
+        "n": 41,
+        "p50": 46.2,
+        "p75": 55.2,
+        "p90": 63.6
+      },
+      "testOrdinaryWorkingOneThroughEightLinesKeepFullWidthAndFit": {
+        "n": 40,
+        "p50": 108.9,
+        "p75": 128.5,
+        "p90": 138.0
+      },
+      "testOrdinaryWorkingSoftWrappedDraftKeepsFullWidthAndFit": {
+        "n": 42,
+        "p50": 95.1,
+        "p75": 113.5,
+        "p90": 127.3
+      },
+      "testPendingGrantEightLineDraftKeepsReviewAndComposerAboveKeyboard": {
+        "n": 42,
+        "p50": 49.3,
+        "p75": 56.3,
+        "p90": 66.0
+      },
+      "testWorkingInterruptIsBesideSendAndOnlyRequestsConfirmation": {
+        "n": 46,
+        "p50": 61.3,
+        "p75": 71.2,
+        "p90": 77.4
+      }
+    },
+    "CompanionComposerFooterSurfaceUITests": {
+      "testDarkFooterMatchesChatSurfaceAndFinalLineRestsAboveIt": {
+        "n": 35,
+        "p50": 59.1,
+        "p75": 90.1,
+        "p90": 109.9
+      },
+      "testLightFooterMatchesChatSurfaceAndFinalLineRestsAboveIt": {
+        "n": 26,
+        "p50": 84.1,
+        "p75": 97.4,
+        "p90": 106.9
+      },
+      "testOverflowFooterWithKeyboardUpEvidenceInLightAndDark": {
+        "n": 19,
+        "p50": 54.8,
+        "p75": 92.0,
+        "p90": 100.7
+      },
+      "testPendingTrayFooterMatchesChatSurfaceInLightAndDark": {
+        "n": 18,
+        "p50": 78.2,
+        "p75": 90.5,
+        "p90": 97.0
+      }
+    },
+    "CompanionComposerPasteUITests": {
+      "testPastingAnImageWhereTheAgentCantTakeImagesExplains": {
+        "n": 44,
+        "p50": 69.5,
+        "p75": 104.1,
+        "p90": 132.4
+      },
+      "testPastingImagesAddsAttachmentsAndTextStillPastes": {
+        "n": 43,
+        "p50": 56.9,
+        "p75": 75.4,
+        "p90": 97.6
+      }
+    },
+    "CompanionContextLimitsUITests": {
+      "testContextAndOwnProviderWindowsAcrossAppearances": {
+        "n": 10,
+        "p50": 230.1,
+        "p75": 249.3,
+        "p90": 252.6
+      },
+      "testContextSettingsRetainsTheExistingEditor": {
+        "n": 9,
+        "p50": 29.0,
+        "p75": 32.3,
+        "p90": 32.5
+      },
+      "testOfflineDesktopAndUnknownQuotaKeepTheirExistingStates": {
+        "n": 10,
+        "p50": 49.5,
+        "p75": 53.3,
+        "p90": 55.1
+      },
+      "testUnknownContextAndUndatedReadingsRemainExplicit": {
+        "n": 9,
+        "p50": 41.3,
+        "p75": 45.1,
+        "p90": 48.3
+      }
+    },
+    "CompanionContextWindowUITests": {
+      "testDispatcherPendingChoiceCanChangeWithoutSleeping": {
+        "n": 43,
+        "p50": 64.9,
+        "p75": 91.9,
+        "p90": 104.6
+      },
+      "testReportedContextIsReadOnlyAndAwakePendingChoiceIsLocked": {
+        "n": 43,
+        "p50": 41.4,
+        "p75": 63.7,
+        "p90": 115.3
+      },
+      "testSleepingAgentShowsPendingChoiceAndResetRefusal": {
+        "n": 42,
+        "p50": 69.3,
+        "p75": 76.9,
+        "p90": 93.7
+      }
+    },
+    "CompanionDesktopQuestionsUITests": {
+      "testGroupedQuestionJumpsAnswerableReviewAndDetentsInLightXXXLAndDark": {
+        "n": 9,
+        "p50": 95.8,
+        "p75": 98.8,
+        "p90": 105.8
+      }
+    },
+    "CompanionDispatchChipsUITests": {
+      "testAccessibilityXXXL": {
+        "n": 14,
+        "p50": 16.3,
+        "p75": 20.7,
+        "p90": 49.0
+      },
+      "testCachedReplyDotsAndStreamingStackCanExpandWithReduceMotion": {
+        "n": 14,
+        "p50": 30.8,
+        "p75": 41.7,
+        "p90": 51.8
+      },
+      "testChipCollapseKeepsReadingPositionAndHeader": {
+        "n": 15,
+        "p50": 142.9,
+        "p75": 154.5,
+        "p90": 168.1
+      },
+      "testDark": {
+        "n": 15,
+        "p50": 18.9,
+        "p75": 20.3,
+        "p90": 24.1
+      },
+      "testLastDispatcherRestoresIndependentlyOfHomeSelection": {
+        "n": 13,
+        "p50": 58.3,
+        "p75": 66.9,
+        "p90": 71.6
+      },
+      "testLatte": {
+        "n": 14,
+        "p50": 15.1,
+        "p75": 16.1,
+        "p90": 16.9
+      },
+      "testLight": {
+        "n": 14,
+        "p50": 14.1,
+        "p75": 15.9,
+        "p90": 19.0
+      },
+      "testMocha": {
+        "n": 14,
+        "p50": 16.0,
+        "p75": 17.4,
+        "p90": 22.5
+      },
+      "testOfflineDesktopsCachedTurnKeepsChips": {
+        "n": 15,
+        "p50": 36.4,
+        "p75": 39.0,
+        "p90": 41.5
+      },
+      "testPermissionMidTurnKeepsChipsAndShowChoice": {
+        "n": 13,
+        "p50": 43.6,
+        "p75": 44.9,
+        "p90": 48.4
+      },
+      "testPrincipalChipDoesNotOverlapChipRow": {
+        "n": 2,
+        "p50": 61.0,
+        "p75": 62.5,
+        "p90": 62.5
+      },
+      "testReconnectingBlipKeepsTurnAndShowChoice": {
+        "n": 13,
+        "p50": 48.9,
+        "p75": 50.8,
+        "p90": 52.0
+      },
+      "testScrollingBackKeepsChipsHeaderAndTranscriptStill": {
+        "n": 13,
+        "p50": 86.1,
+        "p75": 93.6,
+        "p90": 99.0
+      },
+      "testSettingsReachableExpandedAndCollapsed": {
+        "n": 14,
+        "p50": 27.9,
+        "p75": 28.6,
+        "p90": 37.2
+      },
+      "testShowChipsSurvivesStreamedMessagesWithinTurn": {
+        "n": 12,
+        "p50": 35.9,
+        "p75": 40.1,
+        "p90": 49.9
+      },
+      "testSingleStackAvatarHasNoRing": {
+        "n": 14,
+        "p50": 16.7,
+        "p75": 17.8,
+        "p90": 21.3
+      }
+    },
+    "CompanionDispatcherLaunchUITests": {
+      "testARealSpringBoardColdQuickActionSurvivesRestoreWithNoPairings": {
+        "n": 19,
+        "p50": 170.3,
+        "p75": 174.4,
+        "p90": 176.6
+      },
+      "testChooserAccessibilityXXXL": {
+        "n": 20,
+        "p50": 23.1,
+        "p75": 26.1,
+        "p90": 29.1
+      },
+      "testChooserDark": {
+        "n": 19,
+        "p50": 20.2,
+        "p75": 22.7,
+        "p90": 25.5
+      },
+      "testChooserLatte": {
+        "n": 20,
+        "p50": 20.8,
+        "p75": 22.5,
+        "p90": 24.5
+      },
+      "testChooserLight": {
+        "n": 19,
+        "p50": 20.3,
+        "p75": 21.6,
+        "p90": 23.9
+      },
+      "testChooserMocha": {
+        "n": 20,
+        "p50": 20.5,
+        "p75": 21.7,
+        "p90": 25.8
+      },
+      "testClearingPresentationsFromOutsideLeavesOpenWorkingAndClosesTheOldShell": {
+        "n": 4,
+        "p50": 226.4,
+        "p75": 235.5,
+        "p90": 321.8
+      },
+      "testColdSingleDispatcherFocusesWithoutSendingAndWarmNativeActionKeepsDraft": {
+        "n": 18,
+        "p50": 148.5,
+        "p75": 151.6,
+        "p90": 152.4
+      },
+      "testWarmManyDispatcherActionDismissesExistingSettingsBeforeChoosing": {
+        "n": 17,
+        "p50": 155.1,
+        "p75": 160.1,
+        "p90": 161.3
+      },
+      "testWarmZeroDispatcherActionDismissesExistingSettingsBeforeGuidance": {
+        "n": 18,
+        "p50": 150.9,
+        "p75": 161.6,
+        "p90": 165.2
+      }
+    },
+    "CompanionDispatcherRecoveryUITests": {
+      "testInterruptAndNewChatHaveSeparateConfirmedEffects": {
+        "n": 8,
+        "p50": 52.1,
+        "p75": 55.9,
+        "p90": 58.9
+      },
+      "testStopChatIsConfirmedAndRequiresDesktopStateEvidence": {
+        "n": 8,
+        "p50": 29.8,
+        "p75": 34.3,
+        "p90": 54.1
+      }
+    },
+    "CompanionDispatcherRowHitUITests": {
+      "testNameTapsAndIndependentHomeControls": {
+        "n": 4,
+        "p50": 136.4,
+        "p75": 145.7,
+        "p90": 152.0
+      },
+      "testNativeMenuAndBlankTapAtLargestTextKeepTheDispatcherTarget": {
+        "n": 4,
+        "p50": 55.7,
+        "p75": 57.9,
+        "p90": 63.6
+      },
+      "testTrailingBlankSpaceOpensEachPinnedDispatcherOnItsDesktop": {
+        "n": 3,
+        "p50": 115.7,
+        "p75": 138.4,
+        "p90": 138.4
+      }
+    },
+    "CompanionDispatcherUITests": {
+      "testARelayedTaskIsCaptionedWithItsSender": {
+        "n": 51,
+        "p50": 51.9,
+        "p75": 80.7,
+        "p90": 108.9
+      },
+      "testARoutedBurstShowsEachSenderAndMessageSeparately": {
+        "n": 51,
+        "p50": 127.0,
+        "p75": 167.8,
+        "p90": 205.4
+      },
+      "testAnExplicitControllerChatNameIsNotTreatedAsALegacyRoleLabel": {
+        "n": 51,
+        "p50": 49.2,
+        "p75": 74.9,
+        "p90": 133.3
+      },
+      "testBehaviorClearChatAndForgetEverything": {
+        "n": 52,
+        "p50": 97.1,
+        "p75": 120.5,
+        "p90": 153.3
+      },
+      "testDesktopSwitcherKeepsSeparateDraftsAndScrollPositions": {
+        "n": 51,
+        "p50": 62.3,
+        "p75": 71.3,
+        "p90": 77.3
+      },
+      "testDesktopSwitcherUsesDispatcherNamesWithoutMachineChrome": {
+        "n": 51,
+        "p50": 16.3,
+        "p75": 19.0,
+        "p90": 23.8
+      },
+      "testDraftSurvivesTabSwitchAndDisconnectAndOffMovesHomeOnce": {
+        "n": 51,
+        "p50": 42.9,
+        "p75": 50.8,
+        "p90": 55.6
+      },
+      "testEmojiDraftSurvivesRotationAndSaves": {
+        "n": 51,
+        "p50": 40.8,
+        "p75": 46.7,
+        "p90": 50.6
+      },
+      "testEveryLastTabRestoresAfterRelaunch": {
+        "n": 51,
+        "p50": 78.0,
+        "p75": 83.4,
+        "p90": 86.2
+      },
+      "testLegacyControllerPresenceCannotReplacePairedChatNames": {
+        "n": 52,
+        "p50": 13.9,
+        "p75": 15.4,
+        "p90": 17.6
+      },
+      "testNameDraftSurvivesLazySectionsAndUnrelatedSaves": {
+        "n": 51,
+        "p50": 167.6,
+        "p75": 188.2,
+        "p90": 205.2
+      },
+      "testNewSettingsPresentationStartsWithSavedNameNotDiscardedDraft": {
+        "n": 52,
+        "p50": 48.2,
+        "p75": 50.4,
+        "p90": 53.6
+      },
+      "testPairedPresenceDoesNotDuplicateOrDisableAChip": {
+        "n": 51,
+        "p50": 16.7,
+        "p75": 19.0,
+        "p90": 20.8
+      },
+      "testPersonalityDraftSurvivesRotationAndSaves": {
+        "n": 50,
+        "p50": 67.2,
+        "p75": 71.1,
+        "p90": 80.7
+      },
+      "testPinnedRowOpensTheDispatchersChatAndSettings": {
+        "n": 110,
+        "p50": 36.1,
+        "p75": 41.9,
+        "p90": 48.9
+      },
+      "testPresenceOmitsUnpairedRemotesWithOnePairedDispatcher": {
+        "n": 50,
+        "p50": 12.2,
+        "p75": 15.0,
+        "p90": 16.5
+      },
+      "testSenderMessagesStartExpandedAndExplicitFoldsSurviveRefreshAndNavigation": {
+        "n": 49,
+        "p50": 331.5,
+        "p75": 337.9,
+        "p90": 342.6
+      },
+      "testSettingsChatNameOverridesTheSnapshotChatName": {
+        "n": 49,
+        "p50": 35.0,
+        "p75": 41.1,
+        "p90": 46.2
+      },
+      "testSnapshotChatNameIsPreservedBeforeSettingsLoad": {
+        "n": 48,
+        "p50": 12.7,
+        "p75": 14.9,
+        "p90": 15.9
+      },
+      "testTabBarAppearanceMatrix": {
+        "n": 49,
+        "p50": 71.6,
+        "p75": 78.0,
+        "p90": 86.5
+      },
+      "testUnavailableRestoredDispatchFallsBackToHomeWithoutStealingSelection": {
+        "n": 47,
+        "p50": 24.1,
+        "p75": 26.9,
+        "p90": 31.1
+      }
+    },
+    "CompanionGlassSchemeUITests": {
+      "testBrightGreenDarkThemeKeepsDarkBarGlass": {
+        "n": 7,
+        "p50": 28.2,
+        "p75": 37.7,
+        "p90": 62.9
+      },
+      "testDarkPaletteWithLightWindowOfflineHeaderContrast": {
+        "n": 1,
+        "p50": 48.8,
+        "p75": 48.8,
+        "p90": 48.8
+      },
+      "testLatteKeepsLightBarGlass": {
+        "n": 7,
+        "p50": 18.9,
+        "p75": 26.5,
+        "p90": 27.7
+      },
+      "testLatteOfflineHeaderContrast": {
+        "n": 1,
+        "p50": 20.9,
+        "p75": 20.9,
+        "p90": 20.9
+      },
+      "testLatteSynchronizingHeaderContrast": {
+        "n": 1,
+        "p50": 19.6,
+        "p75": 19.6,
+        "p90": 19.6
+      },
+      "testMochaKeepsDarkBarGlass": {
+        "n": 8,
+        "p50": 15.3,
+        "p75": 16.5,
+        "p90": 16.7
+      },
+      "testMochaOfflineHeaderContrast": {
+        "n": 1,
+        "p50": 16.8,
+        "p75": 16.8,
+        "p90": 16.8
+      },
+      "testMochaSynchronizingHeaderContrast": {
+        "n": 1,
+        "p50": 15.4,
+        "p75": 15.4,
+        "p90": 15.4
+      }
+    },
+    "CompanionGrantRequestUITests": {
+      "testAllowOnceAndDeclineAnswerGrantRequests": {
+        "n": 111,
+        "p50": 26.5,
+        "p75": 30.2,
+        "p90": 34.0
+      },
+      "testAnswerInChatRemovesNeedsYouCardAndKeepsCLIApprovalSeparate": {
+        "n": 47,
+        "p50": 50.5,
+        "p75": 53.6,
+        "p90": 59.1
+      },
+      "testDesktopUpdateInChatRequiresExplicitRestartMode": {
+        "n": 48,
+        "p50": 34.3,
+        "p75": 37.0,
+        "p90": 40.1
+      },
+      "testDispatcherGrantOpenChatSwitchesTabsAndShowsTheRequest": {
+        "n": 46,
+        "p50": 46.4,
+        "p75": 51.4,
+        "p90": 54.5
+      },
+      "testNeedsYouAnswerRemovesRequestFromPreviouslyOpenedChat": {
+        "n": 47,
+        "p50": 48.6,
+        "p75": 55.4,
+        "p90": 59.5
+      }
+    },
+    "CompanionHardwareKeyboardUITests": {
+      "testHardwareReturnInvokesTheGuardedSendPath": {
+        "n": 41,
+        "p50": 31.4,
+        "p75": 39.6,
+        "p90": 43.4
+      },
+      "testHardwareShiftReturnInsertsANewlineWithoutSending": {
+        "n": 41,
+        "p50": 31.9,
+        "p75": 37.4,
+        "p90": 41.4
+      },
+      "testOnScreenReturnStillInsertsANewline": {
+        "n": 41,
+        "p50": 25.9,
+        "p75": 28.2,
+        "p90": 34.9
+      },
+      "testSendButtonExposesTheSendRefusalSentinel": {
+        "n": 41,
+        "p50": 18.8,
+        "p75": 22.9,
+        "p90": 26.1
+      }
+    },
+    "CompanionHeaderEdgeUITests": {
+      "testLatestClearsComposerDark": {
+        "n": 7,
+        "p50": 31.5,
+        "p75": 33.7,
+        "p90": 34.1
+      },
+      "testLatestClearsComposerLight": {
+        "n": 6,
+        "p50": 27.0,
+        "p75": 27.9,
+        "p90": 27.9
+      },
+      "testWashRunsBehindChipsDark": {
+        "n": 7,
+        "p50": 13.8,
+        "p75": 14.5,
+        "p90": 14.6
+      },
+      "testWashRunsBehindChipsLight": {
+        "n": 7,
+        "p50": 13.6,
+        "p75": 14.1,
+        "p90": 15.2
+      },
+      "testWashRunsBehindChipsMocha": {
+        "n": 7,
+        "p50": 13.1,
+        "p75": 14.0,
+        "p90": 14.3
+      }
+    },
+    "CompanionHeaderReflowUITests": {
+      "testLongNameWithBackDoesNotReflowWhileStreaming": {
+        "n": 12,
+        "p50": 27.8,
+        "p75": 43.2,
+        "p90": 65.0
+      },
+      "testOrchestratorNameDoesNotReflowAcrossBackSwipeAndPushWhileStreaming": {
+        "n": 10,
+        "p50": 25.5,
+        "p75": 29.4,
+        "p90": 30.4
+      },
+      "testOrchestratorNameDoesNotReflowAcrossBackgroundingWhileStreaming": {
+        "n": 11,
+        "p50": 34.3,
+        "p75": 49.0,
+        "p90": 49.1
+      },
+      "testOrchestratorNameWithBackDoesNotReflowWhileStreaming": {
+        "n": 10,
+        "p50": 27.3,
+        "p75": 30.7,
+        "p90": 31.5
+      },
+      "testOrchestratorNameWithLeadingItemDoesNotReflowWhileStreaming": {
+        "n": 10,
+        "p50": 25.2,
+        "p75": 25.8,
+        "p90": 27.5
+      }
+    },
+    "CompanionHelperPresetsUITests": {
+      "testCopilotIsPresetOnlyAndNoEffortModelHasNoPicker": {
+        "n": 41,
+        "p50": 46.2,
+        "p75": 54.7,
+        "p90": 62.0
+      },
+      "testEffectiveCustomStaleAndUnverifiedPresetsAndResetRefusal": {
+        "n": 42,
+        "p50": 36.1,
+        "p75": 41.2,
+        "p90": 46.4
+      },
+      "testFiveLevelsAndResetRestoresInheritance": {
+        "n": 41,
+        "p50": 56.7,
+        "p75": 68.9,
+        "p90": 76.8
+      },
+      "testHelperSettingsAndHeldStartShowTheirOwnRouting": {
+        "n": 41,
+        "p50": 51.2,
+        "p75": 56.7,
+        "p90": 62.7
+      },
+      "testOnlyOfferedModelAndEffortChoicesAndRefusedSave": {
+        "n": 41,
+        "p50": 34.8,
+        "p75": 41.2,
+        "p90": 47.2
+      }
+    },
+    "CompanionHomeDesktopScopeUITests": {
+      "testFiveDesktopAppearanceMatrixAndOfflineScope": {
+        "n": 6,
+        "p50": 99.9,
+        "p75": 106.3,
+        "p90": 106.3
+      },
+      "testLinkedCopiesStayScopedAcrossTabsAndRemovedSelectionRestoresAll": {
+        "n": 8,
+        "p50": 31.6,
+        "p75": 39.5,
+        "p90": 40.1
+      },
+      "testSelectedDesktopConstrainsBothNewAgentEntriesAndAllKeepsChooser": {
+        "n": 7,
+        "p50": 33.1,
+        "p75": 40.5,
+        "p90": 42.9
+      }
+    },
+    "CompanionHomeSubtitleUITests": {
+      "testHomeSubtitleAppearanceMatrixAndReadableXXXL": {
+        "n": 42,
+        "p50": 60.2,
+        "p75": 69.5,
+        "p90": 71.5
+      },
+      "testSubtitleDoesNotLeakAcrossTabsAndRestoresAfterRelaunch": {
+        "n": 40,
+        "p50": 20.8,
+        "p75": 24.2,
+        "p90": 27.2
+      },
+      "testSubtitleUpdatesAfterAgentAndConnectionReports": {
+        "n": 41,
+        "p50": 21.5,
+        "p75": 23.1,
+        "p90": 26.6
+      }
+    },
+    "CompanionHomeVisibilityUITests": {
+      "testAgentSwipeBackPreservesHomeTitleBackLabelAndNonblankContent": {
+        "n": 7,
+        "p50": 34.3,
+        "p75": 39.3,
+        "p90": 45.7
+      }
+    },
+    "CompanionImageAttachmentUITests": {
+      "testPickRemoveAndSendImages": {
+        "n": 44,
+        "p50": 95.7,
+        "p75": 135.1,
+        "p90": 186.9
+      }
+    },
+    "CompanionKeyboardDismissalUITests": {
+      "testAssistiveDismissControlFitsTheComposerAndKeepsTheSlashWordClosed": {
+        "n": 8,
+        "p50": 73.7,
+        "p75": 76.8,
+        "p90": 80.4
+      },
+      "testEmptyDispatcherCanDismissAndReturnHome": {
+        "n": 8,
+        "p50": 64.0,
+        "p75": 66.8,
+        "p90": 67.5
+      },
+      "testLongDispatcherCanDismissAndReturnHome": {
+        "n": 7,
+        "p50": 113.8,
+        "p75": 117.2,
+        "p90": 118.2
+      },
+      "testShortDispatcherCanDismissAndReturnHome": {
+        "n": 8,
+        "p50": 67.9,
+        "p75": 77.4,
+        "p90": 79.8
+      },
+      "testStreamingInAnOrdinaryChatKeepsEditingUntilTheUserDismisses": {
+        "n": 7,
+        "p50": 101.1,
+        "p75": 103.8,
+        "p90": 108.7
+      },
+      "testTranscriptCardContentLinkAndCopyStillWorkWhileEditing": {
+        "n": 8,
+        "p50": 62.1,
+        "p75": 66.3,
+        "p90": 71.1
+      }
+    },
+    "CompanionLargeCatalogUITests": {
+      "testHomeAndRealContextMenuRenderLargeGeneratedCatalog": {
+        "n": 7,
+        "p50": 47.3,
+        "p75": 49.6,
+        "p90": 51.5
+      }
+    },
+    "CompanionLatestUITests": {
+      "testAccessibilityLatest": {
+        "n": 8,
+        "p50": 31.6,
+        "p75": 33.1,
+        "p90": 34.1
+      },
+      "testDarkLatest": {
+        "n": 7,
+        "p50": 31.4,
+        "p75": 32.8,
+        "p90": 32.8
+      },
+      "testLatteLatest": {
+        "n": 7,
+        "p50": 30.8,
+        "p75": 35.4,
+        "p90": 36.3
+      },
+      "testLightLatest": {
+        "n": 7,
+        "p50": 29.0,
+        "p75": 30.5,
+        "p90": 32.5
+      },
+      "testMochaLatest": {
+        "n": 8,
+        "p50": 28.2,
+        "p75": 32.6,
+        "p90": 33.2
+      }
+    },
+    "CompanionLinkedHomeUITests": {
+      "testCachedRowsScrollClearOfFloatingTabBarAtStandardAndXXXL": {
+        "n": 11,
+        "p50": 103.7,
+        "p75": 116.8,
+        "p90": 125.6
+      },
+      "testHeaderActionsChooseOneMachineForAllAndSelectedWakeIsDirect": {
+        "n": 11,
+        "p50": 48.5,
+        "p75": 56.8,
+        "p90": 63.0
+      },
+      "testHeaderLinkTapStillOpensProjectAndPlusKeepsItsMenu": {
+        "n": 12,
+        "p50": 22.0,
+        "p75": 22.4,
+        "p90": 25.5
+      },
+      "testHeaderTerminalUsesOneConcreteShellAndInfoRemainsReadOnly": {
+        "n": 12,
+        "p50": 43.5,
+        "p75": 48.2,
+        "p90": 60.7
+      },
+      "testLinkedCardFiveAppearancesWithTwoAndFiveDesktops": {
+        "n": 12,
+        "p50": 233.3,
+        "p75": 259.3,
+        "p90": 270.8
+      },
+      "testOfflineDisclosureIsSessionOnlyAndCachedRowsCannotNavigate": {
+        "n": 11,
+        "p50": 42.2,
+        "p75": 52.8,
+        "p90": 58.5
+      }
+    },
+    "CompanionLinkedProjectStateUITests": {
+      "testAccessibilityXXXL": {
+        "n": 8,
+        "p50": 32.0,
+        "p75": 39.5,
+        "p90": 40.1
+      },
+      "testDark": {
+        "n": 8,
+        "p50": 19.2,
+        "p75": 22.3,
+        "p90": 29.0
+      },
+      "testLatte": {
+        "n": 7,
+        "p50": 21.0,
+        "p75": 24.5,
+        "p90": 30.9
+      },
+      "testLight": {
+        "n": 6,
+        "p50": 19.3,
+        "p75": 21.8,
+        "p90": 21.8
+      },
+      "testMixedVersionGroupShowsDisabledSharedControlsAndExplains": {
+        "n": 7,
+        "p50": 17.7,
+        "p75": 19.2,
+        "p90": 20.0
+      },
+      "testMocha": {
+        "n": 7,
+        "p50": 15.9,
+        "p75": 16.2,
+        "p90": 16.5
+      },
+      "testOldHostDaysIdleMemberOffersMarkActiveWithoutAnExplicitInactiveMark": {
+        "n": 7,
+        "p50": 20.2,
+        "p75": 22.7,
+        "p90": 23.2
+      },
+      "testPartiallyOfflineGroupCanPinThroughItsConnectedCopy": {
+        "n": 7,
+        "p50": 26.9,
+        "p75": 27.5,
+        "p90": 29.3
+      }
+    },
+    "CompanionLinkedProjectUITests": {
+      "testDisconnectedMemberKeepsItsPlaceWithoutShowingCachedAgents": {
+        "n": 42,
+        "p50": 29.2,
+        "p75": 33.2,
+        "p90": 38.3
+      },
+      "testHomeAndProjectPageMergeMachinesAndUnlinkSplitsThem": {
+        "n": 41,
+        "p50": 46.5,
+        "p75": 54.2,
+        "p90": 63.5
+      },
+      "testNeedsYouUsesOneProjectHeadingWithMachineLabels": {
+        "n": 40,
+        "p50": 13.7,
+        "p75": 16.3,
+        "p90": 19.1
+      },
+      "testProjectOptionsDisambiguateTwoProjectsOnTheSameMachine": {
+        "n": 42,
+        "p50": 20.2,
+        "p75": 24.2,
+        "p90": 25.6
+      },
+      "testSpawningRequiresChoosingTheMachine": {
+        "n": 40,
+        "p50": 32.4,
+        "p75": 40.4,
+        "p90": 49.4
+      }
+    },
+    "CompanionLongReplyUITests": {
+      "testLongReplyScrollsToTheTopAndBackWithoutStalling": {
+        "n": 44,
+        "p50": 148.8,
+        "p75": 217.0,
+        "p90": 235.5
+      }
+    },
+    "CompanionManagedSpawnUITests": {
+      "testAbsentCapabilityHidesManagedRowsEvenWhenOptionsContainTemplates": {
+        "n": 42,
+        "p50": 20.6,
+        "p75": 22.5,
+        "p90": 26.7
+      },
+      "testAccessibilityAppearance": {
+        "n": 41,
+        "p50": 48.9,
+        "p75": 52.4,
+        "p90": 55.0
+      },
+      "testCatppuccinLatteAppearance": {
+        "n": 34,
+        "p50": 22.2,
+        "p75": 25.1,
+        "p90": 28.7
+      },
+      "testDarkAppearance": {
+        "n": 34,
+        "p50": 20.9,
+        "p75": 22.4,
+        "p90": 26.1
+      },
+      "testLightAppearance": {
+        "n": 40,
+        "p50": 22.4,
+        "p75": 23.8,
+        "p90": 25.8
+      },
+      "testManagedCreationRequiresAnExplicitChoiceAndBlankIsLocal": {
+        "n": 99,
+        "p50": 20.4,
+        "p75": 25.3,
+        "p90": 27.4
+      },
+      "testSolarizedDarkAppearance": {
+        "n": 34,
+        "p50": 21.3,
+        "p75": 24.3,
+        "p90": 28.1
+      },
+      "testTemplateOrderingFillsRuntimeAndPlainFieldsStayAvailableWhenManagedIsOff": {
+        "n": 40,
+        "p50": 22.6,
+        "p75": 25.0,
+        "p90": 29.8
+      }
+    },
+    "CompanionMarkdownBlockUITests": {
+      "testTableAndCodeOpenFullScreenToTheirLastRowAndLine": {
+        "n": 45,
+        "p50": 96.9,
+        "p75": 109.6,
+        "p90": 119.2
+      },
+      "testTableAndCodeOpenFullScreenWithCopyAndShare": {
+        "n": 63,
+        "p50": 55.1,
+        "p75": 65.1,
+        "p90": 72.5
+      }
+    },
+    "CompanionMarkdownFileUITests": {
+      "testDefaultPreviewLoaderAfterSourceSwitchAndSheetReopen": {
+        "n": 44,
+        "p50": 41.4,
+        "p75": 47.6,
+        "p90": 58.9
+      },
+      "testLineTargetStartsInSource": {
+        "n": 44,
+        "p50": 25.3,
+        "p75": 30.4,
+        "p90": 37.2
+      },
+      "testPreviewSourceAndCopyRawMarkdown": {
+        "n": 44,
+        "p50": 42.7,
+        "p75": 48.1,
+        "p90": 60.7
+      }
+    },
+    "CompanionNeedsYouActionCardUITests": {
+      "testActionHeadlineAlignedMetadataAndVisibleReview": {
+        "n": 43,
+        "p50": 18.0,
+        "p75": 23.7,
+        "p90": 36.8
+      },
+      "testSeveralRequestsAndDesktopsAppearanceMatrix": {
+        "n": 43,
+        "p50": 110.7,
+        "p75": 124.2,
+        "p90": 127.8
+      }
+    },
+    "CompanionNeedsYouUITests": {
+      "testBothOnlineCanShowKnownEmptyState": {
+        "n": 43,
+        "p50": 12.4,
+        "p75": 14.6,
+        "p90": 15.8
+      },
+      "testConnectionInProgressShowsUnknownWithoutDuplicateRetry": {
+        "n": 43,
+        "p50": 12.5,
+        "p75": 14.7,
+        "p90": 18.3
+      },
+      "testNoReachableDesktopsQualifiesEmptyStateAndCombinesRetryTargets": {
+        "n": 43,
+        "p50": 16.3,
+        "p75": 18.6,
+        "p90": 22.8
+      },
+      "testOfflineNoticeKeepsReachableRequestAndScopedRetry": {
+        "n": 110,
+        "p50": 15.4,
+        "p75": 17.1,
+        "p90": 18.4
+      }
+    },
+    "CompanionOfflineBannerUITests": {
+      "testCombinedBannerAppearanceMatrixAndReadableXXXL": {
+        "n": 44,
+        "p50": 102.6,
+        "p75": 111.6,
+        "p90": 123.2
+      },
+      "testReconnectingUsesTheSameBannerWithoutAnotherRetry": {
+        "n": 45,
+        "p50": 12.9,
+        "p75": 14.3,
+        "p90": 15.0
+      },
+      "testSingleOfflineDesktopKeepsOneLineAndAnExplicitRetry": {
+        "n": 43,
+        "p50": 10.5,
+        "p75": 11.4,
+        "p90": 13.2
+      }
+    },
+    "CompanionPermissionMenuUITests": {
+      "testAutoConfirmationExplainsApprovalChoice": {
+        "n": 46,
+        "p50": 35.4,
+        "p75": 43.8,
+        "p90": 48.8
+      },
+      "testFullAccessConfirmationExplainsUnpromptedEditsAndCommands": {
+        "n": 111,
+        "p50": 40.4,
+        "p75": 48.0,
+        "p90": 58.7
+      },
+      "testLandscapeEveryLevelIsReachableAndFullAccessStillConfirms": {
+        "n": 47,
+        "p50": 28.7,
+        "p75": 46.2,
+        "p90": 59.0
+      },
+      "testLargestTextPortraitEveryLevelKeepsFullVoiceOverTextAndRemainsReachable": {
+        "n": 47,
+        "p50": 70.8,
+        "p75": 82.0,
+        "p90": 102.5
+      },
+      "testNativePermissionContextRejectsUnloadedClippedAndCrossedLayouts": {
+        "n": 11,
+        "p50": 0.2,
+        "p75": 0.3,
+        "p90": 0.3
+      },
+      "testPermissionDescriptionsUseEditingRoomAndRemainVisibleWithKeyboardDown": {
+        "n": 47,
+        "p50": 50.3,
+        "p75": 57.8,
+        "p90": 67.0
+      },
+      "testPortraitEveryLevelFitsWithoutScrollingAcrossThemes": {
+        "n": 46,
+        "p50": 169.6,
+        "p75": 213.8,
+        "p90": 231.5
+      },
+      "testXLargePortraitEveryLevelFitsWithoutScrollingAcrossThemes": {
+        "n": 47,
+        "p50": 183.9,
+        "p75": 208.2,
+        "p90": 232.7
+      }
+    },
+    "CompanionPermissionStatusUITests": {
+      "testPendingPermissionHasOneStateAndFullToolNameAtNarrowWidth": {
+        "n": 7,
+        "p50": 29.0,
+        "p75": 29.7,
+        "p90": 32.8
+      },
+      "testPendingPermissionKeepsFullAccessibilityText": {
+        "n": 7,
+        "p50": 27.8,
+        "p75": 28.1,
+        "p90": 30.3
+      }
+    },
+    "CompanionPinnedDecisionUITests": {
+      "testAccessibilityDecisionBar": {
+        "n": 42,
+        "p50": 43.1,
+        "p75": 48.0,
+        "p90": 52.2
+      },
+      "testApprovalArrivesWhileStreamingAndStaysPinnedWithoutPausingFollow": {
+        "n": 43,
+        "p50": 54.8,
+        "p75": 59.6,
+        "p90": 65.7
+      },
+      "testBroaderAndCustomOptionsStayInReviewAndKeepConfirmation": {
+        "n": 42,
+        "p50": 54.6,
+        "p75": 61.5,
+        "p90": 68.1
+      },
+      "testDarkDecisionBar": {
+        "n": 36,
+        "p50": 40.4,
+        "p75": 44.1,
+        "p90": 53.6
+      },
+      "testIncompleteRequestDisablesAllowButKeepsDenyAvailable": {
+        "n": 110,
+        "p50": 35.2,
+        "p75": 42.5,
+        "p90": 49.6
+      },
+      "testKeyboardKeepsPendingTrayAndDraftUsableOnSmallPhones": {
+        "n": 43,
+        "p50": 98.2,
+        "p75": 112.2,
+        "p90": 125.9
+      },
+      "testLandscapeAndAX5KeepReviewContextAndDecisionsReachable": {
+        "n": 44,
+        "p50": 77.5,
+        "p75": 84.9,
+        "p90": 94.4
+      },
+      "testLatteDecisionBar": {
+        "n": 36,
+        "p50": 41.2,
+        "p75": 46.7,
+        "p90": 51.8
+      },
+      "testLightDecisionBar": {
+        "n": 43,
+        "p50": 39.8,
+        "p75": 43.7,
+        "p90": 49.6
+      },
+      "testMochaDecisionBar": {
+        "n": 36,
+        "p50": 37.6,
+        "p75": 40.2,
+        "p90": 47.3
+      },
+      "testNativeReviewMenuStaysStableAcrossTwoFormerTicksBeforeOneTouch": {
+        "n": 43,
+        "p50": 61.2,
+        "p75": 64.3,
+        "p90": 69.0
+      },
+      "testPinnedAnswersSwipesQuestionsAndCloseShareOneDecisionState": {
+        "n": 43,
+        "p50": 60.0,
+        "p75": 67.8,
+        "p90": 74.9
+      },
+      "testRequestArrivingWhileTypingAtLargestTextInDarkKeepsEveryComposerActionAboveTheKeyboard": {
+        "n": 36,
+        "p50": 108.2,
+        "p75": 114.6,
+        "p90": 130.2
+      },
+      "testRequestArrivingWhileTypingAtLargestTextKeepsEveryComposerActionAboveTheKeyboard": {
+        "n": 43,
+        "p50": 111.4,
+        "p75": 127.0,
+        "p90": 131.2
+      },
+      "testRequestArrivingWhileTypingAtStandardTextNeverCollapsesTheTray": {
+        "n": 43,
+        "p50": 98.9,
+        "p75": 105.3,
+        "p90": 120.5
+      },
+      "testShowInChatRevealsOriginalRequestOutsideTheTimelineWindow": {
+        "n": 44,
+        "p50": 59.6,
+        "p75": 64.6,
+        "p90": 71.4
+      },
+      "testSwipesAndTitleTapsNeverSendADecision": {
+        "n": 42,
+        "p50": 82.5,
+        "p75": 92.1,
+        "p90": 100.4
+      }
+    },
+    "CompanionPreviewRefusalUITests": {
+      "testDeniedLocalLinkTapsExplainSharingAndRootsWithoutExternalHandoff": {
+        "n": 5,
+        "p50": 26.8,
+        "p75": 28.8,
+        "p90": 36.4
+      }
+    },
+    "CompanionPreviewSmokeTests": {
+      "testAgentDetailsSheetForAnAgentWithoutSession": {
+        "n": 53,
+        "p50": 59.4,
+        "p75": 75.4,
+        "p90": 112.6
+      },
+      "testAgentDetailsSheetLinksToAgentSettings": {
+        "n": 53,
+        "p50": 72.6,
+        "p75": 90.8,
+        "p90": 123.3
+      },
+      "testAgentDetailsSheetMatchesTheDesktopHoverCard": {
+        "n": 53,
+        "p50": 78.5,
+        "p75": 86.1,
+        "p90": 109.0
+      },
+      "testAgentReplyRendersBlockMarkdown": {
+        "n": 110,
+        "p50": 26.3,
+        "p75": 29.5,
+        "p90": 34.7
+      },
+      "testAgentSettingsConfirmsCliChangeAndCancelKeepsTheOldSelection": {
+        "n": 13,
+        "p50": 59.5,
+        "p75": 62.5,
+        "p90": 65.4
+      },
+      "testAgentSettingsShowsDispatcherWithOrchestrationOff": {
+        "n": 54,
+        "p50": 27.3,
+        "p75": 31.0,
+        "p90": 35.0
+      },
+      "testChatControlsMenusAndPersistentApproval": {
+        "n": 52,
+        "p50": 86.4,
+        "p75": 92.4,
+        "p90": 96.0
+      },
+      "testComposerCentresOneLineAtLargeText": {
+        "n": 53,
+        "p50": 38.7,
+        "p75": 50.4,
+        "p90": 53.3
+      },
+      "testComposerSingleLineHeightMatchesWrappedLineHeight": {
+        "n": 54,
+        "p50": 44.7,
+        "p75": 53.2,
+        "p90": 65.4
+      },
+      "testContentPreviewDismissesWhileToolUpdatesStream": {
+        "n": 54,
+        "p50": 130.0,
+        "p75": 153.0,
+        "p90": 176.7
+      },
+      "testExploredFoldAndApprovalCardMatchDesktop": {
+        "n": 52,
+        "p50": 69.0,
+        "p75": 74.4,
+        "p90": 79.3
+      },
+      "testGuidedProviderFlowAtLargeText": {
+        "n": 54,
+        "p50": 92.8,
+        "p75": 99.1,
+        "p90": 107.1
+      },
+      "testGuidedProviderSelectionRequiresSaveAndDoesNotOfferResume": {
+        "n": 54,
+        "p50": 80.6,
+        "p75": 90.6,
+        "p90": 100.4
+      },
+      "testHelperSettingsHidesOnlyTheDispatcherConnection": {
+        "n": 54,
+        "p50": 56.1,
+        "p75": 63.6,
+        "p90": 69.2
+      },
+      "testHomeFoldsIdleProjectsAndPinsToTop": {
+        "n": 52,
+        "p50": 62.1,
+        "p75": 67.7,
+        "p90": 75.8
+      },
+      "testHomePDFSheetDismissesReopensAndStaysForegroundAfterExportedURLTap": {
+        "n": 54,
+        "p50": 47.3,
+        "p75": 52.6,
+        "p90": 60.4
+      },
+      "testKnownGoneAndQuickSendersHaveAccessibleAvatars": {
+        "n": 54,
+        "p50": 107.4,
+        "p75": 116.0,
+        "p90": 124.8
+      },
+      "testLocalLinksAndPathsResolveToFileFolderTruncatedMissingAndNotShared": {
+        "n": 53,
+        "p50": 99.8,
+        "p75": 106.3,
+        "p90": 114.5
+      },
+      "testNeedsYouAnswersHelperRequestsWithTheDesktopRules": {
+        "n": 53,
+        "p50": 28.4,
+        "p75": 32.4,
+        "p90": 34.1
+      },
+      "testNeedsYouUsesTheDesktopWords": {
+        "n": 110,
+        "p50": 14.1,
+        "p75": 16.1,
+        "p90": 18.5
+      },
+      "testOriginalArtifactsOfferFilesAndShareAndCancelWithoutReloading": {
+        "n": 12,
+        "p50": 167.1,
+        "p75": 178.4,
+        "p90": 186.4
+      },
+      "testPreviewOpensScopedConversationAndKeepsCommandsNonLive": {
+        "n": 110,
+        "p50": 29.7,
+        "p75": 35.8,
+        "p90": 39.2
+      },
+      "testProjectPageFinishedFoldAndWake": {
+        "n": 53,
+        "p50": 62.8,
+        "p75": 72.8,
+        "p90": 77.4
+      },
+      "testProviderApplyAtAccessibilitySizeKeepsSavedProposalAndStartSeparate": {
+        "n": 39,
+        "p50": 113.5,
+        "p75": 121.9,
+        "p90": 135.4
+      },
+      "testProviderApplyCannotSilentlyReplaceAnExplicitRuntime": {
+        "n": 40,
+        "p50": 49.6,
+        "p75": 57.1,
+        "p90": 62.0
+      },
+      "testProviderApplyKeepsSavedProposalAndStartSeparate": {
+        "n": 42,
+        "p50": 92.7,
+        "p75": 103.7,
+        "p90": 110.2
+      },
+      "testProviderApplyLostReceiptStaysLockedUntilItsResultIsChecked": {
+        "n": 37,
+        "p50": 113.1,
+        "p75": 132.8,
+        "p90": 150.2
+      },
+      "testProviderV2ApplyAndStartStaySeparate": {
+        "n": 3,
+        "p50": 127.8,
+        "p75": 128.0,
+        "p90": 128.0
+      },
+      "testProviderV2ApplyAtAccessibilityLargeKeepsReviewReachable": {
+        "n": 3,
+        "p50": 225.7,
+        "p75": 303.8,
+        "p90": 303.8
+      },
+      "testProviderV2ApplyDoesNotImplyStartCapability": {
+        "n": 2,
+        "p50": 76.4,
+        "p75": 86.8,
+        "p90": 86.8
+      },
+      "testProviderV2CaptureAccessibilityLargeReviewRows": {
+        "n": 1,
+        "p50": 92.4,
+        "p75": 92.4,
+        "p90": 92.4
+      },
+      "testProviderV2CaptureUnsupportedStartReason": {
+        "n": 1,
+        "p50": 69.0,
+        "p75": 69.0,
+        "p90": 69.0
+      },
+      "testProviderV2LostApplyStaysUnknownAfterReopeningAndEqualRead": {
+        "n": 1,
+        "p50": 116.1,
+        "p75": 116.1,
+        "p90": 116.1
+      },
+      "testScratchAndHomeTextOpenInApp": {
+        "n": 48,
+        "p50": 35.8,
+        "p75": 41.8,
+        "p90": 50.6
+      },
+      "testSleepIsSeparateFromInterruptAndSettingsKeepProviderLockedOnRefusal": {
+        "n": 46,
+        "p50": 64.6,
+        "p75": 74.1,
+        "p90": 78.1
+      },
+      "testSleepingAgentOffersWakeAndResumeAndStartNewSession": {
+        "n": 48,
+        "p50": 41.5,
+        "p75": 46.6,
+        "p90": 56.6
+      },
+      "testUnsupportedProviderChangesDoNotOfferAnUnsafeGenericMenu": {
+        "n": 34,
+        "p50": 39.5,
+        "p75": 45.1,
+        "p90": 61.0
+      },
+      "testWakeSheetAcceptsTextWithoutTapping": {
+        "n": 31,
+        "p50": 34.8,
+        "p75": 39.9,
+        "p90": 47.2
+      }
+    },
+    "CompanionProjectInfoUITests": {
+      "testLinkedProjectInfoKeepsEachDesktopAndDoesNotInventUnsupportedDefaults": {
+        "n": 7,
+        "p50": 29.1,
+        "p75": 29.7,
+        "p90": 31.1
+      },
+      "testSingleProjectInfoShowsDefaultsWithoutEditors": {
+        "n": 8,
+        "p50": 30.2,
+        "p75": 32.9,
+        "p90": 35.3
+      }
+    },
+    "CompanionProjectPageUITests": {
+      "testAllRequiresAnExplicitWakeMachineAndASelectedDesktopActsDirectly": {
+        "n": 44,
+        "p50": 45.1,
+        "p75": 52.2,
+        "p90": 58.4
+      },
+      "testAllTerminalChoosesOneMachineAndOpensOnlyItsShell": {
+        "n": 43,
+        "p50": 28.0,
+        "p75": 32.8,
+        "p90": 35.1
+      },
+      "testLinkedToolbarMixedVersionDisablesSharedChangesAndShowsConnectionHint": {
+        "n": 44,
+        "p50": 18.7,
+        "p75": 21.4,
+        "p90": 26.8
+      },
+      "testLinkedToolbarOldHostsRetainPerCopyStateFallback": {
+        "n": 43,
+        "p50": 40.9,
+        "p75": 44.1,
+        "p90": 47.5
+      },
+      "testLinkedToolbarUsesSharedPinAndInactiveEvenInASelectedDesktopScope": {
+        "n": 43,
+        "p50": 33.2,
+        "p75": 36.7,
+        "p90": 37.8
+      },
+      "testSingleProjectMenuKeepsPinInactiveAndReadOnlyInfo": {
+        "n": 100,
+        "p50": 31.1,
+        "p75": 35.3,
+        "p90": 39.7
+      }
+    },
+    "CompanionProviderV2UITests": {
+      "testProviderV2ApplyAndStartStaySeparate": {
+        "n": 7,
+        "p50": 102.3,
+        "p75": 108.5,
+        "p90": 119.7
+      },
+      "testProviderV2ApplyAtAccessibilityLargeKeepsReviewReachable": {
+        "n": 7,
+        "p50": 159.5,
+        "p75": 172.2,
+        "p90": 180.8
+      },
+      "testProviderV2ApplyDoesNotImplyStartCapability": {
+        "n": 7,
+        "p50": 77.1,
+        "p75": 81.3,
+        "p90": 85.5
+      },
+      "testProviderV2CaptureAccessibilityLargeReviewRows": {
+        "n": 8,
+        "p50": 89.1,
+        "p75": 96.2,
+        "p90": 102.5
+      },
+      "testProviderV2CaptureUnsupportedStartReason": {
+        "n": 7,
+        "p50": 75.2,
+        "p75": 75.3,
+        "p90": 77.5
+      },
+      "testProviderV2LostApplyStaysUnknownAfterReopeningAndEqualRead": {
+        "n": 7,
+        "p50": 120.6,
+        "p75": 125.6,
+        "p90": 130.7
+      },
+      "testProviderV2LostStartNeverRequestsAnotherStart": {
+        "n": 7,
+        "p50": 179.5,
+        "p75": 181.5,
+        "p90": 184.5
+      }
+    },
+    "CompanionQuestionUITests": {
+      "testIncompleteQuestionsRequireDesktopAndCompleteQuestionCanBeAnswered": {
+        "n": 42,
+        "p50": 37.2,
+        "p75": 40.5,
+        "p90": 43.3
+      },
+      "testLastQuestionCanScrollClearOfComposerAndNavigationWhileEditing": {
+        "n": 40,
+        "p50": 52.3,
+        "p75": 56.7,
+        "p90": 60.1
+      }
+    },
+    "CompanionQueuedBurstUITests": {
+      "testQueuedJoinsKeepOneDeliveredRowAndStablePartIdentifiers": {
+        "n": 41,
+        "p50": 29.1,
+        "p75": 34.8,
+        "p90": 40.2
+      }
+    },
+    "CompanionReadingArchiveHeaderUITests": {
+      "testPausedTranscriptArchiveHeaderStillOpensAndClosesAfterStreaming": {
+        "n": 8,
+        "p50": 29.0,
+        "p75": 31.4,
+        "p90": 33.6
+      }
+    },
+    "CompanionReadingOpeningUITests": {
+      "testPausedTranscriptArchiveHeaderStillOpensAndClosesAfterStreaming": {
+        "n": 6,
+        "p50": 23.9,
+        "p75": 24.9,
+        "p90": 24.9
+      },
+      "testRecordedBookmarkFirstFramesKeepPausedAndLatestChoicesAcrossMountsAndChats": {
+        "n": 13,
+        "p50": 95.3,
+        "p75": 104.3,
+        "p90": 114.7
+      },
+      "testRecordedEarlierExpansionPreservesTheBookmarkDuringTailArrival": {
+        "n": 12,
+        "p50": 125.1,
+        "p75": 133.3,
+        "p90": 158.6
+      },
+      "testRecordedLandscapePausedOpeningIsUncreditedForTheKnown483Limit": {
+        "n": 13,
+        "p50": 18.5,
+        "p75": 20.9,
+        "p90": 27.1
+      },
+      "testRecordedReloadsKeepTheOpenMountAndPreserveKeyboardDraftAndReadingControls": {
+        "n": 13,
+        "p50": 63.9,
+        "p75": 68.1,
+        "p90": 85.4
+      },
+      "testRecordedSEPortraitFirstPausedFrameKeepsEarlierBelowThePinnedBanner": {
+        "n": 13,
+        "p50": 22.1,
+        "p75": 23.1,
+        "p90": 31.7
+      },
+      "testRecordedXXXLPortraitFirstPausedFrameKeepsEarlierBelowThePinnedBanner": {
+        "n": 13,
+        "p50": 26.0,
+        "p75": 27.3,
+        "p90": 31.8
+      }
+    },
+    "CompanionReadingRestoreUITests": {
+      "testPrefixTrimDuringPinnedRestorePreservesTheReadingEntry": {
+        "n": 7,
+        "p50": 22.6,
+        "p75": 24.4,
+        "p90": 29.3
+      },
+      "testRealDragAfterTimeoutSavesAndRemountsTheNewReadingPosition": {
+        "n": 8,
+        "p50": 28.9,
+        "p75": 30.2,
+        "p90": 31.2
+      }
+    },
+    "CompanionReadingUITests": {
+      "testFailedOutputFoldsButErrorStatusStaysVisible": {
+        "n": 47,
+        "p50": 29.0,
+        "p75": 31.8,
+        "p90": 35.9
+      },
+      "testHelperRepliesAreInlineWhileToolsStayFoldedAndStatusesStayCompact": {
+        "n": 46,
+        "p50": 20.9,
+        "p75": 25.2,
+        "p90": 29.1
+      },
+      "testHistoryPrependStreamingKeyboardAndReturnKeepTheReadingEntry": {
+        "n": 49,
+        "p50": 115.4,
+        "p75": 131.6,
+        "p90": 144.7
+      },
+      "testLastReplyLabelMatchesTheActualStationaryAction": {
+        "n": 47,
+        "p50": 54.1,
+        "p75": 62.8,
+        "p90": 69.2
+      },
+      "testLatestArrivesGeometricallyWithoutAnIncomingUpdate": {
+        "n": 47,
+        "p50": 25.8,
+        "p75": 30.7,
+        "p90": 33.5
+      },
+      "testLatestClearsAfterTinyUpScrollBounceAndKeyboardLayout": {
+        "n": 45,
+        "p50": 33.8,
+        "p75": 37.1,
+        "p90": 44.3
+      },
+      "testLatestIsAbsentAtActualBottomWithoutPausingFollowing": {
+        "n": 47,
+        "p50": 14.8,
+        "p75": 16.7,
+        "p90": 18.5
+      },
+      "testLatestIsOneCenteredActionAndReachesStreamingTail": {
+        "n": 46,
+        "p50": 36.4,
+        "p75": 41.7,
+        "p90": 46.8
+      },
+      "testMomentumAfterAShortUpwardPanKeepsFollowingPaused": {
+        "n": 46,
+        "p50": 26.6,
+        "p75": 31.2,
+        "p90": 32.5
+      },
+      "testNativeScrollToTopSticksWithAndWithoutStreaming": {
+        "n": 46,
+        "p50": 58.7,
+        "p75": 67.1,
+        "p90": 75.5
+      },
+      "testReadingRestorationFramesIgnoreNoiseButDetectMovement": {
+        "n": 45,
+        "p50": 0.1,
+        "p75": 0.2,
+        "p90": 0.2
+      },
+      "testRotationKeepsNewestLineInsideViewportWhileFollowing": {
+        "n": 46,
+        "p50": 67.0,
+        "p75": 73.9,
+        "p90": 81.2
+      },
+      "testRotationPreservesAScrolledUpReader": {
+        "n": 45,
+        "p50": 40.0,
+        "p75": 46.5,
+        "p90": 55.7
+      },
+      "testStreamingKeepsFollowingWhenNobodyScrolls": {
+        "n": 100,
+        "p50": 32.7,
+        "p75": 37.9,
+        "p90": 42.4
+      },
+      "testUserPositionedReplyStaysWhileStreaming": {
+        "n": 66,
+        "p50": 59.7,
+        "p75": 72.7,
+        "p90": 88.6
+      }
+    },
+    "CompanionRecoveryIntegrationUITests": {
+      "testConnectionBannerAppearanceMatrixAndReadableXXXL": {
+        "n": 46,
+        "p50": 75.2,
+        "p75": 85.6,
+        "p90": 92.5
+      },
+      "testFirstLoadProgressFailureDetailsRetryAndRecovery": {
+        "n": 44,
+        "p50": 28.9,
+        "p75": 32.0,
+        "p90": 35.4
+      },
+      "testLargeTextKeepsFullErrorsSeparateWarningAndTargetDetailsReachable": {
+        "n": 44,
+        "p50": 47.8,
+        "p75": 51.5,
+        "p90": 58.3
+      }
+    },
+    "CompanionReviewUITests": {
+      "testHomeOpensReviewOnEveryAwakeAgent": {
+        "n": 40,
+        "p50": 31.5,
+        "p75": 34.2,
+        "p90": 37.9
+      },
+      "testReviewSwipesBetweenChatsAndApprovesInPlace": {
+        "n": 40,
+        "p50": 49.4,
+        "p75": 53.6,
+        "p90": 57.7
+      }
+    },
+    "CompanionSearchUITests": {
+      "testOpenedAgentsAppearInRecentAndSurviveProcessRelaunch": {
+        "n": 47,
+        "p50": 49.9,
+        "p75": 57.6,
+        "p90": 65.1
+      },
+      "testRestingFiltersUseTheExistingAgentStatuses": {
+        "n": 43,
+        "p50": 22.1,
+        "p75": 23.6,
+        "p90": 28.2
+      },
+      "testSearchAppearanceMatrix": {
+        "n": 45,
+        "p50": 57.6,
+        "p75": 61.6,
+        "p90": 70.5
+      },
+      "testTypingStillFindsAgentNamesTasksAndProjects": {
+        "n": 110,
+        "p50": 21.4,
+        "p75": 24.5,
+        "p90": 28.2
+      }
+    },
+    "CompanionSessionModelUITests": {
+      "testPermissionsAndEffortOrderingDoNotChangeWhenModelsDiffer": {
+        "n": 38,
+        "p50": 120.4,
+        "p75": 143.5,
+        "p90": 162.1
+      },
+      "testSessionAndSavedAppearOnlyForProvenDifference": {
+        "n": 30,
+        "p50": 179.7,
+        "p75": 211.0,
+        "p90": 240.5
+      }
+    },
+    "CompanionSettingsRegroupUITests": {
+      "testAccessibilityXXXL": {
+        "n": 9,
+        "p50": 42.3,
+        "p75": 45.4,
+        "p90": 45.6
+      },
+      "testDark": {
+        "n": 8,
+        "p50": 27.0,
+        "p75": 29.9,
+        "p90": 30.8
+      },
+      "testDesktopForgetRequiresConfirmationAndCancelRetainsIt": {
+        "n": 8,
+        "p50": 26.7,
+        "p75": 32.2,
+        "p90": 33.2
+      },
+      "testDesktopVersionUnknown": {
+        "n": 1,
+        "p50": 15.3,
+        "p75": 15.3,
+        "p90": 15.3
+      },
+      "testLatte": {
+        "n": 7,
+        "p50": 28.3,
+        "p75": 29.1,
+        "p90": 30.3
+      },
+      "testLight": {
+        "n": 9,
+        "p50": 27.2,
+        "p75": 29.4,
+        "p90": 30.4
+      },
+      "testMocha": {
+        "n": 8,
+        "p50": 27.0,
+        "p75": 28.8,
+        "p90": 30.9
+      },
+      "testPhoneAndIdleSettingsKeepTheirSavedValuesAcrossNavigation": {
+        "n": 8,
+        "p50": 26.7,
+        "p75": 29.9,
+        "p90": 35.6
+      }
+    },
+    "CompanionSlashCommandUITests": {
+      "testKeyboardMovesAndPicksAndADismissedWordStaysClosed": {
+        "n": 7,
+        "p50": 117.6,
+        "p75": 120.1,
+        "p90": 131.3
+      },
+      "testTypingSlashSuggestsCommandsAndTappingOneInsertsIt": {
+        "n": 8,
+        "p50": 87.3,
+        "p75": 92.3,
+        "p90": 98.3
+      }
+    },
+    "CompanionSpawnVisualUITests": {
+      "testAccessibility": {
+        "n": 38,
+        "p50": 21.8,
+        "p75": 23.7,
+        "p90": 25.2
+      },
+      "testCatppuccinLatte": {
+        "n": 31,
+        "p50": 15.4,
+        "p75": 16.6,
+        "p90": 18.0
+      },
+      "testDark": {
+        "n": 31,
+        "p50": 14.9,
+        "p75": 15.6,
+        "p90": 16.8
+      },
+      "testLight": {
+        "n": 39,
+        "p50": 15.1,
+        "p75": 15.7,
+        "p90": 18.0
+      },
+      "testSolarizedDark": {
+        "n": 31,
+        "p50": 15.1,
+        "p75": 15.8,
+        "p90": 17.0
+      }
+    },
+    "CompanionTerminalUITests": {
+      "testAgentMenusOpenItsShellAndATerminalAgentShowsItsOwnTerminal": {
+        "n": 33,
+        "p50": 48.1,
+        "p75": 54.0,
+        "p90": 63.6
+      },
+      "testDoneHasAccessibleContrastOnDarkTerminal": {
+        "n": 31,
+        "p50": 27.3,
+        "p75": 30.4,
+        "p90": 38.6
+      },
+      "testDraggingOutputDismissesKeyboardAndKeepsInputAndSelection": {
+        "n": 28,
+        "p50": 42.5,
+        "p75": 48.9,
+        "p90": 52.7
+      },
+      "testLinksOpenInTheInAppBrowserAndReturnToTheSameShell": {
+        "n": 4,
+        "p50": 77.7,
+        "p75": 79.9,
+        "p90": 103.0
+      },
+      "testLongPressOffersPasteAndSendsBytes": {
+        "n": 28,
+        "p50": 29.3,
+        "p75": 37.2,
+        "p90": 38.8
+      },
+      "testPasteButtonSendsBytesWithKeyboardShownAndHidden": {
+        "n": 82,
+        "p50": 33.3,
+        "p75": 37.8,
+        "p90": 42.0
+      },
+      "testProjectTerminalEchoesTypingAndOffersTheKeyBar": {
+        "n": 26,
+        "p50": 58.2,
+        "p75": 73.6,
+        "p90": 76.9
+      },
+      "testRefusedPasteExplainsAndLeavesTerminalUsable": {
+        "n": 25,
+        "p50": 29.0,
+        "p75": 33.8,
+        "p90": 55.6
+      },
+      "testTerminalFollowsRotation": {
+        "n": 22,
+        "p50": 33.7,
+        "p75": 38.7,
+        "p90": 49.2
+      }
+    },
+    "CompanionTextLinkUITests": {
+      "testApprovedLocalFileStillUsesTheDesktopPreviewRoute": {
+        "n": 8,
+        "p50": 14.3,
+        "p75": 15.0,
+        "p90": 15.1
+      },
+      "testCodeAndBlockedRoutesNeverReachTheSystemOpen": {
+        "n": 6,
+        "p50": 18.8,
+        "p75": 20.2,
+        "p90": 20.2
+      },
+      "testReceivedAndDispatcherRowsKeepLabeledAndBareDestinations": {
+        "n": 7,
+        "p50": 42.3,
+        "p75": 46.5,
+        "p90": 52.9
+      },
+      "testSavedSentAndReceivedRowsUseTheSameTapRoute": {
+        "n": 7,
+        "p50": 24.4,
+        "p75": 24.6,
+        "p90": 28.1
+      },
+      "testSentAndRelayedLiteralRowsDeliverTheExactURLOnce": {
+        "n": 8,
+        "p50": 35.5,
+        "p75": 37.9,
+        "p90": 42.6
+      },
+      "testTableAndMarkdownFileExternalLinksDoNotSwallowOrDuplicateTaps": {
+        "n": 7,
+        "p50": 21.3,
+        "p75": 21.4,
+        "p90": 23.1
+      }
+    },
+    "CompanionToolbarUITests": {
+      "testDark": {
+        "n": 8,
+        "p50": 34.9,
+        "p75": 37.6,
+        "p90": 38.6
+      },
+      "testLatte": {
+        "n": 7,
+        "p50": 35.1,
+        "p75": 36.3,
+        "p90": 39.9
+      },
+      "testLight": {
+        "n": 8,
+        "p50": 38.6,
+        "p75": 40.0,
+        "p90": 44.6
+      },
+      "testMocha": {
+        "n": 7,
+        "p50": 39.3,
+        "p75": 39.9,
+        "p90": 42.2
+      }
+    },
+    "CompanionUnicodeFocusUITests": {
+      "testCancellingWakeSheetDoesNotChangeExistingComposerDraft": {
+        "n": 42,
+        "p50": 60.2,
+        "p75": 67.2,
+        "p90": 74.8
+      },
+      "testComposerReviewDismissalReactivationAndRotationPreserveUnicodeBytes": {
+        "n": 43,
+        "p50": 77.3,
+        "p75": 85.3,
+        "p90": 93.8
+      },
+      "testCreatedNoticeFocusAndSendPreserveUnicodeBytes": {
+        "n": 41,
+        "p50": 199.2,
+        "p75": 218.4,
+        "p90": 242.2
+      },
+      "testDispatcherNameTapReactivationRotationAndSubmitPreserveUnicodeBytes": {
+        "n": 42,
+        "p50": 50.6,
+        "p75": 54.7,
+        "p90": 58.8
+      },
+      "testQuickAgentAutofocusReactivationRotationAndSubmitPreserveUnicodeBytes": {
+        "n": 43,
+        "p50": 43.0,
+        "p75": 48.2,
+        "p90": 52.4
+      },
+      "testReviewAnswerTapReactivationRotationAndSubmitPreserveUnicodeBytes": {
+        "n": 42,
+        "p50": 44.3,
+        "p75": 49.3,
+        "p90": 53.0
+      },
+      "testSearchTapReactivationAndRotationPreserveUnicodeBytes": {
+        "n": 43,
+        "p50": 27.1,
+        "p75": 30.8,
+        "p90": 32.4
+      },
+      "testSettingsNameTapReactivationRotationAndSubmitPreserveUnicodeBytes": {
+        "n": 41,
+        "p50": 59.9,
+        "p75": 67.5,
+        "p90": 73.5
+      },
+      "testSlashPickRefocusAndSendPreserveUnicodeBytes": {
+        "n": 42,
+        "p50": 35.1,
+        "p75": 43.0,
+        "p90": 47.2
+      },
+      "testTerminalAutofocusAndKeyboardTogglePreserveUnicodeInputBytes": {
+        "n": 42,
+        "p50": 41.3,
+        "p75": 44.0,
+        "p90": 47.5
+      },
+      "testUserTapAndSendPreserveUnicodeBytes": {
+        "n": 99,
+        "p50": 40.9,
+        "p75": 47.2,
+        "p90": 52.0
+      },
+      "testWakeSheetAutofocusReactivationRotationAndSendPreserveUnicodeBytes": {
+        "n": 42,
+        "p50": 52.0,
+        "p75": 57.4,
+        "p90": 63.5
+      }
+    },
+    "CompanionWakeFocusUITests": {
+      "testAnimatedPresentationAfterForegroundAndRotationAcceptsNoTapTyping": {
+        "n": 39,
+        "p50": 83.4,
+        "p75": 91.4,
+        "p90": 97.8
+      },
+      "testAnimatedPresentationAndRepeatedPresentationAcceptNoTapTyping": {
+        "n": 38,
+        "p50": 72.0,
+        "p75": 81.5,
+        "p90": 90.6
+      },
+      "testAnimatedPresentationRecordsNativeFocusDiagnostics": {
+        "n": 38,
+        "p50": 38.2,
+        "p75": 43.9,
+        "p90": 48.5
+      }
+    },
+    "CompanionWorkingActivityUITests": {
+      "testToolBoundariesKeepWorkingFooterAtLargestText": {
+        "n": 7,
+        "p50": 230.5,
+        "p75": 253.2,
+        "p90": 266.0
+      },
+      "testToolBoundariesKeepWorkingFooterAtStandardText": {
+        "n": 6,
+        "p50": 67.3,
+        "p75": 76.2,
+        "p90": 76.2
+      }
+    },
+    "DiagnosticSettingsTests": {
+      "testCaptureDefaultsOffAndExportRequiresReview": {
+        "n": 20,
+        "p50": 24.7,
+        "p75": 26.1,
+        "p90": 28.9
+      },
+      "testExplicitDiagnosticsActionsAreCountedOnceWithoutAppearanceEvents": {
+        "n": 20,
+        "p50": 27.6,
+        "p75": 29.9,
+        "p90": 37.6
+      },
+      "testRootTabIntentsAndSettingsReturnDoNotRefireOpening": {
+        "n": 17,
+        "p50": 48.7,
+        "p75": 56.5,
+        "p90": 59.2
+      }
+    },
+    "FeedbackDiagnosticsWireUITests": {
+      "testEarlyHighlightEndOpensTextOnlyWithoutReusingPixels": {
+        "n": 48,
+        "p50": 22.0,
+        "p75": 24.3,
+        "p90": 26.3
+      },
+      "testEditorClearRestoresOriginalPixelsBeforeFirstSend": {
+        "n": 50,
+        "p50": 51.8,
+        "p75": 55.8,
+        "p90": 60.0
+      },
+      "testEditorControlsReachableAtAccessibilitySize": {
+        "n": 48,
+        "p50": 33.8,
+        "p75": 36.9,
+        "p90": 38.6
+      },
+      "testEditorPinchZoomOnHostCapturedScreen": {
+        "n": 49,
+        "p50": 32.4,
+        "p75": 35.2,
+        "p90": 38.0
+      },
+      "testEditorUploadsFourInksAndDestructiveOpaqueRedaction": {
+        "n": 50,
+        "p50": 60.1,
+        "p75": 67.9,
+        "p90": 74.3
+      },
+      "testEnrollmentChangeKeepsNotesAndImageButNewSendUsesOffAndFreshIncidentBytes": {
+        "n": 49,
+        "p50": 61.8,
+        "p75": 67.2,
+        "p90": 74.5
+      },
+      "testExcludeEditedScreenshotSendsNoMediaAndReincludeKeepsImage": {
+        "n": 49,
+        "p50": 59.0,
+        "p75": 62.7,
+        "p90": 71.5
+      },
+      "testFailedSaveRetryKeepsFlattenedPixelsAndDraftID": {
+        "n": 50,
+        "p50": 49.9,
+        "p75": 56.3,
+        "p90": 60.3
+      },
+      "testLargestTypeAttachmentIsReachableAndOpensEditor": {
+        "n": 49,
+        "p50": 37.4,
+        "p75": 40.1,
+        "p90": 42.9
+      },
+      "testMenuCancelReleasesFrozenPixelsWithoutEncoding": {
+        "n": 49,
+        "p50": 38.3,
+        "p75": 40.8,
+        "p90": 44.7
+      },
+      "testMenuPreAttachesUnderlyingScreenAndRemovePreventsImageUpload": {
+        "n": 49,
+        "p50": 58.1,
+        "p75": 66.0,
+        "p90": 76.2
+      },
+      "testMenuSecureFieldAndCaptureFailureStayTextOnlyWithPhotos": {
+        "n": 49,
+        "p50": 46.1,
+        "p75": 51.1,
+        "p90": 58.9
+      },
+      "testNativeMenuEventAndLongPressPreAttachWithoutSaving": {
+        "n": 48,
+        "p50": 31.4,
+        "p75": 34.5,
+        "p90": 40.1
+      },
+      "testOneLabeledDraftCancelDoesNotCarryAndFrozenFailuresDoNotDuplicateExcerpt": {
+        "n": 50,
+        "p50": 65.2,
+        "p75": 72.5,
+        "p90": 78.4
+      },
+      "testScreenshotCaptureFailureExplainsTextOnlyAndNeverUploadsMedia": {
+        "n": 49,
+        "p50": 21.1,
+        "p75": 24.1,
+        "p90": 26.9
+      },
+      "testSettingsAndMenuExplainDeferredEncodingFailure": {
+        "n": 48,
+        "p50": 34.4,
+        "p75": 39.3,
+        "p90": 68.0
+      },
+      "testSettingsCaptureSurvivesTemporaryCoverAndCancelReleasesIt": {
+        "n": 46,
+        "p50": 40.2,
+        "p75": 45.2,
+        "p90": 54.5
+      },
+      "testSettingsComposerKeepsNoteAndEditsUntilExplicitCancel": {
+        "n": 43,
+        "p50": 55.6,
+        "p75": 63.5,
+        "p90": 74.2
+      },
+      "testSettingsDoesNotEncodeUntilFeedbackIsChosen": {
+        "n": 41,
+        "p50": 29.6,
+        "p75": 34.2,
+        "p90": 50.6
+      },
+      "testSettingsSecureAndRenderFailureSayWhyWithoutUploading": {
+        "n": 41,
+        "p50": 51.7,
+        "p75": 60.4,
+        "p90": 70.9
+      },
+      "testSettingsUsesScreenBeforeSheetAndDoesNotUseShakeAttachmentPreference": {
+        "n": 41,
+        "p50": 40.1,
+        "p75": 43.2,
+        "p90": 55.2
+      },
+      "testTelemetryEnabledOrdinaryButtonShakeAndScreenshotNeverCaptureOrAttachDiagnostics": {
+        "n": 33,
+        "p50": 86.1,
+        "p75": 101.9,
+        "p90": 121.7
+      }
+    },
+    "FeedbackMenuAttachmentUITests": {
+      "testChatMenuAttachesAfterSettingsFeedbackDismisses": {
+        "n": 8,
+        "p50": 36.8,
+        "p75": 44.8,
+        "p90": 45.5
+      },
+      "testReopeningSettingsCapturesANewPreSettingsScreenshot": {
+        "n": 7,
+        "p50": 31.1,
+        "p75": 33.2,
+        "p90": 33.8
+      }
+    },
+    "FeedbackTriggersUITests": {
+      "testAccessRequiredFeedbackKeepsRenewalInSettings": {
+        "n": 10,
+        "p50": 128.5,
+        "p75": 154.6,
+        "p90": 163.2
+      },
+      "testClearQueuedFeedbackIsReachableFromEnrollmentSheetAndSettings": {
+        "n": 47,
+        "p50": 34.6,
+        "p75": 39.1,
+        "p90": 50.0
+      },
+      "testExpiredInvitationRenewalRemainsReachableAtAccessibilitySize": {
+        "n": 11,
+        "p50": 171.3,
+        "p75": 206.4,
+        "p90": 212.4
+      },
+      "testExpiredInvitationStaysInSettingsWhileChatUsesKeyboard": {
+        "n": 10,
+        "p50": 124.9,
+        "p75": 147.0,
+        "p90": 162.9
+      },
+      "testHeldReportsRequireConfirmationAndCanBeClearedWhileUnenrolled": {
+        "n": 47,
+        "p50": 38.2,
+        "p75": 43.8,
+        "p90": 53.9
+      },
+      "testOfflineFeedbackKeepsEnrollmentWhenSettingsReopens": {
+        "n": 10,
+        "p50": 118.8,
+        "p75": 150.3,
+        "p90": 184.1
+      },
+      "testRegisteredFeedbackKeepsSettingsAndChatUnobstructed": {
+        "n": 11,
+        "p50": 126.9,
+        "p75": 139.0,
+        "p90": 143.3
+      },
+      "testScreenshotPromptOpensComposerWithTheScreenAttached": {
+        "n": 44,
+        "p50": 34.6,
+        "p75": 37.0,
+        "p90": 39.4
+      },
+      "testScreenshotPromptSettingTurnsItOff": {
+        "n": 99,
+        "p50": 18.5,
+        "p75": 20.2,
+        "p90": 21.6
+      },
+      "testSendFeedbackInSettingsAndChatMenu": {
+        "n": 45,
+        "p50": 35.9,
+        "p75": 40.6,
+        "p90": 44.1
+      },
+      "testSettingsFromHomeToolbarAttachesCaptureOrOffersPhotos": {
+        "n": 45,
+        "p50": 51.5,
+        "p75": 56.3,
+        "p90": 61.6
+      },
+      "testShakeOpensOverSettingsAndClosesBackToSettings": {
+        "n": 107,
+        "p50": 14.3,
+        "p75": 16.7,
+        "p90": 19.9
+      },
+      "testUnenrolledScreenshotExplainsEnrollmentOnce": {
+        "n": 44,
+        "p50": 13.7,
+        "p75": 15.0,
+        "p90": 17.1
+      }
+    },
+    "FramebriarShakeDiagnosticsUITests": {
+      "testCompanionLayoutShakeAcrossNavigationAndComposerFocus": {
+        "n": 41,
+        "p50": 44.7,
+        "p75": 47.4,
+        "p90": 59.1
+      },
+      "testUnenrolledShakeExplainsEnrollmentInsteadOfDoingNothing": {
+        "n": 40,
+        "p50": 35.4,
+        "p75": 37.3,
+        "p90": 44.5
+      }
+    },
+    "FramebriarShakeUITests": {
+      "testScreenshotToggleOffOpensWithoutAttachment": {
+        "n": 20,
+        "p50": 26.4,
+        "p75": 28.1,
+        "p90": 29.1
+      },
+      "testShakeOpensComposerWithoutSendingAndWorksOverSheets": {
+        "n": 17,
+        "p50": 52.9,
+        "p75": 55.8,
+        "p90": 63.2
+      },
+      "testShakeScreenshotIsQueuedOnlyOnSend": {
+        "n": 19,
+        "p50": 28.7,
+        "p75": 32.2,
+        "p90": 34.9
+      }
+    },
+    "QA368GrantLayoutUITests": {
+      "testGoneNoticeFromNeedsYouChat": {
+        "n": 39,
+        "p50": 66.3,
+        "p75": 78.2,
+        "p90": 89.7
+      },
+      "testLandscapeAX5Keyboard": {
+        "n": 39,
+        "p50": 68.7,
+        "p75": 76.2,
+        "p90": 86.5
+      },
+      "testLandscapeDefaultKeyboard": {
+        "n": 38,
+        "p50": 49.8,
+        "p75": 63.4,
+        "p90": 84.1
+      },
+      "testPortraitAX5": {
+        "n": 36,
+        "p50": 98.7,
+        "p75": 119.6,
+        "p90": 218.8
+      },
+      "testPortraitDefault": {
+        "n": 35,
+        "p50": 57.0,
+        "p75": 66.0,
+        "p90": 71.0
+      },
+      "testRefusalInChatKeepsRequestAndError": {
+        "n": 33,
+        "p50": 57.5,
+        "p75": 65.1,
+        "p90": 86.6
+      }
+    }
+  },
+  "source": {
+    "ui": "Cracked measured-ui-timings.json",
+    "sha256": "c430dbef38dc57cf4beee0f3d080b9ca03e83a5dd0de810f874a7250ffe99ba2",
+    "hosted": "Cracked attempts.jsonl.gz; first attempts since 2026-11-22; all observed outcomes, incomplete histories are not upper bounds",
+    "unknown_seconds": 60
+  },
+  "hosted": {
+    "CompanionAgentDefaultCacheTests/testCatalogPruningDropsRemovedKeysAndKeepsUnchangedEntries": {
+      "n": 85,
+      "p50": 0.048,
+      "p75": 0.069
+    },
+    "CompanionAgentDefaultCacheTests/testEpochAndPairingChangesInvalidatePreviouslyCachedDefaults": {
+      "n": 85,
+      "p50": 0.005,
+      "p75": 0.006
+    },
+    "CompanionAgentDefaultCacheTests/testLateRepliesCannotCrossAgentRemovalAndReadd": {
+      "n": 85,
+      "p50": 0.027,
+      "p75": 0.039
+    },
+    "CompanionAgentDefaultCacheTests/testLateRepliesCannotCrossDisconnectAndReconnect": {
+      "n": 85,
+      "p50": 0.009,
+      "p75": 0.02
+    },
+    "CompanionAgentDefaultCacheTests/testLateRepliesCannotCrossEndpointReplacement": {
+      "n": 85,
+      "p50": 0.008,
+      "p75": 0.011
+    },
+    "CompanionAgentDefaultCacheTests/testLateRepliesCannotCrossEpochChanges": {
+      "n": 85,
+      "p50": 0.008,
+      "p75": 0.011
+    },
+    "CompanionAgentDefaultCacheTests/testLateRepliesCannotCrossPairingRemovalAndReadd": {
+      "n": 85,
+      "p50": 0.008,
+      "p75": 0.012
+    },
+    "CompanionAgentDefaultCacheTests/testLateRepliesCannotCrossProjectRemovalAndReadd": {
+      "n": 85,
+      "p50": 0.009,
+      "p75": 0.012
+    },
+    "CompanionAgentRowTests/testAccessBadgeIsHiddenWhenItMatchesKnownDefault": {
+      "n": 85,
+      "p50": 0.002,
+      "p75": 0.003
+    },
+    "CompanionAgentRowTests/testAccessBadgeIsShownWhenDefaultIsUnknown": {
+      "n": 85,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionAgentRowTests/testAccessBadgeIsShownWhenItDiffersFromKnownDefault": {
+      "n": 85,
+      "p50": 0.001,
+      "p75": 0.003
+    },
+    "CompanionAgentRowTests/testAgentSpecificDefaultWinsOverProjectDefault": {
+      "n": 85,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionAgentRowTests/testExistingReadsRetainDefaultsAndDisconnectClearsThem": {
+      "n": 85,
+      "p50": 0.005,
+      "p75": 0.01
+    },
+    "CompanionAgentRowTests/testHostTagRequiresMultipleHostsAndNoImpliedHost": {
+      "n": 85,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionAgentRowTests/testLivePermissionRowAtNarrowWidthAndAccessibilityText": {
+      "n": 85,
+      "p50": 10.538,
+      "p75": 15.152
+    },
+    "CompanionAgentRowTests/testLivePermissionToolSurvivesMissingCatalogTool": {
+      "n": 85,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionAgentRowTests/testLivePermissionToolWinsOverDifferentCatalogTool": {
+      "n": 85,
+      "p50": 0.001,
+      "p75": 0.001
+    },
+    "CompanionAgentRowTests/testMissingSuppliedPermissionToolKeepsUsefulTask": {
+      "n": 85,
+      "p50": 0.001,
+      "p75": 0.001
+    },
+    "CompanionAgentRowTests/testPermissionNormalizationLeavesOtherStatesAndTaskLabelsAlone": {
+      "n": 85,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionAgentRowTests/testPermissionStatusDoesNotRepeatAttentionLabel": {
+      "n": 85,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionAgentRowTests/testProjectOriginWinsOverImpliedHostAndEmptyMapPreservesSuppression": {
+      "n": 85,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionAgentRowTests/testQuestionAndOrdinaryTaskKeepOneStateAndUsefulDetail": {
+      "n": 85,
+      "p50": 0.002,
+      "p75": 0.025
+    },
+    "CompanionAgentRowTests/testQuietFoldCombinesSleepingAndFinishedWithoutEmptyGroups": {
+      "n": 85,
+      "p50": 0.01,
+      "p75": 0.016
+    },
+    "CompanionAgentRowTests/testRowVisualMatrixAndAccessibleGrowth": {
+      "n": 85,
+      "p50": 3.147,
+      "p75": 3.559
+    },
+    "CompanionAppUpdateViewTests/testCheckingFlowsIntoLiveDownloadAndReadyInTheHostedViewWithoutCreatingAnApproval": {
+      "n": 85,
+      "p50": 8.28,
+      "p75": 8.431
+    },
+    "CompanionAppUpdateViewTests/testEveryDesktopStateAndRequestCanBeHostedAtPhoneWidths": {
+      "n": 85,
+      "p50": 0.102,
+      "p75": 0.131
+    },
+    "CompanionAppUpdateViewTests/testRequestAndEachApprovalChoiceUseOneStoreFlowWithoutNeedsYouNavigation": {
+      "n": 85,
+      "p50": 0.066,
+      "p75": 0.069
+    },
+    "CompanionAppUpdateViewTests/testTheFixturesInterruptionReviewPrecedesThreeExplicitChoicesAtNarrowAndAccessibleSizes": {
+      "n": 85,
+      "p50": 0.107,
+      "p75": 0.163
+    },
+    "CompanionArtifactExportTests/testIndependentShareProvidersCannotLeakThePreviouslyOpenedFile": {
+      "n": 71,
+      "p50": 0.173,
+      "p75": 0.267
+    },
+    "CompanionArtifactExportTests/testNativeShareProvidersDeliverOriginalPDFAndImageBytesNameAndType": {
+      "n": 71,
+      "p50": 0.082,
+      "p75": 0.104
+    },
+    "CompanionArtifactExportTests/testSaveDocumentNegotiatesConcreteOriginalTypesAndRefusesConversion": {
+      "n": 71,
+      "p50": 0.248,
+      "p75": 0.335
+    },
+    "CompanionAvatarRenderingTests/testDispatcherCustomColourEmojiAndImageSurviveIconOmittedSnapshot": {
+      "n": 85,
+      "p50": 0.765,
+      "p75": 0.977
+    },
+    "CompanionBackgroundDisconnectTests/testBackgroundDisconnectsWhileForegroundPreparationIsHeld": {
+      "n": 85,
+      "p50": 0.098,
+      "p75": 0.142
+    },
+    "CompanionBackgroundDisconnectTests/testBackgroundDoesNotWaitForAnInflightCommand": {
+      "n": 85,
+      "p50": 0.025,
+      "p75": 0.032
+    },
+    "CompanionBackgroundDisconnectTests/testBackgroundDuringConnectClosesTheLateSocket": {
+      "n": 85,
+      "p50": 0.014,
+      "p75": 0.017
+    },
+    "CompanionBackgroundDisconnectTests/testBackgroundDuringReconnectBackoffCancelsTheRetry": {
+      "n": 85,
+      "p50": 0.02,
+      "p75": 0.023
+    },
+    "CompanionBackgroundDisconnectTests/testForegroundReconcilesRouteCommittedByCancelledRelocation": {
+      "n": 85,
+      "p50": 0.151,
+      "p75": 0.21
+    },
+    "CompanionBackgroundDisconnectTests/testHeldRouteResolutionCannotReplaceNewerAuthoritativeTransport": {
+      "n": 85,
+      "p50": 0.13,
+      "p75": 0.18
+    },
+    "CompanionBackgroundDisconnectTests/testRapidPhaseChangesFinishSuspendedAndCanResume": {
+      "n": 85,
+      "p50": 0.024,
+      "p75": 0.03
+    },
+    "CompanionChatHeaderIdentityTests/testBarOverflowCoversTheStackedIdentityAtItsLargestSize": {
+      "n": 2,
+      "p50": 0.06,
+      "p75": 0.138
+    },
+    "CompanionChatHeaderIdentityTests/testHeaderRendersCustomImageUpdatesAndAbsentImageFallback": {
+      "n": 85,
+      "p50": 0.645,
+      "p75": 0.824
+    },
+    "CompanionChatHeaderIdentityTests/testStaleWidePrincipalRequestAcceptsNarrowNativeProposal": {
+      "n": 29,
+      "p50": 0.026,
+      "p75": 0.033
+    },
+    "CompanionChatPerformanceTests/testOneNativeEditCountsOnceEvenWhenSwiftUIRepeatsTheBindingSetter": {
+      "n": 44,
+      "p50": 4.954,
+      "p75": 7.612
+    },
+    "CompanionChatPerformanceTests/testOnlyTheCurrentChatCountsEditsBodiesAndViewportSamples": {
+      "n": 42,
+      "p50": 0.041,
+      "p75": 0.103
+    },
+    "CompanionChatResyncViewTests/testNavigationAndForegroundResyncRequestCounts": {
+      "n": 85,
+      "p50": 17.614,
+      "p75": 30.42
+    },
+    "CompanionComposerApprovalReviewTests/testExistingOfflineExpiryAndErrorRulesRemainAuthoritative": {
+      "n": 85,
+      "p50": 0.187,
+      "p75": 0.234
+    },
+    "CompanionComposerApprovalReviewTests/testIncompleteRequestAllowWaitsForFullReviewButDenyStaysAvailable": {
+      "n": 85,
+      "p50": 0.042,
+      "p75": 0.075
+    },
+    "CompanionComposerApprovalReviewTests/testMountedReviewStaysOnTheSameControllerWhenTheLastApprovalBecomesUncertain": {
+      "n": 85,
+      "p50": 10.13,
+      "p75": 11.436
+    },
+    "CompanionComposerApprovalReviewTests/testMountedTitleAndQueueLabelsUpdateWhenTheirRealInputsChange": {
+      "n": 85,
+      "p50": 13.413,
+      "p75": 15.309
+    },
+    "CompanionComposerApprovalReviewTests/testNativeMenuActivationRevalidatesSelectionReplacementAndExpiry": {
+      "n": 85,
+      "p50": 0.005,
+      "p75": 0.008
+    },
+    "CompanionComposerApprovalReviewTests/testOldCallbackCannotRemapChangedOptionsOrFollowNewSelection": {
+      "n": 85,
+      "p50": 0.012,
+      "p75": 0.019
+    },
+    "CompanionComposerApprovalReviewTests/testOneValidDecisionDisablesPendingDuplicatesAndCloseAddsNoCommand": {
+      "n": 85,
+      "p50": 0.027,
+      "p75": 0.046
+    },
+    "CompanionComposerApprovalReviewTests/testOpenReviewTracksQueueResolutionAndRemovalWithoutDispatch": {
+      "n": 85,
+      "p50": 0.04,
+      "p75": 0.058
+    },
+    "CompanionComposerApprovalReviewTests/testPinnedQuestionReviewDismissalAnswerAndWithdrawalShareTheQueue": {
+      "n": 85,
+      "p50": 0.008,
+      "p75": 0.011
+    },
+    "CompanionComposerApprovalReviewTests/testPinnedReviewEpochReplacementAndReconnectRetryUseActualStoreGuards": {
+      "n": 85,
+      "p50": 0.006,
+      "p75": 0.008
+    },
+    "CompanionComposerApprovalReviewTests/testPinnedReviewUsesOneSubmittingStateAndDismissalDoesNotCancelOrResubmit": {
+      "n": 85,
+      "p50": 0.004,
+      "p75": 0.015
+    },
+    "CompanionComposerApprovalReviewTests/testPinnedTrayRetiresAtItsDeadlineWithoutStoreTrafficOrPeriodicMenuRebuilds": {
+      "n": 85,
+      "p50": 6.184,
+      "p75": 6.541
+    },
+    "CompanionComposerIsolationTests/testNativeEditsDoNotRebuildTheTranscriptButStreamingStillDoes": {
+      "n": 74,
+      "p50": 2.79,
+      "p75": 4.363
+    },
+    "CompanionComposerIsolationTests/testRealComposerAccessibilityDismissalPreservesDraftSelectionAndFieldIdentity": {
+      "n": 64,
+      "p50": 1.858,
+      "p75": 1.966
+    },
+    "CompanionComposerIsolationTests/testRemountDoesNotReuseSelectionAfterDraftChangesWhileUnmounted": {
+      "n": 29,
+      "p50": 1.668,
+      "p75": 2.373
+    },
+    "CompanionComposerLoadTests/testTypedCharactersSurviveStreamingAndComposerLayoutChanges": {
+      "n": 83,
+      "p50": 25.881,
+      "p75": 34.038
+    },
+    "CompanionComposerReturnTests/testCachedUnfocusedOrUneditableInputCannotSendAndRefocusResetsHeldKey": {
+      "n": 38,
+      "p50": 1.877,
+      "p75": 3.429
+    },
+    "CompanionComposerReturnTests/testDisabledSendStatesKeepTheDraftAndDoNotInsertANewline": {
+      "n": 55,
+      "p50": 4.65,
+      "p75": 4.882
+    },
+    "CompanionComposerReturnTests/testHardwareReturnCompletesSlashBeforeSendingButSoftwareReturnStillEdits": {
+      "n": 57,
+      "p50": 0.896,
+      "p75": 0.966
+    },
+    "CompanionComposerReturnTests/testImageOnlyReturnKeepsTheAttachmentSendPath": {
+      "n": 47,
+      "p50": 0.644,
+      "p75": 0.698
+    },
+    "CompanionComposerReturnTests/testMarkedTextConfirmationAndItsRepeatsNeverSend": {
+      "n": 41,
+      "p50": 1.188,
+      "p75": 1.329
+    },
+    "CompanionComposerReturnTests/testNativeReturnSendsOncePerPhysicalPressAndKeepsInputIdentityAndFocus": {
+      "n": 55,
+      "p50": 0.803,
+      "p75": 0.887
+    },
+    "CompanionComposerReturnTests/testNativeTextReplacementPreservesLiteralNewlines": {
+      "n": 50,
+      "p50": 0.619,
+      "p75": 0.664
+    },
+    "CompanionComposerReturnTests/testQAKeypadEnterAndCancelReset": {
+      "n": 61,
+      "p50": 0.792,
+      "p75": 0.863
+    },
+    "CompanionComposerReturnTests/testQAOtherReturnReleaseDoesNotResetAHeldPhysicalReturn": {
+      "n": 64,
+      "p50": 0.802,
+      "p75": 0.843
+    },
+    "CompanionComposerReturnTests/testQAShiftReturnUndoRedoPreservesLiteralNewline": {
+      "n": 67,
+      "p50": 0.89,
+      "p75": 0.943
+    },
+    "CompanionComposerReturnTests/testShiftReturnReplacesSelectionAndDoesNotCompleteSlashCommands": {
+      "n": 65,
+      "p50": 0.825,
+      "p75": 0.884
+    },
+    "CompanionComposerReturnTests/testSoftwareReturnCompletesSlashCommands": {
+      "n": 54,
+      "p50": 0.608,
+      "p75": 0.663
+    },
+    "CompanionComposerReturnTests/testWorkingReturnUsesTheSameSteerAndQueueRulesAsSend": {
+      "n": 42,
+      "p50": 1.209,
+      "p75": 1.298
+    },
+    "CompanionConnectionRetryLatchTests/testCombinedRetryLatchesEachHostWithoutBlockingANewOfflineHost": {
+      "n": 78,
+      "p50": 2.808,
+      "p75": 3.205
+    },
+    "CompanionConnectionRetryLatchTests/testDoubleTapIssuesOneReconnectUntilTheAttemptFinishes": {
+      "n": 80,
+      "p50": 2.751,
+      "p75": 3.226
+    },
+    "CompanionConnectionRetryLatchTests/testReportedStateClearsTheLatchAndAnOldCompletionCannotClearANewerAttempt": {
+      "n": 79,
+      "p50": 2.438,
+      "p75": 2.888
+    },
+    "CompanionConnectionRetryLatchTests/testRetryVisibleControlIsTextSizedInsideItsTargetAndCard": {
+      "n": 48,
+      "p50": 85.588,
+      "p75": 97.719
+    },
+    "CompanionConnectionRetryLatchTests/testRetryVisibleControlKeepsCardClearanceAtAccessibilitySize": {
+      "n": 51,
+      "p50": 21.031,
+      "p75": 25.968
+    },
+    "CompanionConversationFooterSurfaceTests/testFooterScrollContainerHostsNoEdgeEffectsWithKeyboardDownAndUp": {
+      "n": 75,
+      "p50": 2.65,
+      "p75": 3.525
+    },
+    "CompanionDeinitTests/testQAPopulatedStoreOutlivesRuntimeThenReleasesWithoutACurrentTask": {
+      "n": 78,
+      "p50": 0.121,
+      "p75": 0.162
+    },
+    "CompanionDeinitTests/testRealHoldersReleaseInsideSynchronousTaskLocalWithoutACurrentTask": {
+      "n": 78,
+      "p50": 0.149,
+      "p75": 0.207
+    },
+    "CompanionDeinitTests/testRenderedLifetimeDoesNotConstructDiscardedValues": {
+      "n": 80,
+      "p50": 0.015,
+      "p75": 0.021
+    },
+    "CompanionDeinitTests/testRuntimeWithProviderFlowReleasesInsideTaskLocalWithoutACurrentTask": {
+      "n": 82,
+      "p50": 0.005,
+      "p75": 0.008
+    },
+    "CompanionDesktopChipsTests/testASelectedDesktopThatDisappearsResetsToAll": {
+      "n": 82,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionDesktopChipsTests/testAnOfflineDesktopKeepsItsScopeWithoutGrantingAuthority": {
+      "n": 81,
+      "p50": 0.002,
+      "p75": 0.003
+    },
+    "CompanionDesktopChipsTests/testRepeatedLinkedMembersProduceOnlyOneChoicePerDesktop": {
+      "n": 82,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionDispatcherLaunchRecoveryTests/testAcknowledgedRestoreFailureThenSuccessfulPairOpensTheNewlyVerifiedDispatcher": {
+      "n": 82,
+      "p50": 7.801,
+      "p75": 8.868
+    },
+    "CompanionDispatcherLaunchRecoveryTests/testKnownEmptyRuntimeRestorePrunesCachedDispatcherAndTab": {
+      "n": 82,
+      "p50": 0.408,
+      "p75": 0.507
+    },
+    "CompanionDispatcherLaunchRecoveryTests/testRootPreservesUnknownAuthorityThenAdmitsKnownTargetAndPrunesKnownEmpty": {
+      "n": 76,
+      "p50": 4.235,
+      "p75": 4.828
+    },
+    "CompanionDispatcherLaunchRecoveryTests/testRuntimeForgetPrunesThePreviouslyVerifiedDispatcherThroughAppRoot": {
+      "n": 82,
+      "p50": 3.006,
+      "p75": 3.494
+    },
+    "CompanionDispatcherLaunchRecoveryTests/testRuntimeMissingEntitlementKeepsAuthorityUnknownAndNeverLaunchesCachedTarget": {
+      "n": 82,
+      "p50": 4.51,
+      "p75": 5.083
+    },
+    "CompanionDispatcherLaunchRecoveryTests/testRuntimeSuspendAndReconnectKeepVerifiedPairingAuthority": {
+      "n": 82,
+      "p50": 4.502,
+      "p75": 5.098
+    },
+    "CompanionDispatcherLaunchRecoveryTests/testSlowRuntimeRestoreKeepsUnknownAuthoritySelectionAndExternalRequestPending": {
+      "n": 82,
+      "p50": 1.07,
+      "p75": 1.17
+    },
+    "CompanionDispatcherLaunchTests/testColdAndWarmShortcutUseOneRetainedHandoffAndUnknownActionsDoNothing": {
+      "n": 82,
+      "p50": 0.003,
+      "p75": 0.003
+    },
+    "CompanionDispatcherLaunchTests/testColdConnectionShortcutWaitsForRestoreBeforeItsRequestCanBeConsumed": {
+      "n": 82,
+      "p50": 0.002,
+      "p75": 0.002
+    },
+    "CompanionDispatcherLaunchTests/testForegroundIntentUsesTheSameHandoffWithoutSending": {
+      "n": 82,
+      "p50": 0.035,
+      "p75": 0.045
+    },
+    "CompanionDispatcherLaunchTests/testInitialCatalogIsUnknownButAnActualEmptyReportIsKnown": {
+      "n": 82,
+      "p50": 0.001,
+      "p75": 0.001
+    },
+    "CompanionDispatcherLaunchTests/testSwiftUISceneDelegateConfigurationKeepsTheExistingWindowScene": {
+      "n": 82,
+      "p50": 0.005,
+      "p75": 0.008
+    },
+    "CompanionDispatcherLaunchTests/testWarmSceneDelegateUsesTheSamePendingRequest": {
+      "n": 82,
+      "p50": 0.035,
+      "p75": 0.05
+    },
+    "CompanionDispatcherSettingsDraftTests/testCanonicalEquivalentEditIsStillPendingAndConflictClearsWhenResolved": {
+      "n": 82,
+      "p50": 0.003,
+      "p75": 0.003
+    },
+    "CompanionDispatcherSettingsDraftTests/testCanonicalServerAcknowledgementMakesTheNativeNameClean": {
+      "n": 81,
+      "p50": 7.007,
+      "p75": 7.633
+    },
+    "CompanionDispatcherSettingsDraftTests/testDraftsResetForAReplacementDispatcherAndIgnoreThePreviousAgentsReceipt": {
+      "n": 82,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionDispatcherSettingsDraftTests/testHostedFormReceivesDesktopNameChangesOffscreenWithoutReplacingPendingEdits": {
+      "n": 78,
+      "p50": 13.998,
+      "p75": 15.294
+    },
+    "CompanionDispatcherSettingsDraftTests/testLateNameSaveReceiptDoesNotRevertANewerCleanRemoteEmoji": {
+      "n": 79,
+      "p50": 8.678,
+      "p75": 9.262
+    },
+    "CompanionDispatcherSettingsDraftTests/testLateReceiptDoesNotReplaceNewerAuthoritativeName": {
+      "n": 79,
+      "p50": 8.665,
+      "p75": 9.363
+    },
+    "CompanionDispatcherSettingsDraftTests/testOlderSaveReceiptDoesNotRevertANewerUnrelatedCleanField": {
+      "n": 79,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionDispatcherSettingsDraftTests/testRepeatedSettingsAndUnrelatedSaveKeepEveryPendingFieldByteExact": {
+      "n": 79,
+      "p50": 0.002,
+      "p75": 0.003
+    },
+    "CompanionDispatcherSettingsDraftTests/testSubmittingANormalizedEmojiMatchAcceptsOnlyTheSavedEmoji": {
+      "n": 79,
+      "p50": 7.265,
+      "p75": 7.914
+    },
+    "CompanionHelperMessagePresentationTests/testClubhouseAndQuestionPartsNeverHideBehindALongMessageToggle": {
+      "n": 79,
+      "p50": 0.002,
+      "p75": 0.003
+    },
+    "CompanionHelperMessagePresentationTests/testHelperReplySeparatesItsToolsAndStatusInChronologicalOrder": {
+      "n": 79,
+      "p50": 0.004,
+      "p75": 0.007
+    },
+    "CompanionHelperMessagePresentationTests/testLegacyHelperRepliesAlsoStayVisible": {
+      "n": 79,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionHelperMessagePresentationTests/testLongHelperRepliesStartOpenAndExplicitCollapsePersists": {
+      "n": 79,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionHelperMessagePresentationTests/testPendingDeliveryAndToolFailuresKeepTheirActionableRows": {
+      "n": 79,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionHistoryReadingTests/testFiveLiveItemsThenHistoryCannotSaveAnOffsetResetAsReadingIntent": {
+      "n": 79,
+      "p50": 2.766,
+      "p75": 3.265
+    },
+    "CompanionHistoryReadingTests/testNativeTopAdapterPreservesTheEnclosingScrollDelegate": {
+      "n": 79,
+      "p50": 0.019,
+      "p75": 0.024
+    },
+    "CompanionHistoryReadingTests/testNativeTopAdapterPreservesUIKitDefaultsWithoutAnOriginalDelegate": {
+      "n": 79,
+      "p50": 0.017,
+      "p75": 0.02
+    },
+    "CompanionHistoryReadingTests/testNativeTopAdapterSurvivesItsOriginalDelegate": {
+      "n": 79,
+      "p50": 0.015,
+      "p75": 0.018
+    },
+    "CompanionHistoryReadingTests/testNativeTopBookmarkSurvivesYieldedHistoryRestore": {
+      "n": 79,
+      "p50": 2.109,
+      "p75": 2.583
+    },
+    "CompanionHistoryReadingTests/testNativeTopOwnsTheViewportBeforeTheFirstAnimationSample": {
+      "n": 79,
+      "p50": 1.71,
+      "p75": 1.98
+    },
+    "CompanionHistoryReadingTests/testNativeTopRepairIsOneShotAndNewUserIntentDisarmsIt": {
+      "n": 79,
+      "p50": 0.607,
+      "p75": 0.654
+    },
+    "CompanionHistoryReadingTests/testNewHistoryRestorationCannotReclaimPendingNativeTop": {
+      "n": 79,
+      "p50": 1.583,
+      "p75": 1.711
+    },
+    "CompanionHomeLinkedRowsTests/testMountedCombinedRowsRenderOriginsAndOneQuietFold": {
+      "n": 79,
+      "p50": 3.38,
+      "p75": 3.835
+    },
+    "CompanionHomeLinkedRowsTests/testMountedExpandedQuietRowsKeepMachineAttributionAndClearTargets": {
+      "n": 79,
+      "p50": 2.341,
+      "p75": 2.778
+    },
+    "CompanionHomeLinkedRowsTests/testMountedLinkedAllRowsKeepFullOriginAtAccessibilitySize": {
+      "n": 79,
+      "p50": 2.568,
+      "p75": 2.988
+    },
+    "CompanionHomeVisibilityTests/testFrozenMenuActivationRechecksChangedLivePermissionsAndAvailability": {
+      "n": 79,
+      "p50": 6.672,
+      "p75": 7.277
+    },
+    "CompanionHomeVisibilityTests/testHiddenHomeDoesNoWorkDuring100RenderedDispatchUpdatesAndReturnsFresh": {
+      "n": 79,
+      "p50": 9.197,
+      "p75": 10.227
+    },
+    "CompanionHomeVisibilityTests/testInactiveKeepsRecentHoldAndBackgroundStartsFresh": {
+      "n": 79,
+      "p50": 5.849,
+      "p75": 6.452
+    },
+    "CompanionHomeVisibilityTests/testMountedAgentMenuMissingEnvironmentHidesItemsAfterPositiveControl": {
+      "n": 79,
+      "p50": 11.375,
+      "p75": 13.661
+    },
+    "CompanionHomeVisibilityTests/testMountedFrozenAgentMenuRendersCapturedItemsAfterLiveAuthorityChanges": {
+      "n": 79,
+      "p50": 17.575,
+      "p75": 19.627
+    },
+    "CompanionHomeVisibilityTests/testMountedLiveAgentMenuRendersAvailabilityChanges": {
+      "n": 79,
+      "p50": 16.174,
+      "p75": 18.902
+    },
+    "CompanionHomeVisibilityTests/testPushedHomeKeepsLayoutStableAcross100RenderedChunksWithinSnapshotBudgetAndReturnsFresh": {
+      "n": 79,
+      "p50": 17.101,
+      "p75": 18.754
+    },
+    "CompanionHomeVisibilityTests/testPushedHomeRouteFreezesAllRowsDuring100RenderedChunksAndPopKeepsTheSession": {
+      "n": 79,
+      "p50": 17.317,
+      "p75": 19.629
+    },
+    "CompanionHomeVisibilityTests/testRecentOrderStaysWhileVisibleThenRefreshesOnReturn": {
+      "n": 79,
+      "p50": 8.298,
+      "p75": 9.295
+    },
+    "CompanionHomeVisibilityTests/testSortScopeAndPinIdleChangesResetOrMoveOnlyTheirIntendedSections": {
+      "n": 79,
+      "p50": 7.988,
+      "p75": 9.032
+    },
+    "CompanionHomeVisibilityTests/testVisibleHomeDecisionProjectionStaysFreshWithoutFollowingTranscriptChunks": {
+      "n": 79,
+      "p50": 20.927,
+      "p75": 23.594
+    },
+    "CompanionIconDecoderTests/testAnimatedGIFDataURLUsesItsFirstRasterFrame": {
+      "n": 79,
+      "p50": 0.13,
+      "p75": 0.174
+    },
+    "CompanionIconDecoderTests/testLoopbackClose1013Audit": {
+      "n": 79,
+      "p50": 0.049,
+      "p75": 0.079
+    },
+    "CompanionIconDecoderTests/testRealSVGDataURLDecoderAudit": {
+      "n": 79,
+      "p50": 0.053,
+      "p75": 0.216
+    },
+    "CompanionLargeCatalogTests/testMountedHomeMenusUseFreshCatalogIdentityAndAuthorityAtScale": {
+      "n": 79,
+      "p50": 7.733,
+      "p75": 9.523
+    },
+    "CompanionLongChatIconTests/testAvatarDecodeWorkload": {
+      "n": 79,
+      "p50": 0.858,
+      "p75": 1.002
+    },
+    "CompanionLongChatRenderingTests/testLongChatStreamingTypingAndReconnectFanout": {
+      "n": 79,
+      "p50": 0.025,
+      "p75": 0.032
+    },
+    "CompanionMachineStateVisualTests/testMachineStateVisualMatrix": {
+      "n": 79,
+      "p50": 2.961,
+      "p75": 3.418
+    },
+    "CompanionManagedSpawnCapabilityTests/testCancelledSameProjectReadCannotReplaceOrFinishANewerRead": {
+      "n": 71,
+      "p50": 1.402,
+      "p75": 1.661
+    },
+    "CompanionManagedSpawnCapabilityTests/testOpenManagedSheetBlocksCreateWhenCapabilityDisappears": {
+      "n": 79,
+      "p50": 4.425,
+      "p75": 5.03
+    },
+    "CompanionManagedSpawnCapabilityTests/testOpenManagedTemplateSheetBlocksCreateWhenCapabilityDisappears": {
+      "n": 79,
+      "p50": 4.08,
+      "p75": 4.614
+    },
+    "CompanionManagedSpawnCapabilityTests/testProjectSwitchKeepsManagedIntentWithoutWarningDuringOptionsLoad": {
+      "n": 79,
+      "p50": 4.227,
+      "p75": 4.892
+    },
+    "CompanionManagedSpawnCapabilityTests/testRetryCannotOutliveProjectSwitchesOrResetTheNewerForm": {
+      "n": 71,
+      "p50": 0.993,
+      "p75": 1.134
+    },
+    "CompanionManagedSpawnFormTests/testBlankIsLocalAndResetsTemplateSettings": {
+      "n": 79,
+      "p50": 0.003,
+      "p75": 0.003
+    },
+    "CompanionManagedSpawnFormTests/testExplicitRuntimeChoicesWinWhenATemplateIsPickedAfterThem": {
+      "n": 79,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionManagedSpawnFormTests/testManagedDefaultRequiresCapabilityAndDesktopOptions": {
+      "n": 79,
+      "p50": 0.002,
+      "p75": 0.002
+    },
+    "CompanionManagedSpawnFormTests/testManagedNameNeedsFolderValidationEvenAfterPlainWorktreeWasTurnedOff": {
+      "n": 79,
+      "p50": 0.002,
+      "p75": 0.003
+    },
+    "CompanionManagedSpawnFormTests/testTemplateFillsProviderAndCustomModelWithoutCreatingAnOverride": {
+      "n": 79,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionMarkdownSourceTests/testOpeningSourceNeverInvokesPreviewParser": {
+      "n": 79,
+      "p50": 0.299,
+      "p75": 0.336
+    },
+    "CompanionMarkdownSourceTests/testSourceIsReadOnlyAndKeepsExactText": {
+      "n": 79,
+      "p50": 0.059,
+      "p75": 0.075
+    },
+    "CompanionPDFPreviewTests/testAcceptanceFixtureURLAnnotationCoversItsDrawnText": {
+      "n": 79,
+      "p50": 0.105,
+      "p75": 0.166
+    },
+    "CompanionPDFPreviewTests/testHostedPreviewKeepsItsGuardThroughReplacementAndDismantlesDocumentFirst": {
+      "n": 79,
+      "p50": 0.408,
+      "p75": 0.625
+    },
+    "CompanionPDFPreviewTests/testMalformedEmptyAndLockedPDFsFailWithoutAPasswordPrompt": {
+      "n": 79,
+      "p50": 0.009,
+      "p75": 0.011
+    },
+    "CompanionPDFPreviewTests/testOnlyBoundedPDFResponsesReachPDFKit": {
+      "n": 79,
+      "p50": 0.002,
+      "p75": 0.003
+    },
+    "CompanionPDFPreviewTests/testPDFKitRoutesURLAndRemoteGoToActionsToSeparateDelegateCallbacks": {
+      "n": 79,
+      "p50": 0.04,
+      "p75": 0.058
+    },
+    "CompanionPDFPreviewTests/testValidPDFOpensFromBytesWithReadableText": {
+      "n": 79,
+      "p50": 0.004,
+      "p75": 0.008
+    },
+    "CompanionProfileImageRenderingTests/testCustomImageWinsEmojiAndReplacementVersionRepaintsTheSameFace": {
+      "n": 79,
+      "p50": 0.603,
+      "p75": 0.712
+    },
+    "CompanionProjectInfoReadTests/testAProjectInfoReadCannotKeepItsAdmissionAcrossReconnectOrCatalogReplacement": {
+      "n": 79,
+      "p50": 0.007,
+      "p75": 0.011
+    },
+    "CompanionProjectInfoReadTests/testOpenInfoSheetRejectsLateDefaultsAfterReconnectAndDisplaysFreshReply": {
+      "n": 79,
+      "p50": 6.19,
+      "p75": 7.124
+    },
+    "CompanionProjectInfoReadTests/testUnknownAndUnsupportedProjectsOfferNoInfoReadAdmission": {
+      "n": 79,
+      "p50": 0.003,
+      "p75": 0.004
+    },
+    "CompanionProjectInfoVisualTests/testProjectInfoVisualMatrix": {
+      "n": 79,
+      "p50": 3.79,
+      "p75": 4.428
+    },
+    "CompanionProjectPageVisualTests/testCapturedLegacyStateMenuDoesNotMutateAfterUnlinking": {
+      "n": 79,
+      "p50": 0.236,
+      "p75": 0.245
+    },
+    "CompanionProjectPageVisualTests/testCapturedLegacyStateMenuStillRefusesRelinkingAndMigration": {
+      "n": 79,
+      "p50": 0.439,
+      "p75": 0.448
+    },
+    "CompanionProjectPageVisualTests/testCurrentSingleAndLegacyStateMenusKeepTheirLocalOrSharedPolicy": {
+      "n": 79,
+      "p50": 0.235,
+      "p75": 0.245
+    },
+    "CompanionProjectPageVisualTests/testMachineActionAvailabilityNeverTreatsASelectedOfflineDesktopAsOperable": {
+      "n": 79,
+      "p50": 0.002,
+      "p75": 0.003
+    },
+    "CompanionProjectPageVisualTests/testProjectPageVisualMatrix": {
+      "n": 79,
+      "p50": 4.612,
+      "p75": 5.368
+    },
+    "CompanionProjectPageVisualTests/testRemovingSelectedDesktopReconcilesToAllAndKeepsRemainingAgentsVisible": {
+      "n": 79,
+      "p50": 5.409,
+      "p75": 6.284
+    },
+    "CompanionQuietFoldRetainedTests/testARetainedRunReplacesItsCatalogRowAndRetiredRunsAreNotLost": {
+      "n": 79,
+      "p50": 0.005,
+      "p75": 0.007
+    },
+    "CompanionQuietFoldRetainedTests/testAnAuthoritativeEmptyListDoesNotResurrectDismissedCatalogRuns": {
+      "n": 79,
+      "p50": 0.007,
+      "p75": 0.009
+    },
+    "CompanionQuietFoldRetainedTests/testTheOriginalInitializerKeepsItsCatalogOnlyBehavior": {
+      "n": 79,
+      "p50": 0.005,
+      "p75": 0.007
+    },
+    "CompanionRecoveryIntegrationTests/testDetailsDismissOnTargetSwitchAndRetriesStayWithTheirHost": {
+      "n": 79,
+      "p50": 1.785,
+      "p75": 2.102
+    },
+    "CompanionRecoveryIntegrationTests/testFirstLoadHasOneRequestAndRecoveryDoesNotChangeStoreGating": {
+      "n": 79,
+      "p50": 0.392,
+      "p75": 0.473
+    },
+    "CompanionRecoveryIntegrationTests/testQueuedRefreshRemainsBoundToOldAgentOnSameHost": {
+      "n": 79,
+      "p50": 0.476,
+      "p75": 0.587
+    },
+    "CompanionRecoveryIntegrationTests/testRetainedInactivePageDismissesDetailsWithoutResettingReadingOrDraft": {
+      "n": 79,
+      "p50": 1.377,
+      "p75": 1.519
+    },
+    "CompanionRecoveryIntegrationTests/testTeardownClosesFutureHoldsBeforeDrainingPendingRequests": {
+      "n": 79,
+      "p50": 0.035,
+      "p75": 0.04
+    },
+    "CompanionRecoveryStatusViewTests/testAccessibilityTextGrowsVerticallyWithoutWidthOverflowOrFontCap": {
+      "n": 79,
+      "p50": 0.04,
+      "p75": 0.056
+    },
+    "CompanionRecoveryStatusViewTests/testAutomaticRecoveryUsesCompactRowDespiteResync": {
+      "n": 79,
+      "p50": 0.016,
+      "p75": 0.021
+    },
+    "CompanionRecoveryStatusViewTests/testCleanConnectedStatusTakesNoLayoutSpace": {
+      "n": 79,
+      "p50": 0.002,
+      "p75": 0.003
+    },
+    "CompanionRecoveryStatusViewTests/testEveryUnavailableStateFitsNarrowWidthAndRetainsActionSpace": {
+      "n": 79,
+      "p50": 0.019,
+      "p75": 0.024
+    },
+    "CompanionRecoveryStatusViewTests/testFullErrorDetailsCanBeHostedAtAccessibilitySize": {
+      "n": 79,
+      "p50": 0.009,
+      "p75": 0.013
+    },
+    "CompanionRecoveryStatusViewTests/testLongMachineNamesWrapAtXXXLWithoutWidthOverflow": {
+      "n": 79,
+      "p50": 0.005,
+      "p75": 0.008
+    },
+    "CompanionRecoveryStatusViewTests/testRecoveryCardsLeaveBackgroundVisibleAtBothEdges": {
+      "n": 79,
+      "p50": 0.214,
+      "p75": 0.264
+    },
+    "CompanionRecoveryStatusViewTests/testSeveralOfflineMachinesKeepRetryBesideWrappedStandardText": {
+      "n": 79,
+      "p50": 0.011,
+      "p75": 0.014
+    },
+    "CompanionRoutedFoldPersistenceTests/testAnExplicitFoldSurvivesAForcedRefreshAndStaysScopedToItsPart": {
+      "n": 79,
+      "p50": 0.011,
+      "p75": 0.016
+    },
+    "CompanionSceneOwnershipTests/testBlockedStdoutNeverDelaysTraceProducers": {
+      "n": 79,
+      "p50": 1.068,
+      "p75": 1.098
+    },
+    "CompanionSceneOwnershipTests/testBuiltManifestRequiresOneScene": {
+      "n": 79,
+      "p50": 0.001,
+      "p75": 0.002
+    },
+    "CompanionSceneOwnershipTests/testColdRootPhasesRestoreOneConnection": {
+      "n": 79,
+      "p50": 3.513,
+      "p75": 3.869
+    },
+    "CompanionSceneOwnershipTests/testFullTracePipeNeverBlocksProducersAndCoalescesCountedDrops": {
+      "n": 79,
+      "p50": 0.108,
+      "p75": 0.13
+    },
+    "CompanionSceneOwnershipTests/testLiveConnectionTraceReservesBoundedLifecycleEvidenceWithoutIdentifiers": {
+      "n": 79,
+      "p50": 0.041,
+      "p75": 0.059
+    },
+    "CompanionSceneOwnershipTests/testNativeSocketCompletionTraceIncludesOnlyItsCloseCode": {
+      "n": 79,
+      "p50": 0.005,
+      "p75": 0.007
+    },
+    "CompanionSceneOwnershipTests/testOneClientKeepsQueueAndEnrollmentCoherentAcrossCallers": {
+      "n": 79,
+      "p50": 0.043,
+      "p75": 0.05
+    },
+    "CompanionSceneOwnershipTests/testQADyingRuntimeMustNotOfferFeedbackOverItsReplacement": {
+      "n": 79,
+      "p50": 2.229,
+      "p75": 2.532
+    },
+    "CompanionSceneOwnershipTests/testQAShutdownPreservesReplacementHostIconFetcherAndTransport": {
+      "n": 79,
+      "p50": 0.088,
+      "p75": 0.101
+    },
+    "CompanionSceneOwnershipTests/testQATeardownSettlesQueuedTransitionsBeforeFinalDisconnect": {
+      "n": 79,
+      "p50": 0.047,
+      "p75": 0.05
+    },
+    "CompanionSceneOwnershipTests/testReplacingRootOwnersReleasesEveryPreviousRuntime": {
+      "n": 79,
+      "p50": 6.126,
+      "p75": 10.696
+    },
+    "CompanionSceneOwnershipTests/testRootReplacementReusesAppOwnedRuntimeAndFeedback": {
+      "n": 79,
+      "p50": 7.794,
+      "p75": 9.123
+    },
+    "CompanionSceneOwnershipTests/testRuntimeReleaseStopsAnActiveTransportLoop": {
+      "n": 79,
+      "p50": 1.129,
+      "p75": 1.296
+    },
+    "CompanionSceneOwnershipTests/testSceneActivationOwnership": {
+      "n": 79,
+      "p50": 0.012,
+      "p75": 0.02
+    },
+    "CompanionSceneOwnershipTests/testUnavailableTraceOutputDropsWithoutBlockingFallback": {
+      "n": 79,
+      "p50": 0.003,
+      "p75": 0.006
+    },
+    "CompanionSceneOwnershipTests/testUpgradePersistence": {
+      "n": 79,
+      "p50": 0.02,
+      "p75": 0.025
+    },
+    "CompanionSessionModelTests/testAuthoritativeBaselineAllowsComposerSettingsReadsForAnUnlistedLiveModel": {
+      "n": 79,
+      "p50": 0.067,
+      "p75": 0.095
+    },
+    "CompanionSessionModelTests/testDesktopSavedModelChangeInvalidatesTheVisibleComposerWithoutChangingTheLiveModel": {
+      "n": 79,
+      "p50": 0.092,
+      "p75": 0.114
+    },
+    "CompanionSessionModelTests/testEverySuccessfulPhoneSaveInvalidatesOnlyItsTargetButARefusalDoesNot": {
+      "n": 79,
+      "p50": 0.013,
+      "p75": 0.017
+    },
+    "CompanionSessionModelTests/testFailedRereadHidesTheStaleModelDifferenceAndShowsErrorWithRetry": {
+      "n": 79,
+      "p50": 30.797,
+      "p75": 34.179
+    },
+    "CompanionSessionModelTests/testOpenSettingsFormPreservesEditsMadeBeforeAndDuringTheReread": {
+      "n": 39,
+      "p50": 1.194,
+      "p75": 1.434
+    },
+    "CompanionSessionModelTests/testOpenSettingsFormRefreshesWhenTheDesktopSavedModelChanges": {
+      "n": 74,
+      "p50": 0.459,
+      "p75": 0.651
+    },
+    "CompanionSessionModelTests/testSuccessfulSavedModelEditInvalidatesTheVisibleComposer": {
+      "n": 76,
+      "p50": 0.16,
+      "p75": 0.185
+    },
+    "CompanionThemeContrastVisualTests/testThemeVisualMatrix": {
+      "n": 79,
+      "p50": 3.251,
+      "p75": 3.861
+    },
+    "CompanionUnicodeFocusTests/testAppComposerFocusRequestPreservesNonBMPDraftsDuringNativeInsertion": {
+      "n": 79,
+      "p50": 48.33,
+      "p75": 48.777
+    },
+    "CompanionUnicodeFocusTests/testDraftChangedAfterBookmarkRestoreBeforeNativeMountPreservesGraphemeBytes": {
+      "n": 79,
+      "p50": 16.345,
+      "p75": 16.634
+    },
+    "CompanionUnicodeFocusTests/testDraftChangedAfterInsertionPointRestoreBeforeNativeMountPreservesGraphemeBytes": {
+      "n": 79,
+      "p50": 3.274,
+      "p75": 3.334
+    },
+    "CompanionUnicodeFocusTests/testRemountedComposerDropsSelectionWhenDraftBytesChanged": {
+      "n": 79,
+      "p50": 10.491,
+      "p75": 10.553
+    },
+    "CompanionUnicodeFocusTests/testRemountedComposerReplacesRestoredGraphemeSelection": {
+      "n": 78,
+      "p50": 26.231,
+      "p75": 26.373
+    },
+    "CompanionUnicodeFocusTests/testRemountedComposerRestoresInsertionPoint": {
+      "n": 78,
+      "p50": 5.266,
+      "p75": 5.318
+    },
+    "CompanionUnicodeFocusTests/testRestorationDoesNotOverrideSubsequentUserCaretOnRefocus": {
+      "n": 78,
+      "p50": 7.376,
+      "p75": 7.432
+    },
+    "CompanionUnicodeFocusTests/testUserCaretAfterMidMountDraftReplacementRemainsAuthoritative": {
+      "n": 78,
+      "p50": 5.372,
+      "p75": 5.415
+    },
+    "CompanionWakeFocusTests/testBlockedStdoutNeverDelaysWakeDiagnosticProducers": {
+      "n": 78,
+      "p50": 1.085,
+      "p75": 1.109
+    },
+    "CompanionWakeFocusTests/testNativeAutofocusDuringNormalAndSlowSheetPresentation": {
+      "n": 78,
+      "p50": 14.321,
+      "p75": 14.611
+    },
+    "CompanionWakeFocusTests/testNativeEditingRecordRetainsOnlyClosedMetadata": {
+      "n": 78,
+      "p50": 0.098,
+      "p75": 0.136
+    },
+    "QA361AccessRegressionTests/testEndedSessionDoesNotOverrideSavedAccessOrClaimToBeRunning": {
+      "n": 78,
+      "p50": 0.003,
+      "p75": 0.004
+    },
+    "QA361AccessRegressionTests/testOpenDetailsRefreshesWhenDesktopChangesSavedAccess": {
+      "n": 78,
+      "p50": 0.292,
+      "p75": 0.36
+    },
+    "QA361AccessRegressionTests/testOpenSettingsRefreshesWhenDesktopChangesSavedAccess": {
+      "n": 78,
+      "p50": 0.335,
+      "p75": 0.425
+    },
+    "QA361AccessRegressionTests/testRaisingAccessConfirmsFromFreshLowerSnapshotWhileSettingsAreStale": {
+      "n": 78,
+      "p50": 0.055,
+      "p75": 0.069
+    }
+  }
+}

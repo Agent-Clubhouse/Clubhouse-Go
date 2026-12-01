@@ -1,0 +1,50 @@
+name: CI Fast Mac (advisory)
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-fast-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  fast-mac:
+    name: Fast Mac experiment (non-required)
+    if: github.event.pull_request.draft == false
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test additive automation and select exact scope
+        run: |
+          python3 -m unittest discover -s scripts/ci/fast/tests
+          python3 scripts/ci/fast/plan.py
+      - uses: ./.github/actions/setup-xcode
+      - name: Build and test in one owned Mac job
+        run: python3 scripts/ci/fast/run.py
+      - name: Clean up only this job's simulator after interruption
+        if: always()
+        shell: bash
+        run: |
+          if [ -f fast-results/simulator-id ]; then
+            OWNED_SIM=$(cat fast-results/simulator-id)
+            if [[ "$OWNED_SIM" =~ ^[0-9A-Fa-f-]{36}$ ]]; then
+              xcrun simctl shutdown "$OWNED_SIM" || true
+              xcrun simctl delete "$OWNED_SIM" || true
+            fi
+          fi
+      - name: Retain original result bundle, scope, deferrals and timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fast-mac-evidence
+          path: fast-results/
+          if-no-files-found: error
+          retention-days: 14
