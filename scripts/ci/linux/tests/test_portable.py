@@ -3,6 +3,10 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import json
+import contextlib
+import io
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import portable
@@ -58,6 +62,13 @@ class PortableControls(unittest.TestCase):
         with self.assertRaises(ValueError):
             portable.prepare(self.root, self.root / 'outside', self.scope, '')
 
+    def test_generated_directory_cannot_link_outside_projection(self):
+        self.output.mkdir(parents=True)
+        (self.output / 'Sources').symlink_to(self.source.parent.parent)
+        with self.assertRaisesRegex(ValueError, 'escapes'):
+            self.prepare()
+        self.assertTrue(self.source.exists())
+
     def test_duplicate_bare_name_fails_closed(self):
         second = self.test.with_name('Other.swift')
         second.write_text('@Test func actual() {}\n')
@@ -70,13 +81,31 @@ class PortableControls(unittest.TestCase):
 
     def test_nonempty_passing_discovered_run_required(self):
         good = {'exit_code': 0, 'test_summaries': [('1', '1', 'passed')]}
-        self.assertTrue(portable.test_verdict(good, 'Suite/actual()', ['actual'])['passed'])
+        self.assertTrue(portable.test_verdict(good, 'Suite/actual()', ['actual'], '✔ Test actual() passed after 0.001 seconds.')['passed'])
         for row, listing in [({'exit_code': 1, 'test_summaries': good['test_summaries']}, 'actual()'),
                              ({'exit_code': 0, 'test_summaries': []}, 'actual()'),
                              ({'exit_code': 0, 'test_summaries': [('0', '0', 'passed')]}, 'actual()'),
                              (good, 'Suite/someOtherTest()')]:
             with self.subTest(row=row, listing=listing):
-                self.assertFalse(portable.test_verdict(row, listing, ['actual'])['passed'])
+                self.assertFalse(portable.test_verdict(row, listing, ['actual'], '✔ Test actual() passed after 0.001 seconds.')['passed'])
+
+    def test_discovered_but_disabled_or_unfinished_is_not_passing(self):
+        good = {'exit_code': 0, 'test_summaries': [('2', '1', 'passed')]}
+        self.assertTrue(portable.test_verdict(good, 'Suite/actual()', ['actual'], '✔ Test actual(cols:) with 2 test cases passed after 0.001 seconds.')['passed'])
+        for log in ['◇ Test actual() skipped.', '◇ Test actual() started.', '✔ Test other() passed after 0.001 seconds.']:
+            self.assertFalse(portable.test_verdict(good, 'Suite/actual()', ['actual'], log)['passed'])
+
+    def test_late_integrity_error_remains_red_after_passing_verdict(self):
+        results = self.root / 'results'
+        scope = {'selected': [{'path': 'source.swift', 'copy': 'copy.swift', 'sha256': 'original'}], 'expected_declarations': ['actual']}
+        def fake_run(command, log):
+            log.write_text('actual()\n✔ Test actual() passed after 0.001 seconds.\n')
+            return {'name': 'fake', 'exit_code': 0, 'seconds': 0, 'tests_executed': 1, 'test_summaries': [('1','1','passed')]}
+        with patch.object(portable, 'ROOT', self.root), patch.object(portable, 'prepare', return_value=scope), patch.object(portable, 'run', side_effect=fake_run), patch.object(portable, 'digest', return_value='changed'), patch.object(portable, 'checkout_sha', return_value='exact'), patch.object(portable.subprocess, 'check_output', return_value='Swift'), patch.object(sys, 'argv', ['portable.py', '--results', 'results']), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(portable.main(), 1)
+        report = json.loads((results/'portable.json').read_text())
+        self.assertFalse(report['verdict']['passed'])
+        self.assertIn('changed during execution', report['error'])
 
 
 if __name__ == '__main__':

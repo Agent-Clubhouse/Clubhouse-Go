@@ -38,6 +38,8 @@ def prepare(root, output, scope, template):
         ('tests', 'Tests/CompanionDomainTests', 'Tests/CompanionDomainTests'),
     ]:
         target = output / destination
+        if not target.resolve().is_relative_to(output):
+            raise ValueError('Generated source directory escapes the private projection')
         target.mkdir(parents=True, exist_ok=True)
         for stale in target.glob('*.swift'):
             stale.unlink()
@@ -76,11 +78,13 @@ def prepare(root, output, scope, template):
     return {'selected': rows, 'expected_declarations': expected, 'deferred_files': deferred}
 
 
-def test_verdict(row, listed, expected):
+def test_verdict(row, listed, expected, executed):
     missing = [name for name in expected if not re.search(r'\b' + re.escape(name) + r'\(', listed)]
+    runtime_missing = [name for name in expected if not re.search(r'^✔ Test ' + re.escape(name) + r'\([^\n]*\)(?: with \d+ test cases)? passed(?: after|$)', executed, re.M)]
     summaries = row['test_summaries']
     passed = row['exit_code'] == 0 and bool(summaries) and summaries[-1][2] == 'passed' and int(summaries[-1][0]) > 0
-    return {'passed': passed and not missing, 'missing_declarations': missing,
+    return {'passed': passed and not missing and not runtime_missing, 'missing_declarations': missing,
+            'runtime_missing_declarations': runtime_missing,
             'test_run_passed': passed, 'expected_declarations': len(expected)}
 
 
@@ -118,7 +122,7 @@ def main():
                 raise RuntimeError(f'{name} failed; see retained full log')
         listed = (results / 'discovery.log').read_text()
         row = next(r for r in report['commands'] if r['name'] == 'tests')
-        report['verdict'] = test_verdict(row, listed, report['expected_declarations'])
+        report['verdict'] = test_verdict(row, listed, report['expected_declarations'], (results / 'tests.log').read_text())
         for file in report['selected']:
             if digest(ROOT / file['path']) != file['sha256'] or digest(ROOT / file['copy']) != file['sha256']:
                 raise RuntimeError(f'Source/test copy changed during execution: {file["path"]}')
@@ -126,7 +130,7 @@ def main():
             raise RuntimeError('Missing test discovery or nonpassing/empty test result')
     except Exception as error:
         report['error'] = str(error)
-        report['verdict'] = report.get('verdict', {'passed': False})
+        report['verdict'] = {**report.get('verdict', {}), 'passed': False}
     save()
     summary = ['## Portable Swift logic (advisory, partial)', '',
                '**This is not the root package or Darwin acceptance.** Security/CryptoKit block the unchanged root/vendor packages.',
