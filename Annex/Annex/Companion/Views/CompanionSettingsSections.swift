@@ -131,8 +131,6 @@ private struct CompanionSettingsDesktopPage: View {
                     CompanionSettingsRowLabel(host.name, symbol: "desktopcomputer", tone: .accent,
                         value: host.connection.label)
                     Text(host.endpoint).font(.subheadline).textSelection(.enabled)
-                    Text(host.desktopVersionDisplay).font(.subheadline).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("settings-desktop-version")
                     if case .failed(let message) = host.connection {
                         Text(message).font(.subheadline).foregroundStyle(.secondary)
                     }
@@ -142,6 +140,10 @@ private struct CompanionSettingsDesktopPage: View {
                 Section { CompanionAppUpdateLink(store: store, host: host, settingsRow: true) }
                 CompanionDesktopConnectionActions(host: host, isSessionOnly: isSessionOnly,
                     retry: { Task { await store.reconnect(hostID: hostID) } }, forget: forget, endSession: endSession)
+                Section {
+                    Text(host.desktopVersionDisplay).font(.subheadline).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings-desktop-version")
+                }
             } else {
                 ContentUnavailableView("Desktop removed", systemImage: "desktopcomputer")
             }
