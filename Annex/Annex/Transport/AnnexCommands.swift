@@ -451,6 +451,7 @@ nonisolated public struct AnnexCommandReceipt: Codable, Sendable, Equatable {
 }
 
 nonisolated public struct AnnexCapabilities: Decodable, Sendable {
+    public let client: AnnexPeerClientInfo?
     public let version: Int
     public let epoch: String
     public let controlAuth: String
@@ -713,6 +714,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         commands = try c.decode([String].self, forKey: .commands)
         idempotency = try c.decode(Idempotency.self, forKey: .idempotency)
         func optional<T: Decodable>(_ key: CodingKeys) -> T? { (try? c.decodeIfPresent(T.self, forKey: key)) ?? nil }
+        client = optional(.client)
         controlAvailable = optional(.controlAvailable)
         fullEvents = optional(.fullEvents)
         events = optional(.events)
@@ -753,7 +755,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, epoch, controlAuth, controlAvailable, commands, events, fullEvents, pairing, network, agentAddress, idempotency, routes, createOptions, agentSettings, agentState, providerControl, providerControlV2, providerStartV2
         case iconRefs, projectState, finishedQuickAgents, chatControls, access, chatLinks, slashCommands, permissions, helperRequests, attachments, terminal, orchestration, contextWindow, dispatcher, helperRouting, shellReattach
-        case grantRequests, appUpdate, snapshotTruncation, projectLinks, managedCreate, linkedProjectState
+        case client, grantRequests, appUpdate, snapshotTruncation, projectLinks, managedCreate, linkedProjectState
     }
 }
 

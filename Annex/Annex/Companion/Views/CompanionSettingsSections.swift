@@ -131,6 +131,8 @@ private struct CompanionSettingsDesktopPage: View {
                     CompanionSettingsRowLabel(host.name, symbol: "desktopcomputer", tone: .accent,
                         value: host.connection.label)
                     Text(host.endpoint).font(.subheadline).textSelection(.enabled)
+                    Text(host.desktopVersionDisplay).font(.subheadline).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings-desktop-version")
                     if case .failed(let message) = host.connection {
                         Text(message).font(.subheadline).foregroundStyle(.secondary)
                     }

@@ -44,6 +44,7 @@ nonisolated public struct AnnexNetworkCapability: Decodable, Sendable {
 }
 
 nonisolated public struct AnnexNetworkMember: Codable, Sendable, Equatable {
+    public var client: AnnexPeerClientInfo? = nil
     public let fingerprint: String
     public let publicKey: String?
     public let name: String
@@ -59,7 +60,7 @@ nonisolated public struct AnnexNetworkMember: Codable, Sendable, Equatable {
     public let joinedAt: String
     public let pairingId: String?
     private enum CodingKeys: String, CodingKey {
-        case fingerprint, publicKey, name, icon, color, kind, hosts, port, certFingerprint, certPem, online, joinedAt, pairingId
+        case client, fingerprint, publicKey, name, icon, color, kind, hosts, port, certFingerprint, certPem, online, joinedAt, pairingId
         case isSelf = "self"
     }
     public var endpoints: [AnnexEndpoint] {
@@ -75,7 +76,10 @@ nonisolated public struct AnnexNetworkMember: Codable, Sendable, Equatable {
     func keepingPairing(id: String?, joinedAt: String) -> Self {
         .init(fingerprint: fingerprint, publicKey: publicKey, name: name, icon: icon, color: color, kind: kind,
               hosts: hosts, port: port, certFingerprint: certFingerprint, certPem: certPem, online: online,
-              isSelf: isSelf, joinedAt: joinedAt, pairingId: id)
+              isSelf: isSelf, joinedAt: joinedAt, pairingId: id).withClient(client)
+    }
+    private func withClient(_ client: AnnexPeerClientInfo?) -> Self {
+        var copy = self; copy.client = client; return copy
     }
     /// Only a pinned member can vouch for another member. Validate its record as
     /// well, before creating any transport or persisting trust for that desktop.

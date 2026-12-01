@@ -47,6 +47,13 @@ import XCTest
         XCTAssertTrue(shortcut.isEnabled)
         if name == "accessibility XXXL" { capture(app, "451 Feedback shortcuts - \(name)") }
     }
+    func testDesktopVersionUnknown() {
+        let app = open()
+        waitAndTap(app.buttons["settings-desktop-preview-studio"], until: app.navigationBars["Studio Mac"])
+        let version = app.staticTexts["settings-desktop-version"]
+        XCTAssertTrue(version.waitForExistence(timeout: 5))
+        XCTAssertEqual(version.label, "Version: unknown · Build: unknown")
+    }
     func testLight() { appearance("light", ["--companion-preview-light"]) }
     func testDark() { appearance("dark", ["--companion-preview-dark"]) }
     func testLatte() { appearance("Catppuccin Latte", ["--companion-preview-light", "--companion-preview-theme-latte"]) }

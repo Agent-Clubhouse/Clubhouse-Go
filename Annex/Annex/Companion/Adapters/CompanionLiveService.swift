@@ -1381,6 +1381,10 @@ import ClubhouseTransport
         do {
             let rawCaps = try? await transport.read(.capabilities)
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+            let headerClient = await transport.desktopClientInfo()
+            let desktopClient = (try? rawCaps?["client"]?.decode(AnnexPeerClientInfo.self)) ?? headerClient
+            guard eventGenerations[hostID] == generation else { return }
+            hosts[hostID]?.desktopClient = desktopClient
             let newCapabilities = rawCaps == nil ? capabilities[hostID]
                 : (rawCaps?["controlAvailable"]).boolValue == true ? try rawCaps?.decode(AnnexCapabilities.self) : nil
             if newCapabilities?.supportsNetwork == true,

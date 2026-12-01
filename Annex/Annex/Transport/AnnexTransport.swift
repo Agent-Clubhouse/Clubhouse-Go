@@ -22,6 +22,8 @@ public actor AnnexTransport: AnnexTransporting {
     private var socketControlEpoch: String?
     private var generation = UUID()
     private var state: AnnexConnectionState = .disconnected
+    private var serverClient: AnnexPeerClientInfo?
+    public func desktopClientInfo() -> AnnexPeerClientInfo? { serverClient }
     private var capabilities: AnnexCapabilities?
     private var fullEventReviews: [String: FullEventReview] = [:]
     private struct FullEventReview { let agent: String; let session: String; let request: String; let epoch: String; let generation: UUID }
@@ -270,12 +272,14 @@ public actor AnnexTransport: AnnexTransporting {
             let response = try await io.perform(request)
             guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
             try Task.checkCancellation()
+            serverClient = response.serverClient
             if case .capabilities = route {
                 // Any refused capability document withdraws command authority; never keep a stale epoch.
                 do {
                     let (value, decoded) = try Self.validatedCapabilities(response)
                     commands = commands.filter { $0.key.epoch == decoded.epoch }
                     capabilities = decoded
+                    serverClient = decoded.client ?? response.serverClient
                     if (socket != nil || socketControlEpoch != nil), socketControlEpoch != decoded.epoch {
                         // Buffered frames still belong to the old binding, even if an epochless snapshot looks current.
                         let oldSocket = stopConnection()

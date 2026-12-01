@@ -1,3 +1,5 @@
+import Foundation
+
 import Testing
 import os
 @testable import ClubhouseTransport
@@ -37,4 +39,30 @@ import os
     }
     #expect(computations.withLock { $0 } == 1)
     #expect(first.contains("platform=ipados"))
+}
+
+@Test func clientHeaderBuilderMatchesDesktopFixture() throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Fixtures/AnnexContract/client-info-v1.json")
+    let fixture = try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: path))
+    guard case .array(let headers)? = fixture["headers"], case .array(let objects)? = fixture["objects"] else { Issue.record("Missing fixture cases"); return }
+    for item in headers where item["name"]?.string == "X-Clubhouse-Client" {
+        guard let expected = item["canonical"]?.string else { continue }
+        let version = item["parsed"]?["version"]?.string
+        // The builder owns app/platform, so only fixture cases with those fixed values apply.
+        guard item["parsed"]?["app"]?.string == "clubhouse-go", item["parsed"]?["platform"]?.string == "ios" else { continue }
+        let value = AnnexClientInfo.header(version: version, build: item["parsed"]?["build"]?.string, isPad: false,
+            protocolVersion: Int(item["parsed"]?["protocol"]?.integer ?? 0))
+        #expect(value == expected)
+        #expect(value.utf8.count <= 512)
+    }
+    for item in objects {
+        let raw = item["value"]
+        let value = AnnexClientInfo.header(version: raw?["version"]?.string, build: raw?["build"]?.string, isPad: false,
+            protocolVersion: Int(raw?["protocol"]?.integer ?? 0))
+        let parsed = AnnexPeerClientInfo.header(value)
+        let expected = item["parsed"]
+        #expect(parsed?.version == expected?["version"]?.string)
+        #expect(parsed?.build == expected?["build"]?.string)
+        #expect(value.utf8.count <= 512)
+    }
 }
