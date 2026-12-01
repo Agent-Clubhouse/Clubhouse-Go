@@ -104,6 +104,52 @@ class FlakeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 q.validate({'schema_version': 1, 'tests': [entry(selector)]})
 
+    def test_old_pr_red_cannot_override_new_main_green(self):
+        old = [observation(i, ['failed'], branch='pull_request/old') for i in (1, 2, 3)]
+        for count in (1, 2):
+            actions = f.plan(old + [observation(i) for i in range(4, 4+count)], EMPTY, TODAY)
+            self.assertEqual([a['action'] for a in actions], ['pending'])
+            self.assertIsNone(actions[0]['signal']['kind'])
+        self.assertEqual(f.plan(old, EMPTY, TODAY), [])  # PR-only hard-red is not active main evidence
+
+    def test_latest_main_red_is_required_for_hard_red(self):
+        red = [observation(i, ['failed']) for i in (1, 2, 3)]
+        self.assertEqual(f.plan(red, EMPTY, TODAY)[0]['signal']['kind'], 'broken')
+        self.assertEqual(f.plan(red + [observation(4)], EMPTY, TODAY)[0]['action'], 'pending')
+        self.assertEqual(f.plan(red + [observation(4, complete=False)], EMPTY, TODAY), [])
+
+    def test_unknown_breaks_first_pass_streak_and_duplicate_lanes_count_once(self):
+        rows = [observation(1), observation(2, complete=False), observation(3)]
+        self.assertEqual(f.classify(rows)['green_streak'], 1)
+        rows = [observation(1), observation(2), observation(2, lane='other')]
+        self.assertEqual(f.classify(rows)['green_streak'], 2)
+        rows.append(observation(3, ['failed', 'passed']))
+        self.assertEqual(f.classify(rows)['green_streak'], 0)
+
+    def test_three_green_main_resolves_stale_pr_red_and_keeps_quarantine_gate(self):
+        rows = [observation(i, ['failed'], branch='old') for i in (1, 2, 3)]
+        rows += [observation(i) for i in (4, 5, 6)]
+        self.assertEqual(f.plan(rows, EMPTY, TODAY)[0]['action'], 'resolve')
+        api = FakeAPI()
+        api.issue = {'number': 5, 'state': 'open'}
+        f.reconcile(rows, EMPTY, api, TODAY)
+        self.assertEqual(api.closed, [5])
+        registered = {'schema_version': 1, 'tests': [entry()]}
+        f.reconcile(rows, registered, FakeAPI(), TODAY)
+        self.assertEqual(f.plan(rows, registered, TODAY), [])
+
+    def test_pending_only_updates_existing_open_hard_red(self):
+        from unittest import mock
+        action = f.plan([observation(1)], EMPTY, TODAY)[0]
+        api = f.GitHub('owner/repo')
+        for issue in (None, {'state': 'closed'}, {'state': 'open', 'body': 'Classification: **flaky**.'}):
+            with mock.patch.object(api, 'find_issue', return_value=issue), mock.patch.object(f, 'file_test_issue') as file:
+                self.assertIsNone(api.pending_issue(action))
+                file.assert_not_called()
+        with mock.patch.object(api, 'find_issue', return_value={'state': 'open', 'body': 'Classification: **hard-red**.'}), mock.patch.object(f, 'file_test_issue', return_value={'issue': {'number': 5}}) as file:
+            self.assertEqual(api.pending_issue(action), {'number': 5})
+            self.assertEqual(file.call_args.kwargs['classification'], 'recovered/pending')
+
     def test_pr_flakes_file_but_do_not_quarantine(self):
         rows = [observation(i, ['failed', 'passed'], branch='feature') for i in (1, 2)]
         self.assertEqual(f.plan(rows, EMPTY, TODAY)[0]['action'], 'report')

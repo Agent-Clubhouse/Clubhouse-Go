@@ -24,8 +24,12 @@ def classify(observations, default_branch='main'):
     recent = sorted((o for o in observations if o['branch'] == default_branch), key=lambda o: (o['created_at'], o['run_id'], o.get('run_attempt', 1)))[-20:]
     rows = [o for o in recent if o.get('complete') and o.get('outcomes')]
     green_streak = 0
-    for row in reversed(recent):
-        if not row.get('complete') or not row.get('outcomes') or any(x != 'passed' for x in row['outcomes']):
+    executions = collections.OrderedDict()
+    for row in recent:
+        executions.setdefault(row['run_id'], []).append(row)
+    for group in reversed(list(executions.values())):
+        if any(not row.get('complete') or not row.get('outcomes') or
+               any(x != 'passed' for x in row['outcomes']) for row in group):
             break
         green_streak += 1
     recovered = sum('failed' in o['outcomes'] and o['outcomes'][-1] == 'passed' for o in rows)
@@ -58,16 +62,20 @@ def plan(observations, registry, today, default_branch='main'):
         signal = classify(grouped[selector], default_branch)
         entry = existing.get(selector)
         pr_only = False
-        if not signal['kind'] and not entry:
+        authoritative_main = any(o['branch'] == default_branch and o.get('complete') and o.get('outcomes')
+                                 for o in grouped[selector])
+        if not signal['kind'] and not entry and not authoritative_main:
             for branch in sorted({o['branch'] for o in grouped[selector] if o['branch'] != default_branch}):
                 pr_signal = classify(grouped[selector], branch)
-                if pr_signal['kind']:
+                if pr_signal['kind'] and pr_signal['kind'] != 'broken':
                     signal = pr_signal
                     pr_only = True
                     break
         action = None
         if not entry and signal['green_streak'] >= 3:
             action = 'resolve'
+        elif not entry and signal['green_streak'] in (1, 2) and authoritative_main:
+            action = 'pending'
         elif entry and signal['passes20']:
             action = 'remove'
         elif signal['kind']:
@@ -124,6 +132,21 @@ class GitHub(IssueGitHub):
             dry_run=False)
         return result['issue']
 
+    def pending_issue(self, action):
+        issue = self.find_issue(action['selector'])
+        if not issue or issue['state'] != 'open':
+            return None
+        # Never create a new issue for a healthy test or overwrite an unrelated classification.
+        body = issue.get('body') or ''
+        if 'Classification: **hard-red**' not in body and 'Classification: **recovered/pending**' not in body:
+            return None
+        bundle, test_id = action['selector'].split('/', 1)
+        last = action['signal']['observations'][-1]
+        return file_test_issue(self, test_id=test_id, bundle=bundle, run_id=last['run_id'],
+            classification='recovered/pending', protected=protected(action['selector']),
+            evidence=f"{action['signal']['green_streak']} consecutive complete first-pass main runs; waiting for 3 before closing.",
+            dry_run=False)['issue']
+
     def close_issue(self, number):
         return self.request(f'/issues/{number}', 'PATCH', {'state': 'closed', 'state_reason': 'completed'})
 
@@ -162,6 +185,9 @@ def reconcile(observations, registry, api, today, default_branch='main'):
             issue = api.find_issue(action['selector'])
             if issue and issue['state'] == 'open':
                 api.close_issue(issue['number'])
+            continue
+        if action['action'] == 'pending':
+            api.pending_issue(action)
             continue
         issue = api.ensure_issue(action)
         selector = action['selector']
