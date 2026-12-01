@@ -54,6 +54,25 @@ class HealthTests(unittest.TestCase):
         self.assertIsNone(r['green']['overall']['all']['rate'])
         json.dumps(r, allow_nan=False)
 
+    def test_merged_head_green_share_at_merge_time(self):
+        self.data['merges'] = json.loads((Path(__file__).parent / 'fixtures/ci-health-gates.json').read_text())['merges']
+        gates = self.report()['merged_head_gate']
+        self.assertEqual((gates['merges'], gates['green'], gates['red'], gates['unfinished']), (4, 1, 1, 2))
+        self.assertEqual(gates['shares']['green'], .25)
+        self.assertEqual(gates['shares']['red'], .25)
+        self.assertEqual(gates['shares']['unfinished'], .5)
+        self.assertEqual([row['state'] for row in gates['details']], ['green', 'red', 'unfinished', 'unfinished'])
+        self.data['merges'] = []
+        self.assertIsNone(self.report()['merged_head_gate']['shares']['green'])
+
+    def test_rolling_pr_red_is_unavailable_without_causal_attribution(self):
+        metric = self.report()['rolling_breakages_already_red_on_pr']
+        self.assertEqual(metric['status'], 'n/a')
+        self.assertIsNone(metric['share'])
+        self.assertIsNone(metric['breakages'])
+        self.assertIn('#664', metric['reason'])
+        self.assertIn('**n/a**', h.markdown({'fixture': self.report()}))
+
     def test_green_denominator(self):
         self.data['runs'] += [dict(self.data['runs'][0], id=2, conclusion='success'), dict(self.data['runs'][0], id=3, conclusion=None)]
         self.assertEqual(self.report()['green']['main']['all'], {'green': 1, 'completed': 2, 'rate': .5})

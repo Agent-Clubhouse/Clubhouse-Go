@@ -81,13 +81,46 @@ def timed_out(job):
         for a in job.get('annotations', [])))
 
 
+def merged_gate(merges):
+    """Latest GitHub Actions CI result on the PR head, as of its merge time.
+
+    Query all check attempts: a later rerun must not turn a red-at-merge PR green.
+    Missing gate results are unfinished; missing head identity is unknown.
+    """
+    counts = dict.fromkeys(('green', 'red', 'unfinished', 'unknown'), 0)
+    details = []
+    for pull in merges:
+        head = pull.get('head', {}).get('sha')
+        at = ts(pull['merged_at'])
+        checks = [c for c in pull.get('gate_checks', []) if c.get('name') == 'CI result' and
+                  c.get('app', {}).get('slug') == 'github-actions' and c.get('head_sha') == head and
+                  c.get('started_at') and ts(c['started_at']) <= at]
+        latest = max(checks, key=lambda c: (ts(c['started_at']), c['id']), default=None)
+        state = 'unknown' if not head else 'unfinished'
+        if head and latest and latest.get('completed_at') and ts(latest['completed_at']) <= at:
+            state = 'green' if latest.get('conclusion') == 'success' else 'red'
+        counts[state] += 1
+        details.append({'pr': pull.get('number'), 'head_sha': head, 'merged_at': pull['merged_at'],
+                        'state': state, 'check_id': latest['id'] if latest else None})
+    return {'merges': len(merges), **counts,
+            'shares': {k: v / len(merges) if merges else None for k, v in counts.items()}, 'details': details}
+
+
+def rolling_pr_red():
+    # #664 will supply rolling cycles and causal PR attribution. A post-merge
+    # failure alone cannot establish which PR caused it or its prior gate state.
+    return {'status': 'n/a', 'reason': 'Awaiting #664 rolling-run and causal PR attribution',
+            'breakages': None, 'already_red_on_pr': None, 'share': None}
+
+
 def compute(data, start, end):
     runs = {r['id']: r for r in data['runs'] if start <= ts(r['created_at']) < end}
     jobs = [j for j in data['jobs'] if j['run_id'] in runs]
     assigned = [j for j in jobs if j.get('runner_name') and j.get('started_at') and j.get('completed_at')]
     mac = [j for j in assigned if any('macos' in label.lower() for label in j.get('labels', []))]
     minutes = lambda j: max(0, (ts(j['completed_at']) - ts(j['started_at'])).total_seconds() / 60)
-    merges = sum(start <= ts(p['merged_at']) < end for p in data['merges'])
+    merged = [p for p in data['merges'] if start <= ts(p['merged_at']) < end]
+    merges = len(merged)
     by_event, outcomes = collections.Counter(), collections.Counter()
     for j in mac:
         by_event[runs[j['run_id']]['event']] += minutes(j)
@@ -110,6 +143,7 @@ def compute(data, start, end):
             wall[r['event'] + '/' + r['conclusion']].append((max(ends) - ts(r['created_at'])).total_seconds() / 60)
     total = sum(by_event.values())
     return {'start': start.isoformat(), 'end_exclusive': end.isoformat(), 'runs': len(runs), 'merges': merges,
+        'merged_head_gate': merged_gate(merged), 'rolling_breakages_already_red_on_pr': rolling_pr_red(),
         'mac_runner_minutes': total, 'mac_minutes_per_merge': total / merges if merges else None,
         'mac_minutes_by_event': dict(by_event),
         'mac_minutes_per_merge_by_event': {k: v / merges if merges else None for k, v in by_event.items()},
@@ -164,6 +198,13 @@ def collect(api, start, end, workflow):
         if not pulls or ts(pulls[-1]['updated_at']) < start:
             break
         page += 1
+    head_checks = {}
+    for pull in merges:
+        if start <= ts(pull['merged_at']) < end:
+            head = pull['head']['sha']
+            if head not in head_checks:
+                head_checks[head] = api.get(f'/commits/{head}/check-runs?check_name=CI%20result&filter=all&per_page=100', 'check_runs')
+            pull['gate_checks'] = head_checks[head]
     data = {'runs': runs, 'jobs': [], 'attempts': [], 'merges': merges,
             'default_branch': repo['default_branch'], 'missing_logs': []}
     for r in runs:
@@ -195,6 +236,12 @@ def markdown(reports):
             '| Runs | Merges | Mac minutes | Mac min/merge | Green overall | Green main | Timeouts | Missing logs |',
             '| --- | --- | --- | --- | --- | --- | --- | --- |',
             f"| {r['runs']} | {r['merges']} | {r['mac_runner_minutes']:.1f} | {r['mac_minutes_per_merge']} | {r['green']['overall']['all']} | {r['green']['main']['all']} | {sum(r['timeouts_by_lane'].values())} | {len(r['missing_logs'])} |", '',
+            '### Gate evidence at merge', '',
+            f"Green merged head: {r['merged_head_gate']['green']}/{r['merges']} "
+            f"(share: {r['merged_head_gate']['shares']['green']}); "
+            f"red: {r['merged_head_gate']['red']}; unfinished/missing gate: {r['merged_head_gate']['unfinished']}; "
+            f"unknown head: {r['merged_head_gate']['unknown']}.", '',
+            'Rolling breakages already red on the causal PR: **n/a** (awaiting #664).', '',
             '### Flakes (failed then passed, including reruns)', '',
             '| Test | Runs | First failures | Failed all | Recovered | Median s | p75 s | Retry min |',
             '| --- | --- | --- | --- | --- | --- | --- | --- |']

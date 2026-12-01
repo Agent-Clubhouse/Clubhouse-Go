@@ -1,0 +1,19 @@
+{
+  "merges": [
+    {"number": 1, "merged_at": "2026-11-29T12:00:00Z", "head": {"sha": "green-head"}, "gate_checks": [
+      {"id": 1, "name": "CI result", "head_sha": "green-head", "app": {"slug": "github-actions"}, "started_at": "2026-11-29T11:00:00Z", "completed_at": "2026-11-29T11:01:00Z", "conclusion": "failure"},
+      {"id": 2, "name": "CI result", "head_sha": "green-head", "app": {"slug": "github-actions"}, "started_at": "2026-11-29T11:30:00Z", "completed_at": "2026-11-29T11:31:00Z", "conclusion": "success"}
+    ]},
+    {"number": 2, "merged_at": "2026-11-29T12:00:00Z", "head": {"sha": "red-head"}, "gate_checks": [
+      {"id": 3, "name": "CI result", "head_sha": "red-head", "app": {"slug": "github-actions"}, "started_at": "2026-11-29T11:00:00Z", "completed_at": "2026-11-29T11:01:00Z", "conclusion": "failure"},
+      {"id": 4, "name": "CI result", "head_sha": "red-head", "app": {"slug": "github-actions"}, "started_at": "2026-11-29T13:00:00Z", "completed_at": "2026-11-29T13:01:00Z", "conclusion": "success"}
+    ]},
+    {"number": 3, "merged_at": "2026-11-29T12:00:00Z", "head": {"sha": "pending-head"}, "gate_checks": [
+      {"id": 5, "name": "CI result", "head_sha": "pending-head", "app": {"slug": "github-actions"}, "started_at": "2026-11-29T11:00:00Z", "completed_at": "2026-11-29T12:01:00Z", "conclusion": "success"}
+    ]},
+    {"number": 4, "merged_at": "2026-11-29T12:00:00Z", "head": {"sha": "unchecked-head"}, "gate_checks": [
+      {"id": 6, "name": "CI result", "head_sha": "old-head", "app": {"slug": "github-actions"}, "started_at": "2026-11-29T11:00:00Z", "completed_at": "2026-11-29T11:01:00Z", "conclusion": "success"},
+      {"id": 7, "name": "CI result", "head_sha": "unchecked-head", "app": {"slug": "other-app"}, "started_at": "2026-11-29T11:00:00Z", "completed_at": "2026-11-29T11:01:00Z", "conclusion": "success"}
+    ]}
+  ]
+}

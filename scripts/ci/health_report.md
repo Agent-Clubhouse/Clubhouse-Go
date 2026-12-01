@@ -35,3 +35,17 @@ exists. Changes to history, reruns, retention and in-progress runs can change a
 past window's numbers; the historical issue baseline is not frozen in the API.
 
 Run `python3 -m unittest discover -s scripts/ci/tests -p test_health_report.py`.
+
+Merged-head gate evidence uses the latest GitHub Actions `CI result` check on the
+PR's final head SHA **as of merged_at**, including all check attempts. It is green
+only when that check completed successfully before merge. Other completed verdicts
+are red; an unfinished or absent gate is unfinished. A missing head identity is
+unknown. All shares use every merge in the UTC window as the denominator (null
+with zero merges). Later reruns never retroactively turn a red-at-merge PR green;
+checks on an older head, the squash commit or another app do not count. Details
+retain PR/head/check IDs for audit. Expired check history appears as a missing
+gate, so historical shares are limited by GitHub's retained evidence.
+
+Rolling-run breakages already red on their causal PR are explicitly `n/a`, with
+null counts/share, until #664 supplies rolling cycles and causal attribution.
+Ordinary post-merge failures are not treated as causal evidence.
