@@ -17,8 +17,8 @@ It is not a required check. It uses the existing macOS runners, five shards at a
 
 - `nightly-results`: `nightly-results.json` (every test: status, attempts, seconds, job, quarantined, protected),
   `failures.json`, `summary.md`. Input for the health report (#654).
-- `nightly-timings`: `nightly-timings.json`, measured all-attempt seconds per UI method in `ui_timings.json`'s shape,
-  plus first-attempt seconds. Input for the timing table (#657); tomorrow's plan reads it as `--timings-overlay`.
+- `nightly-timings`: `nightly-timings.json`, one night's `[cost, n, p50, p75, p90, retry]` seconds per UI method in
+  #657's row shape. Input for the timing table (#657); tomorrow's plan reads it as `--timings-overlay`.
 - `nightly-plan`: the exact plan, with predicted minutes, cost sources and the runner-minute estimate.
 
 ## Timings (#657)
