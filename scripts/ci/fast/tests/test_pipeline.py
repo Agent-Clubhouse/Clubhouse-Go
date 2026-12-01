@@ -52,6 +52,9 @@ class PipelineControls(unittest.TestCase):
                 (root/'scripts/ci').mkdir(parents=True)
                 shutil.copyfile(run.ROOT/'scripts/ci/verify_selection.py',root/'scripts/ci/verify_selection.py')
                 shutil.copyfile(run.ROOT/'scripts/verify-xcresult.py',root/'scripts/verify-xcresult.py')
+                # The verifiers import the quarantine registry (#690); copy it with them.
+                for name in ('quarantine.py', 'quarantine.json'):
+                    shutil.copyfile(run.ROOT/'scripts/ci'/name, root/'scripts/ci'/name)
                 (root/'Annex/AnnexUITests').mkdir(parents=True)
                 (root/'Annex/AnnexUITests/Real.swift').write_text('class RealUITests: XCTestCase { func testReal() {} }')
                 (root/'fast-results').mkdir()
@@ -60,11 +63,15 @@ class PipelineControls(unittest.TestCase):
                 (root/'fast-results/manifest.json').write_text(json.dumps(manifest))
                 # Existing verifier/deinit commands inherit the same working directory.
                 previous=Path.cwd()
+                # Each case has its own root: never reuse a registry module cached from another (deleted) root.
+                sys.modules.pop('quarantine',None)
                 try:
                     os.chdir(root)
                     with patch.object(run,'ROOT',root),patch.object(sys,'argv',['run.py']),patch.dict(os.environ,{'PATH':str(bin)+os.pathsep+os.environ['PATH'],'CASE':case}),contextlib.redirect_stdout(io.StringIO()):
                         rc=run.main()
-                finally:os.chdir(previous)
+                finally:
+                    os.chdir(previous)
+                    sys.modules.pop('quarantine',None)
                 report=json.loads((root/'fast-results/execution.json').read_text())
                 self.assertEqual(rc==0,case in ['pass','exit65'],report)
                 self.assertEqual(report['passed'],case in ['pass','exit65'])
