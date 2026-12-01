@@ -28,9 +28,7 @@ recovered test has a failure followed by a pass. Runs count test executions per
 workflow run, not retry attempts. Failed-all means every observed attempt failed;
 partial/missing logs cannot prove a final verdict. Retry minutes sum observed
 attempts after the first. Logs absent due to expiry, BlobNotFound, permissions or
-API errors are listed as missing, never inferred green. Swift Testing and package
-formats without XCTest records are not represented. Migration to uploaded test
-JSON awaits a stable export contract. Escapes remain null until selection logging
+API errors are listed as missing, never inferred green. Escapes remain null until selection logging
 exists. Changes to history, reruns, retention and in-progress runs can change a
 past window's numbers; the historical issue baseline is not frozen in the API.
 
@@ -85,3 +83,27 @@ Single-log diagnostics also record the gh version and curl HTTP/exit status and
 byte count. Curl uses the same existing workflow token via stdin config, keeps it
 off argv, drops auth on cross-host redirects, and deletes its temporary body file.
 No signed URL, response headers, credential or raw log body enters the artifact.
+
+Swift Testing package outcomes prefer `swift-package-test-receipts` XML artifacts.
+A receipt belongs only to the package job whose start/completion bracket its
+creation, so an earlier attempt cannot overwrite a later rerun. XML is read in
+memory with size bounds; archive paths are never extracted. Older runs fall back
+to their first Swift Testing invocation in the job log. Later constrained-pool
+probes do not become retries of the full suite. XCTest records remain supported.
+
+Package selectors use `test target/Suite/function`, dropping parameter values.
+Free functions use the source file stem as Suite, resolved from `Tests/` declarations.
+Ambiguous names and declarations absent from the collector's checkout remain
+explicit gaps; they are never guessed. Any failing parameter case makes the
+function fail for that job, preventing a passing sibling from creating a false
+recovery. Failure excerpts are sanitized before JSON or filing consumption.
+
+`swift_testing_coverage` reports receipt/log jobs, mapped function observations,
+and gap counts; `swift_testing_gaps` retains per-job details. Missing summaries,
+incomplete inventories, ambiguous names and malformed receipts make coverage
+partial or unknown. An intact historical log can replace an expired/unavailable
+receipt. Receipt parsing gaps remain visible even if fallback finds observations.
+These package observations feed the existing per-run failure/recovery table and
+filing adapter; protected security methods remain ineligible for quarantine.
+
+Parser tests: `python3 -m unittest discover -s scripts/ci/tests -p test_swift_test_results.py`.
