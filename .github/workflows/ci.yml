@@ -288,7 +288,9 @@ jobs:
     runs-on: macos-26
     # Eight lanes balance whole UI classes within the existing job budget.
     # Keep per-test hang deadlines and retry reporting unchanged; see ui_shards.py.
-    timeout-minutes: 55
+    # The deadline is on the test step (45 minutes), so verification and uploads always run inside the job:
+    # about 7 minutes of setup + 45 + verification and upload. scripts/ci/tests checks these numbers.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.ui-shards) }}
@@ -330,6 +332,8 @@ jobs:
       # xcodebuild sometimes exits 65 even when all tests pass (known Xcode bug).
       # Verify the complete result bundle, not an individual passing suite in the log.
       - name: Run tests
+        id: run-tests
+        timeout-minutes: 45
         run: |
           xcodebuild test-without-building \
             -xctestrun "$XCTESTRUN" \
@@ -343,6 +347,14 @@ jobs:
             -resultBundlePath TestResults/UITests.xcresult \
             2>&1 | tee xcodebuild-ui.log || true
 
+      # Runs even when the test step hit its deadline: name the test in flight and the planned tests that never
+      # started, then verify whatever result bundle exists (a cut-short one fails here, with that evidence).
+      - name: Verify test results
+        if: ${{ !cancelled() && steps.run-tests.outcome != 'skipped' }}
+        run: |
+          if [ "${{ steps.run-tests.outcome }}" != success ]; then
+            python3 scripts/ci/report_unfinished.py "${{ matrix.selection }}" xcodebuild-ui.log
+          fi
           python3 scripts/verify-xcresult.py TestResults/UITests.xcresult "${{ matrix.name }}"
           # Every planned class must have run, so a narrowed shard can't pass on an empty or partial selection.
           xcrun xcresulttool get test-results tests --path TestResults/UITests.xcresult > TestResults/tests.json
@@ -376,8 +388,9 @@ jobs:
     needs: [changes, build]
     if: needs.changes.outputs.unit == 'true'
     runs-on: macos-26
-    # Predicted 7 setup + 17 tests (measured p90); scripts/ci/tests checks the reserve below this limit.
-    timeout-minutes: 35
+    # Predicted 7 setup + 17 tests (measured p90). The test step's own deadline is 25 minutes, so verification and
+    # uploads always run inside the job; scripts/ci/tests checks these numbers.
+    timeout-minutes: 38
     steps:
       - uses: actions/checkout@v4
 
@@ -405,6 +418,8 @@ jobs:
 
       # Hosted tests get no retries: they must pass first time. Verify the complete result bundle.
       - name: Run hosted tests
+        id: run-tests
+        timeout-minutes: 25
         run: |
           xcodebuild test-without-building \
             -xctestrun "$XCTESTRUN" \
@@ -416,6 +431,12 @@ jobs:
             -resultBundlePath TestResults/HostedTests.xcresult \
             2>&1 | tee xcodebuild-hosted.log || true
 
+      - name: Verify hosted test results
+        if: ${{ !cancelled() && steps.run-tests.outcome != 'skipped' }}
+        run: |
+          if [ "${{ steps.run-tests.outcome }}" != success ]; then
+            python3 scripts/ci/report_unfinished.py "-only-testing:ClubhouseGoTests" xcodebuild-hosted.log
+          fi
           python3 scripts/verify-xcresult.py TestResults/HostedTests.xcresult "Hosted unit tests" --no-retries-in ClubhouseGoTests
           xcrun xcresulttool get test-results tests --path TestResults/HostedTests.xcresult > TestResults/tests.json
           python3 scripts/ci/verify_selection.py "-only-testing:ClubhouseGoTests" TestResults/tests.json

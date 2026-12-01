@@ -141,18 +141,23 @@ class PreMergeScopeTests(unittest.TestCase):
             self.assertEqual(result["ui"], "false")
             self.assertEqual(len(json.loads(result["ui-shards"])["include"]), 1)
 
-    def test_every_test_jobs_predicted_duration_leaves_a_reserve_under_its_limit(self):
+    def test_every_test_steps_deadline_leaves_a_reserve_and_its_job_outlasts_it(self):
         import re
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
 
-        def limit(job):
+        def limits(job):
             block = re.search(rf"\n  {job}:\n(.*?)(?=\n  [\w-]+:\n)", workflow, re.S).group(1)
-            return float(re.search(r"^    timeout-minutes: (\d+)", block, re.M).group(1))
+            job_limit = float(re.search(r"^    timeout-minutes: (\d+)", block, re.M).group(1))
+            step = re.search(r"\n      - name: Run [^\n]*tests\n        id: run-tests\n        timeout-minutes: (\d+)", block)
+            self.assertIsNotNone(step, f"{job}: the test step needs its own deadline")
+            self.assertRegex(block, r"if: \$\{\{ !cancelled\(\) && steps.run-tests.outcome != 'skipped' \}\}")
+            return job_limit, float(step.group(1))
 
-        predicted = {"ui-tests": scope.JOB_SETUP_MINUTES + scope.SHARD_TEST_MINUTES + scope.MIN_SHARD_MINUTES,
-                     "hosted-tests": scope.JOB_SETUP_MINUTES + scope.HOSTED_MINUTES}
+        predicted = {"ui-tests": scope.SHARD_TEST_MINUTES + scope.MIN_SHARD_MINUTES, "hosted-tests": scope.HOSTED_MINUTES}
         for job, minutes in predicted.items():
-            self.assertLessEqual(minutes, limit(job) - scope.JOB_RESERVE_MINUTES, job)
+            job_limit, step_limit = limits(job)
+            self.assertLessEqual(minutes, step_limit - scope.JOB_RESERVE_MINUTES, job)
+            self.assertGreaterEqual(job_limit, scope.JOB_SETUP_MINUTES + step_limit + scope.UPLOAD_MINUTES, job)
         self.assertIn("if: needs.changes.outputs.unit == 'true'", workflow)
         self.assertIn("unit: ${{ steps.plan.outputs.unit }}", workflow)
 

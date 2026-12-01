@@ -39,8 +39,10 @@ SHARD_TEST_MINUTES = 35.0   # leaves room for retries and setup under the 55-min
 HOSTED_MINUTES = 17.0
 # Measured per test job: runner and Xcode setup, artifact unpack, simulator boot and the time to the first test.
 JOB_SETUP_MINUTES = 7.0
-# What a job's predicted duration must leave below its timeout, for retries and variance.
+# What a test step's planned minutes must leave below its deadline, for retries and variance.
 JOB_RESERVE_MINUTES = 8.0
+# After a test step's deadline, verification and the result uploads still need this long inside the job.
+UPLOAD_MINUTES = 3.0
 MIN_SHARD_MINUTES = 2.0    # a shard under this rides another one instead of paying ~4.4 minutes of setup
 UNSAMPLED_SECONDS = 60.0
 
