@@ -142,10 +142,23 @@ class Costs(unittest.TestCase):
         inventory = plan.ui_scope.Inventory(ROOT)
         cls = sorted(inventory.methods)[0]
         method = sorted(inventory.methods[cls])[0]
-        rows = [{"selector": f"ClubhouseGoUITests/{cls}/{method}", "status": "passed", "seconds": 90.0, "first_attempt_seconds": 90.0}]
+        rows = [{"selector": f"ClubhouseGoUITests/{cls}/{method}", "status": "passed-on-retry", "seconds": 90.0,
+                 "first_attempt_seconds": 60.0}]
         overlay = collect.timings(rows, "url", "sha")
-        self.assertEqual(overlay["methods"][cls][method], [90.0, 1])
+        self.assertEqual(overlay["methods"][cls][method], [90.0, 1, 60.0, 60.0, 60.0, 30.0], "#657's row shape")
         self.assertAlmostEqual(plan.Costs(inventory, overlay).method(cls, method), 1.5)
+
+    def test_both_table_formats(self):
+        self.assertAlmostEqual(plan.row_minutes([120.0, 5, 90.0, 100.0, 130.0, 20.0], calibrate=True), 2.0)
+        self.assertAlmostEqual(plan.row_minutes([60.0, 3], calibrate=True), plan.CALIBRATION * (1 + plan.RETRY_SHARE))
+
+    def test_the_657_api_is_used_when_present(self):
+        inventory = plan.ui_scope.Inventory(ROOT)
+        inventory.seconds = lambda cls, method: 300.0
+        costs = plan.Costs(inventory)
+        cls = sorted(inventory.methods)[0]
+        self.assertAlmostEqual(costs.method(cls, sorted(inventory.methods[cls])[0]), 5.0)
+        self.assertEqual(costs.sources["table-api"], 1)
 
 
 class InventoryGuard(unittest.TestCase):
@@ -177,6 +190,7 @@ class ShardResults(unittest.TestCase):
         self.assertIn("Expected Failure", {c["result"] for c in out["cases"]})
         self.assertEqual(out["planned"], ["ClubhouseGoTests"])
         self.assertEqual(out["key"], "ui:1")
+        self.assertTrue(retried["failures"], "the first attempt's failure message is kept for the filer")
 
     def test_real_run_that_failed_every_attempt(self):
         out = shard_results.reduce(fixture("run-46057108342-ui2-tests.json"), "UI scope 2", "ui", "", "ui:2")
@@ -288,3 +302,121 @@ class Collect(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import file_failures  # noqa: E402
+
+INTERFACE = {"test_id", "bundle", "run_id", "job_id", "failure_excerpt", "classification", "consecutive_green",
+             "quarantined", "protected", "dry_run", "evidence"}
+
+
+class FakeHelper:
+    """Stands in for #659's flake_filing module: records calls; implements nothing of its logic."""
+
+    def __init__(self):
+        self.calls = []
+        test = self
+
+        class GitHub:
+            def __init__(self, repo):
+                self.repo = repo
+        self.GitHub = GitHub
+
+        def file_test_issue(api, **kwargs):
+            test.calls.append((api.repo, kwargs))
+            return {"action": "would-update", "issue": None, "key": "k", "body": ""}
+        self.file_test_issue = file_test_issue
+
+
+def night(verdict, commit, **status):
+    return {"verdict": verdict, "commit": commit, "run_url": f"run/{commit}",
+            "tests": [{"selector": s.replace("__", "/"), "status": v} for s, v in status.items()]}
+
+
+class Filing(unittest.TestCase):
+    def setUp(self):
+        self.tonight = {"run_url": "run/now", "commit": "c-now", "verdict": "red", "tests": [
+            {"selector": "ClubhouseGoUITests/AUITests/testHard", "status": "failed", "job": "j",
+             "attempts": [{"result": "Failed", "seconds": 1}] * 3, "failures": ["XCTAssertTrue failed"],
+             "quarantined": False, "protected": True},
+            {"selector": "ClubhouseGoUITests/AUITests/testFlaky", "status": "passed-on-retry", "job": "j",
+             "attempts": [{"result": "Failed", "seconds": 1}, {"result": "Passed", "seconds": 1}], "failures": ["x"],
+             "quarantined": True, "protected": False},
+            {"selector": "ClubhouseGoUITests/AUITests/testSlow", "status": "failed", "job": "j", "attempts": [],
+             "failures": ["Test exceeded execution time allowance of 2 minutes"], "quarantined": False, "protected": False},
+            {"selector": "ClubhouseGoTests/HTests/testRecovered", "status": "passed", "job": "h", "attempts": [],
+             "quarantined": False, "protected": False},
+            {"selector": "ClubhouseGoTests/HTests/testAlwaysGreen", "status": "passed", "job": "h", "attempts": [],
+             "quarantined": False, "protected": False}]}
+        self.failures = {"failures": [{"selector": "ClubhouseGoUITests/BUITests", "status": "missing-result", "job": "s"}]}
+        self.history = file_failures.load_history(None) + [
+            {"commit": "c1", "run_url": "run/c1", "status": {"ClubhouseGoTests/HTests/testRecovered": "passed",
+                                                              "ClubhouseGoUITests/AUITests/testHard": "passed"}},
+            {"commit": "c2", "run_url": "run/c2", "status": {"ClubhouseGoTests/HTests/testRecovered": "failed"}}]
+
+    def test_calls_use_exactly_the_shared_interface_and_stay_dry(self):
+        helper = FakeHelper()
+        output = file_failures.run(self.tonight, self.failures, self.history, "o/r", 42, helper)
+        self.assertTrue(output["dry_run"])
+        for repo, kwargs in helper.calls:
+            self.assertEqual(repo, "o/r")
+            self.assertEqual(set(kwargs), INTERFACE)
+            self.assertIs(kwargs["dry_run"], True)
+            self.assertEqual(kwargs["run_id"], 42)
+
+    def test_classification_greens_and_flags(self):
+        calls, _ = file_failures.requests(self.tonight, self.history, 1)
+        by = {c["test_id"]: c for c in calls}
+        self.assertEqual(by["AUITests/testHard"]["classification"], "hard-red")
+        self.assertTrue(by["AUITests/testHard"]["protected"])
+        self.assertIn("run/c1", by["AUITests/testHard"]["evidence"], "last green nightly is cited")
+        self.assertEqual(by["AUITests/testFlaky"]["classification"], "flaky")
+        self.assertTrue(by["AUITests/testFlaky"]["quarantined"])
+        self.assertEqual(by["AUITests/testSlow"]["classification"], "slow-flaky")
+        self.assertEqual(by["HTests/testRecovered"]["consecutive_green"], 2)
+        self.assertEqual(by["HTests/testRecovered"]["classification"], "hard-red")
+        self.assertNotIn("HTests/testAlwaysGreen", by, "a test that never failed is not looked up")
+
+    def test_missing_results_are_kept_not_filed_and_nothing_is_dropped_without_the_helper(self):
+        output = file_failures.run(self.tonight, self.failures, self.history, "o/r", 1, None)
+        self.assertIsNone(output["helper"])
+        self.assertEqual(len(output["queued"]), 4)
+        self.assertEqual([r["selector"] for r in output["not_filed"]], ["ClubhouseGoUITests/BUITests"])
+        self.assertIn("not filed per test", output["not_filed"][0]["reason"])
+
+    def test_history_counts_only_complete_nights_most_recent_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, data in (("00-3", night("green", "n0", ClubhouseGoTests__HTests__testRecovered="passed")),
+                               ("01-2", {"verdict": None, "tests": []}),
+                               ("02-1", night("red", "n2", ClubhouseGoTests__HTests__testRecovered="failed"))):
+                (Path(tmp) / name).mkdir()
+                (Path(tmp) / name / "nightly-results.json").write_text(json.dumps(data))
+            history = file_failures.load_history(tmp)
+        self.assertEqual([n["commit"] for n in history], ["n0", "n2"])
+        self.assertEqual(file_failures.consecutive_green("ClubhouseGoTests/HTests/testRecovered", "passed", history), 2)
+
+    def test_the_shared_helper_is_absent_on_this_commit_until_676_lands(self):
+        expected = (ROOT / "scripts/ci/flake_filing.py").exists()
+        self.assertEqual(file_failures.load_helper(ROOT) is not None, expected)
+
+
+class Proof(unittest.TestCase):
+    def test_proof_is_narrow_exercises_every_job_and_keeps_protected_tests_out_of_quarantine(self):
+        result = plan.proof(ROOT)
+        self.assertTrue(result["proof"])
+        self.assertEqual(len(result["shards"]), 2)
+        self.assertEqual(sum(len(s["tests"]) for s in result["shards"]), 4)
+        self.assertEqual(len(result["quarantine"]["ui"]), 1)
+        self.assertFalse(plan.is_protected(result["quarantine"]["ui"][0], set(result["protected_ui"]), []))
+        self.assertEqual(result["hosted"], f"ClubhouseGoTests/{plan.PROOF_HOSTED_CLASS}")
+        self.assertTrue(any("PROOF RUN" in w for w in result["warnings"]))
+
+    def test_the_nightly_plan_itself_is_never_narrowed(self):
+        full = plan.plan(ROOT, quarantine_path=Path("/nonexistent/q.json"))
+        self.assertFalse(full["proof"])
+        self.assertEqual(full["hosted"], "ClubhouseGoTests")
+        out = io.StringIO()
+        plan.main(["--quarantine", "/nonexistent/q.json"], out, io.StringIO())
+        lines = dict(line.split("=", 1) for line in out.getvalue().splitlines())
+        self.assertEqual(lines["hosted-selection"], "-only-testing:ClubhouseGoTests")
+        self.assertEqual(lines["proof"], "false")

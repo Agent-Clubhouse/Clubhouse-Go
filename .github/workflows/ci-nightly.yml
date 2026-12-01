@@ -48,6 +48,10 @@ jobs:
     name: Nightly plan
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read   # a pull request's labels, for the opt-in proof run
     outputs:
       ref: ${{ steps.sha.outputs.sha }}
       ui-shards: ${{ steps.plan.outputs.ui-shards }}
@@ -55,6 +59,8 @@ jobs:
       quarantine: ${{ steps.plan.outputs.quarantine }}
       quarantine-selection: ${{ steps.plan.outputs.quarantine-selection }}
       ipad-selection: ${{ steps.plan.outputs.ipad-selection }}
+      hosted-selection: ${{ steps.plan.outputs.hosted-selection }}
+      proof: ${{ steps.plan.outputs.proof }}
       mac: ${{ steps.ref.outputs.mac }}
     steps:
       - name: Resolve the commit to test
@@ -63,6 +69,8 @@ jobs:
           INPUT_REF: ${{ inputs.ref }}
           PLAN_ONLY: ${{ inputs.plan_only }}
           EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           REF="${INPUT_REF:-$GITHUB_SHA}"
@@ -70,7 +78,19 @@ jobs:
             echo "::error::ref must be a commit SHA, branch or tag name"; exit 1
           fi
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
-          if [ "$EVENT" = pull_request ] || [ "$PLAN_ONLY" = true ]; then echo "mac=false"; else echo "mac=true"; fi >> "$GITHUB_OUTPUT"
+          PROOF=false
+          if [ "$EVENT" = pull_request ]; then
+            # Labels are read now (read-only), as ci.yml does: add `ci:nightly-proof`, then push or re-run. Without it a
+            # pull request runs only this plan job. The proof is narrow by design; the nightly itself never is.
+            LABELS=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')
+            if printf '%s\n' "$LABELS" | grep -qx 'ci:nightly-proof'; then PROOF=true; fi
+          fi
+          echo "proof=$PROOF" >> "$GITHUB_OUTPUT"
+          if [ "$PLAN_ONLY" = true ] || { [ "$EVENT" = pull_request ] && [ "$PROOF" = false ]; }; then
+            echo "mac=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "mac=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/checkout@v4
         with:
@@ -102,10 +122,14 @@ jobs:
 
       - name: Plan the whole inventory
         id: plan
+        env:
+          PROOF: ${{ steps.ref.outputs.proof }}
         run: |
           set -euo pipefail
+          MODE=()
+          if [ "$PROOF" = true ]; then MODE=(--proof); fi
           python3 scripts/ci/nightly/plan.py --timings-overlay previous/nightly-timings.json \
-            --plan nightly-plan.json --summary "$GITHUB_STEP_SUMMARY" | tee -a "$GITHUB_OUTPUT"
+            --plan nightly-plan.json --summary "$GITHUB_STEP_SUMMARY" "${MODE[@]}" | tee -a "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -283,7 +307,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 40
     env:
-      SELECTION: -only-testing:ClubhouseGoTests
+      SELECTION: ${{ needs.plan.outputs.hosted-selection }}
       JOB_NAME: Hosted bundle (iPhone)
     steps:
       - uses: actions/checkout@v4
@@ -309,10 +333,12 @@ jobs:
       - name: Run hosted tests without retries
         run: |
           set -uo pipefail
+          printf '%s' "$SELECTION" | grep -Eq '^-only-testing:ClubhouseGoTests(/[A-Za-z0-9_]+)?$' \
+            || { echo "::error::unexpected selection"; exit 1; }
           xcodebuild test-without-building \
             -xctestrun "$XCTESTRUN" \
             -destination "$DEST" \
-            -only-testing:ClubhouseGoTests \
+            "$SELECTION" \
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 120 \
@@ -554,4 +580,57 @@ jobs:
         with:
           name: nightly-timings
           path: nightly/nightly-timings.json
+          retention-days: 30
+
+  # Dry run of #659's shared filer (scripts/ci/flake_filing.py, lane B) through a thin adapter: it plans issue changes
+  # for tonight's failures and recoveries and writes nothing. Every record is kept in the `nightly-filing` artifact.
+  # The concurrency group is the proposed repository-wide serialisation for filing (this lane, #659 lane B and #664);
+  # writes wait for that agreement.
+  file-issues:
+    name: Issue filing (dry run)
+    needs: [plan, collect]
+    if: always() && needs.plan.outputs.mac == 'true' && needs.collect.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: ci-test-issue-filing
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          sparse-checkout: scripts/ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-results
+          path: nightly
+      - name: Fetch recent nightly results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          mkdir -p history
+          RUNS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci-nightly.yml/runs?status=completed&per_page=30" \
+            --jq '.workflow_runs[] | select(.event == "schedule") | .id' 2>/dev/null | head -n 10 || true)
+          N=0
+          for RUN in $RUNS; do
+            [ "$RUN" = "$GITHUB_RUN_ID" ] && continue
+            if gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n nightly-results -D "history/$(printf '%02d' "$N")-$RUN" 2>/dev/null; then
+              N=$((N + 1))
+            fi
+          done
+          echo "Earlier nights available: $N"
+      - name: Plan issue changes (dry run)
+        run: |
+          python3 scripts/ci/nightly/file_failures.py --results nightly --history history --repo "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" --out nightly-filing.json --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-filing
+          path: nightly-filing.json
           retention-days: 30

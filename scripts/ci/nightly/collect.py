@@ -92,7 +92,8 @@ def collect(plan, outcomes, needs, run_url="", commit="", event=""):
             is_protected = case["bundle"] == "ClubhouseGoUITests" and (short in protected or case["suite"] in protected)
             row = {"selector": name, "job": outcome.get("job"), "kind": outcome.get("kind"), "status": status,
                    "attempts": case.get("attempts", []), "seconds": case.get("seconds"),
-                   "first_attempt_seconds": case.get("first_attempt_seconds"), "quarantined": quarantined,
+                   "first_attempt_seconds": case.get("first_attempt_seconds"), "failures": case.get("failures", []),
+                   "quarantined": quarantined,
                    "protected": is_protected}
             rows.append(row)
             if status in ("failed", "passed-on-retry") or status.startswith("other:"):
@@ -125,16 +126,19 @@ def collect(plan, outcomes, needs, run_url="", commit="", event=""):
 
 
 def timings(rows, run_url, commit):
-    methods, first = {}, {}
+    """One night's UI timings in #657's row shape, [cost, n, p50, p75, p90, retry] in seconds: n=1, the first attempt
+    as every percentile, retry the seconds spent on later attempts, cost = first attempt + retry."""
+    methods = {}
     for row in rows:
         bundle, suite, method = row["selector"].split("/", 2)
-        if bundle != "ClubhouseGoUITests" or row["status"] in ("skipped",):
+        if bundle != "ClubhouseGoUITests" or row["status"] == "skipped":
             continue
-        methods.setdefault(suite, {})[method] = [round(row["seconds"] or 0, 1), 1]
-        first.setdefault(suite, {})[method] = round(row["first_attempt_seconds"] or 0, 1)
-    return {"source": f"all-attempt seconds per UI method from one nightly run ({run_url}, commit {commit}); "
-                      "samples=1. Same shape as scripts/ci/ui_timings.json.",
-            "methods": methods, "first_attempt_seconds": first}
+        first = round(row.get("first_attempt_seconds") or 0, 1)
+        retry = round(max(0.0, (row.get("seconds") or 0) - first), 1)
+        methods.setdefault(suite, {})[method] = [round(first + retry, 1), 1, first, first, first, retry]
+    return {"source": f"one nightly run ({run_url}, commit {commit}): first attempt and retry seconds per UI method; "
+                      "rows are [cost, n, p50, p75, p90, retry] as in scripts/ci/ui_timings.json (#657)",
+            "refolded": 0, "methods": methods}
 
 
 def summary(plan, result):

@@ -21,11 +21,31 @@ It is not a required check. It uses the existing macOS runners, five shards at a
   plus first-attempt seconds. Input for the timing table (#657); tomorrow's plan reads it as `--timings-overlay`.
 - `nightly-plan`: the exact plan, with predicted minutes, cost sources and the runner-minute estimate.
 
+## Timings (#657)
+
+Costs come from this lane's previous `nightly-timings` first, then `scripts/ci/ui_timings.json`, read through
+`ui_scope.Inventory.seconds` once #657 lands (its fallbacks apply). Before then the planner reads today's
+`[seconds, n]` rows, scaled by the measured planning error and retry share, and #657's `[cost, n, p50, p75, p90, retry]`
+rows as they are. `nightly-timings.json` uses #657's row shape. Each job also uploads `TestResults/tests.json`, which
+`ui_timings.py fold` reads directly.
+
 ## Filing (#659 lane B)
 
-This lane does not file issues. `failures.json` is the input for `scripts/ci/flake_filing.py` once it lands. Each
-entry: `selector` (`Bundle/Class/method`), `status` (`failed`, `passed-on-retry`, `missing-result`), `gating`,
-`quarantined`, `protected`, `job`, `attempts` (result and seconds each), `run_url`, `commit`, `event`.
+`file_failures.py` is a thin adapter over the shared `scripts/ci/flake_filing.py` (`file_test_issue`, PR #676). It
+supplies only what the interface leaves to its caller: classification (`slow-flaky` on an exceeded allowance, `flaky`
+on a pass after retry, else `hard-red`), consecutive complete green nights from earlier `nightly-results`, the
+quarantined and protected flags, the failure excerpt and evidence (attempts, run, last green nightly). It imports the
+helper only when the tested commit has it, and is **dry run only** (`dry_run=True` on every call) until the
+cross-lane apply contract is agreed. Every record is kept in the `nightly-filing` artifact, filed or not; a shard's
+missing results are reported at job level, not filed per test. The `file-issues` job runs in the proposed
+repository-wide concurrency group `ci-test-issue-filing`, shared with lane B and #664.
+
+## Proof run
+
+A pull request that edits this lane runs only the plan job. Labelled `ci:nightly-proof` (then push or re-run), it runs
+every job end to end on a deliberately narrow selection (`plan.py --proof`: two UI shards of two methods, one
+quarantined method, one small hosted class on iPhone and iPad, one iPad UI method), about 60 Mac runner-minutes. The
+schedule and manual runs never use it.
 
 ## Tests
 

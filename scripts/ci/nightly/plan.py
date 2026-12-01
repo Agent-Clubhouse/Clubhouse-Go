@@ -17,11 +17,13 @@ Every UI test method in the checked-out source runs every night, exactly once, i
   which reports their failures separately; they still run in the hosted jobs.
 - iPad: the whole hosted bundle plus the iPad UI regressions that ci.yml's iPad job names (read from ci.yml).
 
-Output for $GITHUB_OUTPUT: `ui-shards`, `shards`, `quarantine`, `quarantine-selection`, `ipad-selection`.
+Output for $GITHUB_OUTPUT: `ui-shards`, `shards`, `quarantine`, `quarantine-selection`, `ipad-selection`,
+`hosted-selection`, `proof`.
 `--plan` writes the full plan (every selector, predicted minutes, cost sources, waves and runner-minute estimate) for
 the collector and as an artifact.
 
-Usage: plan.py [--root DIR] [--timings-overlay FILE] [--quarantine FILE] [--plan FILE] [--summary FILE]
+Usage: plan.py [--root DIR] [--timings-overlay FILE] [--quarantine FILE] [--plan FILE] [--summary FILE] [--proof]
+       --proof: the narrow end-to-end exercise for a pull request labelled `ci:nightly-proof` (see proof())
 """
 import fnmatch
 import json
@@ -37,7 +39,7 @@ import ui_scope  # noqa: E402  (read only: inventory, timing table, protected jo
 
 UI_TARGET, UNIT_TARGET = ui_scope.UI_TARGET, ui_scope.UNIT_TARGET
 
-TARGET_SHARD_MINUTES = 25.0   # predicted test minutes per shard (#657 suggests 25 for the nightly)
+TARGET_SHARD_MINUTES = getattr(ui_scope, "FULL_SHARD_TARGET_MINUTES", 25.0)   # #657: 30 once its measured table lands
 JOB_OVERHEAD_MINUTES = 7.0    # download, simulator boot, start-up and upload before the first result (#653)
 JOB_LIMIT_MINUTES = 40.0      # #665 acceptance: no nightly job over 40 minutes
 GUARD_RESERVE_MINUTES = 3.0   # plan-time guard (#657): predicted longest job must leave this much under the limit
@@ -114,26 +116,43 @@ def split_target(selector):
     return None, selector
 
 
+def row_minutes(row, calibrate):
+    """Minutes for one timing row. #657's format [cost, n, p50, p75, p90, retry] is measured cost (p75 plus retry
+    seconds) and is used as is; today's [median all-attempt seconds, n] is scaled by CALIBRATION and RETRY_SHARE."""
+    if len(row) >= 6:
+        return row[0] / 60
+    return row[0] * (CALIBRATION * (1 + RETRY_SHARE) if calibrate else 1) / 60
+
+
 class Costs:
-    """Minutes per UI method from the overlay, the committed table, then class and inventory medians."""
+    """Minutes per UI method: this lane's previous measurements, then the committed table (through
+    ui_scope.Inventory.seconds once #657 provides it, which applies its own fallbacks), then class and inventory
+    medians."""
 
     def __init__(self, inventory, overlay=None):
         self.inventory = inventory
         self.overlay = (overlay or {}).get("methods", {})
         self.table = inventory.timings
-        self.sources = {"overlay": 0, "table": 0, "class-median": 0, "inventory-median": 0}
+        self.api = callable(getattr(inventory, "seconds", None))
+        self.sources = {"overlay": 0, "table": 0, "table-api": 0, "class-median": 0, "inventory-median": 0}
         known = [self._known(c, m) for c, ms in inventory.methods.items() for m in ms]
         values = [v for v, _ in filter(None, known)]
         self.global_median = statistics.median(values) if values else 60.0 / 60
 
     def _known(self, cls, method):
         if method in self.overlay.get(cls, {}):
-            return self.overlay[cls][method][0] / 60, "overlay"
+            return row_minutes(self.overlay[cls][method], calibrate=False), "overlay"
         if method in self.table.get(cls, {}):
-            return self.table[cls][method][0] * CALIBRATION * (1 + RETRY_SHARE) / 60, "table"
+            return row_minutes(self.table[cls][method], calibrate=True), "table"
         return None
 
     def method(self, cls, method):
+        if method in self.overlay.get(cls, {}):
+            self.sources["overlay"] += 1
+            return row_minutes(self.overlay[cls][method], calibrate=False)
+        if self.api:
+            self.sources["table-api"] += 1
+            return self.inventory.seconds(cls, method) / 60
         known = self._known(cls, method)
         if known:
             self.sources[known[1]] += 1
@@ -255,6 +274,8 @@ def plan(root=ROOT, overlay=None, quarantine_path=None):
         "quarantine": {"ui": sorted(ui_quarantine), "other": sorted(other_quarantine), "rejected_protected": sorted(rejected),
                        "selection": flags(ui_quarantine) if ui_quarantine else ""},
         "ipad_ui": ipad_ui_selectors(root),
+        "hosted": UNIT_TARGET,
+        "proof": False,
         "protected_ui": sorted(protected),
         "protected_patterns": patterns,
         "warnings": warnings,
@@ -268,6 +289,42 @@ def plan(root=ROOT, overlay=None, quarantine_path=None):
             "ui_wall_minutes": round(math.ceil(count / MAX_PARALLEL) * (longest + JOB_OVERHEAD_MINUTES)),
         },
     }
+
+
+PROOF_HOSTED_CLASS = "CompanionIconDecoderTests"   # three short hosted tests, one with a documented skip guard
+
+
+def proof(root=ROOT):
+    """A tiny end-to-end exercise of every job for a pull request labelled `ci:nightly-proof`: two UI shards of two
+    cheap unprotected methods each, one method through the quarantine job, one small hosted class on iPhone and iPad and
+    one of ci.yml's iPad UI methods. Never used by the schedule or a manual run; the nightly itself is never narrowed."""
+    full = plan(root, quarantine_path=None)
+    inventory = ui_scope.Inventory(root)
+    costs = Costs(inventory)
+    protected = set(full["protected_ui"])
+    cheap = sorted((costs.method(c, m), f"{c}/{m}") for c, ms in inventory.methods.items() for m in ms
+                   if not is_protected(f"{c}/{m}", protected, []))
+    picked, classes = [], set()
+    for _, selector in cheap:
+        if selector.split("/")[0] not in classes:
+            picked.append(selector)
+            classes.add(selector.split("/")[0])
+        if len(picked) == 5:
+            break
+    shards = [picked[0:2], picked[2:4]]
+    if not (root / ui_scope.HOSTED_DIR / f"{PROOF_HOSTED_CLASS}.swift").exists():
+        raise SystemExit(f"nightly proof: {PROOF_HOSTED_CLASS} is not in this tree")
+    result = dict(full)
+    result["shards"] = [{"name": f"Nightly UI {i + 1:02d} of 02 (proof)", "index": i + 1, "selection": flags(tests),
+                         "minutes": round(sum(costs.method(*t.split("/")) for t in tests), 1), "tests": tests}
+                        for i, tests in enumerate(shards)]
+    result["quarantine"] = dict(full["quarantine"], ui=[picked[4]], selection=flags([picked[4]]))
+    result["ipad_ui"] = full["ipad_ui"][:1]
+    result["hosted"] = f"{UNIT_TARGET}/{PROOF_HOSTED_CLASS}"
+    result["proof"] = True
+    result["warnings"] = full["warnings"] + ["PROOF RUN: a deliberately narrow selection to exercise every job; "
+                                             "not a nightly verdict and not the nightly's coverage"]
+    return result
 
 
 def summary(result):
@@ -302,7 +359,7 @@ def main(argv, stdout=sys.stdout, stderr=sys.stderr):
         except ValueError as error:
             print(f"::warning::previous nightly timings unreadable ({error}); planning from the committed table", file=stderr)
     quarantine = Path(value("--quarantine")) if value("--quarantine") else root / "scripts/ci/quarantine.json"
-    result = plan(root, overlay, quarantine)
+    result = proof(root) if "--proof" in argv else plan(root, overlay, quarantine)
     for warning in result["warnings"]:
         print(f"::warning::{warning}", file=stderr)
     if value("--plan"):
@@ -315,8 +372,10 @@ def main(argv, stdout=sys.stdout, stderr=sys.stderr):
     print(f"shards={len(result['shards'])}", file=stdout)
     print(f"quarantine={'true' if result['quarantine']['ui'] else 'false'}", file=stdout)
     print(f"quarantine-selection={result['quarantine']['selection']}", file=stdout)
-    ipad = [f"-only-testing:{UNIT_TARGET}"] + [f"-only-testing:{UI_TARGET}/{s}" for s in result["ipad_ui"]]
+    ipad = [f"-only-testing:{result['hosted']}"] + [f"-only-testing:{UI_TARGET}/{s}" for s in result["ipad_ui"]]
     print(f"ipad-selection={' '.join(ipad)}", file=stdout)
+    print(f"hosted-selection=-only-testing:{result['hosted']}", file=stdout)
+    print(f"proof={'true' if result['proof'] else 'false'}", file=stdout)
     print(summary(result), file=stderr)
 
 

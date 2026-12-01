@@ -32,6 +32,17 @@ def cases(node, bundle=None, suite=None):
         yield from cases(child, bundle, suite)
 
 
+def messages(node, limit=3, length=400):
+    """Up to `limit` failure messages under a case or attempt, truncated. Test output: data only."""
+    found = []
+    for child in node.get("children", []):
+        if child.get("nodeType") == "Failure Message":
+            found.append(str(child.get("name", ""))[:length])
+        elif child.get("nodeType") == "Repetition":
+            found += messages(child, limit, length)
+    return found[:limit]
+
+
 def outcome(bundle, suite, node):
     seconds = float(node.get("durationInSeconds") or 0)
     repetitions = [c for c in node.get("children", []) if c.get("nodeType") == "Repetition"]
@@ -46,6 +57,7 @@ def outcome(bundle, suite, node):
         "attempts": attempts,
         "seconds": round(sum(a["seconds"] for a in attempts), 3),
         "first_attempt_seconds": attempts[0]["seconds"],
+        "failures": messages(node),
     }
 
 
