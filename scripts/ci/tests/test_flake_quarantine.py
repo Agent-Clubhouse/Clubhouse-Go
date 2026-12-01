@@ -156,6 +156,9 @@ class FlakeTests(unittest.TestCase):
         data['jobs'].append({'id': 6, 'run_attempt': 2, 'started_at': '2026-11-02T00:00:00Z'})
         data['attempts'][1]['job'] = 6
         self.assertTrue(o.from_health(data)[0]['workflow_rerun_recovered'])
+        data['runs'][0]['event'] = 'pull_request'
+        self.assertEqual(o.from_health(data)[0]['branch'], 'pull_request/main')
+        self.assertIsNone(f.classify(o.from_health(data))['kind'])
         data['missing_logs'] = [{'run': 1}]
         self.assertFalse(o.from_health(data)[0]['complete'])
 
