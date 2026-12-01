@@ -2,6 +2,8 @@ from pathlib import Path
 import json
 import sys
 import unittest
+import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import plan
@@ -49,6 +51,31 @@ class ScopeControls(unittest.TestCase):
         self.assertIn('security',m['areas'])
         self.assertIn(path,m['unmapped_product_files'])
         self.assertIn('-only-testing:ClubhouseGoUITests/CompanionGrantRequestUITests',m['selection'])
+
+    def test_hub_enclosing_names_distinguish_unrelated_methods(self):
+        clean=plan.module(plan.ROOT/'scripts/ci/verify_selection.py','hub_clean').code_only
+        text='extension CompanionStore {\n func updateGrant() {\n  let x = 1\n }\n func renderProjects() {\n  let y = 2\n }\n}\n'
+        self.assertEqual(plan.enclosing_names(text,[(3,1)],clean),['CompanionStore','updateGrant'])
+        self.assertEqual(plan.enclosing_names(text,[(6,1)],clean),['CompanionStore','renderProjects'])
+        self.assertEqual(plan.enclosing_names(text,[(12,1)],clean),[])
+        quoted='--- "a/x.swift"\n+++ "b/x.swift"\n@@ -3,1 +3,0 @@\n-x'
+        parser=plan.module(plan.ROOT/'scripts/ci/ui_scope.py','hub_paths').diff_path
+        self.assertEqual(plan.hunk_ranges(quoted,parser)['x.swift'],{'before':[(3,1)],'after':[(3,0)]})
+
+    def test_old_hub_owner_survives_deleted_line_without_visible_keyword(self):
+        # A generic changed expression inside a security owner must not depend
+        # on Git's optional @@ display context containing the owner name.
+        path='Annex/Annex/Companion/Domain/CompanionStore.swift'
+        text='extension CompanionStore {\n func updateGrant() {\n  let generic = 1\n }\n}\n'
+        scope=plan.module(plan.ROOT/'scripts/ci/ui_scope.py','hub_scope')
+        diff=f'--- a/{path}\n+++ b/{path}\n@@ -3,1 +3,0 @@\n-  let generic = 1'
+        mapping=plan.hub_mapping(plan.ROOT,[path],diff,scope,{path:text})
+        self.assertIn('updateGrant',mapping[0]['enclosing_names'])
+        self.assertIn('security',mapping[0]['areas'])
+        with patch.object(plan,'hub_mapping',return_value=mapping):
+            m=self.select([path],diff)
+        self.assertIn('-only-testing:ClubhouseGoUITests/CompanionGrantRequestUITests',m['selection'])
+        self.assertNotIn(path,m['unmapped_product_files'])
 
     def test_ordinary_hosted_never_exceeds_discretionary_budget(self):
         m=self.select(['Annex/Annex/Companion/Domain/CompanionProjectPage.swift'])
