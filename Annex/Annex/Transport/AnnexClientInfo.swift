@@ -56,3 +56,44 @@ nonisolated public enum AnnexClientInfo {
                build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String, isPad: isPad)
     }
 }
+
+/// Tolerant, display-only metadata shared by headers and JSON records.
+nonisolated public struct AnnexPeerClientInfo: Codable, Sendable, Equatable {
+    public var app: String?
+    public var version: String?
+    public var build: String?
+    public var platform: String?
+    public var `protocol`: Int?
+    private enum CodingKeys: String, CodingKey { case app, version, build, platform, `protocol` }
+    private static func valid(_ value: String?) -> String? {
+        guard let value, (1...64).contains(value.utf8.count), value.utf8.allSatisfy({
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [46,95,43,45].contains($0)
+        }) else { return nil }
+        return value
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try? decoder.container(keyedBy: CodingKeys.self)
+        app = Self.valid(try? c?.decode(String.self, forKey: .app))
+        version = Self.valid(try? c?.decode(String.self, forKey: .version))
+        build = Self.valid(try? c?.decode(String.self, forKey: .build))
+        platform = Self.valid(try? c?.decode(String.self, forKey: .platform))
+        let number = try? c?.decode(Int.self, forKey: .protocol)
+        self.protocol = number.flatMap { (1...1000).contains($0) ? $0 : nil }
+    }
+    public static func header(_ value: String?) -> Self? {
+        guard let value, !value.isEmpty, value.utf8.count <= 512 else { return nil }
+        var fields: [String: String] = [:]
+        var seen = Set<String>()
+        for part in value.components(separatedBy: "; ") {
+            guard !part.contains(";"), !part.hasPrefix(" "), !part.hasPrefix("\t") else { return nil }
+            let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2 else { continue }
+            let key = String(pair[0])
+            if !seen.insert(key).inserted { fields[key] = nil } else { fields[key] = String(pair[1]) }
+        }
+        var object: [String: AnnexJSON] = fields.mapValues(AnnexJSON.string)
+        if let raw = fields["protocol"], !raw.isEmpty, raw.utf8.allSatisfy({ (48...57).contains($0) }), let n = Int(raw) { object["protocol"] = .integer(Int64(n)) }
+        return try? AnnexJSON.object(object).decode(Self.self)
+    }
+    public var versionDisplay: String { "Version: \(version ?? "unknown") · Build: \(build ?? "unknown")" }
+}

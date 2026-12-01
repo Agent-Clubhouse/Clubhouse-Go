@@ -151,10 +151,12 @@ nonisolated public protocol AnnexTransporting: Sendable {
     func sendTerminal(_ frame: AnnexTerminalFrame) async throws
     /// Whether the desktop keeps a shell through a dropped connection and takes `pty:reattach-shell`. Nil while the
     /// answer isn't known (not connected, or capabilities not read yet), which is not "no".
+    func desktopClientInfo() async -> AnnexPeerClientInfo?
     func supportsShellReattach() async -> Bool?
 }
 
 nonisolated public extension AnnexTransporting {
+    func desktopClientInfo() async -> AnnexPeerClientInfo? { nil }
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent { throw AnnexTransportError.unsupportedCapability("fullEvents") }
     func icon(kind: String, id: String, version: String, ifNoneMatch: String? = nil) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("iconRefs") }
     func revokeSessionPairing() async throws { throw AnnexTransportError.unsupportedCapability("session-revocation") }

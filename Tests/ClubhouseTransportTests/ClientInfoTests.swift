@@ -1,3 +1,5 @@
+import Foundation
+
 import Testing
 import os
 @testable import ClubhouseTransport
@@ -37,4 +39,64 @@ import os
     }
     #expect(computations.withLock { $0 } == 1)
     #expect(first.contains("platform=ipados"))
+}
+
+@Test func clientHeaderBuilderMatchesDesktopFixture() throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Fixtures/AnnexContract/client-info-v1.json")
+    let fixture = try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: path))
+    guard case .array(let headers)? = fixture["headers"], case .array(let objects)? = fixture["objects"] else { Issue.record("Missing fixture cases"); return }
+    for item in headers where item["name"]?.string == "X-Clubhouse-Client" {
+        guard let expected = item["canonical"]?.string else { continue }
+        let version = item["parsed"]?["version"]?.string
+        // The builder owns app/platform, so only fixture cases with those fixed values apply.
+        guard item["parsed"]?["app"]?.string == "clubhouse-go", item["parsed"]?["platform"]?.string == "ios" else { continue }
+        let value = AnnexClientInfo.header(version: version, build: item["parsed"]?["build"]?.string, isPad: false,
+            protocolVersion: Int(item["parsed"]?["protocol"]?.integer ?? 0))
+        #expect(value == expected)
+        #expect(value.utf8.count <= 512)
+    }
+    for item in objects {
+        let raw = item["value"]
+        let value = AnnexClientInfo.header(version: raw?["version"]?.string, build: raw?["build"]?.string, isPad: false,
+            protocolVersion: Int(raw?["protocol"]?.integer ?? 0))
+        let parsed = AnnexPeerClientInfo.header(value)
+        let expected = item["parsed"]
+        #expect(parsed?.version == expected?["version"]?.string)
+        #expect(parsed?.build == expected?["build"]?.string)
+        #expect(value.utf8.count <= 512)
+    }
+}
+
+@Test func desktopInfoRetainsHeadersAndPrefersCapabilitiesUntilDisconnect() async throws {
+    let header = AnnexPeerClientInfo.header("version=1.0; build=10")
+    var first = AnnexHTTPResponse(status: 200, data: Data("{}".utf8))
+    first.serverClient = header
+    let missing = AnnexHTTPResponse(status: 200, data: Data("{}".utf8))
+    guard case .object(var body)? = try AnnexContract.json("capabilities.json")["response"]?["body"] else {
+        Issue.record("Missing capability fixture"); return
+    }
+    body["client"] = .object(["version": .string("2.0"), "build": .string("20")])
+    let caps = AnnexHTTPResponse(status: 200, data: try AnnexContract.encode(.object(body)))
+    var later = first
+    later.serverClient = AnnexPeerClientInfo.header("version=3.0; build=30")
+    var nextEpoch = body
+    nextEpoch["epoch"] = .string("new-epoch")
+    nextEpoch["client"] = nil
+    let changed = AnnexHTTPResponse(status: 200, data: try AnnexContract.encode(.object(nextEpoch)))
+    let transport = try await annexContractTransport(AnnexContractIO([first, missing, caps, later, missing, changed, first]))
+    _ = try await transport.read(.identity)
+    #expect(await transport.desktopClientInfo() == header)
+    _ = try await transport.read(.identity)
+    #expect(await transport.desktopClientInfo() == header)
+    _ = try await transport.read(.capabilities)
+    #expect(await transport.desktopClientInfo()?.version == "2.0")
+    _ = try await transport.read(.identity)
+    _ = try await transport.read(.identity)
+    #expect(await transport.desktopClientInfo()?.version == "2.0")
+    _ = try await transport.read(.capabilities)
+    #expect(await transport.desktopClientInfo() == nil)
+    _ = try await transport.read(.identity)
+    #expect(await transport.desktopClientInfo() == header)
+    await transport.disconnect()
+    #expect(await transport.desktopClientInfo() == nil)
 }

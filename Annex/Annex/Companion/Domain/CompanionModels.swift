@@ -128,6 +128,8 @@ enum CompanionConnection: Equatable, Sendable {
 }
 
 struct CompanionHost: Identifiable, Sendable, Equatable {
+    var desktopClient: AnnexPeerClientInfo? = nil
+    var desktopVersionDisplay: String { desktopClient?.versionDisplay ?? "Version: unknown · Build: unknown" }
     var id: String
     var name: String
     var endpoint: String
