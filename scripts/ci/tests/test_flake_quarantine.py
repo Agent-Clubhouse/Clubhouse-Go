@@ -156,7 +156,7 @@ class FlakeTests(unittest.TestCase):
         self.assertEqual(FILING_CONCURRENCY_GROUP, 'ci-flake-filing')
         workflow = (CI.parents[1]/'.github/workflows/ci-flakes.yml').read_text()
         file_job = workflow.split('  file:\n', 1)[1]
-        self.assertIn('    concurrency:\n      group: ci-flake-filing\n      cancel-in-progress: false', file_job)
+        self.assertIn('    concurrency:\n      group: ci-flake-filing\n      cancel-in-progress: false\n      queue: max', file_job)
 
     def test_marker_stable_and_selector_specific(self):
         self.assertEqual(f.marker(SELECTOR), f.marker(SELECTOR))

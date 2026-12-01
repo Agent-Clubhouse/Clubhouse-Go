@@ -44,9 +44,15 @@ All jobs performing apply calls must use job-level concurrency:
 concurrency:
   group: ci-flake-filing
   cancel-in-progress: false
+  queue: max
 ```
 
 The module exports `FILING_CONCURRENCY_GROUP = "ci-flake-filing"`. Inside a job,
 apply calls run sequentially. The same lock is shared with #664 rolling-breakage
 filing, which uses its own `ci-break:` marker namespace, distinct from this
 module's `ci-flake:` namespace. A queued filing waits and never cancels another.
+
+`queue: max` is needed to keep multiple pending jobs: without it GitHub replaces
+the previous pending job even with `cancel-in-progress: false`. GitHub queues up
+to 100 pending jobs; overflow is canceled by the platform. See
+[concurrency documentation](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
