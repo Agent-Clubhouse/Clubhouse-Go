@@ -9,6 +9,15 @@ import subprocess
 import time
 
 
+def checkout_sha():
+    # Container ownership can differ from checkout's user. GitHub already supplies
+    # the exact merge/tree SHA; a local fallback trusts only this command's cwd.
+    if os.environ.get('GITHUB_SHA'):
+        return os.environ['GITHUB_SHA']
+    return subprocess.check_output(['git', '-c', f'safe.directory={Path.cwd()}',
+                                    'rev-parse', 'HEAD'], text=True).strip()
+
+
 def run(command, log):
     started = time.monotonic()
     with log.open('w') as output:
@@ -31,7 +40,8 @@ def main():
     report = {'kind': 'compatibility probe, not a product pass',
               'platform': subprocess.check_output(['uname', '-a'], text=True).strip(),
               'swift': subprocess.check_output(['swift', '--version'], text=True).strip(),
-              'sha': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+              'sha': checkout_sha(),
+              'pr_head_sha': os.environ.get('PR_HEAD_SHA'),
               'results': []}
     commands = [
         ('root-build-cold', ['swift', 'build', '--build-tests', '-j', '4']),
