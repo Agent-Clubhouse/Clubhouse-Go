@@ -1,0 +1,99 @@
+{
+ "_fixture": "Trimmed `xcresulttool get test-results tests` from Agent-Clubhouse/Clubhouse-Go run 46057108342 (main c207871d), job \"UI scope 2\" (one suite kept, URLs dropped).",
+ "testNodes": [
+  {
+   "children": [
+    {
+     "children": [
+      {
+       "children": [
+        {
+         "duration": "48s",
+         "durationInSeconds": 48.545048117637634,
+         "name": "testHeaderActionsChooseOneMachineForAllAndSelectedWakeIsDirect()",
+         "nodeIdentifier": "CompanionLinkedHomeUITests/testHeaderActionsChooseOneMachineForAllAndSelectedWakeIsDirect()",
+         "nodeType": "Test Case",
+         "result": "Passed"
+        },
+        {
+         "children": [
+          {
+           "children": [
+            {
+             "name": "XCTAssertTrue failed - Expansion survives tab changes for this session",
+             "nodeType": "Failure Message",
+             "sourceLocation": {
+              "filePath": "/Users/runner/work/Clubhouse-Go/Clubhouse-Go/Annex/AnnexUITests/CompanionLinkedHomeUITests.swift",
+              "lineNumber": 115
+             }
+            }
+           ],
+           "duration": "34s",
+           "durationInSeconds": 34.31396996974945,
+           "name": "First Run",
+           "nodeIdentifier": "1",
+           "nodeType": "Repetition",
+           "result": "Failed"
+          },
+          {
+           "children": [
+            {
+             "name": "XCTAssertTrue failed - Expansion survives tab changes for this session",
+             "nodeType": "Failure Message",
+             "sourceLocation": {
+              "filePath": "/Users/runner/work/Clubhouse-Go/Clubhouse-Go/Annex/AnnexUITests/CompanionLinkedHomeUITests.swift",
+              "lineNumber": 115
+             }
+            }
+           ],
+           "duration": "24s",
+           "durationInSeconds": 24.24876296520233,
+           "name": "Retry 1",
+           "nodeIdentifier": "2",
+           "nodeType": "Repetition",
+           "result": "Failed"
+          },
+          {
+           "children": [
+            {
+             "name": "XCTAssertTrue failed - Expansion survives tab changes for this session",
+             "nodeType": "Failure Message",
+             "sourceLocation": {
+              "filePath": "/Users/runner/work/Clubhouse-Go/Clubhouse-Go/Annex/AnnexUITests/CompanionLinkedHomeUITests.swift",
+              "lineNumber": 115
+             }
+            }
+           ],
+           "duration": "46s",
+           "durationInSeconds": 46.52648103237152,
+           "name": "Retry 2",
+           "nodeIdentifier": "3",
+           "nodeType": "Repetition",
+           "result": "Failed"
+          }
+         ],
+         "details": "Failed after 3 retries",
+         "duration": "35s",
+         "durationInSeconds": 35.029737989107765,
+         "name": "testOfflineDisclosureIsSessionOnlyAndCachedRowsCannotNavigate()",
+         "nodeIdentifier": "CompanionLinkedHomeUITests/testOfflineDisclosureIsSessionOnlyAndCachedRowsCannotNavigate()",
+         "nodeType": "Test Case",
+         "result": "Failed"
+        }
+       ],
+       "name": "CompanionLinkedHomeUITests",
+       "nodeType": "Test Suite",
+       "result": "Failed"
+      }
+     ],
+     "name": "ClubhouseGoUITests",
+     "nodeType": "UI test bundle",
+     "result": "Failed"
+    }
+   ],
+   "name": "ClubhouseGo",
+   "nodeType": "Test Plan",
+   "result": "Failed"
+  }
+ ]
+}

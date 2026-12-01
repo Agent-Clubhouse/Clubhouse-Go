@@ -1,0 +1,199 @@
+{
+ "_fixture": "Trimmed `xcresulttool get test-results tests` from Agent-Clubhouse/Clubhouse-Go run 46148906863, job \"UI scope 1 + unit tests\" (four suites kept, URLs dropped).",
+ "testNodes": [
+  {
+   "children": [
+    {
+     "children": [
+      {
+       "children": [
+        {
+         "duration": "0.13s",
+         "durationInSeconds": 0.1336669921875,
+         "name": "testAnimatedGIFDataURLUsesItsFirstRasterFrame()",
+         "nodeIdentifier": "CompanionIconDecoderTests/testAnimatedGIFDataURLUsesItsFirstRasterFrame()",
+         "nodeType": "Test Case",
+         "result": "Passed"
+        },
+        {
+         "children": [
+          {
+           "name": "Test skipped - Requires this audit's two private loopback WebSocket fixtures",
+           "nodeType": "Skip Message"
+          }
+         ],
+         "duration": "0.084s",
+         "durationInSeconds": 0.08404695987701416,
+         "name": "testLoopbackClose1013Audit()",
+         "nodeIdentifier": "CompanionIconDecoderTests/testLoopbackClose1013Audit()",
+         "nodeType": "Test Case",
+         "result": "Skipped"
+        },
+        {
+         "duration": "0.77s",
+         "durationInSeconds": 0.7704449892044067,
+         "name": "testRealSVGDataURLDecoderAudit()",
+         "nodeIdentifier": "CompanionIconDecoderTests/testRealSVGDataURLDecoderAudit()",
+         "nodeType": "Test Case",
+         "result": "Passed"
+        }
+       ],
+       "name": "CompanionIconDecoderTests",
+       "nodeType": "Test Suite",
+       "result": "Passed"
+      },
+      {
+       "children": [
+        {
+         "duration": "48s",
+         "durationInSeconds": 48.71497201919556,
+         "name": "testAppComposerFocusRequestPreservesNonBMPDraftsDuringNativeInsertion()",
+         "nodeIdentifier": "CompanionUnicodeFocusTests/testAppComposerFocusRequestPreservesNonBMPDraftsDuringNativeInsertion()",
+         "nodeType": "Test Case",
+         "result": "Passed"
+        },
+        {
+         "children": [
+          {
+           "children": [
+            {
+             "name": "Asynchronous wait failed: Exceeded timeout of 5 seconds, with unfulfilled expectations: \"Expect predicate `BLOCKPREDICATE(0x1452f6370)` for object <SwiftUI.Vert",
+             "nodeType": "Failure Message"
+            }
+           ],
+           "duration": "30s",
+           "durationInSeconds": 30.201385974884033,
+           "name": "First Run",
+           "nodeIdentifier": "1",
+           "nodeType": "Repetition",
+           "result": "Failed"
+          },
+          {
+           "duration": "16s",
+           "durationInSeconds": 16.179219007492065,
+           "name": "Retry 1",
+           "nodeIdentifier": "2",
+           "nodeType": "Repetition",
+           "result": "Passed"
+          }
+         ],
+         "details": "⚠️ Passed after 1 retry",
+         "duration": "23s",
+         "durationInSeconds": 23.19030249118805,
+         "name": "testDraftChangedAfterBookmarkRestoreBeforeNativeMountPreservesGraphemeBytes()",
+         "nodeIdentifier": "CompanionUnicodeFocusTests/testDraftChangedAfterBookmarkRestoreBeforeNativeMountPreservesGraphemeBytes()",
+         "nodeType": "Test Case",
+         "result": "Passed"
+        },
+        {
+         "duration": "3s",
+         "durationInSeconds": 3.2266310453414917,
+         "name": "testDraftChangedAfterInsertionPointRestoreBeforeNativeMountPreservesGraphemeBytes()",
+         "nodeIdentifier": "CompanionUnicodeFocusTests/testDraftChangedAfterInsertionPointRestoreBeforeNativeMountPreservesGraphemeBytes()",
+         "nodeType": "Test Case",
+         "result": "Passed"
+        },
+        {
+         "duration": "10s",
+         "durationInSeconds": 10.490612983703613,
+         "name": "testRemountedComposerDropsSelectionWhenDraftBytesChanged()",
+         "nodeIdentifier": "CompanionUnicodeFocusTests/testRemountedComposerDropsSelectionWhenDraftBytesChanged()",
+         "nodeType": "Test Case",
+         "result": "Passed"
+        },
+        {
+         "duration": "26s",
+         "durationInSeconds": 26.16052794456482,
+         "name": "testRemountedComposerReplacesRestoredGraphemeSelection()",
+         "nodeIdentifier": "CompanionUnicodeFocusTests/testRemountedComposerReplacesRestoredGraphemeSelection()",
+         "nodeType": "Test Case",
+         "result": "Passed"
+        },
+        {
+         "duration": "5s",
+         "durationInSeconds": 5.274682998657227,
+         "name": "testRemountedComposerRestoresInsertionPoint()",
+         "nodeIdentifier": "CompanionUnicodeFocusTests/testRemountedComposerRestoresInsertionPoint()",
+         "nodeType": "Test Case",
+         "result": "Passed"
+        },
+        {
+         "duration": "7s",
+         "durationInSeconds": 7.412595987319946,
+         "name": "testRestorationDoesNotOverrideSubsequentUserCaretOnRefocus()",
+         "nodeIdentifier": "CompanionUnicodeFocusTests/testRestorationDoesNotOverrideSubsequentUserCaretOnRefocus()",
+         "nodeType": "Test Case",
+         "result": "Passed"
+        },
+        {
+         "duration": "5s",
+         "durationInSeconds": 5.410279035568237,
+         "name": "testUserCaretAfterMidMountDraftReplacementRemainsAuthoritative()",
+         "nodeIdentifier": "CompanionUnicodeFocusTests/testUserCaretAfterMidMountDraftReplacementRemainsAuthoritative()",
+         "nodeType": "Test Case",
+         "result": "Passed"
+        }
+       ],
+       "name": "CompanionUnicodeFocusTests",
+       "nodeType": "Test Suite",
+       "result": "Passed"
+      }
+     ],
+     "name": "ClubhouseGoTests",
+     "nodeType": "Unit test bundle",
+     "result": "Passed"
+    },
+    {
+     "children": [
+      {
+       "children": [
+        {
+         "children": [
+          {
+           "name": "A wrongly collapsed tray must fail the invariant",
+           "nodeType": "Expected Failure"
+          },
+          {
+           "name": "A wrongly full tray must fail the invariant",
+           "nodeType": "Expected Failure"
+          }
+         ],
+         "duration": "0.51s",
+         "durationInSeconds": 0.5100849866867065,
+         "name": "testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays()",
+         "nodeIdentifier": "CompanionCompactComposerUITests/testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays()",
+         "nodeType": "Test Case",
+         "result": "Expected Failure"
+        }
+       ],
+       "name": "CompanionCompactComposerUITests",
+       "nodeType": "Test Suite",
+       "result": "Expected Failure"
+      },
+      {
+       "children": [
+        {
+         "duration": "51s",
+         "durationInSeconds": 51.23714196681976,
+         "name": "testFullAccessConfirmationExplainsUnpromptedEditsAndCommands()",
+         "nodeIdentifier": "CompanionPermissionMenuUITests/testFullAccessConfirmationExplainsUnpromptedEditsAndCommands()",
+         "nodeType": "Test Case",
+         "result": "Passed"
+        }
+       ],
+       "name": "CompanionPermissionMenuUITests",
+       "nodeType": "Test Suite",
+       "result": "Passed"
+      }
+     ],
+     "name": "ClubhouseGoUITests",
+     "nodeType": "UI test bundle",
+     "result": "Passed"
+    }
+   ],
+   "name": "ClubhouseGo",
+   "nodeType": "Test Plan",
+   "result": "Passed"
+  }
+ ]
+}
