@@ -44,6 +44,10 @@ import UIKit
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             let complete = waitFor(composer, NSPredicate(format: "value == %@", "Permission menu draft"), timeout: 5)
             XCTAssertTrue(complete && ContinuousClock.now < deadline, "The complete setup draft must be observed within five seconds")
+            let systemUI = XCTAttachment(string: XCUIApplication(bundleIdentifier: "com.apple.springboard").debugDescription)
+            systemUI.name = "Permission draft system UI after native paste"
+            systemUI.lifetime = .keepAlways
+            add(systemUI)
         } else {
             composer.typeText("Permission menu draft")
         }
