@@ -167,6 +167,15 @@ def compute(data, start, end):
         'escapes_per_week': None}
 
 
+def safe_log_error(stderr):
+    """Keep actionable CLI errors while removing credentials and signed URLs."""
+    text = stderr.decode('utf-8', errors='replace')
+    text = re.sub(r'https?://[^\s<>\"\']+', '[redacted URL]', text)
+    text = re.sub(r'(?i)authorization:[^\r\n]*', 'Authorization: [redacted]', text)
+    text = re.sub(r'(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)', '[redacted token]', text)
+    return text.strip()[:1200]
+
+
 def log_response(returncode, stdout, stderr=b''):
     """Decode gh --include output without retaining credentials or signed URLs."""
     status = None
@@ -183,7 +192,7 @@ def log_response(returncode, stdout, stderr=b''):
                 headers[key.decode('ascii', errors='ignore').lower()] = value.strip().decode('ascii', errors='ignore')
         if not found:
             body = b''
-    info = {'http_status': status, 'category': None, 'error_body_category': None}
+    info = {'http_status': status, 'category': None, 'error_body_category': None, 'client_exit_code': returncode}
     for key in ('x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset', 'retry-after'):
         if headers.get(key, '').isdigit():
             info[key] = int(headers[key])
@@ -226,7 +235,7 @@ def log_response(returncode, stdout, stderr=b''):
     elif not text.strip():
         category = 'empty_log'
     if category:
-        return None, dict(info, category=category, error_body_category=body_kind)
+        return None, dict(info, category=category, error_body_category=body_kind, error_detail=safe_log_error(stderr))
     return text, info
 
 

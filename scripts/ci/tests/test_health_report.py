@@ -100,6 +100,16 @@ class HealthTests(unittest.TestCase):
         self.assertIsNone(info['category'])
         self.assertNotIn('secret', json.dumps(info))
 
+    def test_client_error_preserves_cause_and_redacts_signed_urls_and_tokens(self):
+        stderr = b'gh: failed to write response: resource temporarily unavailable https://blob.invalid/log?sig=SECRET\nAuthorization: token ghp_NEVERKEEP\ngithub_pat_NEVERKEEP'
+        log, info = h.log_response(1, b'HTTP/1.1 200 OK\r\nX-Ms-Request-Id: fixture\r\n\r\npartial log', stderr)
+        self.assertIsNone(log)
+        self.assertIn('resource temporarily unavailable', info['error_detail'])
+        self.assertNotIn('SECRET', info['error_detail'])
+        self.assertNotIn('NEVERKEEP', info['error_detail'])
+        self.assertEqual(info['client_exit_code'], 1)
+        self.assertEqual(info['category'], 'redirect_download')
+
     def test_missing_logs_report_unknown_instead_of_zero_flakes(self):
         self.data['attempts'] = []
         self.data['missing_logs'] = [{'run': 1, 'job': job, 'category': 'forbidden', 'http_status': 403}
