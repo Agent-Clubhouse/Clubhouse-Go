@@ -684,13 +684,14 @@ provide the activity trees and app/runner unified logs. Sparse recordings can
 return an earlier presentation timestamp even with zero image-generator tolerance;
 check the actual timestamp rather than calling an extracted frame exact.
 
-CI also reuses the simulator build in a separate **iPad hosted tests + UI smoke** lane (#284).
-It creates an iPad Pro 11-inch (M4) on the newest installed iOS runtime selected by the Xcode setup,
-runs the entire `ClubhouseGoTests` bundle plus the two feedback confirmation tests and
-`CompanionAgentTreeUITests/testProjectUsesSameTreeAndCrossProjectCaption`, then deletes the device.
-Both bundles must pass without retries. This targeted lane leaves the iPhone shards unchanged and
-avoids duplicating the full UI suite; budget roughly 8-15 additional macOS runner minutes per app change
-(artifact transfer, simulator boot, hosted tests and three UI tests), running alongside the iPhone shards.
+CI also reuses the simulator build in a separate iPad lane (#284, split in #658), as two bounded jobs that
+run one at a time: **iPad hosted tests** (the entire `ClubhouseGoTests` bundle; test step limit 25 minutes)
+and **iPad UI smoke** (the two feedback confirmation tests and
+`CompanionAgentTreeUITests/testProjectUsesSameTreeAndCrossProjectCaption`; 12 minutes). Each creates an
+iPad Pro 11-inch (M4) on the newest installed iOS runtime selected by the Xcode setup, then deletes it.
+Both bundles must pass without retries. The lane runs when the planner asks for iPad proof and on every
+scheduled run; budget roughly 25-35 macOS runner minutes (two setups, the hosted bundle and three UI tests),
+running alongside the iPhone shards.
 
 The #284 failures were test assumptions, not unreachable iPad product controls: confirmation dialogs
 use popovers, iPad top tabs are not inside `app.tabBars`, and whole-screen swipes can hide a row behind
