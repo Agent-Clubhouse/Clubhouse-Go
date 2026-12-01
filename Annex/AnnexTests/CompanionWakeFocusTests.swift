@@ -1,6 +1,7 @@
 import SwiftUI
 import XCTest
 import Darwin
+import os
 @testable import ClubhouseGo
 
 /// Component-level timing probe; the app's animated navigation is covered separately by UI tests.
@@ -77,25 +78,29 @@ import Darwin
         XCTAssertEqual(fcntl(writeFD, F_SETFL, flags & ~O_NONBLOCK), 0)
         XCTAssertEqual(fcntl(readFD, F_SETFL, fcntl(readFD, F_GETFL) | O_NONBLOCK), 0)
         XCTAssertEqual(dup2(writeFD, STDOUT_FILENO), STDOUT_FILENO)
+        let producersFinished = DispatchSemaphore(value: 0)
+        let finishedBeforeDrain = OSAllocatedUnfairLock(initialState: false)
         let rescued = DispatchGroup()
         rescued.enter()
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(1)) {
+        DispatchQueue.global(qos: .utility).async {
+            // A watchdog rescues a broken blocking implementation so the test can fail rather than hang.
+            // Passing depends on producer completion BEFORE any reader drains stdout, not CPU wall time.
+            let finished = producersFinished.wait(timeout: .now() + .seconds(5)) == .success
+            finishedBeforeDrain.withLock { $0 = finished }
             var bytes = [UInt8](repeating: 0, count: 4096)
             while Darwin.read(readFD, &bytes, bytes.count) > 0 {}
             rescued.leave()
         }
-        let started = ContinuousClock.now
         CompanionWakeFocusDiagnostics.begin(trace: trace)
         CompanionWakeFocusDiagnostics.snapshot(.focusRequested(true))
         NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil,
             userInfo: [UIResponder.keyboardFrameEndUserInfoKey: CGRect(x: 0, y: 500, width: 400, height: 300)])
         for _ in 0..<70 { CompanionWakeFocusDiagnostics.snapshot(.focusChanged(true)) }
         CompanionWakeFocusDiagnostics.end()
-        let duration = started.duration(to: .now)
+        producersFinished.signal()
         let buffered = trace.snapshot.buffered
         await trace.drain()
         XCTAssertEqual(dup2(savedStdout, STDOUT_FILENO), STDOUT_FILENO)
-        XCTAssertLessThan(duration, .milliseconds(250), "Blocked stdout must not stall Wake appearance or native focus/keyboard producers")
         XCTAssertEqual(buffered, 64, "The per-presentation sample cap remains enforced")
         XCTAssertEqual(trace.snapshot.outputAvailable, false, "A pipe has no independent PTY; never fall back to blocking stdout")
         XCTAssertEqual(trace.snapshot.dropped, 64)
@@ -103,6 +108,8 @@ import Darwin
         await withCheckedContinuation { continuation in
             rescued.notify(queue: .global()) { continuation.resume() }
         }
+        XCTAssertTrue(finishedBeforeDrain.withLock { $0 },
+                      "Wake appearance and native focus/keyboard producers must finish while stdout is still full and unread")
         await trace.stop()
     }
 
