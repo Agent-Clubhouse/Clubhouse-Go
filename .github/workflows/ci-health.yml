@@ -3,6 +3,16 @@ on:
   schedule:
     - cron: '17 14 * * *'
   workflow_dispatch:
+    inputs:
+      window_days:
+        description: 'Collection window (7 for a bounded proof; 30 publishes 7 and 30)'
+        type: choice
+        options: ['7', '30']
+        default: '30'
+      diagnostic_job:
+        description: 'Optional single job ID; skips all collection'
+        type: string
+        default: ''
   pull_request:
     paths:
       - '.github/workflows/ci-health.yml'
@@ -22,11 +32,23 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test metrics
         run: python3 -m unittest discover -s scripts/ci/tests -p test_health_report.py
-      - name: Collect health
-        if: github.event_name != 'pull_request'
+      - name: Diagnose one job log
+        if: github.event_name == 'workflow_dispatch' && inputs.diagnostic_job != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/health_report.py
+          DIAGNOSTIC_JOB: ${{ inputs.diagnostic_job }}
+        run: python3 scripts/ci/health_report.py --diagnostic-job "$DIAGNOSTIC_JOB"
+      - name: Collect health
+        if: github.event_name != 'pull_request' && inputs.diagnostic_job == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOW_DAYS: ${{ inputs.window_days || '30' }}
+        run: |
+          if [[ "$WINDOW_DAYS" == '7' ]]; then
+            python3 scripts/ci/health_report.py --days 7
+          else
+            python3 scripts/ci/health_report.py
+          fi
       - name: Publish summary
         if: always() && github.event_name != 'pull_request'
         run: cat ci-health/summary.md >> "$GITHUB_STEP_SUMMARY"

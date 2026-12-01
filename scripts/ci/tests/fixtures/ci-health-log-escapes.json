@@ -1,0 +1,5 @@
+{
+  "log": "\u001b[31m2026-11-29T00:03:00Z Test Case '-[ClubhouseGoUITests.Exa\u001b]0;NEVER_\u001b[31mTITLE\u0007mple testFailure]' failed (2.0 seconds).\u001b[0m\u001b]52;c;NEVER_CLIPBOARD\u001b\\\n",
+  "expected_test": "Example/testFailure",
+  "stderr": "\u001b[31mgh: download failed\u001b[0m\u001b]8;;https://invalid/NEVER_LINK\u0007\n"
+}

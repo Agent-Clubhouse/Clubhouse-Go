@@ -1,0 +1,133 @@
+[
+  {
+    "name": "expired404",
+    "stdout": "HTTP/2.0 404 Not Found\r\nX-GitHub-Request-Id: fixture\r\n\r\n{\"message\":\"Not Found\"}",
+    "exit": 1,
+    "status": 404,
+    "category": "expired",
+    "body": "not_found"
+  },
+  {
+    "name": "expired410",
+    "stdout": "HTTP/2.0 410 Gone\r\n\r\nexpired",
+    "exit": 1,
+    "status": 410,
+    "category": "expired",
+    "body": "expired"
+  },
+  {
+    "name": "integration403",
+    "stdout": "HTTP/2.0 403 Forbidden\r\n\r\n{\"message\":\"Resource not accessible by integration\"}",
+    "exit": 1,
+    "status": 403,
+    "category": "forbidden",
+    "body": "integration_forbidden"
+  },
+  {
+    "name": "unauthorized401",
+    "stdout": "HTTP/2.0 401 Unauthorized\r\n\r\nbad credentials",
+    "exit": 1,
+    "status": 401,
+    "category": "unauthorized",
+    "body": "other"
+  },
+  {
+    "name": "rate403",
+    "stdout": "HTTP/2.0 403 Forbidden\r\nX-RateLimit-Remaining: 0\r\n\r\nAPI rate limit exceeded",
+    "exit": 1,
+    "status": 403,
+    "category": "rate_limited",
+    "body": "rate_limit"
+  },
+  {
+    "name": "rate429",
+    "stdout": "HTTP/2.0 429 Too Many Requests\r\n\r\nrate limit",
+    "exit": 1,
+    "status": 429,
+    "category": "rate_limited",
+    "body": "rate_limit"
+  },
+  {
+    "name": "blob403",
+    "stdout": "HTTP/1.1 403 Forbidden\r\nX-Ms-Request-Id: fixture\r\nLocation: https://blob.invalid/?sig=NEVER_PERSIST\r\n\r\n<Error><Code>AuthenticationFailed</Code></Error>",
+    "exit": 1,
+    "status": 403,
+    "category": "redirect_download",
+    "body": "authentication_failed"
+  },
+  {
+    "name": "unfollowed302",
+    "stdout": "HTTP/2.0 302 Found\r\nLocation: https://blob.invalid/?sig=NEVER_PERSIST\r\n\r\n",
+    "exit": 1,
+    "status": 302,
+    "category": "redirect_download",
+    "body": "other"
+  },
+  {
+    "name": "network",
+    "stdout": "",
+    "stderr": "dial tcp: no such host",
+    "exit": 1,
+    "status": null,
+    "category": "redirect_download",
+    "body": "other"
+  },
+  {
+    "name": "server500",
+    "stdout": "HTTP/2.0 500 Error\r\n\r\nserver error",
+    "exit": 1,
+    "status": 500,
+    "category": "http_error",
+    "body": "other"
+  },
+  {
+    "name": "cli",
+    "stdout": "",
+    "stderr": "unexpected client failure",
+    "exit": 1,
+    "status": null,
+    "category": "cli_error",
+    "body": "other"
+  },
+  {
+    "name": "empty",
+    "stdout": "HTTP/1.1 200 OK\r\n\r\n",
+    "exit": 0,
+    "status": 200,
+    "category": "empty_log",
+    "body": "other"
+  },
+  {
+    "name": "blob_not_found",
+    "stdout": "HTTP/1.1 200 OK\r\n\r\n<Error><Code>BlobNotFound</Code></Error>",
+    "exit": 0,
+    "status": 200,
+    "category": "expired",
+    "body": "blob_not_found"
+  },
+  {
+    "name": "decode",
+    "stdout": "HTTP/1.1 200 OK\r\n\r\n",
+    "suffix_hex": "ff",
+    "exit": 0,
+    "status": 200,
+    "category": "decode",
+    "body": "non_utf8"
+  },
+  {
+    "name": "timeout",
+    "timeout": true,
+    "status": null,
+    "category": "timeout",
+    "body": "timeout"
+  },
+  {
+    "name": "hosted_cli_escape_rejection",
+    "stdout": "HTTP/1.1 200 OK\r\nX-Ms-Request-Id: fixture\r\n\r\n",
+    "stderr": "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
+    "exit": 1,
+    "status": 200,
+    "category": "client_escape_sequences",
+    "body": "terminal_escape_sequences"
+  }
+]
