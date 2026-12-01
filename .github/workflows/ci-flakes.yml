@@ -1,0 +1,94 @@
+name: CI flake filing (advisory)
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '43 16 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/ci-flakes.yml'
+      - 'scripts/ci/flake_*'
+      - 'scripts/ci/quarantine*'
+      - 'scripts/ci/tests/test_flake*'
+      - 'scripts/ci/tests/test_quarantine_verifiers.py'
+      - 'scripts/ci/tests/fixtures/quarantine-verdict.json'
+      - 'scripts/verify-xcresult.py'
+      - 'scripts/ci/verify_selection.py'
+      - 'scripts/ci/tests/fixtures/flake-observations.json'
+permissions:
+  contents: read
+concurrency:
+  group: ci-flake-filing-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'main' }}
+  cancel-in-progress: false
+  queue: max
+jobs:
+  test:
+    permissions:
+      contents: read
+      issues: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 -m unittest discover -s scripts/ci/tests -p 'test_flake*.py'
+          python3 -m unittest discover -s scripts/ci/tests -p test_quarantine_verifiers.py
+      - name: Check quarantine issue links (read-only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/flake_quarantine.py --repo "$GITHUB_REPOSITORY" --validate-registry
+      - name: Classify inert fixture without filing
+        run: python3 scripts/ci/flake_quarantine.py --observations scripts/ci/tests/fixtures/flake-observations.json --output fixture-flake-actions.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixture-flake-actions
+          path: fixture-flake-actions.json
+  file:
+    # Advisory job; PR code never receives a write token or performs filing.
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || (github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository))
+    needs: test
+    concurrency:
+      group: ci-flake-filing
+      cancel-in-progress: false
+      queue: max
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Collect test observations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        shell: bash
+        run: |
+          args=()
+          if [[ -n "$SOURCE_RUN" ]]; then args+=(--run-id "$SOURCE_RUN"); fi
+          python3 scripts/ci/flake_observations.py --repo "$GITHUB_REPOSITORY" "${args[@]}"
+      - name: File test issues and propose quarantine changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/flake_quarantine.py --repo "$GITHUB_REPOSITORY" --observations flake-observations.json --apply
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flake-observations
+          path: flake-observations.json
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flake-actions
+          path: flake-actions.json
+          retention-days: 90

@@ -37,3 +37,38 @@ write. CLI always controls dry-run; an input JSON field cannot override it.
 Writes require `issues: write`; reads require issue access. No contents/PR writes
 or merge permissions are needed by this shared helper. Callers must serialize
 filing runs for a repository to prevent simultaneous first-create races.
+
+All jobs performing apply calls must use job-level concurrency:
+
+```yaml
+concurrency:
+  group: ci-flake-filing
+  cancel-in-progress: false
+  queue: max
+```
+
+The module exports `FILING_CONCURRENCY_GROUP = "ci-flake-filing"`. Inside a job,
+apply calls run sequentially. The same lock is shared with #664 rolling-breakage
+filing, which uses its own `ci-break:` marker namespace, distinct from this
+module's `ci-flake:` namespace. A queued filing waits and never cancels another.
+
+`queue: max` is needed to keep multiple pending jobs: without it GitHub replaces
+the previous pending job even with `cancel-in-progress: false`. GitHub queues up
+to 100 pending jobs; overflow is canceled by the platform. See
+[concurrency documentation](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
+
+Swift Testing identifier seam (#659/#665):
+
+```python
+swift_testing_selector(test_target, function_name, *, suite=None, source_file=None)
+```
+
+Returns `<SwiftPM test target>/<Suite type name>/<function name>`. Parameters and
+parameterized case suffixes are removed, so all cases share one function issue.
+A module-qualified suite drops the test target's module prefix. Free functions
+require `source_file` and use its file stem as Suite; a generic XML suite must not
+replace that identity. Missing source identity fails explicitly. Example:
+`swift_testing_selector("ClubhouseTransportTests", "closeSocket(code:)",
+suite="SocketTests")` yields `ClubhouseTransportTests/SocketTests/closeSocket`.
+This helper is included in the #659 integration PR, leaving #676's accepted head
+unchanged.

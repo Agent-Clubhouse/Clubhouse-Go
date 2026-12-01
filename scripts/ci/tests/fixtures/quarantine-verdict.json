@@ -1,0 +1,49 @@
+{
+  "registry": {
+    "schema_version": 1,
+    "tests": [
+      {
+        "selector": "ClubhouseGoUITests/ExampleTests/testFlake",
+        "issue": 5,
+        "date": "2026-12-01",
+        "reason": "flaky"
+      }
+    ]
+  },
+  "summary": {
+    "result": "Failed",
+    "passedTests": 1,
+    "failedTests": 1
+  },
+  "details": {
+    "testNodes": [
+      {
+        "nodeType": "UI test bundle",
+        "name": "ClubhouseGoUITests",
+        "children": [
+          {
+            "nodeType": "Test Suite",
+            "name": "ExampleTests",
+            "children": [
+              {
+                "nodeType": "Test Case",
+                "name": "testHealthy()",
+                "result": "Passed"
+              },
+              {
+                "nodeType": "Test Case",
+                "name": "testFlake()",
+                "result": "Failed"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "zero_pass_summary": {
+    "result": "Failed",
+    "passedTests": 0,
+    "failedTests": 1
+  }
+}
