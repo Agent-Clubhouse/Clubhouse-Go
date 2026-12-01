@@ -126,6 +126,7 @@ class FlakeTests(unittest.TestCase):
         evidence = json.loads((CI/'flake_evidence.json').read_text())['tests'][0]
         self.assertEqual(evidence['observed_failures'][0]['branch'], 'main')
         self.assertTrue(q.protected(evidence['selector']))
+        self.assertTrue(q.protected('ClubhouseTransportTests/GenericSwiftTestingSuite/explicitSocketCancelReachesNativeCompletionAndSendsGoingAway'))
         with self.assertRaises(ValueError):
             q.validate({'schema_version': 1, 'tests': [entry(evidence['selector'])]})
 

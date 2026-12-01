@@ -2,6 +2,8 @@
 import datetime as dt
 import fnmatch
 import json
+import functools
+import re
 from pathlib import Path
 
 # Conservative class patterns also cover new methods in these proof areas. Entries
@@ -26,6 +28,19 @@ PROTECTED_METHODS = ('*/CompanionDispatcherUITests/testBehaviorClearChatAndForge
 DEFAULT_PATH = Path(__file__).with_name('quarantine.json')
 
 
+@functools.lru_cache(maxsize=1)
+def protected_source_methods():
+    # Swift Testing's XML can put top-level functions under a generic suite,
+    # losing the source filename. Protect those functions independent of suite.
+    root = Path(__file__).resolve().parents[2]
+    names = set()
+    for directory in (root/'Tests', root/'Annex/AnnexTests'):
+        for source in directory.rglob('*.swift'):
+            if any(fnmatch.fnmatchcase(source.stem, pattern) for pattern in PROTECTED_CLASSES):
+                names.update(re.findall(r'\bfunc\s+(\w+)\s*\(', source.read_text(errors='replace')))
+    return names
+
+
 def protected(selector):
     parts = selector.split('/')
     if len(parts) != 3:
@@ -33,7 +48,7 @@ def protected(selector):
     method = parts[2].lower()
     sensitive_method = any(word in method for word in ('keychain', 'certificate', 'privatekey', 'publickey',
         'pinning', 'credential', 'privacy', 'redact', 'dataloss', 'forgeteverything', 'clearchat', 'pairing', 'trustedhost'))
-    return sensitive_method or any(fnmatch.fnmatchcase(parts[1], p) for p in PROTECTED_CLASSES) or any(
+    return parts[2].split('(', 1)[0] in protected_source_methods() or sensitive_method or any(fnmatch.fnmatchcase(parts[1], p) for p in PROTECTED_CLASSES) or any(
         fnmatch.fnmatchcase(selector, p) for p in PROTECTED_METHODS)
 
 
