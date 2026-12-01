@@ -44,7 +44,7 @@ def main():
     args = parser.parse_args()
     # Same read-only measurement logic as the daily health report. The adapter
     # deliberately does not infer per-test timeouts or bisect evidence from job deadlines.
-    from health_report import API, collect
+    from health_report import API, collect, sanitize_log_text
     end = dt.datetime.now(dt.timezone.utc)
     class CaptureAPI(API):
         def __init__(self, repo):
@@ -54,6 +54,7 @@ def main():
         def log(self, job_id):
             log = super().log(job_id)
             if log:
+                log = sanitize_log_text(log)
                 from health_report import CASE
                 lines = log.splitlines()
                 for index, line in enumerate(lines):

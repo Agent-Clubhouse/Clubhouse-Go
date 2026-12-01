@@ -56,7 +56,8 @@ def quarantine_only_failure(summary, tests, selectors):
     cases = list(all_cases(tests)) if tests is not None else []
     failed = [(case_selector(b, c, case), case) for b, c, case in cases if case.get("result") == "Failed"]
     passed = sum(case.get("result") == "Passed" for _, _, case in cases)
-    return (summary.get("result") == "Failed" and summary.get("failedTests", 0) > 0
+    return (summary.get("result") == "Failed" and summary.get("passedTests", 0) > 0
+            and summary.get("failedTests", 0) > 0
             and len(failed) == summary["failedTests"] and passed == summary.get("passedTests", 0)
             and all(selector in selectors for selector, _ in failed))
 

@@ -57,6 +57,14 @@ class QuarantineVerifierTests(unittest.TestCase):
         self.assertIn('Failed', self.summary.read_text())
         self.assertIn('issue #5', self.summary.read_text())
 
+    def test_only_quarantined_failures_with_zero_passes_still_fail(self):
+        self.data['summary'] = self.data['zero_pass_summary']
+        cases = self.data['details']['testNodes'][0]['children'][0]['children']
+        cases.pop(0)
+        with self.assertRaises(SystemExit):
+            self.call()
+        self.assertEqual(json.loads(self.output.read_text()), self.data['details'])
+
     def test_unlisted_failure_and_unattributed_summary_failures_still_fail(self):
         self.data['details']['testNodes'][0]['children'][0]['children'][1]['name'] = 'testOther()'
         with self.assertRaises(SystemExit):

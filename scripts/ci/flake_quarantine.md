@@ -53,7 +53,7 @@ auto-merged by this helper.
 
 Verifier integration preserves #656’s atomic fresh details export. The verdict
 exempts only exact listed failures with detail counts matching the SDK summary;
-infrastructure failures, unreadable/missing details and all protected tests stay
+at least one passing test remains mandatory; infrastructure failures, unreadable/missing details and all protected tests stay
 gating. Strict retry checks still apply to unlisted tests, while all retry and
 quarantine observations remain reported. The selection verifier validates the
 registry and retains every execution requirement. Selection remains unchanged: quarantined tests run and report, with only their
@@ -69,3 +69,9 @@ The filing workflow checks that every registry issue is open with read-only issu
 access, including on registry PRs. Its applying job remains advisory, and neither
 required checks nor repository settings are changed. Managed issue excerpts strip
 terminal sequences/controls while preserving human text outside the managed block.
+
+The observation collector imports `health_report.API` and its sanitizer at runtime,
+so it reuses #688's capability-detected escape flag and safe log text. Land #688
+before this automation runs. No second raw `gh api` log downloader is maintained.
+Applying changes writes issues and `automation/quarantine-*` proposal branches;
+main is read only as the PR base. It never writes main content/refs or merges PRs.
