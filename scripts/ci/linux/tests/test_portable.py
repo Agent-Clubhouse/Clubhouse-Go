@@ -1,0 +1,83 @@
+import importlib.util
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import portable
+
+
+class PortableControls(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.source = self.root / 'Annex/Annex/Companion/Domain/Real.swift'
+        self.test = self.root / 'Tests/CompanionDomainTests/RealTests.swift'
+        self.source.parent.mkdir(parents=True)
+        self.test.parent.mkdir(parents=True)
+        self.source.write_text('struct Real {}\n')
+        self.test.write_text('@Test func actual() { #expect(true) }\n')
+        self.scope = {'sources': [str(self.source.relative_to(self.root))],
+                      'tests': [str(self.test.relative_to(self.root))]}
+        self.output = self.root / 'build/portable'
+
+    def prepare(self):
+        return portable.prepare(self.root, self.output, self.scope, 'template\n')
+
+    def test_whole_files_unchanged_and_stale_not_included(self):
+        stale = self.output / 'Sources/CompanionDomain/Stale.swift'
+        stale.parent.mkdir(parents=True)
+        stale.write_text('not selected')
+        omitted = self.test.with_name('Omitted.swift')
+        omitted.write_text('@Test func deferred() {}\n')
+        receipt = self.prepare()
+        self.assertFalse(stale.exists())
+        for row in receipt['selected']:
+            self.assertEqual((self.root / row['path']).read_bytes(), (self.root / row['copy']).read_bytes())
+            self.assertEqual(portable.digest(self.root / row['copy']), row['sha256'])
+        self.assertEqual(receipt['expected_declarations'], ['actual'])
+        self.assertEqual(receipt['deferred_files'][0]['test_declarations'], ['deferred'])
+
+    def test_rejects_escape_symlink_and_empty_tests(self):
+        for name in ['../../else.swift', 'Tests/CompanionDomainTests/RealTests.swift']:
+            with self.subTest(name=name):
+                self.scope['sources'] = [name]
+                with self.assertRaises(ValueError):
+                    self.prepare()
+        link = self.source.with_name('Link.swift')
+        link.symlink_to(self.source)
+        self.scope['sources'] = [str(link.relative_to(self.root))]
+        with self.assertRaises(ValueError):
+            self.prepare()
+        self.scope['sources'] = [str(self.source.relative_to(self.root))]
+        self.scope['tests'] = []
+        with self.assertRaisesRegex(ValueError, 'No test declarations'):
+            self.prepare()
+        with self.assertRaises(ValueError):
+            portable.prepare(self.root, self.root / 'outside', self.scope, '')
+
+    def test_duplicate_bare_name_fails_closed(self):
+        second = self.test.with_name('Other.swift')
+        second.write_text('@Test func actual() {}\n')
+        self.scope['tests'].append(str(second.relative_to(self.root)))
+        with self.assertRaisesRegex(ValueError, 'Ambiguous bare names'):
+            self.prepare()
+
+    def test_comments_not_declared_and_real_parameterized_names_are(self):
+        self.assertEqual(portable.declarations('// @Test func fake() {}\n@Test(arguments: [1,2])\nfunc real(_ a: Int) {}'), ['real'])
+
+    def test_nonempty_passing_discovered_run_required(self):
+        good = {'exit_code': 0, 'test_summaries': [('1', '1', 'passed')]}
+        self.assertTrue(portable.test_verdict(good, 'Suite/actual()', ['actual'])['passed'])
+        for row, listing in [({'exit_code': 1, 'test_summaries': good['test_summaries']}, 'actual()'),
+                             ({'exit_code': 0, 'test_summaries': []}, 'actual()'),
+                             ({'exit_code': 0, 'test_summaries': [('0', '0', 'passed')]}, 'actual()'),
+                             (good, 'Suite/someOtherTest()')]:
+            with self.subTest(row=row, listing=listing):
+                self.assertFalse(portable.test_verdict(row, listing, ['actual'])['passed'])
+
+
+if __name__ == '__main__':
+    unittest.main()
