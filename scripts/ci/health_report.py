@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import statistics
 import subprocess
+import tempfile
 
 
 def ts(value):
@@ -354,6 +355,28 @@ def markdown(reports):
     return '\n'.join(lines)
 
 
+def compare_log_client(repo, job_id):
+    """Diagnostic only: curl uses the same workflow token, kept off argv/disk."""
+    token = os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
+    if not token:
+        return {'http_status': None, 'exit_status': None, 'bytes': 0}
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory)/'log'
+        # curl strips Authorization on a cross-host redirect. Never use
+        # --location-trusted or retain the signed redirect URL/response headers.
+        config = 'header = "Authorization: Bearer ' + token.replace('\\', '\\\\').replace('"', '\\"') + '"\n'
+        try:
+            result = subprocess.run(['curl', '--config', '-', '--location', '--fail', '--silent', '--show-error',
+                '--max-time', '60', '--output', str(output), '--write-out', '%{http_code}',
+                f'https://api.github.com/repos/{repo}/actions/jobs/{job_id}/logs'],
+                input=config.encode(), capture_output=True, timeout=65)
+            status = result.stdout.decode('ascii', errors='ignore').strip()
+            return {'http_status': int(status) if status.isdigit() and int(status) else None,
+                    'exit_status': result.returncode, 'bytes': output.stat().st_size if output.exists() else 0}
+        except subprocess.TimeoutExpired:
+            return {'http_status': None, 'exit_status': 28, 'bytes': output.stat().st_size if output.exists() else 0}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', 'Agent-Clubhouse/Clubhouse-Go'))
@@ -367,7 +390,9 @@ def main():
     if args.diagnostic_job is not None:
         api = API(args.repo)
         log = api.log(args.diagnostic_job)
-        diagnostic = {'mode': 'single_log_diagnostic', 'job': args.diagnostic_job,
+        version = subprocess.run(['gh', '--version'], capture_output=True, text=True, check=True).stdout.splitlines()[0]
+        comparison = compare_log_client(args.repo, args.diagnostic_job)
+        diagnostic = {'gh_version': version, 'curl': comparison, 'mode': 'single_log_diagnostic', 'job': args.diagnostic_job,
                       'fetched': log is not None, 'bytes': len(log.encode()) if log is not None else 0,
                       **api.log_results[args.diagnostic_job]}
         args.output.mkdir(parents=True, exist_ok=True)
