@@ -110,7 +110,9 @@ class SelectionWorkflowTests(unittest.TestCase):
         self.assertNotIn("/files", self.workflow, "No paginated, racing PR files API")
 
     def test_planned_selection_is_verified_after_running(self):
-        self.assertIn('python3 scripts/ci/verify_selection.py "${{ matrix.selection }}" TestResults/tests.json', self.workflow)
+        self.assertIn('python3 scripts/ci/verify_selection.py "$TEST_SELECTION" TestResults/tests.json || result_status=1', self.workflow)
+        self.assertIn("TEST_SELECTION: ${{ matrix.selection }}", self.workflow)
+        self.assertIn("--tests-json-output TestResults/tests.json", self.workflow)
 
     def test_full_runs_daily_by_dispatch_and_by_label_without_write_access(self):
         self.assertIn("schedule:", self.workflow)
