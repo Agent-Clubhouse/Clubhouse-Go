@@ -144,3 +144,16 @@ class LiveFailureTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class UndecodableOutputTests(unittest.TestCase):
+    def test_invalid_utf8_is_streamed_and_never_stops_the_filter(self):
+        import subprocess
+        script = Path(__file__).resolve().parents[1] / 'report_test_failures.py'
+        with tempfile.TemporaryDirectory() as directory:
+            data = b"before\n\xff\xfe broken bytes\nTest Case '-[A.B testC]' failed (1.0 seconds).\nafter\n"
+            result = subprocess.run([sys.executable, str(script), '--label', 'lane', '--events', f'{directory}/e.jsonl'],
+                                    input=data, capture_output=True, env={'PYTHONIOENCODING': 'utf-8', 'PATH': '/usr/bin:/bin'})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b'after', result.stdout)
+            self.assertIn(b'::warning', result.stdout)

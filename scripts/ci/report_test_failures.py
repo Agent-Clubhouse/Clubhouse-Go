@@ -110,10 +110,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     path = Path(args.events)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # A filter must never stop the test run: undecodable bytes are replaced, not fatal (an exception here would
+    # break tee's pipe and kill xcodebuild mid-run).
+    sys.stdin.reconfigure(errors='replace')
     with path.open('w') as events:
         reporter = Reporter(sys.stdout, events, args.label)
         for line in sys.stdin:
-            reporter.consume(line)
+            try:
+                reporter.consume(line)
+            except Exception as error:  # noqa: BLE001 - report and keep streaming
+                sys.stdout.write(line)
+                sys.stdout.write(f'::warning title=First-failure reporter::could not parse a log line: {error}\n')
     return 0
 
 

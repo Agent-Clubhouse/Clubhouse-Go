@@ -157,7 +157,8 @@ class PreMergeScopeTests(unittest.TestCase):
         for job, minutes in predicted.items():
             job_limit, step_limit = limits(job)
             self.assertLessEqual(minutes, step_limit - scope.JOB_RESERVE_MINUTES, job)
-            self.assertGreaterEqual(job_limit, scope.JOB_SETUP_MINUTES + step_limit + scope.UPLOAD_MINUTES, job)
+            after = scope.UPLOAD_MINUTES + (6 if job == "hosted-tests" else 0)  # the hosted job's runtime observation
+            self.assertGreaterEqual(job_limit, scope.JOB_SETUP_MINUTES + step_limit + after, job)
         self.assertIn("if: needs.changes.outputs.unit == 'true'", workflow)
         self.assertIn("unit: ${{ steps.plan.outputs.unit }}", workflow)
 

@@ -390,6 +390,7 @@ jobs:
       - name: Collect preview follow diagnostics
         if: ${{ failure() && env.SIMULATOR_UDID != '' }}
         continue-on-error: true
+        timeout-minutes: 3
         run: |
           mkdir -p TestResults
           xcrun simctl spawn "$SIMULATOR_UDID" log show --last 1h --style compact \
@@ -413,9 +414,9 @@ jobs:
     needs: [changes, build]
     if: needs.changes.outputs.unit == 'true'
     runs-on: macos-26
-    # Predicted 7 setup + 17 tests (measured p90). The test step's own deadline is 25 minutes, so verification and
-    # uploads always run inside the job; scripts/ci/tests checks these numbers.
-    timeout-minutes: 38
+    # Predicted 7 setup + 17 tests (measured p90). The test step's own deadline is 25 minutes, so verification,
+    # uploads and the 6-minute runtime observation always run inside the job; scripts/ci/tests checks these numbers.
+    timeout-minutes: 42
     steps:
       - uses: actions/checkout@v4
 
