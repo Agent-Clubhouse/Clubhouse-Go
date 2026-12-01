@@ -35,15 +35,12 @@ import UIKit
         XCTAssertTrue(waitFor(app, NSPredicate { _, _ in self.visibleKeyboardFrame(app) != nil }, timeout: 5),
                       "A software keyboard must visibly occupy the screen, not merely exist in AX")
         if pasteDraft {
-            // This smoke proves permission consequences, not synthesized key delivery. Use one native edit
-            // instead of racing AX against a sequence of keystrokes (the original failures saw partial prefixes).
+            // This smoke proves permission consequences, not edit-menu hit testing or a sequence of keystrokes.
+            // Paste through the focused field's native keyboard action: XCTest can finish tapping the
+            // transient Paste menu without an observed draft (#691). Keep the exact draft and keyboard checks.
             XCTAssertEqual(composer.value as? String, "", "The isolated fixture starts with an empty draft")
             UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: "Permission menu draft"]], options: [.localOnly: true])
-            composer.press(forDuration: 1)
-            let paste = app.menuItems["Paste"]
-            XCTAssertTrue(paste.waitForExistence(timeout: 3), "The real composer must offer its native Paste action")
-            XCTAssertTrue(paste.isHittable)
-            paste.tap()
+            composer.typeKey("v", modifierFlags: .command)
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             let complete = waitFor(composer, NSPredicate(format: "value == %@", "Permission menu draft"), timeout: 5)
             XCTAssertTrue(complete && ContinuousClock.now < deadline, "The complete setup draft must be observed within five seconds")
