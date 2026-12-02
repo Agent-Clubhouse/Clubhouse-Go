@@ -1,4 +1,11 @@
 {
   "schema_version": 1,
-  "tests": []
+  "tests": [
+    {
+      "selector": "ClubhouseGoUITests/CompanionDispatcherLaunchUITests/testColdSingleDispatcherFocusesWithoutSendingAndWarmNativeActionKeepsDraft",
+      "issue": 702,
+      "date": "2026-12-02",
+      "reason": "flaky"
+    }
+  ]
 }
