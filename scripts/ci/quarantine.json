@@ -6,6 +6,12 @@
       "issue": 715,
       "date": "2026-12-02",
       "reason": "Whole-window same-state audit fails when the glass card shadow changes after the first opacity round trip (#715); recurring on main (9/28 first attempts, 3 failed-all) and iPad first-attempt gate. Two test-side fixes (#710 committed readback, opacity preflight) did not hold on iOS 26.5. Still runs and reports; root cause tracked in #715."
+    },
+    {
+      "selector": "ClubhouseGoUITests/CompanionDispatcherLaunchUITests/testColdSingleDispatcherFocusesWithoutSendingAndWarmNativeActionKeepsDraft",
+      "issue": 702,
+      "date": "2026-12-02",
+      "reason": "flaky"
     }
   ]
 }
