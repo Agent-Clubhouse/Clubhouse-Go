@@ -4,6 +4,7 @@ name: Live E2E (nightly)
 # It runs nightly and on demand only, never on pull requests: a run builds both apps from scratch and takes ~45 runner
 # minutes (npm ci ~6, electron-forge package ~23, tests ~12).
 on:
+  # Schedules re-registered by re-saving this file (#708: no scheduled run fired after 2026-11-30 23:27 UTC).
   schedule:
     - cron: '17 8 * * *' # 08:17 UTC nightly
   workflow_dispatch:

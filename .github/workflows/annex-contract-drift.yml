@@ -6,6 +6,7 @@ name: Annex contract drift
 # To fix: scripts/sync-annex-fixtures.sh, then swift test, and commit.
 
 on:
+  # Schedules re-registered by re-saving this file (#708: no scheduled run fired after 2026-11-30 23:27 UTC).
   schedule:
     - cron: '0 8 * * 1' # Mondays 08:00 UTC
   workflow_dispatch:
