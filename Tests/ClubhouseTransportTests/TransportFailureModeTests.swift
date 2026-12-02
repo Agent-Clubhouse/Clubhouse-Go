@@ -558,6 +558,7 @@ private final class SignallingClock: @unchecked Sendable {
     private let lock = NSLock()
     private let changes: StateChanges
     private let origin = Date()
+    private let readinessOrigin = ContinuousClock.now
     private var elapsed: Duration = .zero
     private var sleepers: [UUID: Sleeper] = [:]
     private var cancelled: Set<UUID> = []
@@ -567,6 +568,9 @@ private final class SignallingClock: @unchecked Sendable {
     var now: Date {
         lock.withLock { origin.addingTimeInterval(TimeInterval(elapsed.components.seconds) + TimeInterval(elapsed.components.attoseconds) / 1e18) }
     }
+    /// Protocol time advances only when the test drives the fake clock, independently of executor load.
+    var readinessNow: ContinuousClock.Instant { lock.withLock { readinessOrigin.advanced(by: elapsed) } }
+
     /// Sleeps not yet woken or cancelled.
     var sleeperCount: Int { lock.withLock { sleepers.count } }
 
@@ -586,7 +590,7 @@ private final class SignallingClock: @unchecked Sendable {
             for id in due.keys { sleepers.removeValue(forKey: id) }
             return due.values.sorted { $0.deadline < $1.deadline }
         }
-        if !due.isEmpty { changes.signal() }
+        changes.signal()
         for sleeper in due { sleeper.continuation.resume() }
     }
 
@@ -653,49 +657,54 @@ private func settle(on changes: StateChanges, _ done: () async -> Bool, state: (
 }
 
 /// Retain the first observed outcome, even when the awaiting test is not scheduled until after its deadline.
-/// The ten-second guard is unchanged; readiness itself must be captured before it, not merely become true later.
+/// Evaluate the ten-second budget in the injected clock domain; capture readiness before its deadline.
 private final class ObservedConditionWait: Sendable {
     let stream: AsyncStream<Bool>
     private let changes: StateChanges
     private let observer: UUID
-    private let timer: Task<Void, Never>
+    private let timer: Task<Void, Never>?
     private let continuation: AsyncStream<Bool>.Continuation
     init(on changes: StateChanges, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
-         _ ready: @escaping @Sendable () -> Bool) {
+         usesWallTimer: Bool = true, _ ready: @escaping @Sendable () -> Bool) {
         self.changes = changes
         let deadline = now().advanced(by: .seconds(10))
         let channel = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
         stream = channel.stream
         continuation = channel.continuation
         observer = changes.observeCondition {
-            guard ready() else { return }
-            channel.continuation.yield(now() < deadline)
+            let onTime = now() < deadline
+            guard !onTime || ready() else { return }
+            channel.continuation.yield(onTime)
             channel.continuation.finish()
         }
-        timer = Task {
+        timer = usesWallTimer ? Task {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             channel.continuation.yield(false)
             channel.continuation.finish()
-        }
+        } : nil
     }
     func stop() {
         changes.removeConditionObserver(observer)
-        timer.cancel()
+        timer?.cancel()
         continuation.finish()
     }
 }
 
-private func settleObserved(on changes: StateChanges, _ ready: @escaping @Sendable () -> Bool,
+private func settleObserved(on changes: StateChanges, clock: SignallingClock, _ ready: @escaping @Sendable () -> Bool,
                             state: (() async -> String)? = nil) async throws {
     try Task.checkCancellation()
-    let wait = ObservedConditionWait(on: changes, ready)
+    // These are fake-IO readiness barriers, not production deadlines. Wall-clock
+    // starvation can delay the publisher itself, not just its consumer (#611).
+    // Keep the ten-second guard in the same driven time domain as the protocol;
+    // the enclosing one-minute test limit still catches a barrier that never fires.
+    let wait = ObservedConditionWait(on: changes, now: { clock.readinessNow }, usesWallTimer: false, ready)
     defer { wait.stop() }
     var iterator = wait.stream.makeAsyncIterator()
     let passed = await iterator.next()
     try Task.checkCancellation()
     if passed == true { return }
     let observed = await state?() ?? ""
-    Issue.record("Scheduled condition did not become true within 10 seconds (publisher-observed readiness)\(observed.isEmpty ? "" : "; " + observed)")
+    Issue.record("Scheduled condition did not become true within 10 driven seconds (publisher-observed readiness)\(observed.isEmpty ? "" : "; " + observed)")
     throw ScheduledConditionTimeout()
 }
 
@@ -729,6 +738,36 @@ private final class ReadinessProbe: @unchecked Sendable {
     let wait = ObservedConditionWait(on: changes, now: { probe.now }) { probe.isReady }
     defer { wait.stop() }
     probe.publish(at: origin.advanced(by: .seconds(11)))
+    changes.signal()
+    var reader = wait.stream.makeAsyncIterator()
+    #expect(await reader.next() == false)
+}
+
+@Test func drivenReadinessDoesNotSpendItsBudgetWhileThePublisherIsUnscheduled() async {
+    let changes = StateChanges()
+    let clock = SignallingClock(signalling: changes)
+    let probe = ReadinessProbe(.now)
+    let wait = ObservedConditionWait(on: changes, now: { clock.readinessNow }, usesWallTimer: false) { probe.isReady }
+    defer { wait.stop() }
+    let wallWait = ObservedConditionWait(on: changes, now: { probe.now }, usesWallTimer: false) { probe.isReady }
+    defer { wallWait.stop() }
+    // Model eleven wall seconds before the publisher runs, with no protocol time elapsed.
+    probe.publish(at: probe.now.advanced(by: .seconds(11)))
+    changes.signal()
+    var reader = wait.stream.makeAsyncIterator()
+    #expect(await reader.next() == true)
+    var wallReader = wallWait.stream.makeAsyncIterator()
+    #expect(await wallReader.next() == false, "The previous wall budget rejects the same on-time protocol state")
+}
+
+@Test func drivenReadinessStillFailsWhenTheProtocolClockReachesItsDeadline() async {
+    let changes = StateChanges(), probe = ReadinessProbe(.now)
+    let clock = SignallingClock(signalling: changes)
+    let wait = ObservedConditionWait(on: changes, now: { clock.readinessNow }, usesWallTimer: false) { probe.isReady }
+    defer { wait.stop() }
+    // No sleepers are registered: advance must still notify deadline observers.
+    clock.advance(by: .seconds(10))
+    probe.publish(at: .now)
     changes.signal()
     var reader = wait.stream.makeAsyncIterator()
     #expect(await reader.next() == false)
@@ -835,7 +874,7 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     let stream = await transport.events()
     defer { Task { await transport.disconnect() } }
     try await transport.connect()
-    try await settleObserved(on: io.changes, {
+    try await settleObserved(on: io.changes, clock: clock, {
         let socket = io.firstSocketObservation.snapshot
         return socket.closed || (socket.receiveCalls >= 2 && clock.sleeperCount == 2)
     }, state: { await graceState(io, clock) })
@@ -848,7 +887,7 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     #expect(await io.sockets.first?.closed == false)
     #expect(await io.openAttempts == 1)
     clock.advance(by: .seconds(1))
-    try await settleObserved(on: io.changes) { io.firstSocketObservation.snapshot.closed }
+    try await settleObserved(on: io.changes, clock: clock) { io.firstSocketObservation.snapshot.closed }
     let waiting = try await collect(stream) { if case .connection(.reconnecting) = $0 { true } else { false } }
     #expect(reconnectAttempts(waiting) == [1])
     await clock.waitForSleepers(1)
@@ -866,7 +905,7 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     let stream = await transport.events()
     defer { Task { await transport.disconnect() } }
     try await transport.connect()
-    try await settleObserved(on: io.changes, {
+    try await settleObserved(on: io.changes, clock: clock, {
         let socket = io.firstSocketObservation.snapshot
         return socket.closed || (socket.receiveCalls >= 2 && clock.sleeperCount == 2)
     }, state: { await graceState(io, clock) })
@@ -876,7 +915,7 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     await socket.push(initialSnapshot)
     let events = try await collect(stream) { $0 == .connection(.connected) }
     #expect(reconnectAttempts(events).isEmpty)
-    try await settleObserved(on: io.changes) { clock.sleeperCount == 1 }
+    try await settleObserved(on: io.changes, clock: clock) { clock.sleeperCount == 1 }
     clock.advance(by: .seconds(31))
     #expect(await io.openAttempts == 1)
     #expect(await socket.closed == false)
@@ -890,11 +929,11 @@ private let snapshotFailure = #"{"type":"error","payload":{"message":"snapshot_f
     let stream = await transport.events()
     defer { Task { await transport.disconnect() } }
     try await transport.connect()
-    try await settleObserved(on: io.changes, { clock.sleeperCount >= 1 }, state: { await graceState(io, clock) })
+    try await settleObserved(on: io.changes, clock: clock, { clock.sleeperCount >= 1 }, state: { await graceState(io, clock) })
     #expect(clock.sleeperCount == 1, "Only the ping interval runs before any explicit snapshot failure")
     clock.advance(by: .seconds(31))
     let socket = try #require(await io.sockets.first)
-    try await settleObserved(on: io.changes) { io.firstSocketObservation.snapshot.pings == 1 }
+    try await settleObserved(on: io.changes, clock: clock) { io.firstSocketObservation.snapshot.pings == 1 }
     #expect(await socket.closed == false)
     await socket.push(initialSnapshot)
     _ = try await collect(stream) { $0 == .connection(.connected) }
