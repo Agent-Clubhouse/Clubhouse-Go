@@ -64,6 +64,9 @@ struct CompanionConversationIdentityButton: View {
         .accessibilityValue(isExpanded ? (detailsLackRoom ? "Details hidden, no room while editing" : "Details expanded") : "Details collapsed")
         .accessibilityHint("Shows or hides conversation details")
         .accessibilityIdentifier(reviewPosition == nil ? "companion-chat-header" : "review-title")
+        #if DEBUG
+        .background { CompanionHeaderReflowProbe(part: .identity) }
+        #endif
     }
 }
 

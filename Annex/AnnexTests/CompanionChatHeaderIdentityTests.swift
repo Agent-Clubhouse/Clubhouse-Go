@@ -24,6 +24,60 @@ import Observation
 /// Synthetic pixels exercise the header's actual canonical avatar, including async image-version updates.
 /// No paired host, network image, screenshot attachment or recorded user asset is involved.
 @MainActor final class CompanionChatHeaderIdentityTests: XCTestCase {
+    /// Negative proof for the DEBUG UI oracle: real UIKit views move/vanish while a real display link samples.
+    func testReflowRecorderDetectsGeometryAndMissingControlsAndRetainsGrace() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let original = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        let recorder = CompanionHeaderReflowRecorder()
+        defer {
+            recorder.stop()
+            window.isHidden = true
+            original?.makeKey()
+        }
+        let width = window.bounds.width
+        let identity = UIView(frame: CGRect(x: width / 2 - 50, y: 60, width: 100, height: 60))
+        let actions = UIView(frame: CGRect(x: width - 100, y: 60, width: 80, height: 44))
+        let leading = UIView(frame: CGRect(x: 10, y: 60, width: 44, height: 44))
+        for (part, view) in [(CompanionHeaderReflowRecorder.Part.identity, identity), (.actions, actions), (.leading, leading)] {
+            window.addSubview(view)
+            recorder.register(view, part: part)
+        }
+        func report() -> CompanionHeaderReflowRecorder.Report {
+            recorder.report
+        }
+        recorder.beginPhase()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(report().phases[0].violations, 0)
+        XCTAssertLessThan(recorder.summary.utf8.count, 512, "The compact report must fit an AX snapshot value")
+        identity.frame.origin.x += 20
+        try await Task.sleep(for: .milliseconds(100))
+        identity.frame = CGRect(x: 40, y: 60, width: width - 80, height: 60)
+        try await Task.sleep(for: .milliseconds(100))
+        actions.frame.origin.x = width - 20
+        try await Task.sleep(for: .milliseconds(100))
+        identity.isHidden = true
+        try await Task.sleep(for: .milliseconds(100))
+        let broken = report().phases[0]
+        XCTAssertGreaterThan(broken.missing, 0)
+        for problem in ["identity off centre", "identity overlaps actions", "identity overlaps the leading item", "actions past the right edge"] {
+            XCTAssertTrue(broken.firstViolations.contains { $0.contains(problem) }, "Must detect \(problem)")
+        }
+        let deadline = Date().addingTimeInterval(3)
+        while recorder.completedPhases == 0, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(recorder.completedPhases, 1)
+        let paused = report().phases[0].missing
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(report().phases[0].missing, paused, "Command delays between phases must not consume observation time")
+        recorder.beginPhase()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(report().phases[1].missing, 0, "Missing controls retain the 1-second post-disturbance grace")
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertGreaterThan(report().phases[1].missing, 0, "Missing controls fail after grace expires")
+    }
+
     func testHeaderRendersCustomImageUpdatesAndAbsentImageFallback() async throws {
         let hostID = "header-identity-\(UUID().uuidString)"
         do {
