@@ -159,6 +159,7 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
         config.tlsMinimumSupportedProtocolVersion = .TLSv12
         return config
     }
+    /// Active socket leases defer this invalidation until native task completion.
     deinit { session.invalidateAndCancel() }
     private func validate(_ request: URLRequest, scheme: String) throws {
         guard let url = request.url, url.scheme == scheme,
@@ -219,6 +220,8 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
 
         }
     }
+    /// A held socket keeps the pinned session, including its client identity, alive through
+    /// native close or task completion. Callers must close their sockets when unpairing.
     public func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket {
         return try await telemetry.measure(.websocket) {
             try validate(request, scheme: "wss")

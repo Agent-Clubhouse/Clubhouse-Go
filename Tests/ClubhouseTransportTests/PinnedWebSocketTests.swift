@@ -257,6 +257,7 @@ private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self
     try await fixture.stopping {
         let telemetry = AnnexTelemetry(); telemetry.setEnabled(true)
         var io: PinnedAnnexIO? = PinnedAnnexIO(host: fixture.host, clientIdentity: try await socketIdentity.get(), telemetry: telemetry)
+        weak var weakIO = io
         let socket = try await io!.openWebSocket(fixture.webSocketRequest())
         _ = try await socket.receive()
         // Force caller ownership to end before close. The task must own its session
@@ -275,7 +276,8 @@ private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self
             polls += 1; peerCloses = String(decoding: data, as: UTF8.self)
             let closes = try JSONDecoder().decode(AnnexJSON.self, from: data)
             if case .array(let rows) = closes { closeCode = rows.first?["code"]?.int }
-            if closeCode != nil, telemetry.snapshot().records.contains(where: { $0.events.contains("socketTaskCompleted") }) { break }
+            if closeCode != nil, telemetry.snapshot().records.contains(where: { $0.events.contains("socketTaskCompleted") }),
+               !releasingOwner || weakIO == nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         // On a failure, how the peer saw the socket end tells a close frame that was never sent from one not yet delivered.
@@ -291,6 +293,9 @@ private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self
             """)
         let completion = try #require(telemetry.snapshot().records.first { $0.events.contains("socketTaskCompleted") })
         #expect(completion.measurements["webSocketCloseCode"] == 1001)
+        if releasingOwner {
+            #expect(weakIO == nil, "Native completion must release the task delegate’s IO/session lease")
+        }
     }
 }
 
