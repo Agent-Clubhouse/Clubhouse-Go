@@ -39,6 +39,19 @@ nonisolated public extension AnnexIO {
     }
 }
 
+/// A task lease outlives the socket wrapper when cancel is still completing.
+/// Releasing the caller's IO must not invalidate its session before the close frame is sent.
+nonisolated final class AnnexWebSocketOwnerLease: @unchecked Sendable {
+    private let lock = NSLock()
+    private var owner: PinnedAnnexIO?
+    init(_ owner: PinnedAnnexIO) { self.owner = owner }
+    func complete() {
+        // Run the owner's deinit outside our lock (it invalidates the URLSession).
+        let released = lock.withLock { let value = owner; owner = nil; return value }
+        withExtendedLifetime(released) {}
+    }
+}
+
 /// Pinned leaf certificate plus exact endpoint; TLS interception, DNS changes
 /// and a forged certificate common name cannot replace the approved host.
 nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
@@ -46,8 +59,10 @@ nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDele
     let clientIdentity: AnnexClientIdentity?
     let diagnostic: AnnexDiagnosticSpan?
     let telemetry: AnnexTelemetry
-    init(host: TrustedAnnexHost, clientIdentity: AnnexClientIdentity?, diagnostic: AnnexDiagnosticSpan? = nil, telemetry: AnnexTelemetry = .shared) {
+    private let socketOwner: AnnexWebSocketOwnerLease?
+    init(host: TrustedAnnexHost, clientIdentity: AnnexClientIdentity?, diagnostic: AnnexDiagnosticSpan? = nil, telemetry: AnnexTelemetry = .shared, socketOwner: AnnexWebSocketOwnerLease? = nil) {
         self.host = host; self.clientIdentity = clientIdentity; self.diagnostic = diagnostic; self.telemetry = telemetry
+        self.socketOwner = socketOwner
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
         // Completion metrics can arrive after the HTTP span ended. A dedicated child
@@ -101,16 +116,18 @@ nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDele
     /// Even same-host redirects can transform a POST into a GET. All redirect
     /// responses are surfaced to the caller; credentials never follow redirects.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
-    #if DEBUG
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let socket = task as? URLSessionWebSocketTask else { return }
-        let trace = telemetry.begin(.websocket, parent: diagnostic)
-        trace.event(.socketTaskCompleted)
-        trace.number(.webSocketCloseCode, Double(socket.closeCode.rawValue))
-        if let error { trace.fail(error) }
-        trace.end()
+        #if DEBUG
+        if let socket = task as? URLSessionWebSocketTask {
+            let trace = telemetry.begin(.websocket, parent: diagnostic)
+            trace.event(.socketTaskCompleted)
+            trace.number(.webSocketCloseCode, Double(socket.closeCode.rawValue))
+            if let error { trace.fail(error) }
+            trace.end()
+        }
+        #endif
+        socketOwner?.complete()
     }
-    #endif
 }
 
 nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
@@ -208,7 +225,7 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
             var request = request
             telemetry.inject(into: &request, span: request.value(forHTTPHeaderField: "Authorization") == nil ? nil : AnnexTelemetry.current)
             let task = session.webSocketTask(with: request)
-            let delegate = AnnexPinnedSessionDelegate(host: host, clientIdentity: clientIdentity, diagnostic: AnnexTelemetry.current, telemetry: telemetry)
+            let delegate = AnnexPinnedSessionDelegate(host: host, clientIdentity: clientIdentity, diagnostic: AnnexTelemetry.current, telemetry: telemetry, socketOwner: AnnexWebSocketOwnerLease(self))
             task.delegate = delegate
             task.maximumMessageSize = maximumResponseBytes
             task.resume()
@@ -228,6 +245,8 @@ nonisolated private final class URLSessionAnnexWebSocket: AnnexWebSocket, Sendab
     init(task: URLSessionWebSocketTask, delegate: AnnexPinnedSessionDelegate, telemetry: AnnexTelemetry, clock: AnnexClock) {
         self.task = task; self.delegate = delegate; self.telemetry = telemetry; self.clock = clock
     }
+    // If the wrapper is abandoned, finish its native task so the delegate can release the lease.
+    deinit { task.cancel(with: .goingAway, reason: nil) }
     func receive() async throws -> Data {
         do {
             switch try await task.receive() {

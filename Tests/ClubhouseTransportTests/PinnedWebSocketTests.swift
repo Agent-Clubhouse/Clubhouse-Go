@@ -237,13 +237,32 @@ private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self
     }
 }
 
-@Test(.timeLimit(.minutes(1))) func explicitSocketCancelReachesNativeCompletionAndSendsGoingAway() async throws {
+@Test(.timeLimit(.minutes(1))) func socketOwnerLeaseReleasesTheSessionOwnerExactlyAtCompletion() async throws {
+    let fixture = try await WSFixture.start()
+    try await fixture.stopping {
+        var owner: PinnedAnnexIO? = PinnedAnnexIO(host: fixture.host)
+        weak var observedOwner = owner
+        let lease = AnnexWebSocketOwnerLease(try #require(owner))
+        owner = nil
+        #expect(observedOwner != nil, "A pending task keeps its IO/session owner alive")
+        lease.complete()
+        #expect(observedOwner == nil, "Native completion breaks the task/session ownership cycle")
+        lease.complete() // Duplicate completion cannot re-retain or release another owner.
+        #expect(observedOwner == nil)
+    }
+}
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) func explicitSocketCancelReachesNativeCompletionAndSendsGoingAway(releasingOwner: Bool) async throws {
     let fixture = try await WSFixture.start()
     try await fixture.stopping {
         let telemetry = AnnexTelemetry(); telemetry.setEnabled(true)
-        let io = PinnedAnnexIO(host: fixture.host, clientIdentity: try await socketIdentity.get(), telemetry: telemetry)
-        let socket = try await io.openWebSocket(fixture.webSocketRequest())
+        var io: PinnedAnnexIO? = PinnedAnnexIO(host: fixture.host, clientIdentity: try await socketIdentity.get(), telemetry: telemetry)
+        let socket = try await io!.openWebSocket(fixture.webSocketRequest())
         _ = try await socket.receive()
+        // Force caller ownership to end before close. The task must own its session
+        // through native completion, rather than relying on a caller's local lifetime.
+        if releasingOwner { io = nil }
+        defer { withExtendedLifetime(io) {} }
         let receive = Task { try await socket.receive() }
         await socket.close()
         await #expect(throws: (any Error).self) { try await receive.value }
