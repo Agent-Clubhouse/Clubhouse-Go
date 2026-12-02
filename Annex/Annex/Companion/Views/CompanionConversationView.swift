@@ -265,6 +265,9 @@ struct CompanionConversationView: View {
                     .companionToolbarCard()
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("companion-chat-header-actions")
+                    #if DEBUG
+                    .background { CompanionHeaderReflowProbe(part: .actions) }
+                    #endif
                     .frame(width: headerTrailingReservation, alignment: .trailing)
                     .background {
                         CompanionToolbarIdentityCenter { frame, width in

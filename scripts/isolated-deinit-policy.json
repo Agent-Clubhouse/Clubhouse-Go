@@ -1092,6 +1092,44 @@
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Domain/CompanionProviderV2Flow.swift",
       "reason": "Injected CompanionService and two callbacks retain synthesized MainActor destruction, as V1. Production callbacks capture Store weakly and target values; no UI owner is captured. Store.shutdown explicitly releases providerV2Flows inside Runtime’s real MainActor task before any await. Other fields are target, runtime Strings, Bool, optional typed Sendable preview/receipt/transition structs; no deinit work or resend queue."
+    },
+    "CompanionHeaderReflowRecorder": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionHeaderReflowRecorder.swift",
+      "reason": "DEBUG-only fixture owner of a CADisplayLink, weak-view wrappers, value phase measurements and Observation storage. Phase completion and fixture disappearance invalidate the link on MainActor. Preserve main-thread destruction of the link and Observation graph."
+    },
+    "CompanionHeaderReflowRecorder.WeakView": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionHeaderReflowRecorder.swift",
+      "reason": "Only a weak UIView pointer supplied by registration. No owned UI object, callback or cleanup. Releasing weak storage cannot destroy its UIView pointee.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "view": "weak UIView ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionHeaderReflowRecorder.DisplayTarget": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionHeaderReflowRecorder.swift",
+      "reason": "NSObject callback target owns only a weak recorder pointer, supplied by its constructor. No retained UI owner or closure. The MainActor recorder owns and invalidates the display link; target deinit performs no cleanup.",
+      "surface": {
+        "bases": [
+          "NSObject"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "recorder": "weak CompanionHeaderReflowRecorder ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionHeaderReflowProbe.Anchor.View": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionHeaderReflowRecorder.swift",
+      "reason": "UIView superclass owns UIKit state; stored recorder pointer is weak and Part is a value enum. Dismantle unregisters only the matching probe. Preserve UIKit teardown affinity."
     }
   },
   "captureSites": {

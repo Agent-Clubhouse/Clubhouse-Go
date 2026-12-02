@@ -14,11 +14,13 @@ struct CompanionConversationHeaderFixture: View {
     @State private var ready = false
     @State private var imageVersion = 0
     @State private var activityStep = 0
+    @State private var reflowRecorder = CompanionHeaderReflowRecorder()
     /// The feedback screenshot path's own render of the window, shown over it for comparison.
     @State private var feedbackCapture: UIImage?
     private let target = CompanionPreviewService.target
     private var arguments: [String] { ProcessInfo.processInfo.arguments }
     private var pushed: Bool { arguments.contains("--companion-header-pushed") }
+    private var recordsHeaderReflow: Bool { arguments.contains("--companion-header-reflow-recorder") }
 
     private var theme: CompanionDesktopTheme {
         if arguments.contains("--companion-header-terminal") {
@@ -133,6 +135,11 @@ struct CompanionConversationHeaderFixture: View {
                 }
             }
         }
+        .environment(\.headerReflowRecorder, recordsHeaderReflow ? reflowRecorder : nil)
+        .overlay(alignment: .bottomLeading) {
+            if recordsHeaderReflow { CompanionHeaderReflowControls(recorder: reflowRecorder) }
+        }
+        .onDisappear { reflowRecorder.stop() }
         .overlay {
             if let feedbackCapture {
                 Image(uiImage: feedbackCapture).resizable().ignoresSafeArea()
@@ -221,12 +228,19 @@ struct CompanionConversationHeaderFixture: View {
             ready = true
             // `--companion-header-stream` (#554): a reply grows and the context ring moves, four ticks a second for 20s.
             guard arguments.contains("--companion-header-stream") else { return }
-            for tick in 1...80 {
+            var tick = 0
+            // Recorder phases pause between gestures/AX commands; keep this test-only stream live until the last
+            // phase finishes, rather than letting slow external queries consume its 20 seconds before recording.
+            while recordsHeaderReflow ? !reflowRecorder.finished : tick < 80 {
                 try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                tick += 1
                 store.apply(.upsert(target, .message(.init(id: "header-fixture-stream", role: .assistant,
                     text: String(repeating: "Streaming reply chunk. ", count: tick))), sequence: nil))
-                host.projects[0].agents[0].contextUsage = .init(used: 40_000 + 1_000 * tick, size: 200_000, reportedAt: .now)
+                let contextTick = recordsHeaderReflow ? tick % 100 : tick
+                host.projects[0].agents[0].contextUsage = .init(used: 40_000 + 1_000 * contextTick, size: 200_000, reportedAt: .now)
                 store.apply(.hosts([host]))
+                reflowRecorder.streamedChunk = tick
             }
         }
     }
