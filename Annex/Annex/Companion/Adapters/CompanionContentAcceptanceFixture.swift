@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
         let arguments = ProcessInfo.processInfo.arguments
         return arguments.contains("--companion-preview") && arguments.contains("--companion-preview-content-acceptance")
     }
+    static var statReleased = false
     static let homeText = "~/.clubhouse/scratch/home.txt"
     static let temporaryText = "/tmp/clubhouse-preview/scratch.txt"
     static let homePDF = "~/.clubhouse/scratch/acceptance.pdf"
@@ -57,6 +58,10 @@ import UniformTypeIdentifiers
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-archive-media") {
             return .init(items: [.message(.init(id: "archive-media-acceptance", role: .assistant,
                 text: "Synthetic files: `sample.zip`, `paths.zip`, `limited.zip`, `sample.wav`, `sample.mp4`, `partial.wav`, `invalid.wav`."))], contentRoots: .init(anyPath: true))
+        }
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
+            return .init(items: [.message(.init(id: "sample-file-stat", role: .assistant,
+                text: "Sample files: sample.md and missing.md. Version v0.43.0-beta.10."))], contentRoots: .init(anyPath: true))
         }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-structured-files") {
             return .init(items: [.message(.init(id: "structured-file-acceptance", role: .assistant,

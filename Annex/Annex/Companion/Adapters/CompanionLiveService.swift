@@ -349,6 +349,7 @@ import ClubhouseTransport
             catch let error as CompanionLinkError { throw error }
             catch let error as CompanionServiceError { throw error }
             catch let error as AnnexTransportError {
+                if case .rejected(404, "not_found", _) = error { throw CompanionLinkError.missing(hostName: hostName) }
                 let message = Self.contentErrorMessage(error, reference: reference, hostName: hostName)
                 if case .rejected(404, "content_unavailable", _) = error { throw CompanionContentError.unavailable(message) }
                 throw CompanionServiceError.unavailable(message)
@@ -368,6 +369,8 @@ import ClubhouseTransport
             do {
                 let value = try await transport(for: target.hostID).read(.chatLink(agentID: target.agentID, href: href))
                 return try CompanionLinkTarget(json: value, windows: windowsHosts.contains(target.hostID))
+            } catch AnnexTransportError.rejected(404, "not_found", _) {
+                throw CompanionLinkError.missing(hostName: hostName)
             } catch {
                 throw CompanionServiceError.unavailable(Self.linkErrorMessage(error, hostName: hostName))
             }

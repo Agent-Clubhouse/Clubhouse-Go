@@ -32,3 +32,17 @@ import Testing
     #expect(cache.isConfirmed("sample.md"))
     #expect(!CompanionFileStatCache().isConfirmed("sample.md")) // another conversation has no shared cache
 }
+
+@Test @MainActor func structuredNotFoundUsesExistingMissingFileMessage() {
+    let missing = AnnexTransportError.rejected(status: 404, code: "not_found")
+    let refused = AnnexTransportError.rejected(status: 404, code: "content_unavailable")
+    let expected = CompanionLinkError.missing(hostName: "Sample desktop").localizedDescription
+    #expect(CompanionLiveService.linkErrorMessage(missing, hostName: "Sample desktop") == expected)
+    #expect(CompanionLiveService.contentErrorMessage(missing, reference: .file("sample.md"), hostName: "Sample desktop") == expected)
+    #expect(CompanionLiveService.contentErrorMessage(refused, reference: .file("sample.md"), hostName: "Sample desktop") != expected)
+}
+
+@Test func sharedStatCapabilityRequiresLatestDeclaredRoute() throws {
+    let capability = try ContractFixtures.body("capabilities.json").decode(AnnexCapabilities.self)
+    #expect(capability.supportsChatStat)
+}

@@ -51,6 +51,7 @@ private struct CompanionContentPreviews: ViewModifier {
     @State private var fileStats = CompanionFileStatCache()
     @State private var candidatePaths: [String] = []
     @State private var statScope = ""
+    @State private var statRevision = UUID()
 
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
@@ -72,7 +73,7 @@ private struct CompanionContentPreviews: ViewModifier {
             })
             .environment(\.companionContentPresenter, .init(richContentAvailable: store.richContentAvailable(for: target),
                                                              contentRoots: archiveRoots ?? store.contentRoots(for: target), open: { selected = $0 },
-                                                             fileStats: fileStats, details: details, loadDetails: { reference in
+                                                             fileStats: store.host(for: target)?.canStatFiles == true ? fileStats : .init(), details: details, loadDetails: { reference in
                     guard !detailsLoading else { return }
                     detailsLoading = true
                     let epoch = detailsEpoch
@@ -90,7 +91,7 @@ private struct CompanionContentPreviews: ViewModifier {
                     .filter { seen.insert($0).inserted }.prefix(CompanionFileStatCache.capacity))
             }
             .task(id: CompanionStatRequest(target: target, session: archiveSessionID ?? store.conversation(for: target).sessionID,
-                                          paths: candidatePaths, enabled: store.host(for: target)?.canStatFiles == true && store.richContentAvailable(for: target))) {
+                                          paths: candidatePaths, revision: statRevision, enabled: store.host(for: target)?.canStatFiles == true && store.richContentAvailable(for: target))) {
                 let scope = "\(target.hostID)/\(target.agentID)/\(archiveSessionID ?? store.conversation(for: target).sessionID ?? "live")"
                 if statScope != scope { fileStats = .init(); statScope = scope }
                 let generation = fileStats.begin()
@@ -110,8 +111,16 @@ private struct CompanionContentPreviews: ViewModifier {
                     }
                 }
             }
+            #if DEBUG
+            .overlay(alignment: .topTrailing) {
+                if CompanionContentAcceptanceFixture.enabled && ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
+                    Button("Confirm sample file stat") { CompanionContentAcceptanceFixture.statReleased = true }
+                        .accessibilityIdentifier("fixture-release-file-stat")
+                }
+            }
+            #endif
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
-            .onChange(of: roots) { _, _ in invalidateDetails(); fileStats = .init() }
+            .onChange(of: roots) { _, _ in invalidateDetails(); fileStats = .init(); statRevision = UUID() }
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 detailsEpoch = UUID(); details.removeAll()
@@ -145,6 +154,7 @@ private struct CompanionStatRequest: Hashable {
     var target: CompanionTarget
     var session: String?
     var paths: [String]
+    var revision: UUID
     var enabled: Bool
 }
 private struct CompanionStatCandidates: PreferenceKey {

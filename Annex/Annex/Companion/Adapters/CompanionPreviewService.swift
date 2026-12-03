@@ -555,7 +555,7 @@ import ClubhouseTransport
                 .init(id: "prototype", name: "Old prototype", agents: [
                     agent("prototype", "birch", "Birch", "Spike the sync engine", .sleeping, minutesAgo: 60 * 24 * 21, color: "amber")
                 ], color: "amber", emoji: "🧪")
-            ], richContentAvailable: true, canResolveLinks: true, canSpawn: true, canCreateDurable: true, canEditSettings: true, canStopAgents: true,
+            ], richContentAvailable: true, canResolveLinks: true, canStatFiles: true, canSpawn: true, canCreateDurable: true, canEditSettings: true, canStopAgents: true,
                canAnswerPersistentApprovals: true, canSetFreeAgentMode: true, canSetAccess: true, canSetContextWindow: contextWindow, canOrchestrate: true, providers: [.init(id: "claude-code", name: "Claude Code")], attachments: attachments,
                canAnswerHelperRequests: true, helperRequests: helperRequests,
                terminal: .init(projectShell: true, agentShell: true, agentAttach: true),
@@ -892,6 +892,25 @@ import ClubhouseTransport
             print("MOBILE_LINK_PREVIEW_READ scenario=\(scenario) route=\(route)")
         }
         #endif
+    }
+
+    func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
+        #if DEBUG && canImport(UIKit)
+        if CompanionContentAcceptanceFixture.enabled {
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
+                while !CompanionContentAcceptanceFixture.statReleased { try await Task.sleep(for: .milliseconds(20)) }
+                return Set(paths.filter { $0 == "sample.md" })
+            }
+            return Set(paths.filter {
+                switch CompanionContentAcceptanceFixture.resolve($0) {
+                case .missing, .notAllowed: false
+                default: true
+                }
+            })
+        }
+        #endif
+        // This sample service constructs synthetic previews for its sample paths; no filesystem IO.
+        return Set(paths)
     }
 
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
