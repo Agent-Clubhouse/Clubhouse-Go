@@ -35,6 +35,7 @@ struct CompanionComponentGallery: View {
         var agent = CompanionGalleryData.hosts().flatMap(\.allAgents).first { $0.id == target }!
         agent.name = "Sample agent"
         agent.status = sample == .sleeping ? .sleeping : sample == .working ? .working : sample == .pending ? .approval : .idle
+        agent.isSleepingOnDesktop = sample == .sleeping
         agent.capabilities = sample == .sleeping ? [.chat, .wake] : [.chat, .steer, .cancel, .approve, .answer]
         agent.slashCommands = [.init(name: "sample", description: "Show the sample result", inputHint: nil), .init(name: "review", description: "Review sample components", inputHint: nil)]
         agent.capabilities.insert(.slashCommands)
@@ -87,6 +88,7 @@ struct CompanionComponentGallery: View {
         }
         .onChange(of: sample) { _, value in
             memory = CompanionComposerMemory()
+            store.apply(.hosts(CompanionGalleryData.hosts(status: agent.status)))
             store.drafts[target] = value == .slash ? "/" : "Sample message"
         }
     }

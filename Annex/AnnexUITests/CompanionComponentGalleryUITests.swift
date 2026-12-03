@@ -45,6 +45,9 @@ import XCTest
         for appearance in ["Dark", "Light"] {
             for (index, sample) in samples.enumerated() {
                 XCTAssertTrue(app.navigationBars[sample].waitForExistence(timeout: 10))
+                if sample == "Sleeping composer" {
+                    XCTAssertTrue(app.buttons["companion-wake"].isEnabled, "The connected sleeping sample can wake")
+                }
                 if sample == "Slash menu" {
                     let composer = app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch
                     XCTAssertTrue(composer.waitForExistence(timeout: 5))

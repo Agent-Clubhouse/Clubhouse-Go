@@ -33,7 +33,7 @@ import ClubhouseTransport
             .init(id: "sample-b", label: "Composer", detail: "Review controls")], allowsMultiple: false, allowsFreeText: true)])
     static let tools = [CompanionTool(id: "sample-read", name: "Read", summary: "Sample.swift", output: "Sample output: 24 lines read.", state: .completed, kind: .read),
                         CompanionTool(id: "sample-search", name: "Search", summary: "sample", state: .completed, kind: .search)]
-    static func hosts() -> [CompanionHost] {
+    static func hosts(status: CompanionAgentStatus = .idle) -> [CompanionHost] {
         var hosts = CompanionPreviewService.hosts(now: Date(timeIntervalSince1970: 1_800_000_000), contextWindow: true)
         for h in hosts.indices {
             hosts[h].name = "Sample desktop"
@@ -44,6 +44,12 @@ import ClubhouseTransport
                 for a in hosts[h].projects[p].agents.indices {
                     hosts[h].projects[p].agents[a].name = "Sample agent"
                     hosts[h].projects[p].agents[a].subtitle = "Sample task"
+                    if hosts[h].projects[p].agents[a].id == target {
+                        hosts[h].projects[p].agents[a].status = status
+                        hosts[h].projects[p].agents[a].isSleepingOnDesktop = status == .sleeping
+                        hosts[h].projects[p].agents[a].capabilities = status == .sleeping
+                            ? [.chat, .wake] : [.chat, .steer, .cancel, .approve, .answer]
+                    }
                 }
             }
         }
