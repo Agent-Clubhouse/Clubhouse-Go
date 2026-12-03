@@ -11,10 +11,10 @@ struct CompanionHTMLFixtureGallery: View {
         NavigationStack {
             List {
                 Section("Sample acceptance pages") { ForEach(acceptance, id: \.self) { link($0) } }
+                Section("Native interaction probes") { ForEach(supplements.keys.sorted(), id: \.self) { link($0) } }
                 Section("Isolated hostile fixtures") {
                     ForEach(CompanionHTMLFixtureSample.sources.keys.sorted().filter { !acceptance.contains($0) }, id: \.self) { link($0) }
                 }
-                Section("Native interaction probes") { ForEach(supplements.keys.sorted(), id: \.self) { link($0) } }
                 NavigationLink("HTML remote permissions") { CompanionHTMLPermissionSettings() }
             }.navigationTitle("HTML fixture gallery")
         }
