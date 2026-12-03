@@ -1,0 +1,21 @@
+{
+  "baselineHead": "27a532a9ebe99c9c82fd8b6fba52c8a449612dfb",
+  "uiProductHead": "4796e9807539989ad90bb4d9550e11f246bee2b5",
+  "reviewHead": "23127cb2e5ef250d3071fe33cd886e792d84b8c1",
+  "appTree": "15af87ecec38331ef385cdfdf352c604b71522f8",
+  "uiTestTree": "e4d29c76fdbf2db627546ec9d42df23c550e9d67",
+  "deltaFromUIHead": [
+    "Tests/CompanionDomainTests/CompanionContentMetadataTests.swift"
+  ],
+  "baselineUITests": {
+    "passed": 2,
+    "failed": 0
+  },
+  "afterUITests": {
+    "passed": 7,
+    "failed": 0
+  },
+  "device": "Owned go-previews-26.5, iPhone 17 Pro, iOS 26.5 23F73",
+  "data": "Built-in synthetic sample desktop only",
+  "note": "Final review head changes only package-test framework; app and UI-test trees are identical to the UI-tested commit. Final-head package CI is tracked on PR #766."
+}
