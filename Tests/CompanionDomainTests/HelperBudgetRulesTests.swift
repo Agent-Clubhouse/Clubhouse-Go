@@ -50,6 +50,32 @@ import Testing
 }
 
 @Suite @MainActor struct HelperBudgetAdmissionTests {
+    @Test(arguments: ["no-read", "wrong-revision", "project-scope", "no-auto-mode"])
+    func budgetAuthorityCannotBeInferredFromAnotherReadOrScope(_ scenario: String) async throws {
+        guard case .object(var raw) = try ContractFixtures.body("helper-routing.json", "bare"),
+              case .object(var feature) = try ContractFixtures.body("capabilities.json")["helperRouting"] else {
+            throw AnnexTransportError.malformedResponse
+        }
+        raw["autoBudget"] = .object(["policy": .null, "invalid": .bool(false), "editable": .bool(true)])
+        if scenario == "no-auto-mode" { feature["modes"] = .array([.string("preset")]) }
+        let page = AnnexJSON.object(raw), capability = AnnexJSON.object(feature)
+        let h = try await LiveServiceHarness.start { transport in
+            await transport.addCommands(["helperRouting.update"])
+            await transport.setFeature("helperRouting", capability)
+            await transport.setRead("helperRouting", page)
+        }
+        defer { h.stop() }
+        if scenario != "no-read" { _ = try await h.service.helperRouting(hostID: LiveServiceHarness.hostID) }
+        let policy = AnnexHelperRoutingUpdate.AutoBudgetPolicy(enabled: true, reserves: ["claude-code": 10, "codex-cli": 20])
+        let update = AnnexHelperRoutingUpdate(revision: scenario == "wrong-revision" ? "another-reading" : raw["revision"]?.string ?? "",
+            scope: scenario == "project-scope" ? "project" : "app", projectId: scenario == "project-scope" ? "project" : nil,
+            autoBudgetPolicy: policy)
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.updateHelperRouting(update, hostID: LiveServiceHarness.hostID, clientCommandID: "refused-budget")
+        }
+        #expect(await h.transport.executed.isEmpty)
+    }
+
     @Test func aBudgetWriteRequiresAnEditableReadAtItsOriginalRevision() async throws {
         for editable in [false, true] {
             guard case .object(var raw) = try ContractFixtures.body("helper-routing.json", "bare") else { throw AnnexTransportError.malformedResponse }

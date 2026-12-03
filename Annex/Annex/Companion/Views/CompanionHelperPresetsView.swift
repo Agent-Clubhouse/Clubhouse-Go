@@ -72,10 +72,12 @@ struct CompanionHelperPresetsView: View {
                 Section("Auto budget") {
                     CompanionHelperBudgetReadout(budget: page.autoBudget, providerName: providerName)
                     if projectID == nil, agentID == nil, page.autoBudget?.editable == true,
-                       host?.helperRouting?.modes.contains("auto") == true {
+                       host?.helperRouting?.modes.contains("auto") == true,
+                       host?.helperRouting?.scopes.contains("app") == true {
                         NavigationLink("Edit Auto budget") {
                             CompanionHelperBudgetEditor(store: store, screen: screen, hostID: hostID, page: page)
-                        }.disabled(!canEdit).accessibilityIdentifier("helper-budget-edit")
+                        }.disabled(host?.connection.canOperate != true || host?.canEditHelperPresets != true || screen.saving)
+                            .accessibilityIdentifier("helper-budget-edit")
                     }
                 }
                 Section("Scheduled preferences") {
