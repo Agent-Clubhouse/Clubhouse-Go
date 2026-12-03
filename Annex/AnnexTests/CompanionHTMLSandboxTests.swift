@@ -98,8 +98,13 @@ import WebKit
         XCTAssertEqual(capture as? String, "undefined")
         let storageDenied = try await view.evaluateJavaScript("(()=>{try{localStorage.setItem('probe','1');return false}catch{return true}})()")
         XCTAssertEqual(storageDenied as? Bool, true)
-        let cookiesDenied = try await view.evaluateJavaScript("(()=>{try{document.cookie='probe=1';return false}catch{return true}})()")
-        XCTAssertEqual(cookiesDenied as? Bool, true)
+        // WebKit may silently ignore an opaque-origin cookie write instead of throwing.
+        let visibleCookies = try await view.evaluateJavaScript("(()=>{try{document.cookie='probe=1';return document.cookie}catch{return ''}})()")
+        XCTAssertEqual(visibleCookies as? String, "")
+        let storedCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+            view.configuration.websiteDataStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+        }
+        XCTAssertFalse(storedCookies.contains { $0.name == "probe" })
         let bridge = try await view.evaluateJavaScript("typeof window.webkit?.messageHandlers?.clubhouse")
         XCTAssertEqual(bridge as? String, "undefined")
         let probe = NativeOriginProbe(downstream: try XCTUnwrap(coordinator))

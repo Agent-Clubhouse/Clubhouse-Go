@@ -29,8 +29,8 @@ import CryptoKit
                 XCTAssertTrue(app.webViews.firstMatch.staticTexts["2 example tasks"].waitForExistence(timeout: 5))
             }
             capture(app, name: "Shared fixture \(name) default")
-            XCTAssertFalse(app.buttons["companion-html-remote"].exists)
-            XCTAssertFalse(app.buttons["companion-html-remember"].exists)
+            XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remote").firstMatch.exists)
+            XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remember").firstMatch.exists)
             XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
             XCTAssertTrue(app.buttons["Open in browser / full view"].exists)
             capture(app, name: "Shared fixture \(name) remote unavailable by policy")
@@ -39,7 +39,7 @@ import CryptoKit
     }
     func testRemoteStaysUnavailableSourceIsExactAndBusyLoopKeepsNativeControlsResponsive() {
         let app = launchGallery(); open("c-inline-report.html", app: app)
-        XCTAssertFalse(app.buttons["companion-html-remote"].exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remote").firstMatch.exists)
         app.segmentedControls["companion-html-mode"].buttons["Source"].tap()
         let source = app.textViews["companion-file-source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
@@ -47,7 +47,7 @@ import CryptoKit
         XCTAssertEqual(SHA256.hash(data: Data(exactSource.utf8)).map { String(format: "%02x", $0) }.joined(), "c295632f70320b1dd4db54421035a30acbce72aaf692a31f5323e29ffc550795")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         open("c-inline-report.html", app: app)
-        XCTAssertFalse(app.buttons["companion-html-remote"].exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remote").firstMatch.exists)
         XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         open("busy-loop.html", app: app)
