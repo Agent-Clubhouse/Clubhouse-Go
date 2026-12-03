@@ -5,7 +5,10 @@ import XCTest
         let arguments = ["--companion-preview", "--companion-preview-light"] + (offered ? ["--companion-preview-execution-policy"] : []) + flags
         let app = launchApp(arguments, attempts: 1)
         let row = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-juniper").firstMatch
-        XCTAssertTrue(scrollTo(row, in: app, maxSwipes: 7))
+        let fold = app.descendants(matching: .any).matching(identifier: "fold-quiet-preview-studio-clubhouse").firstMatch
+        scrollUntilExists(fold, in: app)
+        expandFold(fold, revealing: row, in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
         let settings = app.buttons["Agent settings"]
         longPressUntilMenu(row, shows: settings)
         waitAndTap(settings, until: app.descendants(matching: .any).matching(identifier: "agent-settings-summary").firstMatch, attempts: 1)
