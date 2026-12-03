@@ -14,6 +14,23 @@ import CryptoKit
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
+    func testExplicitFullViewShowsInlineReportAndReturnsToSource() {
+        let app = launchGallery(); open("c-inline-report.html", app: app)
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10))
+        let notice = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Full view leaves the preview sandbox")).firstMatch
+        XCTAssertTrue(notice.exists)
+        app.buttons["companion-html-full-view"].tap()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 15))
+        let browser = app.webViews.firstMatch
+        XCTAssertTrue(browser.staticTexts["Self-contained report"].waitForExistence(timeout: 15))
+        XCTAssertTrue(browser.staticTexts["Total: 80"].waitForExistence(timeout: 10))
+        capture(app, name: "Explicit full view outside the preview sandbox")
+        done.tap()
+        XCTAssertTrue(browser.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.textViews["companion-file-source"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remote").firstMatch.exists)
+    }
     func testSharedAcceptancePagesWithRemoteLoadingUnavailable() {
         let app = launchGallery()
         for (name, heading) in [("a-cdn-chart.html", "Quarterly chart"), ("b-web-font-image.html", "A page with a web font and an image"),
