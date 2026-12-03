@@ -7,6 +7,8 @@ import XCTest
         XCTAssertTrue(agent.waitForExistence(timeout: 15))
         XCTAssertTrue(scrollTo(agent, in: app))
         waitAndTap(agent, until: app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch)
+        let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Sample files:")).firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 10), "Pending stat must preserve the message text")
         let release = app.buttons["fixture-release-file-stat"]
         XCTAssertTrue(release.waitForExistence(timeout: 10))
         XCTAssertEqual(app.buttons.matching(identifier: "companion-content-link").count, 0)
