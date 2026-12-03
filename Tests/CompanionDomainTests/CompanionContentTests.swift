@@ -63,5 +63,9 @@ func versionsTagsIssueRefsAndHashesInCodeSpansNeverBecomeFileChips(text: String)
             reference.markdownLineTarget?.reference.label ?? reference.label
         }
         #expect(actual == expected, "Desktop detection parity: \(input)")
+        if !input.contains(where: { $0.isWhitespace || $0 == "/" || $0 == "\\" }) {
+            #expect(CompanionContentReference.files(in: "`\(input)`").map(\.label) == expected,
+                    "Bare filename rules also apply to code spans: \(input)")
+        }
     }
 }

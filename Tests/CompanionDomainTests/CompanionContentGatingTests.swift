@@ -43,8 +43,8 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
     }
 
     @Test func toolReferencesAreDedupedAndStable() {
-        let tool = CompanionTool(id: "t", name: "Read", summary: "", output: "`b.txt` `a.txt` `b.txt` `/tmp/x.png`", state: .completed, images: [.image(mediaRef), .image(mediaRef)])
-        #expect(CompanionContentReference.references(in: .tool(tool)) == [.file("/tmp/x.png"), .file("a.txt"), .file("b.txt"), .image(mediaRef)])
+        let tool = CompanionTool(id: "t", name: "Read", summary: "", output: "`bb.txt` `aa.txt` `bb.txt` `/tmp/x.png`", state: .completed, images: [.image(mediaRef), .image(mediaRef)])
+        #expect(CompanionContentReference.references(in: .tool(tool)) == [.file("/tmp/x.png"), .file("aa.txt"), .file("bb.txt"), .image(mediaRef)])
     }
 
     @Test func onlyAssistantMessagesOfferFileLinks() {
@@ -56,18 +56,18 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
     }
 
     @Test func foldedToolGroupsCollectTheirToolsReferences() {
-        let a = CompanionTool(id: "a", name: "Read", summary: "", output: "`a.txt`", state: .completed)
+        let a = CompanionTool(id: "a", name: "Read", summary: "", output: "`aa.txt`", state: .completed)
         let b = CompanionTool(id: "b", name: "Read", summary: "", output: nil, state: .completed, images: [.image(mediaRef)])
-        #expect(CompanionContentReference.references(in: CompanionTimelineRow.tools([a, b])) == [.file("a.txt"), .image(mediaRef)])
+        #expect(CompanionContentReference.references(in: CompanionTimelineRow.tools([a, b])) == [.file("aa.txt"), .image(mediaRef)])
     }
 }
 
 @Suite struct CompanionContentGatingTests {
     private let rows: [CompanionTimelineRow] = [
-        .item(.message(.init(id: "1", role: .assistant, text: "Wrote `a.txt`"))),
+        .item(.message(.init(id: "1", role: .assistant, text: "Wrote `aa.txt`"))),
         .item(.message(.init(id: "2", role: .assistant, text: "Nothing to open"))),
         .item(.tool(.init(id: "t", name: "Read", summary: "", output: nil, state: .running, images: [.image(mediaRef)]))),
-        .item(.message(.init(id: "3", role: .user, text: "`b.txt`")))
+        .item(.message(.init(id: "3", role: .user, text: "`bb.txt`")))
     ]
 
     @Test func linksAreHiddenWhenRichContentIsOff() {

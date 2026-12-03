@@ -50,11 +50,12 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
     /// commit hashes stay plain text instead of becoming chips that resolve to nothing on the desktop.
     static func looksLikeFileName(_ name: String) -> Bool {
         let ext = URL(fileURLWithPath: name).pathExtension
-        guard let first = ext.first, first.isASCII, first.isLetter, ext.count <= 16,
+        guard let first = ext.first, first.isASCII, first.isLetter, ext.count >= 2, ext.count <= 10,
               ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else { return false }
         // Semantic-version shaped (`v1.2.3`, `1.2.3-rc.1+build.5`) even when a later part has letters.
         let version = #"^[vV]?\d+(\.\d+)+([-+][0-9A-Za-z.-]+)?$"#
         return name.range(of: version, options: .regularExpression) == nil
+            && name.range(of: #"^[A-Za-z_][\w.-]*[^\/.]\.[A-Za-z][A-Za-z0-9]{1,9}$"#, options: .regularExpression) != nil
     }
     static func pathWithoutLocation(_ value: String) -> String {
         guard let regex = try? NSRegularExpression(pattern: #"^(.+?)(?::[0-9]{1,7}(?:(?::|-)[0-9]{1,7})?|#L[0-9]{1,7}(?:-L?[0-9]{1,7})?)$"#),
@@ -75,7 +76,7 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
                 && path.range(of: #"^\d+[\\/]\d+"#, options: .regularExpression) == nil
                 && (parts.count >= 3 || path.range(of: extensionPattern, options: .regularExpression) != nil)
         }
-        return looksLikeFileName(path) && path.range(of: #"^[A-Za-z_][\w.-]*[^\/.]\.[A-Za-z][A-Za-z0-9]{1,9}$"#, options: .regularExpression) != nil
+        return looksLikeFileName(path)
     }
 
     /// A relative-path candidate, resolved by the desktop against the agent's base folder.
