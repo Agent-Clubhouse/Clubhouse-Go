@@ -193,7 +193,7 @@ private struct CompanionContentPage: View {
                     switch linkError {
                     case .missing:
                         ContentUnavailableView(linkError.localizedDescription, systemImage: "questionmark.folder",
-                                               description: Text("Nothing is at this link on your desktop."))
+                                               description: Text("Your desktop has no file at this path. It may have moved or been deleted, or this text wasn't a file name."))
                             .accessibilityIdentifier("companion-link-missing")
                     case .notAllowed:
                         ContentUnavailableView(linkError.localizedDescription, systemImage: "lock",

@@ -33,6 +33,15 @@ import Testing
     #expect(!CompanionContentReference.validMediaReference("../../secret.png"))
     #expect(CompanionContentReference.validMediaReference(String(repeating: "a", count: 64) + ".png"))
 }
+@Test(arguments: ["v0.43.0-beta.10", "v1.2.3", "0.43.0", "1.2.3-rc.1+build.5", "notes.10", "#4316", "a1b2c3d4e5f6", "9f1e2678a996aacc71bf88fd2cfad6d07978b8a9"])
+func versionsTagsIssueRefsAndHashesInCodeSpansNeverBecomeFileChips(text: String) {
+    // A bare code span with no path separator is a file candidate only when its extension names a file type.
+    #expect(CompanionContentReference.files(in: "Released `\(text)` today") == [])
+}
+@Test func realFileNamesInCodeSpansStillBecomeChips() {
+    #expect(CompanionContentReference.files(in: "`file.md` `notes.txt` `archive.tar.gz` `data.v2` `src/v1.2/config.json`")
+        == [.file("file.md"), .file("notes.txt"), .file("archive.tar.gz"), .file("data.v2"), .file("src/v1.2/config.json")])
+}
 @Test func imageReferencesSurvivePartialToolUpdatesButRejectUntrustedPaths() {
     var projector = CompanionChatProjector()
     let ref = String(repeating: "a", count: 64) + ".png"
