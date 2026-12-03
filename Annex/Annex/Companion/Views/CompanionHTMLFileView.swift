@@ -11,7 +11,7 @@ struct CompanionHTMLFileView: View {
     @State private var retry = 0
     @State private var ownerID = UUID()
     @State private var consent = CompanionHTMLConsentStore.shared
-    private var remote: Bool { !blockedForView && (perViewRemote || identity.map(consent.permits) == true) }
+    private var remote: Bool { CompanionHTMLPreviewPolicy.remoteContentEnabled && !blockedForView && (perViewRemote || identity.map(consent.permits) == true) }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Picker("HTML view", selection: $sourceMode) { Text("Preview").tag(false); Text("Source").tag(true) }
@@ -27,21 +27,27 @@ struct CompanionHTMLFileView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(remote ? "Remote content is allowed. Page data may be sent to remote servers. Navigation, downloads and app access remain blocked." : "Remote content is blocked. Inline scripts and styles run in the preview sandbox.")
                         .font(.caption).foregroundStyle(.secondary)
-                    if let identity, consent.permits(identity) {
+                    if CompanionHTMLPreviewPolicy.remoteContentEnabled, let identity, consent.permits(identity) {
                         Text("Remembered permission: \(identity.fileID.map { String($0.prefix(12)) } ?? String(identity.projectID.prefix(12))) • revocable in Settings")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    HStack {
-                        Button(remote ? "Block remote content for this view" : "Load remote content") {
-                            if remote { perViewRemote = false; blockedForView = true }
-                            else { blockedForView = false; perViewRemote = true }
-                        }.accessibilityIdentifier("companion-html-remote")
-                        if let identity {
-                            Menu("Remember…") {
-                                if identity.fileID != nil { Button("Remember for this file") { consent.remember(identity, scope: .file); perViewRemote = false; blockedForView = false } }
-                                Button("Remember for this project") { consent.remember(identity, scope: .project); perViewRemote = false; blockedForView = false }
-                            }.accessibilityIdentifier("companion-html-remember")
+                    if CompanionHTMLPreviewPolicy.remoteContentEnabled {
+                        HStack {
+                            Button(remote ? "Block remote content for this view" : "Load remote content") {
+                                if remote { perViewRemote = false; blockedForView = true }
+                                else { blockedForView = false; perViewRemote = true }
+                            }.accessibilityIdentifier("companion-html-remote")
+                            if let identity {
+                                Menu("Remember…") {
+                                    if identity.fileID != nil { Button("Remember for this file") { consent.remember(identity, scope: .file); perViewRemote = false; blockedForView = false } }
+                                    Button("Remember for this project") { consent.remember(identity, scope: .project); perViewRemote = false; blockedForView = false }
+                                }.accessibilityIdentifier("companion-html-remember")
+                            }
                         }
+                    } else {
+                        Text("Remote loading is unavailable in this version. Open full view to load remote libraries, fonts, images or data outside the preview sandbox.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("companion-html-remote-disabled")
                     }
                 }
                 CompanionHTMLSandbox(source: content.text ?? "", remote: remote, stopped: { reason = $0 }, ownerID: ownerID).id("\(retry):\(remote)")

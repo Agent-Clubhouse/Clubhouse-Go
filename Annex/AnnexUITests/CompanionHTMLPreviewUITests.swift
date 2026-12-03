@@ -14,7 +14,7 @@ import CryptoKit
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
-    func testSharedAcceptancePagesInDefaultAndRemoteModes() {
+    func testSharedAcceptancePagesWithRemoteLoadingUnavailable() {
         let app = launchGallery()
         for (name, heading) in [("a-cdn-chart.html", "Quarterly chart"), ("b-web-font-image.html", "A page with a web font and an image"),
                                 ("c-inline-report.html", "Self-contained report"), ("d-agent-dashboard.html", "Operations dashboard")] {
@@ -23,28 +23,23 @@ import CryptoKit
             if name == "a-cdn-chart.html" { XCTAssertTrue(app.webViews.firstMatch.staticTexts["Chart library blocked until remote content is allowed."].exists) }
             if name == "b-web-font-image.html" { XCTAssertTrue(app.webViews.firstMatch.staticTexts["Web font blocked"].waitForExistence(timeout: 10)) }
             if name == "c-inline-report.html" { XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10)) }
-            capture(app, name: "Shared fixture \(name) default")
-            app.buttons["companion-html-remote"].tap()
-            if name == "a-cdn-chart.html" {
-                XCTAssertTrue(app.webViews.firstMatch.staticTexts["Chart loaded"].waitForExistence(timeout: 30), "CDN reachability/rendering is required; failure is not a pass")
-            }
-            if name == "b-web-font-image.html" {
-                XCTAssertTrue(app.webViews.firstMatch.staticTexts["Web font loaded"].waitForExistence(timeout: 30))
-                XCTAssertTrue(app.webViews.firstMatch.images["Rocket image (remote content)"].exists)
-            }
-            if name == "c-inline-report.html" { XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10)) }
             if name == "d-agent-dashboard.html" {
-                XCTAssertTrue(app.webViews.firstMatch.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Remote metadata loaded:")).firstMatch.waitForExistence(timeout: 30))
+                XCTAssertTrue(app.webViews.firstMatch.staticTexts["3 example tasks"].waitForExistence(timeout: 10))
                 app.webViews.firstMatch.buttons["Show active only"].tap()
-                XCTAssertTrue(app.webViews.firstMatch.staticTexts["2 example tasks"].exists)
+                XCTAssertTrue(app.webViews.firstMatch.staticTexts["2 example tasks"].waitForExistence(timeout: 5))
             }
-            capture(app, name: "Shared fixture \(name) remote")
+            capture(app, name: "Shared fixture \(name) default")
+            XCTAssertFalse(app.buttons["companion-html-remote"].exists)
+            XCTAssertFalse(app.buttons["companion-html-remember"].exists)
+            XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
+            XCTAssertTrue(app.buttons["Open in browser / full view"].exists)
+            capture(app, name: "Shared fixture \(name) remote unavailable by policy")
             app.navigationBars.buttons.element(boundBy: 0).tap()
         }
     }
-    func testConsentResetsSourceIsExactAndBusyLoopKeepsNativeControlsResponsive() {
+    func testRemoteStaysUnavailableSourceIsExactAndBusyLoopKeepsNativeControlsResponsive() {
         let app = launchGallery(); open("c-inline-report.html", app: app)
-        app.buttons["companion-html-remote"].tap()
+        XCTAssertFalse(app.buttons["companion-html-remote"].exists)
         app.segmentedControls["companion-html-mode"].buttons["Source"].tap()
         let source = app.textViews["companion-file-source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
@@ -52,7 +47,8 @@ import CryptoKit
         XCTAssertEqual(SHA256.hash(data: Data(exactSource.utf8)).map { String(format: "%02x", $0) }.joined(), "c295632f70320b1dd4db54421035a30acbce72aaf692a31f5323e29ffc550795")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         open("c-inline-report.html", app: app)
-        XCTAssertEqual(app.buttons["companion-html-remote"].label, "Load remote content")
+        XCTAssertFalse(app.buttons["companion-html-remote"].exists)
+        XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         open("busy-loop.html", app: app)
         let stopped = app.staticTexts["companion-html-unavailable"]

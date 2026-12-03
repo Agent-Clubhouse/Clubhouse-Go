@@ -21,10 +21,10 @@ import ClubhouseTransport
             let rules = try JSONSerialization.jsonObject(with: Data(CompanionHTMLPreviewPolicy.rules(remote: remote, documentURL: url).utf8)) as! [[String: Any]]
             #expect((rules[0]["trigger"] as? [String: String])?["url-filter"] == ".*")
             #expect((rules[0]["action"] as? [String: String])?["type"] == "block")
-            if remote {
-                #expect(rules.contains { (($0["trigger"] as? [String: Any])?["resource-type"] as? [String])?.contains("websocket") == true })
-                #expect((rules.last?["action"] as? [String: String])?["type"] == "block-cookies")
-            }
+            #expect(!CompanionHTMLPreviewPolicy.remoteContentEnabled)
+            #expect(rules.count == 3) // deny all; exact owned document; embedded data/blob resources
+            #expect(!rules.contains { (($0["trigger"] as? [String: Any])?["url-filter"] as? String) == "^https?://" })
+            #expect(!CompanionHTMLPreviewPolicy.csp(remote: remote).contains("https:"))
         }
     }
     @Test func testDocumentFilterPreservesScriptDataButRemovesIdentityAndHints() throws {
