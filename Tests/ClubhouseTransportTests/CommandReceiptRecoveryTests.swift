@@ -145,7 +145,14 @@ private func receiptCommand(kind: AnnexCommand.Kind = .stop(agentID: "fixture-ag
         await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)) { try await transport.execute(command) }
         clock.advance(by: .seconds(3601))
         await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)) { try await transport.execute(command) }
-        #expect(await io.requests.filter { $0.httpMethod == "POST" }.count == 1)
+        await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)) { try await transport.recoverCommandReceipt(command) }
+        let requests = await io.requests
+        let steps = requests.map { "\($0.httpMethod ?? "GET") \($0.url?.path ?? "")\($0.url?.query.map { "?" + $0 } ?? "")" }
+        #expect(steps == ["GET /api/v1/mobile/capabilities", "POST /api/v1/mobile/commands?receiptVersion=1",
+            "GET /api/v1/mobile/command-receipt?epoch=fixture-epoch&commandId=fixture-command", "GET /api/v1/mobile/capabilities"])
+        #expect(requests.filter { $0.httpMethod == "POST" }.count == 1)
+        let onlyPairedHost = requests.allSatisfy { $0.url?.host == "127.0.0.1" && $0.url?.port == 7432 && $0.url?.scheme == "https" }
+        #expect(onlyPairedHost)
     }
 
     @Test func cancellationAfterDispatchDoesNotPostOrLookUpAgain() async throws {
