@@ -1,0 +1,74 @@
+import XCTest
+
+@MainActor final class CompanionStructuredFileUITests: ReliableUITestCase {
+    private func launchFiles() -> XCUIApplication {
+        let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-structured-files"], attempts: 1)
+        let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
+        XCTAssertTrue(river.waitForExistence(timeout: 15))
+        XCTAssertTrue(scrollTo(river, in: app))
+        waitAndTap(river, until: app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch)
+        return app
+    }
+    private func open(_ name: String, app: XCUIApplication) {
+        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", name)).firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(chip, in: app))
+        waitAndTap(chip, until: app.navigationBars[name])
+    }
+    private func capture(_ app: XCUIApplication, name: String) {
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = name; screenshot.lifetime = .keepAlways; add(screenshot)
+    }
+    /// Also runs on the preceding product head with this sample-only fixture/test overlaid.
+    func testSampleFilesBeforeAndAfter() {
+        let app = launchFiles()
+        for name in ["sample.swift", "sample.json", "sample.csv"] {
+            open(name, app: app)
+            capture(app, name: "Sample desktop file \(name)")
+            app.buttons["companion-preview-done"].tap()
+        }
+    }
+    func testCodeHasExactSourceWrapAndLineNavigation() {
+        let app = launchFiles(); open("sample.swift", app: app)
+        let source = app.textViews["companion-file-source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, "// Sample only\r\nlet greeting = \"Café 🚀\"\r\n")
+        app.segmentedControls["companion-file-mode"].buttons["Source"].tap()
+        XCTAssertEqual(source.value as? String, "// Sample only\r\nlet greeting = \"Café 🚀\"\r\n")
+        app.buttons["companion-source-wrap"].tap()
+        let line = app.textFields["Source line number"]
+        line.tap(); line.typeText("999")
+        app.buttons["companion-source-go"].tap()
+        XCTAssertTrue(app.staticTexts["That line is outside this received preview."].exists)
+        capture(app, name: "Exact code Source with out-of-range line notice")
+    }
+    func testJSONTreeCollapsesAndPrettyViewKeepsExactSourceSeparate() {
+        let app = launchFiles(); open("sample.json", app: app)
+        let tree = app.scrollViews["companion-json-tree"]
+        XCTAssertTrue(tree.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["name: \"Café\""].exists)
+        let container = app.disclosureTriangles.firstMatch
+        if container.exists { container.tap(); container.tap() }
+        app.switches["Pretty-printed text"].tap()
+        let source = app.textViews["companion-file-source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        XCTAssertTrue((source.value as? String ?? "").contains("\n"))
+        app.segmentedControls["companion-file-mode"].buttons["Source"].tap()
+        XCTAssertEqual(source.value as? String, "{\"name\":\"Café\",\"items\":[1,true,null,{\"nested\":\"value\"}]}")
+        capture(app, name: "JSON exact Source")
+    }
+    func testCSVTableAndPartialJSONSourceFallback() {
+        let app = launchFiles(); open("sample.csv", app: app)
+        XCTAssertTrue(app.scrollViews["companion-csv-table"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Row 2, column 2: hello, world"].exists)
+        capture(app, name: "CSV literal table")
+        app.segmentedControls["companion-file-mode"].buttons["Source"].tap()
+        XCTAssertEqual(app.textViews["companion-file-source"].value as? String, "name,note\r\nCafé,\"hello, world\"\r\n")
+        app.buttons["companion-preview-done"].tap()
+        open("partial.json", app: app)
+        XCTAssertTrue(app.segmentedControls["companion-file-mode"].buttons["Source"].isSelected)
+        XCTAssertFalse(app.scrollViews["companion-json-tree"].exists)
+        XCTAssertTrue(app.buttons["Copy partial source"].exists)
+        XCTAssertEqual(app.textViews["companion-file-source"].value as? String, "{\"prefix\":true}")
+        capture(app, name: "Partial JSON exact Source fallback")
+    }
+}
