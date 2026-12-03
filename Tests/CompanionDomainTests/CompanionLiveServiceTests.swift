@@ -812,3 +812,19 @@ private actor LiveTestTransport: AnnexTransporting {
         })
     }
 }
+
+extension CompanionLiveServiceTests {
+    @Test(arguments: [(CompanionWakeChoice.resume, true), (.newSession, false)])
+    func firstMessageUsesTheExplicitSessionChoice(choice: CompanionWakeChoice, resume: Bool) async throws {
+        let transport = LiveTestTransport()
+        await transport.acceptCommands()
+        await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("sleeping"), "hasSession": .bool(true)]))
+        await transport.setHistory(.object(["sessionId": .null, "state": .string("sleeping"), "readOnly": .bool(true), "canStart": .bool(true)]))
+        let (service, store) = try await setup(transport)
+        defer { store.stop() }
+        try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target)?.hasSession == true }
+        _ = try await service.history(for: target)
+        _ = try await service.send(.init(target: target, text: "Review this change", clientCommandID: "first-message", isSteering: false, wakeChoice: choice))
+        #expect(await transport.executedCommands.map(\.kind) == [.start(agentID: "agent", message: "Review this change", resume: resume)])
+    }
+}

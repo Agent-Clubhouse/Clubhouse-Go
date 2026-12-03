@@ -764,3 +764,39 @@ import Testing
     func load() -> [CompanionTarget: String] { values }
     func save(_ drafts: [CompanionTarget: String]) { values = drafts }
 }
+
+extension CompanionStoreTests {
+    @Test func aRefusedFirstMessageRestoresTheDraftAndRetainsItsSessionChoiceForRetry() async throws {
+        let service = TestCompanionService(); service.sendResult = .rejected
+        let store = makeStore(service: service)
+        var desktop = host(id: target.hostID)
+        desktop.projects[0].agents[0].status = .sleeping
+        desktop.projects[0].agents[0].capabilities = [.chat, .wake]
+        store.apply(.hosts([desktop]))
+        store.drafts[target] = "Review this change"
+        await store.sendDraft(to: target, wakeChoice: .newSession)
+        #expect(store.drafts[target] == "Review this change")
+        #expect(service.sent.first?.wakeChoice == .newSession)
+        let item = try #require(store.conversation(for: target).items.first)
+        guard case .message(let message) = item else { Issue.record("Expected local first message"); return }
+        service.sendResult = .accepted
+        await store.retry(messageID: message.id, target: target)
+        #expect(service.sent.count == 2 && service.sent.last?.wakeChoice == .newSession)
+        #expect(service.sent.first?.clientCommandID != service.sent.last?.clientCommandID)
+    }
+    @Test func textEditedDuringARefusedWakeKeepsTheNewerDraft() async {
+        let service = TestCompanionService(); service.shouldSuspendSend = true
+        let store = makeStore(service: service)
+        var desktop = host(id: target.hostID)
+        desktop.projects[0].agents[0].status = .sleeping
+        desktop.projects[0].agents[0].capabilities = [.chat, .wake]
+        store.apply(.hosts([desktop]))
+        store.drafts[target] = "First message"
+        let sending = Task { await store.sendDraft(to: target, wakeChoice: .resume) }
+        while service.sendGate == nil { await Task.yield() }
+        store.drafts[target] = "New typing while waking"
+        service.sendGate?.resume(throwing: CompanionServiceError.rejected("Wake refused"))
+        await sending.value
+        #expect(store.drafts[target] == "New typing while waking")
+    }
+}
