@@ -7,7 +7,7 @@ import CryptoKit
     @Test func everySharedFixtureIsPinnedAndAcceptedAsDataWithinTheSourceBudget() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/HTMLPreview")
         let provenance = try JSONDecoder().decode(Provenance.self, from: Data(contentsOf: root.appendingPathComponent("SOURCE.json")))
-        #expect(provenance.commit == "659eb45026d37b8f9d9d15ef557a11cc877f2ecb")
+        #expect(provenance.commit == "b515840c2690c2ab655f6e391ae2834b1d9582a9")
         #expect(provenance.files.count == 18)
         for entry in provenance.files {
             let data = try Data(contentsOf: root.appendingPathComponent((entry.path as NSString).lastPathComponent))

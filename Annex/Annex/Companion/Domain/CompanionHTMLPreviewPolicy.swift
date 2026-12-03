@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 import Observation
 
-/// iOS mapping: desktop docs/html-preview-policy.md at 3c2d3142. Active rendering remains gated for security review.
+/// iOS mapping: desktop docs/html-preview-policy.md at b515840c. Active rendering remains gated for security review.
 nonisolated enum CompanionHTMLPreviewPolicy {
     static let maximumSourceBytes = 512 * 1024
     static let watchdogSeconds: Double = 5

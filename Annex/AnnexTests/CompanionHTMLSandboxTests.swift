@@ -30,13 +30,20 @@ import WebKit
         XCTAssertFalse(view.configuration.userContentController.userScripts[0].isForMainFrameOnly)
         let ready = await waitUntil { (try? await view.evaluateJavaScript("document.getElementById('result')?.textContent")) as? String == "Inline result: 42" }
         XCTAssertTrue(ready, "The real WebKit engine must execute inline data scripts")
-        XCTAssertEqual(try await view.evaluateJavaScript("location.origin") as? String, "null")
-        XCTAssertEqual(try await view.evaluateJavaScript("typeof RTCPeerConnection") as? String, "undefined")
-        XCTAssertEqual(try await view.evaluateJavaScript("Object.getOwnPropertyDescriptor(globalThis,'RTCPeerConnection').configurable") as? Bool, false)
-        XCTAssertEqual(try await view.evaluateJavaScript("typeof navigator.mediaDevices") as? String, "undefined")
-        XCTAssertEqual(try await view.evaluateJavaScript("(()=>{try{localStorage.setItem('probe','1');return false}catch{return true}})()") as? Bool, true)
-        XCTAssertEqual(try await view.evaluateJavaScript("(()=>{try{document.cookie='probe=1';return false}catch{return true}})()") as? Bool, true)
-        XCTAssertEqual(try await view.evaluateJavaScript("typeof window.webkit?.messageHandlers?.clubhouse") as? String, "undefined")
+        let origin = try await view.evaluateJavaScript("location.origin")
+        XCTAssertEqual(origin as? String, "null")
+        let rtc = try await view.evaluateJavaScript("typeof RTCPeerConnection")
+        XCTAssertEqual(rtc as? String, "undefined")
+        let rtcConfigurable = try await view.evaluateJavaScript("Object.getOwnPropertyDescriptor(globalThis,'RTCPeerConnection').configurable")
+        XCTAssertEqual(rtcConfigurable as? Bool, false)
+        let capture = try await view.evaluateJavaScript("typeof navigator.mediaDevices")
+        XCTAssertEqual(capture as? String, "undefined")
+        let storageDenied = try await view.evaluateJavaScript("(()=>{try{localStorage.setItem('probe','1');return false}catch{return true}})()")
+        XCTAssertEqual(storageDenied as? Bool, true)
+        let cookiesDenied = try await view.evaluateJavaScript("(()=>{try{document.cookie='probe=1';return false}catch{return true}})()")
+        XCTAssertEqual(cookiesDenied as? Bool, true)
+        let bridge = try await view.evaluateJavaScript("typeof window.webkit?.messageHandlers?.clubhouse")
+        XCTAssertEqual(bridge as? String, "undefined")
     }
     func testBusyLoopRetiresFromNativeWatchdogAndReleasesGuest() async {
         for remote in [false, true] {
