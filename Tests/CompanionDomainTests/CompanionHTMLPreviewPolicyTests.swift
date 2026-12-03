@@ -3,7 +3,7 @@ import Testing
 import ClubhouseTransport
 @testable import CompanionDomain
 
-@Suite struct CompanionHTMLPreviewPolicyTests {
+@Suite(.serialized) struct CompanionHTMLPreviewPolicyTests {
     @Test func testDefaultAndRemoteCSPKeepSandboxAndInteractionGuards() {
         let blocked = CompanionHTMLPreviewPolicy.csp(remote: false)
         #expect(blocked.contains("script-src 'unsafe-inline'"))

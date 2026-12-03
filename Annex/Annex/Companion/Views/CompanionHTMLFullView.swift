@@ -8,6 +8,7 @@ import CryptoKit
 struct CompanionHTMLFullViewButton: View {
     let source: String
     let partial: Bool
+    var willOpen: @MainActor () -> Void = {}
     @State private var session: CompanionHTMLFullViewSession?
     @State private var preparing = false
     @State private var error: String?
@@ -15,6 +16,7 @@ struct CompanionHTMLFullViewButton: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Full view leaves the preview sandbox and may load remote content. It opens only this \(partial ? "partial " : "")snapshot.").font(.caption).foregroundStyle(.secondary)
             Button("Open in browser / full view", systemImage: "safari") {
+                willOpen()
                 preparing = true
                 Task {
                     defer { preparing = false }
@@ -49,47 +51,95 @@ private struct CompanionHTMLSafari: UIViewControllerRepresentable {
     }
 }
 
+/// No directory server: only one admitted UUID path, at most four connections and 32 requests for ten minutes.
 @MainActor private final class CompanionHTMLFullViewSession: Identifiable {
-    nonisolated deinit { listener.cancel(); copy.removeIfUnchanged() }
+    nonisolated deinit { listener.stateUpdateHandler = nil; listener.newConnectionHandler = nil; listener.cancel(); connections.close(); copy.removeIfUnchanged() }
     let id = UUID()
     let url: URL
     let listener: NWListener
     let copy: CompanionHTMLTemporaryCopy
-    private init(url: URL, listener: NWListener, copy: CompanionHTMLTemporaryCopy) { self.url = url; self.listener = listener; self.copy = copy }
-    func close() { listener.cancel(); copy.removeIfUnchanged() }
+    let connections: FullViewConnections
+    private init(url: URL, listener: NWListener, copy: CompanionHTMLTemporaryCopy, connections: FullViewConnections) {
+        self.url = url; self.listener = listener; self.copy = copy; self.connections = connections
+    }
+    func close() { listener.stateUpdateHandler = nil; listener.newConnectionHandler = nil; listener.cancel(); connections.close(); copy.removeIfUnchanged() }
     static func create(_ source: String) async throws -> CompanionHTMLFullViewSession {
         guard source.utf8.count <= CompanionHTMLPreviewPolicy.maximumSourceBytes else { throw CompanionStructuredPreviewError.limit }
         let data = Data(source.utf8)
-        let copy = try CompanionHTMLTemporaryCopy.create(source)
+        let copy = try await Task.detached(priority: .utility) { try CompanionHTMLTemporaryCopy.create(source) }.value
         let identifier = UUID().uuidString
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
+        let connections = FullViewConnections()
         do {
             let port = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<NWEndpoint.Port, any Error>) in
-                var resumed = false
-                listener.stateUpdateHandler = { state in
-                    guard !resumed else { return }
+                let ready = FullViewReady(continuation)
+                listener.stateUpdateHandler = { [weak listener] state in
                     switch state {
-                    case .ready: if let port = listener.port { resumed = true; continuation.resume(returning: port) }
-                    case .failed(let error): resumed = true; continuation.resume(throwing: error)
-                    case .cancelled: resumed = true; continuation.resume(throwing: URLError(.cancelled))
+                    case .ready:
+                        if let port = listener?.port { _ = ready.finish(.success(port)); listener?.stateUpdateHandler = nil }
+                    case .failed(let error): _ = ready.finish(.failure(error)); listener?.stateUpdateHandler = nil
+                    case .cancelled: _ = ready.finish(.failure(URLError(.cancelled))); listener?.stateUpdateHandler = nil
                     default: break
                     }
                 }
                 listener.newConnectionHandler = { connection in
+                    guard let token = connections.admit(connection) else { connection.cancel(); return }
                     connection.start(queue: .main)
-                    connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { bytes, _, _, _ in
-                        let request = bytes.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                        let allowed = request.hasPrefix("GET /\(identifier) HTTP/1.")
-                        let body = allowed ? data : Data()
-                        let headers = "HTTP/1.1 \(allowed ? "200 OK" : "404 Not Found")\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
-                        connection.send(content: Data(headers.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { connections.finish(token) }
+                    func receive(_ pending: Data) {
+                        guard pending.count < 4096 else { connections.finish(token); return }
+                        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096 - pending.count) { bytes, _, complete, error in
+                            let request = pending + (bytes ?? Data())
+                            guard error == nil, !request.isEmpty else { connections.finish(token); return }
+                            guard let raw = String(data: request, encoding: .utf8), raw.contains("\r\n\r\n") else {
+                                if complete { connections.finish(token) } else { receive(request) }; return
+                            }
+                            let first = raw.components(separatedBy: "\r\n").first ?? ""
+                            let allowed = first == "GET /\(identifier) HTTP/1.1" || first == "GET /\(identifier) HTTP/1.0"
+                            let body = allowed ? data : Data()
+                            let headers = "HTTP/1.1 \(allowed ? "200 OK" : "404 Not Found")\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
+                            connection.send(content: Data(headers.utf8) + body, completion: .contentProcessed { _ in connections.finish(token) })
+                        }
                     }
+                    receive(Data())
                 }
                 listener.start(queue: .main)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak listener] in
+                    if ready.finish(.failure(URLError(.timedOut))) { listener?.cancel() }
+                }
             }
-            return .init(url: URL(string: "http://127.0.0.1:\(port.rawValue)/\(identifier)")!, listener: listener, copy: copy)
-        } catch { listener.cancel(); copy.removeIfUnchanged(); throw error }
+            let session = CompanionHTMLFullViewSession(url: URL(string: "http://127.0.0.1:\(port.rawValue)/\(identifier)")!, listener: listener, copy: copy, connections: connections)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 600) { [weak session] in session?.close() }
+            return session
+        } catch { listener.stateUpdateHandler = nil; listener.newConnectionHandler = nil; listener.cancel(); connections.close(); copy.removeIfUnchanged(); throw error }
+    }
+}
+
+nonisolated private final class FullViewReady: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<NWEndpoint.Port, any Error>?
+    init(_ continuation: CheckedContinuation<NWEndpoint.Port, any Error>) { self.continuation = continuation }
+    @discardableResult func finish(_ result: Result<NWEndpoint.Port, any Error>) -> Bool {
+        let value = lock.withLock { let value = continuation; continuation = nil; return value }
+        value?.resume(with: result); return value != nil
+    }
+}
+nonisolated private final class FullViewConnections: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active: [UUID: NWConnection] = [:]
+    private var requests = 0
+    private var closed = false
+    func admit(_ connection: NWConnection) -> UUID? {
+        lock.withLock {
+            guard !closed, active.count < 4, requests < 32 else { return nil }
+            requests += 1; let id = UUID(); active[id] = connection; return id
+        }
+    }
+    func finish(_ id: UUID) { lock.withLock { active.removeValue(forKey: id) }?.cancel() }
+    func close() {
+        let values = lock.withLock { closed = true; let values = Array(active.values); active.removeAll(); return values }
+        values.forEach { $0.cancel() }
     }
 }

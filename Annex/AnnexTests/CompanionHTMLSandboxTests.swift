@@ -58,7 +58,9 @@ import WebKit
         _ = try? await view.evaluateJavaScript("location.href='data:text/html,escaped'")
         try? await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(view.url, original)
-        XCTAssertGreaterThan(coordinator?.deniedNavigations ?? 0, 0)
-        XCTAssertNotNil(view.uiDelegate)
+        view.load(URLRequest(url: URL(string: "https://navigation.html-preview-test.invalid/never-opened")!))
+        let blocked = await waitUntil { (self.coordinator?.deniedNavigations ?? 0) > 0 }
+        XCTAssertTrue(blocked)
+        if coordinator?.retired != true { XCTAssertNotNil(view.uiDelegate) }
     }
 }

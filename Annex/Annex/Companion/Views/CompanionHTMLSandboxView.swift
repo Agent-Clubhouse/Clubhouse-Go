@@ -87,7 +87,10 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
                     let identifier = "companion-html-" + UUID().uuidString
                     self.ruleIdentifiers.append(identifier)
                     let rules = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: CompanionHTMLPreviewPolicy.rules(remote: remote, documentURL: url))
-                    guard !self.retired, self.generation == generation, let rules else { return }
+                    guard !self.retired, self.generation == generation, let rules else {
+                        WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in }
+                        return
+                    }
                     webView.configuration.userContentController.removeAllContentRuleLists()
                     webView.configuration.userContentController.add(rules)
                     self.document.url = url; self.document.data = data; self.document.csp = CompanionHTMLPreviewPolicy.csp(remote: remote); self.document.served = false

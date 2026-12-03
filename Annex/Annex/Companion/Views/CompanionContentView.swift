@@ -81,6 +81,7 @@ private struct CompanionContentPreviews: ViewModifier {
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
             .onChange(of: roots) { _, _ in invalidateDetails() }
             .onChange(of: target) { _, _ in invalidateDetails() }
+            .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 detailsEpoch = UUID(); details.removeAll()
             }

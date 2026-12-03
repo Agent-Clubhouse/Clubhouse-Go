@@ -1,15 +1,17 @@
 import SwiftUI
 
 struct CompanionHTMLFileView: View {
+    @Environment(\.scenePhase) private var scenePhase
     let content: CompanionContent
     let identity: CompanionHTMLIdentity?
     @State private var sourceMode = false
     @State private var perViewRemote = false
+    @State private var blockedForView = false
     @State private var reason: String?
     @State private var retry = 0
     @State private var ownerID = UUID()
     @State private var consent = CompanionHTMLConsentStore.shared
-    private var remote: Bool { perViewRemote || identity.map(consent.permits) == true }
+    private var remote: Bool { !blockedForView && (perViewRemote || identity.map(consent.permits) == true) }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Picker("HTML view", selection: $sourceMode) { Text("Preview").tag(false); Text("Source").tag(true) }
@@ -30,14 +32,14 @@ struct CompanionHTMLFileView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     HStack {
-                        Button(remote ? "Block remote content" : "Load remote content") {
-                            if remote { perViewRemote = false; if let identity { consent.revoke(identity) } }
-                            else { perViewRemote = true }
+                        Button(remote ? "Block remote content for this view" : "Load remote content") {
+                            if remote { perViewRemote = false; blockedForView = true }
+                            else { blockedForView = false; perViewRemote = true }
                         }.accessibilityIdentifier("companion-html-remote")
                         if let identity {
                             Menu("Remember…") {
-                                if identity.fileID != nil { Button("Remember for this file") { consent.remember(identity, scope: .file); perViewRemote = false } }
-                                Button("Remember for this project") { consent.remember(identity, scope: .project); perViewRemote = false }
+                                if identity.fileID != nil { Button("Remember for this file") { consent.remember(identity, scope: .file); perViewRemote = false; blockedForView = false } }
+                                Button("Remember for this project") { consent.remember(identity, scope: .project); perViewRemote = false; blockedForView = false }
                             }.accessibilityIdentifier("companion-html-remember")
                         }
                     }
@@ -48,10 +50,16 @@ struct CompanionHTMLFileView: View {
             if content.truncated { Text("Partial snapshot. Preview, Source and full view contain only the received text.").font(.caption).foregroundStyle(.secondary) }
             Button(content.truncated ? "Copy partial source" : "Copy exact source", systemImage: "doc.on.doc") { UIPasteboard.general.string = content.text }
                 .accessibilityIdentifier("companion-html-copy")
-            CompanionHTMLFullViewButton(source: content.text ?? "", partial: content.truncated)
+            CompanionHTMLFullViewButton(source: content.text ?? "", partial: content.truncated, willOpen: { sourceMode = true })
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .onChange(of: identity.map(consent.permits) ?? false) { _, allowed in
+            if !allowed { perViewRemote = false }
+        }
         .onChange(of: sourceMode) { _, mode in if mode { perViewRemote = false } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { perViewRemote = false; reason = "Page stopped while the app left the foreground. Source remains available." }
+        }
     }
 }
 
