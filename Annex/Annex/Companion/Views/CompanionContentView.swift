@@ -81,6 +81,7 @@ private struct CompanionContentPreviews: ViewModifier {
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
             .onChange(of: roots) { _, _ in invalidateDetails() }
             .onChange(of: target) { _, _ in invalidateDetails() }
+            .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 detailsEpoch = UUID(); details.removeAll()
             }
@@ -240,6 +241,10 @@ private struct CompanionContentPage: View {
                     } else if content.kind != "pdf", let text = content.text {
                         if CompanionMarkdownFilePreview.isMarkdown(content) {
                             CompanionMarkdownFileView(text: text, line: reference.markdownLineTarget?.line, truncated: content.truncated)
+                        } else if content.permitsScriptedHTML, CompanionHTMLPreviewPolicy.enabled, CompanionHTMLPreviewPolicy.isHTML(content) {
+                            CompanionHTMLFileView(content: content, identity: store.host(for: target)?.contentPermissionScope.map {
+                                .init(hostID: target.hostID, pairingScope: $0, projectID: target.projectID, desktopPath: content.desktopPath)
+                            })
                         } else if CompanionSyntaxPreview.extensions.contains((content.name as NSString).pathExtension.lowercased()) || (content.name as NSString).pathExtension.lowercased() == "csv" {
                             CompanionStructuredFileView(content: content)
                         } else {
