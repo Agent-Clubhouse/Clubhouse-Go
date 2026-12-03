@@ -901,6 +901,11 @@ import ClubhouseTransport
                 while !CompanionContentAcceptanceFixture.statReleased { try await Task.sleep(for: .milliseconds(20)) }
                 return Set(paths.filter { $0 == "sample.md" })
             }
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-local-links") {
+                // Legacy preview cases model a positive file stat followed by a move, permission change,
+                // or replacement with a folder. Keep exercising those explicit-tap preview states.
+                return Set(paths)
+            }
             return Set(paths.filter {
                 switch CompanionContentAcceptanceFixture.resolve($0) {
                 case .missing, .notAllowed: false

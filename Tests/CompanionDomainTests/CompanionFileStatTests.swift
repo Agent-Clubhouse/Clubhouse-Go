@@ -51,8 +51,9 @@ import Testing
     let body = try ContractFixtures.json("chat-stat.json")["found"]?["response"]?["body"]
     #expect(body?["version"]?.int == 1)
     let rows = try #require(body?["paths"]).arrayValue
-    #expect(try CompanionFileStatResponse.confirmed(try #require(body), requested: ["docs/guide.md", "docs/old.md"]) == ["docs/guide.md"])
-    #expect(try CompanionFileStatResponse.confirmed(try #require(body), requested: ["other.md"]).isEmpty)
+    let value = try #require(body)
+    #expect(try CompanionFileStatResponse.confirmed(value, requested: ["docs/guide.md", "docs/old.md"]) == ["docs/guide.md"])
+    #expect(try CompanionFileStatResponse.confirmed(value, requested: ["other.md"]).isEmpty)
     #expect(rows.count == 2)
     #expect(rows[0]["exists"] == .bool(true))
     #expect(rows[1]["exists"] == .bool(false))
