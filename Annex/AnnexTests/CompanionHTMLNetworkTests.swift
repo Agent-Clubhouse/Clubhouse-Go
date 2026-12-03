@@ -96,4 +96,45 @@ import Network
             coordinator.retire(); self.coordinator = nil; self.view = nil
         }
     }
+    func testControlledEndpointVariantsOfSharedTransportAndNestedFixturesRemainInert() async throws {
+        for remote in [false, true] {
+            for name in ["dns-prefetch.html", "webrtc.html", "nested-srcdoc.html"] {
+                let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
+                var source = try XCTUnwrap(CompanionHTMLFixtureSample.sources[name])
+                // The original fixture is tested separately. Only reserved endpoint destinations change here.
+                source = source.replacingOccurrences(of: #"https://[a-z-]+\.html-preview-test\.invalid"#, with: trap.http, options: .regularExpression)
+                source = source.replacingOccurrences(of: #"wss://[a-z-]+\.html-preview-test\.invalid"#, with: trap.socket, options: .regularExpression)
+                source = source.replacingOccurrences(of: "stun:webrtc.html-preview-test.invalid:3478", with: trap.stun)
+                source = source.replacingOccurrences(of: "turn:webrtc.html-preview-test.invalid:3478?transport=tcp", with: "turn:127.0.0.1:" + URL(string: trap.http)!.port!.description + "?transport=tcp")
+                if name == "dns-prefetch.html" {
+                    let expression = "'https://'+rel+'.html-preview-test.invalid/probe'"
+                    XCTAssertTrue(source.contains(expression))
+                    source = source.replacingOccurrences(of: expression, with: "'\(trap.http)/hint-'+rel")
+                }
+                if name == "nested-srcdoc.html" {
+                    // Both pinned srcdoc/document.write bodies get real transport attempts, with no app message bridge.
+                    let probe = "try{fetch(\"\(trap.http)/nested-fetch\").catch(()=>{})}catch{};try{new WebSocket(\"\(trap.socket)/nested-socket\")}catch{};try{const pc=new RTCPeerConnection({iceServers:[{urls:\"\(trap.stun)\"}]});pc.createDataChannel(\"synthetic\");pc.createOffer().then(o=>pc.setLocalDescription(o)).catch(()=>{});setTimeout(()=>pc.close(),1000)}catch{}"
+                    for marker in ["unexpected-nested-script", "unexpected-fresh-global"] {
+                        let expression = "parent.postMessage(\"\(marker)\",\"*\")"
+                        XCTAssertTrue(source.contains(expression))
+                        source = source.replacingOccurrences(of: expression, with: probe)
+                    }
+                }
+                let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in XCTFail("\(name), remote=\(remote): \(reason)") })
+                self.coordinator = coordinator
+                let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator); self.view = view
+                coordinator.update(source: source, remote: remote)
+                let served = await eventually { coordinator.document.served }
+                XCTAssertTrue(served)
+                try await Task.sleep(for: .seconds(2))
+                XCTAssertFalse(coordinator.retired)
+                XCTAssertEqual(view.url, coordinator.document.url)
+                XCTAssertEqual(trap.snapshot.paths, [], "\(name) leaked HTTP or a WebSocket handshake")
+                XCTAssertEqual(trap.snapshot.tcpConnections, 0, "\(name) leaked a TCP/preconnect attempt")
+                XCTAssertEqual(trap.snapshot.datagrams, 0, "\(name) leaked UDP/STUN")
+                coordinator.retire(); self.coordinator = nil; self.view = nil
+            }
+        }
+    }
+
 }
