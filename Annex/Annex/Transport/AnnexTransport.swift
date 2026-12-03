@@ -37,7 +37,13 @@ public actor AnnexTransport: AnnexTransporting {
     private var initialReplayDeadline: Task<Void, Never>?
     private var terminalInputBatches: [String: UUID] = [:]
     private var commandBusy = false
-    private struct CommandRecord { let digest: String; let expiresAt: Date; var receipt: AnnexCommandReceipt? }
+    private struct CommandRecord {
+        let digest: String
+        let expiresAt: Date
+        var receipt: AnnexCommandReceipt?
+        /// A reply from another epoch retires this command's recovery lifetime too.
+        var recoveryAllowed = true
+    }
     private struct CommandKey: Hashable { let epoch: String; let id: String }
     private var commands: [CommandKey: CommandRecord] = [:]
 
@@ -331,6 +337,7 @@ public actor AnnexTransport: AnnexTransporting {
             if let recorded = commands[key] {
                 guard recorded.digest == digest else { throw AnnexTransportError.duplicateCommandConflict }
                 if let receipt = recorded.receipt { return receipt }
+                guard recorded.recoveryAllowed else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
                 guard !commandBusy else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
                 commandBusy = true
                 defer { commandBusy = false }
@@ -377,6 +384,11 @@ public actor AnnexTransport: AnnexTransporting {
                 let response = try await io.perform(request)
                 // A valid receipt wins even if cancellation races after dispatch.
                 guard let receipt = definitiveReceipt(response, command: command, lookup: false) else {
+                    if let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+                       let observedEpoch = body["epoch"]?.string, observedEpoch != command.epoch {
+                        // Never query the old command after the POST reveals a replacement host epoch.
+                        commands[key]?.recoveryAllowed = false
+                    }
                     throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
                 }
                 if receipt.status != .completed { AnnexTelemetry.current?.fail(receipt.status == .failed ? .server : .rejected) }
@@ -384,7 +396,9 @@ public actor AnnexTransport: AnnexTransporting {
                 return receipt
             } catch {
                 // Cancellation after dispatch cannot prove the server did not execute.
-                guard receiptProtocol, !Task.isCancelled else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+                guard receiptProtocol, !Task.isCancelled, commands[key]?.recoveryAllowed == true else {
+                    throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
+                }
                 return try await lookupCommandReceipt(command)
             }
 
@@ -407,6 +421,7 @@ public actor AnnexTransport: AnnexTransporting {
         if let recorded = commands[key] {
             guard recorded.digest == digest else { throw AnnexTransportError.duplicateCommandConflict }
             if let receipt = recorded.receipt { return receipt }
+            guard recorded.recoveryAllowed else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
         } else {
             guard commands.count < commandCapacity else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
             commands[key] = CommandRecord(digest: digest, expiresAt: command.createdAt.addingTimeInterval(ttl), receipt: nil)
@@ -440,7 +455,8 @@ public actor AnnexTransport: AnnexTransporting {
             // Bound automatic waiting; an explicit later check uses this GET-only path again.
             for attempt in 0..<5 {
                 try Task.checkCancellation()
-                guard let capabilities, capabilities.supportsCommandReceipts, capabilities.controlAvailable == true,
+                guard commands[key]?.recoveryAllowed != false,
+                      let capabilities, capabilities.supportsCommandReceipts, capabilities.controlAvailable == true,
                       capabilities.epoch == command.epoch else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
                 let ttl = min(3600, max(1, Double(capabilities.idempotency.ttlMs) / 1000))
                 guard clock.now().timeIntervalSince(command.createdAt) < ttl else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
