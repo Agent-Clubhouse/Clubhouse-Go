@@ -122,6 +122,9 @@ struct CompanionSourceReader: View {
     @State private var wraps = true
     @State private var line = ""
     @State private var requestedLine: Int?
+    @State private var lineRequest = UUID()
+    @State private var findRequest: UUID?
+    private var canUnwrap: Bool { source.utf8.split(whereSeparator: { $0 == 10 || $0 == 13 }).allSatisfy { $0.count <= 16_000 } }
     @State private var lineError: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -130,12 +133,14 @@ struct CompanionSourceReader: View {
                 VStack(alignment: .leading) { controls }
             }
             if let lineError { Text(lineError).font(.caption).foregroundStyle(.secondary) }
-            CompanionSourceTextView(source: source, tokens: tokens, wraps: wraps, requestedLine: requestedLine)
+            if !canUnwrap { Text("Very long lines stay wrapped to keep this preview responsive.").font(.caption).foregroundStyle(.secondary) }
+            CompanionSourceTextView(source: source, tokens: tokens, wraps: wraps, requestedLine: requestedLine, lineRequest: lineRequest, findRequest: findRequest)
                 .frame(maxHeight: .infinity)
         }
     }
     @ViewBuilder private var controls: some View {
-        Toggle("Wrap lines", isOn: $wraps).toggleStyle(.button).accessibilityIdentifier("companion-source-wrap")
+        Toggle("Wrap lines", isOn: $wraps).toggleStyle(.button).disabled(!canUnwrap).accessibilityIdentifier("companion-source-wrap")
+        Button("Find") { findRequest = UUID() }.accessibilityIdentifier("companion-source-find")
         HStack {
             TextField("Line", text: $line).keyboardType(.numberPad).textFieldStyle(.roundedBorder).frame(maxWidth: 100)
                 .accessibilityLabel("Source line number")
@@ -144,7 +149,7 @@ struct CompanionSourceReader: View {
                       number <= CompanionSourceTextView.lineStarts(source).count else {
                     lineError = "That line is outside this received preview."; return
                 }
-                requestedLine = number; lineError = nil
+                requestedLine = number; lineRequest = UUID(); lineError = nil
             }.accessibilityIdentifier("companion-source-go")
         }
     }
@@ -155,9 +160,11 @@ private struct CompanionSourceTextView: UIViewRepresentable {
     let tokens: [CompanionSyntaxPreview.Token]
     let wraps: Bool
     let requestedLine: Int?
+    let lineRequest: UUID
+    let findRequest: UUID?
     func makeUIView(context: Context) -> CompanionGutterTextView {
         let view = CompanionGutterTextView(usingTextLayoutManager: false)
-        view.isEditable = false; view.isSelectable = true
+        view.isEditable = false; view.isSelectable = true; view.dataDetectorTypes = []
         view.backgroundColor = .clear
         view.adjustsFontForContentSizeCategory = true
         view.isFindInteractionEnabled = true
@@ -184,11 +191,15 @@ private struct CompanionSourceTextView: UIViewRepresentable {
             view.textContainer.size = CGSize(width: wraps ? max(1, view.bounds.width - 48) : 8_000_000, height: .greatestFiniteMagnitude)
             view.setNeedsLayout()
         }
-        if view.lastRequestedLine != requestedLine, let line = requestedLine, line <= view.starts.count {
-            view.lastRequestedLine = line
+        if view.lastLineRequest != lineRequest, let line = requestedLine, line <= view.starts.count {
+            view.lastLineRequest = lineRequest
             let range = NSRange(location: view.starts[line - 1], length: 0)
             view.selectedRange = range
             DispatchQueue.main.async { view.scrollRangeToVisible(range) }
+        }
+        if view.lastFindRequest != findRequest, findRequest != nil {
+            view.lastFindRequest = findRequest
+            view.findInteraction?.presentFindNavigator(showingReplace: false)
         }
     }
     static func lineStarts(_ source: String) -> [Int] {
@@ -208,7 +219,8 @@ private struct CompanionSourceTextView: UIViewRepresentable {
 private final class CompanionGutterTextView: UITextView {
     var starts = [0]
     var renderedTokenCount = -1
-    var lastRequestedLine: Int?
+    var lastLineRequest: UUID?
+    var lastFindRequest: UUID?
     var wraps: Bool?
     override var contentOffset: CGPoint { didSet { setNeedsDisplay() } }
     override func draw(_ rect: CGRect) {
@@ -217,8 +229,13 @@ private final class CompanionGutterTextView: UITextView {
         let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular), .foregroundColor: UIColor.secondaryLabel]
         layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, glyphRange, _ in
             let character = self.layoutManager.characterIndexForGlyph(at: glyphRange.location)
-            guard let line = self.starts.firstIndex(of: character) else { return }
-            ("\(line + 1)" as NSString).draw(at: CGPoint(x: self.bounds.minX + 2, y: used.minY + self.textContainerInset.top), withAttributes: attributes)
+            var lower = 0, upper = self.starts.count
+            while lower < upper {
+                let middle = lower + (upper - lower) / 2
+                if self.starts[middle] < character { lower = middle + 1 } else { upper = middle }
+            }
+            guard lower < self.starts.count, self.starts[lower] == character else { return }
+            ("\(lower + 1)" as NSString).draw(at: CGPoint(x: self.bounds.minX + 2, y: used.minY + self.textContainerInset.top), withAttributes: attributes)
         }
     }
 }

@@ -23,6 +23,8 @@ import XCTest
         let app = launchFiles()
         for name in ["sample.swift", "sample.json", "sample.csv"] {
             open(name, app: app)
+            let ready = name.hasSuffix("json") ? app.scrollViews["companion-json-tree"] : name.hasSuffix("csv") ? app.scrollViews["companion-csv-table"] : app.textViews["companion-file-source"]
+            XCTAssertTrue(ready.waitForExistence(timeout: 10))
             capture(app, name: "Sample desktop file \(name)")
             app.buttons["companion-preview-done"].tap()
         }
@@ -46,8 +48,12 @@ import XCTest
         let tree = app.scrollViews["companion-json-tree"]
         XCTAssertTrue(tree.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["name: \"Café\""].exists)
-        let container = app.disclosureTriangles.firstMatch
-        if container.exists { container.tap(); container.tap() }
+        let container = app.buttons.matching(identifier: "companion-json-container").firstMatch
+        XCTAssertTrue(container.waitForExistence(timeout: 5))
+        container.tap()
+        XCTAssertFalse(app.staticTexts["name: \"Café\""].exists)
+        container.tap()
+        XCTAssertTrue(app.staticTexts["name: \"Café\""].exists)
         app.switches["Pretty-printed text"].tap()
         let source = app.textViews["companion-file-source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))

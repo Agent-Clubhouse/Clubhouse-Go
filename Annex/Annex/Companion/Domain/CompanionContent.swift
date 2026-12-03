@@ -203,6 +203,8 @@ struct CompanionContentRoots: Equatable, Sendable {
 
 struct CompanionContent: Sendable {
     static let maximumPreviewBytes = 8 * 1024 * 1024
+    /// A 512 KiB desktop text prefix can gain up to two UTF-8 bytes when its final partial scalar is replaced.
+    static let maximumTextPreviewBytes = 512 * 1024 + 2
     var kind: String
     var name: String
     var mimeType: String?
@@ -214,6 +216,8 @@ struct CompanionContent: Sendable {
     var tooLarge = false
     /// Kind `folder`: the desktop's listing from the chat-link route.
     var folder: CompanionFolderListing?
+    /// Canonical identity returned by the paired desktop's link route, never inferred on the phone.
+    var desktopPath: String?
 
     var loadedBytes: Int? { bytes?.count ?? text.map { $0.utf8.count } }
     var typeLabel: String {
