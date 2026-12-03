@@ -95,3 +95,15 @@ extension ExecutionPolicyLiveTests {
         #expect(await h.transport.executed.count == 1)
     }
 }
+
+extension ExecutionPolicyLiveTests {
+    @Test func aMissingOriginalRecoveryRecordCannotProveTheCommandWasRejected() async throws {
+        let h = try await harness(); defer { h.stop() }
+        do {
+            _ = try await h.service.checkExecutionPolicyUpdate(target: h.target, clientCommandID: "unknown-original")
+            Issue.record("Expected an unknown outcome")
+        } catch CompanionServiceError.uncertain { }
+        catch { Issue.record("Missing local evidence must preserve uncertainty: \(error)") }
+        #expect(await h.transport.executed.isEmpty)
+    }
+}
