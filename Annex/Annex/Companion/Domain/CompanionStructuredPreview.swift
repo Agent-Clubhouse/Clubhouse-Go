@@ -126,7 +126,7 @@ nonisolated enum CompanionSyntaxPreview {
     static let extensions: Set<String> = ["swift", "js", "jsx", "ts", "tsx", "py", "rb", "go", "rs", "c", "h", "cpp", "hpp", "cs", "java", "kt", "sh", "bash", "zsh", "json", "yaml", "yml", "toml", "css", "sql"]
     static func tokens(_ source: String, checkCancellation: () throws -> Void = {}) throws -> [Token] {
         guard source.utf8.count <= 512 * 1024 else { throw CompanionStructuredPreviewError.limit }
-        let pattern = #""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|/\*[\s\S]*?\*/|//[^\r\n]*|\#[^\r\n]*|--[^\r\n]*|\b(?:class|struct|enum|func|function|let|var|const|if|else|for|while|return|import|from|public|private|static|async|await|try|catch|throw|throws|true|false|null|nil|def|in|switch|case|break|continue|guard|type|interface|export|package|select|SELECT|FROM|WHERE)\b|\b[0-9]+(?:\.[0-9]+)?\b"#
+        let pattern = #""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|/\*[\s\S]*?\*/|//[^\r\n]*|#[^\r\n]*|--[^\r\n]*|\b(?:class|struct|enum|func|function|let|var|const|if|else|for|while|return|import|from|public|private|static|async|await|try|catch|throw|throws|true|false|null|nil|def|in|switch|case|break|continue|guard|type|interface|export|package|select|SELECT|FROM|WHERE)\b|\b[0-9]+(?:\.[0-9]+)?\b"#
         try checkCancellation()
         let regex = try NSRegularExpression(pattern: pattern)
         var result: [Token] = []
