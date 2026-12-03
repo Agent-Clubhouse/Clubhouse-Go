@@ -15,16 +15,20 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
         return parts.count == 2 && parts[0].count == 64 && parts[0].allSatisfy { $0.isASCII && ($0.isNumber || ("a"..."f").contains(String($0))) }
             && ["png", "jpg", "gif", "webp", "svg"].contains(String(parts[1]))
     }
-    /// Explicit paths in code spans and Markdown links only. No filesystem scan
-    /// or network load happens until the user asks for a preview.
+    /// Bounded path candidates in prose, code spans and Markdown links. The desktop must confirm
+    /// metadata before a candidate becomes a chip; preview bytes still require an explicit tap.
     static func files(in text: String) -> [Self] {
-        guard let regex = try? NSRegularExpression(pattern: #"`([^`\n]{1,1024})`|\]\(([^)\n]{1,1024})\)|([^\s\"'`<>()[\]{}|,;]+)"#) else { return [] }
+        guard let regex = try? NSRegularExpression(pattern: #"`([^`\n]{1,1024})`|\]\(([^)\n]{1,1024})\)|([^\s\"'`<>()\[\]{}|,;]+)"#) else { return [] }
         let bounded = String(text.prefix(64 * 1024)) as NSString
         var seen = Set<String>(); var result: [Self] = []
-        for match in regex.matches(in: bounded as String, range: NSRange(location: 0, length: bounded.length)).prefix(40) {
+        for match in regex.matches(in: bounded as String, range: NSRange(location: 0, length: bounded.length)).prefix(4096) {
             let isLink = match.range(at: 2).location != NSNotFound
             let index = isLink ? 2 : (match.range(at: 1).location != NSNotFound ? 1 : 3)
-            let value = bounded.substring(with: match.range(at: index)).trimmingCharacters(in: CharacterSet(charactersIn: "*.,:;!?"))
+            var value = bounded.substring(with: match.range(at: index))
+            if index == 3 {
+                value = value.replacingOccurrences(of: #"^\*+"#, with: "", options: .regularExpression)
+                    .replacingOccurrences(of: #"[.,:;!?*]+$"#, with: "", options: .regularExpression)
+            }
             let reference: Self
             if isLink {
                 guard !linkPaths(value).isEmpty else { continue }
