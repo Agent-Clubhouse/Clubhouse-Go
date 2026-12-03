@@ -547,6 +547,8 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         public let zipListing: ZIPListing?
     }
     public let richContent: RichContent?
+    public let receivedArtifacts: AnnexReceivedArtifactCapability?
+    public var supportsReceivedArtifactPreviews: Bool { richContent?.enabled == true && receivedArtifacts?.isSupported == true }
     public var supportsZIPListing: Bool { richContent?.enabled == true && richContent?.zipListing?.version == 1 && richContent?.zipListing?.caps.isSupported == true }
     public let chatLinks: Feature?
     public var supportsChatLinks: Bool { (chatLinks?.version ?? 0) >= 1 }
@@ -746,6 +748,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         slashCommands = optional(.slashCommands)
         chatLinks = optional(.chatLinks)
         richContent = optional(.richContent)
+        receivedArtifacts = optional(.receivedArtifacts)
         iconRefs = optional(.iconRefs)
         snapshotTruncation = optional(.snapshotTruncation)
         permissions = optional(.permissions)
@@ -763,7 +766,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, epoch, controlAuth, controlAvailable, commands, events, fullEvents, pairing, network, agentAddress, idempotency, routes, createOptions, agentSettings, agentState, providerControl, providerControlV2, providerStartV2
         case iconRefs, projectState, finishedQuickAgents, chatControls, access, chatLinks, slashCommands, permissions, helperRequests, attachments, terminal, orchestration, contextWindow, dispatcher, helperRouting, shellReattach
-        case richContent, client, grantRequests, appUpdate, snapshotTruncation, projectLinks, managedCreate, linkedProjectState
+        case richContent, receivedArtifacts, client, grantRequests, appUpdate, snapshotTruncation, projectLinks, managedCreate, linkedProjectState
     }
 }
 

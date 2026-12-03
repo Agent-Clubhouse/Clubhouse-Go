@@ -1,0 +1,8 @@
+{
+  "repository": "Agent-Clubhouse/Clubhouse",
+  "commit": "ebcc0d2a53191a80629775327ee5583fadb3c1b2",
+  "ref": "mbp-w-4000/received-artifact-contract",
+  "path": "test/fixtures/annex-mobile/received-artifact-previews-v1.json",
+  "implementation": "contract-only",
+  "sha256": "f308b24ae30c5fb3e91dd022ecd3412e8e466aa1988ab3d48c20f6356a3a0e8f"
+}

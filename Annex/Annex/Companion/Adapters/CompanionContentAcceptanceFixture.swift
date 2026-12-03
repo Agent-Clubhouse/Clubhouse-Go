@@ -41,14 +41,7 @@ import UniformTypeIdentifiers
         "sample.csv": "name,note\r\nCafé,\"hello, world\"\r\n",
         "partial.json": "{\"prefix\":true}"
     ]
-    static var zipSample: AnnexJSON {
-        .object(["kind": .string("zip"), "entryCount": .integer(4), "truncated": .bool(true),
-            "caps": .object(["maxEntries": .integer(1000), "maxDirectoryEntries": .integer(10000), "maxNameBytes": .integer(1024), "maxCentralDirectoryBytes": .integer(4194304), "maxTotalUncompressedBytes": .integer(1073741824), "maxCompressionRatio": .integer(1000)]), "entries": .array([
-            .object(["name": .string("reports/"), "compressedSize": .integer(0), "uncompressedSize": .integer(0), "isDirectory": .bool(true)]),
-            .object(["name": .string("reports/summary.txt"), "compressedSize": .integer(50), "uncompressedSize": .integer(100), "isDirectory": .bool(false)]),
-            .object(["name": .string("../never-open.txt"), "compressedSize": .integer(2), "uncompressedSize": .integer(5), "isDirectory": .bool(false)])
-        ])])
-    }
+    static var zipSample: AnnexJSON { try! CompanionReceivedArtifactSample.value("truncated") }
     static let audioSample: Data = {
         var data = Data()
         func string(_ value: String) { data.append(contentsOf: value.utf8) }

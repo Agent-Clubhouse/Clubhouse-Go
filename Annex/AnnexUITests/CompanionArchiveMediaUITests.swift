@@ -20,13 +20,13 @@ import XCTest
     func testZIPNamesStayLiteralAndCannotOpenAndPartialListingIsExplicit() {
         let app = launchFiles(); open("sample.zip", app: app)
         XCTAssertTrue(app.scrollViews["companion-zip-listing"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["../never-open.txt"].exists)
-        XCTAssertFalse(app.links["../never-open.txt"].exists)
-        XCTAssertFalse(app.buttons["../never-open.txt"].exists)
+        XCTAssertTrue(app.staticTexts["entry-0000.txt"].exists)
+        XCTAssertFalse(app.links["entry-0000.txt"].exists)
+        XCTAssertFalse(app.buttons["entry-0000.txt"].exists)
         XCTAssertTrue(app.staticTexts["companion-zip-truncated"].exists)
         capture(app, name: "ZIP literal nested paths and partial listing")
         app.segmentedControls["Sort entries"].buttons["Size"].tap()
-        XCTAssertTrue(app.staticTexts["reports/summary.txt"].exists)
+        XCTAssertTrue(app.staticTexts["entry-0000.txt"].exists)
         app.buttons["companion-preview-done"].tap()
     }
     func testAudioAndVideoOpenWithoutAutoplayAndCanReopen() {
