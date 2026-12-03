@@ -248,6 +248,7 @@ extension CommandReceiptRecoveryTests {
         }
         #expect(steps == ["GET /api/v1/mobile/capabilities", "POST /api/v1/mobile/commands?receiptVersion=1"])
         #expect(requests.filter { $0.httpMethod == "POST" }.count == 1)
-        #expect(requests.filter { $0.url?.path == "/api/v1/mobile/command-receipt" }.isEmpty)
+        let receiptReads = requests.filter { $0.url?.path == "/api/v1/mobile/command-receipt" }
+        #expect(receiptReads.isEmpty)
     }
 }
