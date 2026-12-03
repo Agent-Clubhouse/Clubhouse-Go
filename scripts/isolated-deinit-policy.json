@@ -1130,6 +1130,11 @@
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Views/CompanionHeaderReflowRecorder.swift",
       "reason": "UIView superclass owns UIKit state; stored recorder pointer is weak and Part is a value enum. Dismantle unregisters only the matching probe. Preserve UIKit teardown affinity."
+    },
+    "CompanionGutterTextView": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionStructuredFileView.swift",
+      "reason": "UITextView/UIView superclass owns UIKit text layout, selection, input and hierarchy state, so retain synthesized MainActor teardown. Own fields are only [Int] line offsets, an Int token count, optional UUID request identifiers and an optional Bool wrapping state. SwiftUI owns the view returned by makeUIView; updateUIView borrows it. The draw enumeration captures self synchronously, and deferred line scrolling strongly captures the view only on DispatchQueue.main. No Store, service, task, observer or injected callback is retained. Value-only added fields do not waive UIKit superclass affinity; no ARC-only exemption."
     }
   },
   "captureSites": {
