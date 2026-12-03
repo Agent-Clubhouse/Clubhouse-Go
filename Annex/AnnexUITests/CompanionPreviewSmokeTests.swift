@@ -1528,7 +1528,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
                 .matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
         }
         func back() { app.navigationBars.buttons.element(boundBy: 0).tap() }
-        let preview = app.textViews.matching(NSPredicate(format: "value == %@", "Synthetic local link preview")).firstMatch
+        let preview = app.staticTexts["Synthetic local link preview"]
 
         open("Some%20Folder/notes.md#intro")
         XCTAssertTrue(preview.waitForExistence(timeout: 10))
