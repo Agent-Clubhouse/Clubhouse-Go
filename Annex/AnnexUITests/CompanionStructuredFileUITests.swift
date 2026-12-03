@@ -71,7 +71,12 @@ import XCTest
     }
     func testCSVTableAndPartialJSONSourceFallback() {
         let app = launchFiles(); open("sample.csv", app: app)
-        XCTAssertTrue(app.scrollViews["companion-csv-table"].waitForExistence(timeout: 10))
+        let table = app.scrollViews["companion-csv-table"]
+        XCTAssertTrue(table.waitForExistence(timeout: 10))
+        let firstCell = app.staticTexts["Row 1, column 1: name"]
+        XCTAssertTrue(firstCell.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(firstCell.frame.minY - table.frame.minY, -1)
+        XCTAssertLessThan(firstCell.frame.minY - table.frame.minY, 24, "Short tables must start at the top of the viewer")
         XCTAssertTrue(app.staticTexts["Row 2, column 2: hello, world"].exists)
         capture(app, name: "CSV literal table")
         app.segmentedControls["companion-file-mode"].buttons["Source"].tap()

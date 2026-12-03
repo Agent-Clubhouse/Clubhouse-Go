@@ -57,7 +57,9 @@ struct CompanionStructuredFileView: View {
                                 Divider()
                             }
                         }
-                    }.accessibilityIdentifier("companion-csv-table")
+                    }
+                    .defaultScrollAnchor(.topLeading, for: .alignment)
+                    .accessibilityIdentifier("companion-csv-table")
                 }
             } else {
                 CompanionSourceReader(source: source, tokens: tokens)
