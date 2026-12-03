@@ -20,7 +20,7 @@ import os
         var body: some View {
             Text("Wake presentation host")
                 .sheet(isPresented: $presentation.showing) {
-                    CompanionWakeSheet(store: store, project: project, onWake: { _, _ in })
+                    CompanionWakeSheet(store: store, project: project, onWake: { _, _, _ in })
                         .onAppear(perform: appeared)
                 }
         }

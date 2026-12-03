@@ -96,8 +96,11 @@ struct CompanionConversationComposer: View {
             if isAsleep {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(agent.hasSession == false ? "\(agent.name) is sleeping. Start a new session, or send a message to start one."
-                                                     : "\(agent.name) is sleeping. Wake it, or send a message to resume.", systemImage: "moon.zzz")
+                                                     : "\(agent.name) is sleeping. Choose how its first message starts.", systemImage: "moon.zzz")
                         .font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                    CompanionWakeSessionPicker(hasSession: agent.hasSession, selection: Binding(
+                        get: { store.wakeMessageChoices[target] }, set: { store.wakeMessageChoices[target] = $0 }))
+                        .disabled(store.pendingCommands.contains(target))
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) { CompanionWakeButtons(store: store, target: target, onGlass: true) }
                         VStack(alignment: .leading, spacing: 8) { CompanionWakeButtons(store: store, target: target, onGlass: true) }
@@ -415,7 +418,8 @@ struct CompanionConversationComposer: View {
 
     private func sendMessage() {
         guard sendEnabled else { return }
-        Task { await store.sendDraft(to: target) }
+        let choice = isAsleep ? store.firstMessageChoice(for: target) : nil
+        Task { await store.sendDraft(to: target, wakeChoice: choice) }
     }
 
     private var showsKeyboardDismissButton: Bool {

@@ -446,7 +446,7 @@ struct CompanionHomeView: View {
     @State private var choosingProjectAction: ProjectAction?
     @State private var pendingProjectChoice: (CompanionProjectMachineAction, CompanionProjectTarget)?
     @State private var wakingProject: CompanionProjectTarget?
-    @State private var pendingProjectWake: (target: CompanionTarget, message: String)?
+    @State private var pendingProjectWake: (target: CompanionTarget, message: String, choice: CompanionWakeChoice)?
     @State private var finishedActionError: String?
     /// Recent peers keep their order for the entire Home tab session, including pushed routes.
     @State private var hold: CompanionListHold?
@@ -576,7 +576,7 @@ struct CompanionHomeView: View {
             }
         }
         .sheet(item: $wakingProject, onDismiss: completeProjectWake) { target in
-            CompanionWakeSheet(store: store, project: target) { pendingProjectWake = ($0, $1) }
+            CompanionWakeSheet(store: store, project: target) { pendingProjectWake = ($0, $1, $2) }
         }
     }
 
@@ -1279,7 +1279,7 @@ struct CompanionHomeView: View {
     private func completeProjectWake() {
         guard let wake = pendingProjectWake else { return }
         pendingProjectWake = nil
-        Task { await store.wake(wake.target, message: wake.message) }
+        Task { await store.wake(wake.target, message: wake.message, choice: wake.choice) }
     }
 
     private func projectMenuItems(_ group: CompanionProjectGroup, expectedLinkID: String? = nil) -> some View {

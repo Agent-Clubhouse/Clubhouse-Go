@@ -150,3 +150,17 @@ import XCTest
     }
 
 }
+
+extension CompanionProjectPageUITests {
+    func testWakeWithAMessageOffersResumeAndNewSession() {
+        let app = openProject(linked: false)
+        waitAndTap(app.buttons["project-page-options"], until: app.buttons["project-wake"], attempts: 1)
+        waitAndTap(app.buttons["project-wake"], until: element(app, "wake-message"), attempts: 1)
+        let picker = app.segmentedControls["wake-first-message-session"]
+        XCTAssertTrue(picker.buttons["Resume"].exists && picker.buttons["New session"].exists)
+        picker.buttons["New session"].tap()
+        XCTAssertTrue(picker.buttons["New session"].isSelected)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Wake with a message — explicit New session"; screenshot.lifetime = .keepAlways; add(screenshot)
+    }
+}

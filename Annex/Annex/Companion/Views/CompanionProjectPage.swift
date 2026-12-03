@@ -13,7 +13,7 @@ struct CompanionProjectPage: View {
     @State private var choosingMachine: CompanionProjectMachineAction?
     @State private var pendingChoice: (CompanionProjectMachineAction, CompanionProjectTarget)?
     @State private var wakingProject: CompanionProjectTarget?
-    @State private var pendingWake: (target: CompanionTarget, message: String)?
+    @State private var pendingWake: (target: CompanionTarget, message: String, choice: CompanionWakeChoice)?
     @State private var finishedActionError: String?
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionTerminal) private var terminal
@@ -73,7 +73,7 @@ struct CompanionProjectPage: View {
             }
         }
         .sheet(item: $wakingProject, onDismiss: completeWake) { project in
-            CompanionWakeSheet(store: store, project: project) { pendingWake = ($0, $1) }
+            CompanionWakeSheet(store: store, project: project) { pendingWake = ($0, $1, $2) }
         }
         .onChange(of: desktop) { _, _ in hold = nil }
         .companionTelemetryScreen(.project)
@@ -214,7 +214,7 @@ struct CompanionProjectPage: View {
         guard let wake = pendingWake else { return }
         pendingWake = nil
         // Open the conversation only after the Wake sheet is fully dismissed (the existing iOS focus fix).
-        Task { await store.wake(wake.target, message: wake.message) }
+        Task { await store.wake(wake.target, message: wake.message, choice: wake.choice) }
     }
 
     private func dismissFinished(_ run: CompanionFinishedRun) {
@@ -495,9 +495,10 @@ struct CompanionWakeSheet: View {
     @Bindable var store: CompanionStore
     let project: CompanionProjectTarget
     /// Called with the chosen agent and the message as the sheet closes; the page wakes it once the sheet has gone.
-    var onWake: (CompanionTarget, String) -> Void
+    var onWake: (CompanionTarget, String, CompanionWakeChoice) -> Void
     @State private var selection: CompanionTarget?
     @State private var message = ""
+    @State private var sessionChoice: CompanionWakeChoice?
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -517,7 +518,8 @@ struct CompanionWakeSheet: View {
                     }
                     .accessibilityIdentifier("wake-agent-picker")
                 }
-                Section {
+                Section("First message") {
+                    CompanionWakeSessionPicker(hasSession: chosen?.hasSession, selection: $sessionChoice)
                     TextField("What should \(chosen?.name ?? "it") do?", text: $message, axis: .vertical)
                         .lineLimit(4...10)
                         .focused($focused)
@@ -541,7 +543,9 @@ struct CompanionWakeSheet: View {
                     Button("Wake", systemImage: "checkmark") {
                         guard let target = selection else { return }
                         AnnexTelemetry.shared.recordAction(screen: .wakeAgent, control: .wakeAgent)
-                        onWake(target, message)
+                        let choices = CompanionWakeChoice.firstMessageChoices(hasSession: chosen?.hasSession)
+                        let choice = sessionChoice.flatMap { choices.contains($0) ? $0 : nil } ?? choices[0]
+                        onWake(target, message, choice)
                         dismiss()
                     }
                     .labelStyle(.iconOnly).buttonStyle(.glassProminent).companionProminentLabel()
@@ -550,6 +554,7 @@ struct CompanionWakeSheet: View {
                 }
             }
             .interactiveDismissDisabled(!message.isEmpty)
+            .onChange(of: selection) { _, _ in sessionChoice = nil }
             .onAppear {
                 if selection == nil { selection = sleeping.first?.id }
                 #if DEBUG
@@ -568,5 +573,20 @@ struct CompanionWakeSheet: View {
             #endif
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+
+/// First-message intent, using only the declared agent.start resume flag.
+struct CompanionWakeSessionPicker: View {
+    let hasSession: Bool?
+    @Binding var selection: CompanionWakeChoice?
+    private var choices: [CompanionWakeChoice] { CompanionWakeChoice.firstMessageChoices(hasSession: hasSession) }
+    var body: some View {
+        Picker("First message", selection: Binding(get: { selection.flatMap { choices.contains($0) ? $0 : nil } ?? choices[0] }, set: { selection = $0 })) {
+            ForEach(choices) { Text($0.messageLabel).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("wake-first-message-session")
     }
 }

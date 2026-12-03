@@ -550,6 +550,13 @@ enum CompanionWakeChoice: String, Sendable, CaseIterable, Identifiable {
         case .wake: "Wake"
         }
     }
+    var messageLabel: String {
+        switch self { case .resume: "Resume"; case .newSession: "New session"; case .wake: "Resume if available" }
+    }
+    static func firstMessageChoices(hasSession: Bool?) -> [Self] {
+        if hasSession == false { return [.newSession] }
+        return [hasSession == true ? .resume : .wake, .newSession]
+    }
     var systemImage: String { self == .newSession ? "plus" : "sun.max" }
     /// Resume only when there's a session to resume; both when there is, as the desktop does.
     static func choices(hasSession: Bool?) -> [Self] {
@@ -896,6 +903,8 @@ struct CompanionSendRequest: Sendable {
     var queueIfBusy = false
     /// Uploaded images, in order. Part of the command: a retry with the same id sends the same ids.
     var attachmentIDs: [String] = []
+    /// Explicit intent for a sleeping agent's first message; never a chat-session switch.
+    var wakeChoice: CompanionWakeChoice? = nil
 }
 
 struct CompanionSpawnRequest: Sendable {

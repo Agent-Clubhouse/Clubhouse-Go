@@ -130,6 +130,11 @@ import Observation
     @ObservationIgnored private var listeningTask: Task<Void, Never>?
     private var isShutDown = false
     @ObservationIgnored private var sendRequests: [String: CompanionSendRequest] = [:]
+    var wakeMessageChoices: [CompanionTarget: CompanionWakeChoice] = [:]
+    func firstMessageChoice(for target: CompanionTarget) -> CompanionWakeChoice {
+        let choices = CompanionWakeChoice.firstMessageChoices(hasSession: agent(for: target)?.hasSession)
+        return wakeMessageChoices[target].flatMap { choices.contains($0) ? $0 : nil } ?? choices[0]
+    }
     private struct HistoryLoadOwner: Equatable {
         let id = UUID()
         /// Began while the host could serve history for this connection (connected, or synchronizing and readable).
@@ -503,7 +508,7 @@ import Observation
         hosts[host].projects[project].agents[agent].capabilities = capabilities
     }
 
-    func sendDraft(to target: CompanionTarget) async {
+    func sendDraft(to target: CompanionTarget, wakeChoice: CompanionWakeChoice? = nil) async {
         let draft = drafts[target] ?? ""
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = attachmentDrafts[target] ?? []
@@ -520,7 +525,9 @@ import Observation
         drafts[target] = ""
         attachmentDrafts[target] = nil
         let dispatcher = isDispatcher(target)
-        if let refusal = await submit(message, to: target), dispatcher {
+        let sleeping = agent(for: target).map { $0.capabilities.contains(.wake) && ($0.status == .sleeping || $0.status == .stopped) } == true
+        let firstMessageChoice = wakeChoice ?? (sleeping ? self.firstMessageChoice(for: target) : nil)
+        if let refusal = await submit(message, to: target, wakeChoice: firstMessageChoice), dispatcher || sleeping || wakeChoice != nil {
             // A session can end after the button was enabled, including while a send is in flight.
             // Keep newer typing; a definitive refusal restores the submitted draft for editing.
             if (drafts[target] ?? "").isEmpty { drafts[target] = draft }
@@ -538,15 +545,15 @@ import Observation
         // A definitive rejection is cached by both transport and desktop. A
         // deliberate retry is a new logical command; uncertain outcomes never
         // enter this path and retain their original identity for reconciliation.
-        if let previousID = message.clientCommandID { sendRequests.removeValue(forKey: previousID) }
+        let wakeChoice = message.clientCommandID.flatMap { sendRequests.removeValue(forKey: $0)?.wakeChoice }
         message.clientCommandID = UUID().uuidString
         message.delivery = .sending
         upsert(.message(message), target: target)
-        _ = await submit(message, to: target)
+        _ = await submit(message, to: target, wakeChoice: wakeChoice)
     }
 
     /// A definite refusal can restore a draft. Unknown delivery must first be reconciled.
-    private func submit(_ message: CompanionMessage, to target: CompanionTarget) async -> String? {
+    private func submit(_ message: CompanionMessage, to target: CompanionTarget, wakeChoice: CompanionWakeChoice? = nil) async -> String? {
         guard var commandID = message.clientCommandID else { return nil }
         pendingCommands.insert(target)
         operationErrors[target] = nil
@@ -555,7 +562,8 @@ import Observation
         do {
             var request = sendRequests[commandID] ?? CompanionSendRequest(target: target, text: message.text, clientCommandID: commandID,
                                                                           isSteering: agent(for: target)?.status == .working && agent(for: target)?.capabilities.contains(.steer) == true,
-                                                                          queueIfBusy: agent(for: target)?.status == .working && agent(for: target)?.capabilities.contains(.steer) != true)
+                                                                          queueIfBusy: agent(for: target)?.status == .working && agent(for: target)?.capabilities.contains(.steer) != true,
+                                                                          wakeChoice: wakeChoice)
             // Every image goes up first; then one send names them all.
             if !message.images.isEmpty && request.attachmentIDs.isEmpty {
                 request.attachmentIDs = try await upload(message.images, commandID: commandID, target: target)
@@ -1663,13 +1671,14 @@ import Observation
 
     /// Wakes a sleeping agent with a message and opens its chat, where the message's delivery shows.
     /// A message to a sleeping agent starts its session; the chat has to be read first to know it can.
-    func wake(_ target: CompanionTarget, message: String) async {
+    func wake(_ target: CompanionTarget, message: String, choice: CompanionWakeChoice? = nil) async {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, host(for: target)?.connection.canOperate == true else { return }
         drafts[target] = text
+        if let choice { wakeMessageChoices[target] = choice }
         selection = target
         await load(target)
-        if canSend(target) { await sendDraft(to: target) }
+        if canSend(target) { await sendDraft(to: target, wakeChoice: choice ?? firstMessageChoice(for: target)) }
         else if operationErrors[target] == nil { operationErrors[target] = "\(agent(for: target)?.name ?? "This agent") can't be woken from your phone. Your message is in its composer." }
     }
 
