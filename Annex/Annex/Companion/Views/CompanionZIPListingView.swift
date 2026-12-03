@@ -17,7 +17,7 @@ struct CompanionZIPListingView: View {
                 .font(.caption).foregroundStyle(.secondary)
             Picker("Sort entries", selection: $sort) {
                 ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented)
+            }.pickerStyle(.segmented).accessibilityIdentifier("companion-zip-sort")
             if listing.truncated {
                 Text("Partial listing: \(listing.entries.count) of \(listing.entryCount) entries. Open the archive on your desktop for the rest.")
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("companion-zip-truncated")

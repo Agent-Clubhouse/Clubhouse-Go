@@ -201,10 +201,6 @@ private struct CompanionContentPage: View {
                             .accessibilityIdentifier("companion-link-not-allowed")
                     }
                 }
-                if let error {
-                    ContentUnavailableView("Preview unavailable", systemImage: "doc.questionmark", description: Text(error))
-                    Button("Try again") { Task { await load() } }.frame(maxWidth: .infinity)
-                }
                 if let content {
                     Text("\(content.typeLabel) • \(content.sizeLabel)")
                         .font(.caption).foregroundStyle(.secondary)
@@ -212,6 +208,12 @@ private struct CompanionContentPage: View {
                     Text("\(store.host(for: target)?.name ?? "Desktop") • \(store.agent(for: target)?.name ?? target.agentID)")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         .accessibilityIdentifier("companion-content-origin")
+                }
+                if let error {
+                    ContentUnavailableView("Preview unavailable", systemImage: "doc.questionmark", description: Text(error))
+                    Button("Try again") { Task { await load() } }.frame(maxWidth: .infinity)
+                }
+                if let content, error == nil {
                     if let folder = content.folder {
                         ScrollView { CompanionFolderList(listing: folder) { path in
                             CompanionContentPage(source: .entry(path), store: store, target: target, archiveRoots: archiveRoots, loaded: { _ in }, close: close)
