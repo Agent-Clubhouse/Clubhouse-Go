@@ -82,6 +82,45 @@ import UIKit
         }
     }
 
+    @Test func nativeTopRepairSynchronizesTheRequestedBookmarkPosition() async throws {
+        let f = try await Fixture()
+        defer { f.close() }
+        f.pause(distance: 40)
+        let target = f.agents[0].id
+        var samples: [CompanionReadingOpeningProbe.Sample] = []
+        CompanionReadingOpeningProbe.record = { if $0.target == target { samples.append($0) } }
+        f.mount()
+        let viewport = f.store.readingBookmark(for: target).viewport
+        try await f.wait { viewport.restoration?.outcome == .arrived && !viewport.isRestoring }
+        let scroll = try #require(transcript(f.window))
+        let before = try #require(samples.last { $0.phase == .geometry })
+        let requestedBefore = try #require(before.pointY)
+        let nativeBefore = scroll.contentOffset.y + scroll.adjustedContentInset.top
+        #expect(nativeBefore > 1)
+        #expect(abs(requestedBefore - nativeBefore) <= 1)
+        #expect(!before.positionedByUser, "Exercise an explicit bookmark target, not a user-owned position")
+
+        // Ask through the real delegate without running UIKit's animation: the one-shot adapter must repair it.
+        #expect(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) == true)
+        #expect(viewport.isScrollingToTop)
+        try await f.wait { !viewport.isScrollingToTop && abs(viewport.metrics?.normalizedOffset ?? -1) <= 1 }
+        let after = try #require(samples.last { $0.phase == .geometry })
+        let nativeAfter = scroll.contentOffset.y + scroll.adjustedContentInset.top
+        print("NATIVE_TOP_POSITION before=\(requestedBefore)/\(nativeBefore) after=\(String(describing: after.pointY))/\(nativeAfter) top=\(after.requestedTop) bottom=\(after.requestedBottom) user=\(after.positionedByUser)")
+        #expect(abs(nativeAfter) <= 1)
+        // Cleared or user-owned positions are valid; an explicit command must agree with UIKit.
+        if !after.positionedByUser {
+            if let point = after.pointY {
+                #expect(abs(point - nativeAfter) <= 1, "Native-top repair must not retain a stale bookmark target")
+            } else if after.requestedTop {
+                #expect(abs(nativeAfter) <= 1)
+            } else if after.requestedBottom {
+                let metrics = try #require(viewport.metrics)
+                #expect(abs(nativeAfter - metrics.maximumOffset) <= 1)
+            }
+        }
+    }
+
     @Test func pausedFirstBodyStartsAtItsCanonicalBookmarkWithoutAnIdentityRequest() async throws {
         let f = try await Fixture()
         defer { f.close() }
