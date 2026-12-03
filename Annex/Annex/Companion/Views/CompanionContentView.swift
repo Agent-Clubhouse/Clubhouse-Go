@@ -31,8 +31,8 @@ extension EnvironmentValues {
 extension View {
     /// Presents previews from here, once, rather than from timeline rows. Streaming updates re-create
     /// and fold rows, and a sheet owned by a row closed or got stuck with it (#134).
-    func companionContentPreviews(store: CompanionStore, target: CompanionTarget, contentRoots: CompanionContentRoots? = nil, sessionID: String? = nil) -> some View {
-        modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID))
+    func companionContentPreviews(store: CompanionStore, target: CompanionTarget, contentRoots: CompanionContentRoots? = nil, sessionID: String? = nil, statReferences: [CompanionContentReference]? = nil) -> some View {
+        modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID, archiveStatReferences: statReferences))
     }
 }
 
@@ -42,6 +42,7 @@ private struct CompanionContentPreviews: ViewModifier {
     /// Nil for live content; an archive always supplies a value, even before its first page.
     let archiveRoots: CompanionContentRoots?
     let archiveSessionID: String?
+    let archiveStatReferences: [CompanionContentReference]?
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
@@ -49,12 +50,16 @@ private struct CompanionContentPreviews: ViewModifier {
     @State private var detailsEpoch = UUID()
     @State private var fullEvent: CompanionEventReference?
     @State private var fileStats = CompanionFileStatCache()
-    @State private var candidatePaths: [String] = []
     @State private var statScope = ""
     @State private var statRevision = UUID()
 
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
+        let references = archiveStatReferences ?? store.timelineRows(for: target).flatMap { CompanionContentReference.references(in: $0) }
+        let offered = CompanionContentReference.offered(references, richContentAvailable: store.richContentAvailable(for: target), roots: roots)
+        var seen = Set<String>()
+        let candidatePaths = Array(offered.flatMap { $0.statPaths(windows: roots.windows) }
+            .filter { seen.insert($0).inserted }.prefix(CompanionFileStatCache.capacity))
         content
             .companionMarkdownBlockPreviews()
             .environment(\.companionFullEventPresenter, .init(open: { fullEvent = $0 },
@@ -85,11 +90,6 @@ private struct CompanionContentPreviews: ViewModifier {
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
                                                              loadImage: { await store.imageData($0, target: target) }))
-            .onPreferenceChange(CompanionStatCandidates.self) { references in
-                var seen = Set<String>()
-                candidatePaths = Array(references.flatMap { $0.statPaths(windows: roots.windows) }
-                    .filter { seen.insert($0).inserted }.prefix(CompanionFileStatCache.capacity))
-            }
             .task(id: CompanionStatRequest(target: target, session: archiveSessionID ?? store.conversation(for: target).sessionID,
                                           paths: candidatePaths, revision: statRevision, enabled: store.host(for: target)?.canStatFiles == true && store.richContentAvailable(for: target))) {
                 let scope = "\(target.hostID)/\(target.agentID)/\(archiveSessionID ?? store.conversation(for: target).sessionID ?? "live")"
@@ -158,13 +158,6 @@ private struct CompanionStatRequest: Hashable {
     var revision: UUID
     var enabled: Bool
 }
-private struct CompanionStatCandidates: PreferenceKey {
-    static var defaultValue: [CompanionContentReference] { [] }
-    static func reduce(value: inout [CompanionContentReference], nextValue: () -> [CompanionContentReference]) {
-        value.append(contentsOf: nextValue())
-    }
-}
-
 /// Explicit taps only: no remote URL fetches, filesystem probing or media prefetch.
 /// Nothing shows when the desktop can't serve content; the conversation shows one hint instead.
 struct CompanionContentLinks: View {
@@ -175,7 +168,6 @@ struct CompanionContentLinks: View {
             let offered = CompanionContentReference.offered(references, richContentAvailable: presenter.richContentAvailable,
                                                                           roots: presenter.contentRoots)
             let confirmed = offered.filter { $0.statConfirmed(in: presenter.fileStats, windows: presenter.contentRoots.windows) }
-            Color.clear.frame(height: 0).preference(key: CompanionStatCandidates.self, value: offered)
             if !confirmed.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(confirmed) { reference in

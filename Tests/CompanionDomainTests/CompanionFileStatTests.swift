@@ -56,3 +56,16 @@ import Testing
     #expect(rows[1]["exists"] == .bool(false))
     #expect(rows.allSatisfy { $0["bytes"] == nil && $0["text"] == nil })
 }
+
+@Test @MainActor func oldDesktopAndDisabledRichContentNeverStatOrOfferGuessChips() async throws {
+    let store = CompanionStore(service: CompanionPreviewService())
+    let target = CompanionPreviewService.target
+    var hosts = CompanionPreviewService.hosts(now: .now)
+    hosts[0].canStatFiles = false
+    store.apply(.hosts(hosts))
+    #expect(try await store.statFiles(["sample.md"], target: target).isEmpty)
+    #expect(!CompanionContentReference.file("sample.md").statConfirmed(in: .init()))
+    hosts[0].canStatFiles = true; hosts[0].richContentAvailable = false
+    store.apply(.hosts(hosts))
+    #expect(try await store.statFiles(["sample.md"], target: target).isEmpty)
+}
