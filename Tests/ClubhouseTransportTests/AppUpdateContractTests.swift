@@ -18,8 +18,8 @@ import Testing
             let value = try #require(envelope.payload)
             let decoded = try value.decode(AnnexAppUpdate.self)
             if !updates.contains(decoded) {
-                // The second request's pending state is event-only: snapshots may coalesce intermediate states.
-                #expect(decoded.request?.state == .pendingApproval && decoded.request?.requestId.hasSuffix("000000000003") == true)
+                // App-owned and subsequent pending requests can be event-only; snapshots may coalesce states.
+                #expect(decoded.request?.state == .pendingApproval && ["grant_00000000-0000-4000-8000-000000000002", "grant_00000000-0000-4000-8000-000000000004"].contains(decoded.request?.requestId ?? ""))
                 #expect(decoded.currentVersion == "0.0.0-test" && decoded.availableVersion == "1.1.0")
             }
         }
@@ -77,7 +77,7 @@ import Testing
                 }
             }
         }
-        #expect(codes.isSuperset(of: ["update_unsupported", "dispatcher_unavailable", "update_not_ready", "update_request_active",
+        #expect(codes.isSuperset(of: ["update_unsupported", "update_not_ready", "update_request_active",
                                      "update_request_not_found", "update_restart_started", "grant_answer_failed", "grant_answer_not_offered",
                                      "grant_request_not_found", "update_approval_capacity", "update_check_running", "command_conflict"]))
     }

@@ -66,7 +66,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         let rows = CompanionLiveService.grantRequests(from: try ContractFixtures.json("snapshot-grant-requests.json")["value"] ?? .null, hostID: "mac")
         try #require(rows.count == 2)
         let call = rows[0], grant = rows[1]
-        #expect(call.id == "grant_00000000-0000-4000-8000-000000000008" && call.kind == .call)
+        #expect(call.id == "grant_00000000-0000-4000-8000-000000000009" && call.kind == .call)
         #expect(call.agentTarget == .init(hostID: "mac", projectID: "__dispatcher__", agentID: "durable_dispatcher") && call.agentName == "Dispatcher")
         #expect(call.actionLabels == ["Manage devices"] && call.whereLabel == "the app" && call.toolName == "remove_device")
         #expect(call.summary == "Wants to run remove_device, which needs: Manage devices on the app.")
@@ -77,7 +77,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         #expect(call.answers == [.allowOnce, .decline] && call.allowAnswer == .allowOnce && call.canDecline)
         #expect(try #require(call.expiresAt).timeIntervalSince(try #require(call.requestedAt)) == 24 * 3600)
 
-        #expect(grant.id == "grant_00000000-0000-4000-8000-000000000009" && grant.kind == .grant)
+        #expect(grant.id == "grant_00000000-0000-4000-8000-000000000010" && grant.kind == .grant)
         #expect(grant.agentTarget == .init(hostID: "mac", projectID: "proj_app", agentID: "durable_chat") && grant.agentName == "planner")
         #expect(grant.toolName == nil && grant.detail == nil && grant.arguments == nil && grant.reason == "To set the cheap model for easy tasks.")
         #expect(grant.answers == [.allowLasting, .decline] && grant.allowAnswer == .allowLasting)
@@ -449,8 +449,8 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
 
 @Suite @MainActor struct CompanionGrantRequestLiveTests {
     static let hostID = "01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef"
-    static let callID = "grant_00000000-0000-4000-8000-000000000008"
-    static let askID = "grant_00000000-0000-4000-8000-000000000009"
+    static let callID = "grant_00000000-0000-4000-8000-000000000009"
+    static let askID = "grant_00000000-0000-4000-8000-000000000010"
 
     private func snapshot(_ rows: AnnexJSON? = nil, projectName: String? = nil) throws -> AnnexJSON {
         guard case .object(var frame)? = try ContractFixtures.json("snapshot.json")["frame"], case .object(var payload)? = frame["payload"] else {
@@ -545,10 +545,10 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
             try await service.answerGrantRequest(ask, answer: .allowOnce, clientCommandID: "not-offered")
         }
         #expect(ids(store).contains(Self.askID))
-        // Expired, answered elsewhere, or about this device itself: drop the row.
-        transport.script("grant_request_not_found (names this device)")
+        // The current contract accepts declining a request about this device and drops the row.
+        transport.script("accepted decline (names this device)")
         await store.answer(ask, with: .decline)
-        #expect(!ids(store).contains(Self.askID) && store.grantRequestNotice == "This request has expired or was already answered.")
+        #expect(!ids(store).contains(Self.askID) && store.grantRequestErrors[ask.slot] == nil)
     }
 
     @Test func aLostReplyIsRetriedUnderTheSameCommandID() async throws {

@@ -11,6 +11,7 @@
         "managed",
         "templateId",
         "blank",
+        "contextWindow",
         "projectId",
         "name",
         "color",
@@ -26,10 +27,31 @@
         "folderName",
         "orchestration"
       ],
+      "nullable": [
+        "contextWindow"
+      ],
       "required": [
         "projectId",
         "name",
         "color"
+      ]
+    },
+    "agent.deleteWithPatch": {
+      "fields": [
+        "projectId",
+        "agentId",
+        "helpers",
+        "force",
+        "reviewId",
+        "reviewedDigest"
+      ],
+      "required": [
+        "projectId",
+        "agentId",
+        "helpers",
+        "force",
+        "reviewId",
+        "reviewedDigest"
       ]
     },
     "agent.providerChange": {
@@ -60,12 +82,25 @@
         "provider"
       ]
     },
+    "agent.restart": {
+      "fields": [
+        "agentId",
+        "fresh",
+        "whenTurnEnds"
+      ],
+      "required": [
+        "agentId"
+      ]
+    },
     "agent.spawn": {
       "fields": [
         "projectId",
         "prompt",
         "model",
-        "orchestrator"
+        "orchestrator",
+        "contractVersion",
+        "access",
+        "parentAgentId"
       ],
       "required": [
         "projectId",
@@ -110,7 +145,10 @@
         "access",
         "idleSleep",
         "contextWindow",
-        "orchestration"
+        "orchestration",
+        "sandbox",
+        "approvalPolicy",
+        "expectedState"
       ],
       "fields": [
         "agentId",
@@ -126,13 +164,18 @@
         "access",
         "idleSleep",
         "contextWindow",
-        "orchestration"
+        "orchestration",
+        "sandbox",
+        "approvalPolicy",
+        "expectedState"
       ],
       "nullable": [
         "emoji",
         "persona",
         "orchestration",
-        "contextWindow"
+        "contextWindow",
+        "sandbox",
+        "approvalPolicy"
       ],
       "required": [
         "agentId"
@@ -170,7 +213,8 @@
         "sessionId",
         "requestId",
         "optionId",
-        "reviewedDigest"
+        "reviewedDigest",
+        "extras"
       ],
       "required": [
         "agentId",
@@ -259,6 +303,14 @@
         "expectedState"
       ]
     },
+    "dispatcher.restart": {
+      "fields": [
+        "scope"
+      ],
+      "required": [
+        "scope"
+      ]
+    },
     "dispatcher.setEnabled": {
       "fields": [
         "enabled"
@@ -300,10 +352,65 @@
         "answer"
       ]
     },
+    "group.create": {
+      "fields": [
+        "name",
+        "scope",
+        "membership"
+      ],
+      "required": [
+        "name",
+        "scope"
+      ]
+    },
+    "handoff.cancel": {
+      "fields": [
+        "agentId",
+        "id",
+        "reason"
+      ],
+      "required": [
+        "agentId",
+        "id"
+      ]
+    },
+    "handoff.offer": {
+      "fields": [
+        "agentId",
+        "to",
+        "task",
+        "brief",
+        "mode",
+        "manifest"
+      ],
+      "required": [
+        "agentId",
+        "to",
+        "task",
+        "brief",
+        "mode"
+      ]
+    },
+    "handoff.respond": {
+      "fields": [
+        "agentId",
+        "id",
+        "accept",
+        "target_agent",
+        "target_project",
+        "reason"
+      ],
+      "required": [
+        "agentId",
+        "id",
+        "accept"
+      ]
+    },
     "helper.approve": {
       "fields": [
         "requestId",
-        "force"
+        "force",
+        "followUp"
       ],
       "required": [
         "requestId"

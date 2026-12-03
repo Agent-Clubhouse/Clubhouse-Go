@@ -521,7 +521,7 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect(await desktop.sent.count == 1)
     }
 
-    @Test func requestsOnlyReadyUpdatesAndShowsTheDesktopRefusal() async throws {
+    @Test func requestsOnlyReadyUpdates() async throws {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         let values = (try ContractFixtures.json("app-update-statuses.json")["values"]).arrayValue
@@ -533,9 +533,16 @@ private actor UpdateDesktop: AnnexTransporting {
             await store.requestAppUpdate(hostID: Self.id)
             #expect(await desktop.sent.count == before + (update.canRequest ? 1 : 0))
         }
+    }
+
+    @Test func showsTheCurrentDesktopUpdateRefusal() async throws {
+        let (service, store, desktop) = try await connect()
+        defer { store.stop(); service.remove(hostID: Self.id) }
+        let values = (try ContractFixtures.json("app-update-statuses.json")["values"]).arrayValue
+        // Isolate this refusal from the preceding matrix's asynchronous request/refresh cycles.
         try await desktop.change(values[5])
         try await wait { store.hosts.first?.appUpdate?.canRequest == true }
-        for code in ["dispatcher_unavailable", "update_approval_capacity"] {
+        for code in ["update_approval_capacity"] {
             try await wait { store.hosts.first?.connection == .connected }
             await desktop.setFailure(code)
             await desktop.pauseCapabilities()
@@ -631,7 +638,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         let ready = try #require(ContractFixtures.json("app-update-statuses.json")["values"].arrayValue.first {
-            $0["state"]?.string == "ready" && $0["request"] == .null
+            $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
         })
         try await desktop.change(ready)
         try await wait { store.hosts.first?.appUpdate?.canRequest == true }
@@ -651,7 +658,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let value = try #require(cancel
             ? ContractFixtures.json("snapshot-app-update-approval.json")["appUpdate"]
             : ContractFixtures.json("app-update-statuses.json")["values"].arrayValue.first {
-                $0["state"]?.string == "ready" && $0["request"] == .null
+                $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
             })
         let expected = try value.decode(AnnexAppUpdate.self)
         try await desktop.change(value)
@@ -746,7 +753,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let value = try #require(cancel
             ? ContractFixtures.json("snapshot-app-update-approval.json")["appUpdate"]
             : ContractFixtures.json("app-update-statuses.json")["values"].arrayValue.first {
-                $0["state"]?.string == "ready" && $0["request"] == .null
+                $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
             })
         let expected = try value.decode(AnnexAppUpdate.self)
         try await desktop.change(value)
@@ -798,7 +805,7 @@ private actor UpdateDesktop: AnnexTransporting {
         defer { store.stop(); service.remove(hostID: Self.id) }
         if !cancel {
             let ready = try #require(ContractFixtures.json("app-update-statuses.json")["values"].arrayValue.first {
-                $0["state"]?.string == "ready" && $0["request"] == .null
+                $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
             })
             try await desktop.change(ready)
             try await wait { store.hosts.first?.appUpdate?.canRequest == true }
@@ -877,7 +884,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         let ready = try #require(ContractFixtures.json("app-update-statuses.json")["values"].arrayValue.first {
-            $0["state"]?.string == "ready" && $0["request"] == .null
+            $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
         })
         try await desktop.change(ready)
         try await wait { store.hosts.first?.appUpdate?.canRequest == true }
@@ -901,7 +908,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         let ready = try #require(ContractFixtures.json("app-update-statuses.json")["values"].arrayValue.first {
-            $0["state"]?.string == "ready" && $0["request"] == .null
+            $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
         })
         try await desktop.change(ready)
         try await wait { store.hosts.first?.appUpdate?.canRequest == true }
@@ -951,7 +958,7 @@ private actor UpdateDesktop: AnnexTransporting {
         defer { store.stop(); service.remove(hostID: Self.id) }
         if !cancel {
             let ready = try #require(ContractFixtures.json("app-update-statuses.json")["values"].arrayValue.first {
-                $0["state"]?.string == "ready" && $0["request"] == .null
+                $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
             })
             try await desktop.change(ready)
             try await wait { store.hosts.first?.appUpdate?.canRequest == true }
@@ -1007,7 +1014,7 @@ private actor UpdateDesktop: AnnexTransporting {
         await desktop.setLostReply(true)
         let pending = try #require(ContractFixtures.json("snapshot-app-update-approval.json")["appUpdate"])
         let ready = try #require(ContractFixtures.json("app-update-statuses.json")["values"].arrayValue.first {
-            $0["state"]?.string == "ready" && $0["request"] == .null
+            $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
         })
         try await desktop.change(ready)
         try await wait { store.hosts.first?.appUpdate?.canRequest == true }
@@ -1056,7 +1063,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         let values = try ContractFixtures.json("app-update-statuses.json")["values"].arrayValue
-        let ready = try #require(values.first { $0["state"]?.string == "ready" && $0["request"] == .null })
+        let ready = try #require(values.first { $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled" })
         let pending = try #require(values.first { $0["request"]?["state"]?.string == "pending_approval" })
         let cancelled = try #require(values.first { $0["request"]?["state"]?.string == "cancelled" })
         try await desktop.change(ready)
@@ -1078,7 +1085,7 @@ private actor UpdateDesktop: AnnexTransporting {
     @Test(arguments: [false, true])
     func authoritativeTerminalStatesResolveUnknownRequestAndCancelOutcomes(cancel: Bool) async throws {
         let values = try ContractFixtures.json("app-update-statuses.json")["values"].arrayValue
-        let ready = try #require(values.first { $0["state"]?.string == "ready" && $0["request"] == .null })
+        let ready = try #require(values.first { $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled" })
         let pending = try #require(values.first { $0["request"]?["state"]?.string == "pending_approval" })
         for value in values where ["cancelled", "failed"].contains(value["request"]?["state"]?.string ?? "") {
             let (service, store, desktop) = try await connect()
@@ -1146,7 +1153,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let (service, store, desktop) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.id) }
         let ready = try #require(ContractFixtures.json("app-update-statuses.json")["values"].arrayValue.first {
-            $0["state"]?.string == "ready" && $0["request"] == .null
+            $0["state"]?.string == "ready" && $0["request"]?["state"]?.string == "cancelled"
         })
         let version = try #require(ready["availableVersion"]?.string)
         try await desktop.change(ready)

@@ -391,7 +391,7 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
 
     @Test func agentSettingsDecode() throws {
         let settings = try CompanionAgentSettings(json: try ContractFixtures.body("agent-settings.json"))
-        #expect(settings.state == "sleeping" && settings.sleeping && settings.name.value == "brave-otter" && settings.name.editable == .sleeping)
+        #expect(settings.state == "sleeping" && settings.sleeping && settings.name.value == "brave-otter" && settings.name.editable == .always)
         #expect(settings.idleSleep.value == .minutes(60) && settings.idleSleep.editable == .always && settings.idleSleepApplies)
         #expect(settings.resolvedOrchestrator == "claude-code" && settings.resolvedRuntime == "chat")
         // Persona and Clubhouse Mode were retired (Clubhouse #2901): kept on the wire as never-editable nulls, not read.
@@ -466,7 +466,7 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
         var seen: Set<String> = []
         for file in try ContractFixtures.files() where file.hasPrefix("commands/") && file != "commands/_fields.json" {
             for item in try ContractFixtures.cases(file) {
-                guard let body = item["response"]?["body"], body["status"]?.string != "completed", body["status"] != nil else { continue }
+                guard let body = item["response"]?["body"], ["failed", "rejected"].contains(body["status"]?.string ?? "") else { continue }
                 let receipt = try body.decode(AnnexCommandReceipt.self)
                 let code = try #require(receipt.error?.code)
                 seen.insert(code)
