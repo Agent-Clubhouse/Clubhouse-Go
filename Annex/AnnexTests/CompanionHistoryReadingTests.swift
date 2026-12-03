@@ -8,13 +8,24 @@ import UIKit
     nonisolated deinit {}
     let preview = CompanionPreviewService(showsReadingScenario: true)
     var historyRequested = false
-    var releaseHistory = false
+    var releaseHistory = false {
+        didSet {
+            guard releaseHistory else { return }
+            let pending = historyWaiters
+            historyWaiters.removeAll()
+            pending.forEach { $0.resume() }
+        }
+    }
+    private var historyWaiters: [CheckedContinuation<Void, Never>] = []
     var hasEarlierMessages = false
     var hasLongNativeTopEntry = false
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         historyRequested = true
-        while !releaseHistory { try await Task.sleep(for: .milliseconds(10)) }
+        if !releaseHistory {
+            await withCheckedContinuation { historyWaiters.append($0) }
+        }
+        try Task.checkCancellation()
         var history = try await preview.history(for: target)
         history.hasEarlierMessages = hasEarlierMessages
         if hasLongNativeTopEntry {
@@ -50,11 +61,44 @@ import UIKit
         if let scroll = view as? UIScrollView, scroll.bounds.width > 300, scroll.contentSize.height > scroll.bounds.height { return scroll }
         return view.subviews.lazy.compactMap(transcript).first
     }
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(condition(), "The hosted reading fixture must settle")
+    /// Resume after UIKit has had a display opportunity, rather than racing a wall-clock sleep
+    /// against a busy simulator. The link owns its target until the one-shot callback invalidates it.
+    private final class DisplayFrame: NSObject {
+        let continuation: CheckedContinuation<Void, Never>
+        init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
+        @objc func delivered(_ link: CADisplayLink) {
+            link.invalidate()
+            continuation.resume()
+        }
     }
+
+    private func nextDisplayFrame(in window: UIWindow) async throws {
+        try Task.checkCancellation()
+        window.layoutIfNeeded()
+        window.rootViewController?.view.layoutIfNeeded()
+        await withCheckedContinuation { continuation in
+            let target = DisplayFrame(continuation)
+            let link = CADisplayLink(target: target, selector: #selector(DisplayFrame.delivered(_:)))
+            link.add(to: .main, forMode: .common)
+        }
+        try Task.checkCancellation()
+    }
+
+    private func waitUntil(in window: UIWindow, file: StaticString = #filePath, line: UInt = #line,
+                           _ condition: () -> Bool) async throws {
+        // Bound delivered layout opportunities, not runner speed. XCTest's per-test watchdog
+        // still catches a display server that stops delivering entirely.
+        for _ in 0..<300 {
+            window.layoutIfNeeded()
+            window.rootViewController?.view.layoutIfNeeded()
+            if condition() { return }
+            try await nextDisplayFrame(in: window)
+        }
+        XCTFail("The hosted reading fixture did not settle after 300 display frames", file: file, line: line)
+        throw FixtureDidNotSettle()
+    }
+
+    private struct FixtureDidNotSettle: Error {}
 
     private func visibleEntryDistance(_ entryID: String, bookmark: CompanionReadingBookmark) -> Double? {
         let viewport = bookmark.viewport
@@ -193,7 +237,7 @@ import UIKit
         mount()
         defer { window.isHidden = true; window.rootViewController = nil }
         let bookmark = store.readingBookmark(for: target)
-        try await waitUntil { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
+        try await waitUntil(in: window) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
         let entry = "message:reading-100"
         XCTAssertEqual(CompanionTimelineEntry.entries(for: store.timelineRows(for: target).filter { $0.contains(entryID: entry) }).map(\.id),
                        [entry], "Native travel must stay within the same actual, unsliced semantic entry")
@@ -201,10 +245,10 @@ import UIKit
         let seed = CompanionReadingPosition(followsLatest: false, entryID: entry,
             distanceFromEntry: 8, offset: frame.lowerBound + 8, shownEntries: bookmark.position.shownEntries)
         window.rootViewController = nil
-        try await Task.sleep(for: .milliseconds(50))
+        try await nextDisplayFrame(in: window)
         bookmark.position = seed
         mount()
-        try await waitUntil { self.isRestored(seed, bookmark: bookmark) }
+        try await waitUntil(in: window) { self.isRestored(seed, bookmark: bookmark) }
         XCTAssertEqual(try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark)), seed.distanceFromEntry, accuracy: 1)
 
         // The approved opening starts at this row, so its old global offset is no longer meaningful.
@@ -215,7 +259,7 @@ import UIKit
                              travel + CompanionReadingPosition.minimumVisibleExtent)
         let openedScroll = try XCTUnwrap(transcript(window))
         openedScroll.setContentOffset(CGPoint(x: 0, y: openedFrame.lowerBound + travel - openedScroll.adjustedContentInset.top), animated: false)
-        try await waitUntil {
+        try await waitUntil(in: window) {
             !bookmark.viewport.isRestoring && bookmark.position.entryID == entry
                 && abs((self.visibleEntryDistance(entry, bookmark: bookmark) ?? -1) - travel) <= 1
                 && abs(bookmark.position.distanceFromEntry - travel) <= 1
@@ -266,7 +310,7 @@ import UIKit
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
         let bookmark = store.readingBookmark(for: target)
-        try await waitUntil { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
+        try await waitUntil(in: window) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
         let scroll = try XCTUnwrap(transcript(window))
         XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
         XCTAssertTrue(bookmark.viewport.isScrollingToTop)
@@ -274,7 +318,7 @@ import UIKit
         service.hasEarlierMessages = true
         await store.load(target, force: true)
         let revision = store.conversation(for: target).historyRevision
-        try await waitUntil {
+        try await waitUntil(in: window) {
             bookmark.viewport.historyRevision == revision && bookmark.viewport.hasInitialized
                 && !bookmark.viewport.isRestoring && bookmark.viewport.restoration?.outcome != nil
         }
@@ -310,7 +354,7 @@ import UIKit
                 scroll.delegate?.scrollViewDidEndScrollingAnimation?(scroll)
             }
             if intent == "stalled" || intent == "ended" {
-                try await waitUntil { repairs == 1 }
+                try await waitUntil(in: window) { repairs == 1 }
                 XCTAssertEqual(scroll.contentOffset.y + scroll.adjustedContentInset.top, 0, accuracy: 1)
             }
             scroll.contentOffset.y = 600
@@ -337,7 +381,7 @@ import UIKit
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
         let bookmark = store.readingBookmark(for: target)
-        try await waitUntil { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
+        try await waitUntil(in: window) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
         let scroll = try XCTUnwrap(transcript(window))
         XCTAssertGreaterThan(scroll.contentOffset.y + scroll.adjustedContentInset.top, 500)
 
@@ -349,11 +393,11 @@ import UIKit
         store.apply(.upsert(target, .message(.init(id: "reading-helper", role: .assistant,
             text: String(repeating: "A chunk arriving as the native jump starts. ", count: 100),
             isStreaming: true, subagentID: "preview-helper")), sequence: nil))
-        try await waitUntil { scroll.contentSize.height > before }
+        try await waitUntil(in: window) { scroll.contentSize.height > before }
         XCTAssertFalse(bookmark.position.followsLatest, "A pending bottom sample cannot take ownership back")
         XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1, "Pending geometry cannot replace the requested top bookmark")
         scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: true)
-        try await waitUntil { abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) <= 1 }
+        try await waitUntil(in: window) { abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) <= 1 }
         XCTAssertEqual(scroll.contentOffset.y + scroll.adjustedContentInset.top, 0, accuracy: 1,
                        "A same-turn follow command must not cancel native top")
         XCTAssertFalse(bookmark.position.followsLatest)
@@ -367,11 +411,13 @@ import UIKit
         let bottom = max(-scroll.adjustedContentInset.top,
                          scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
         scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
-        try await waitUntil { bookmark.position.followsLatest && bookmark.viewport.metrics?.isAtTrueBottom == true }
+        try await waitUntil(in: window) { bookmark.position.followsLatest && bookmark.viewport.metrics?.isAtTrueBottom == true }
     }
 
     func testFiveLiveItemsThenHistoryCannotSaveAnOffsetResetAsReadingIntent() async throws {
         let service = HistoryReadingService()
+        // Release a pending load even if a settle condition throws before the planned release.
+        defer { service.releaseHistory = true }
         let loading = CompanionStore(service: service), target = CompanionPreviewService.target
         let hosts = CompanionPreviewService.hosts(now: .now)
         loading.apply(.hosts(hosts))
@@ -388,7 +434,7 @@ import UIKit
         window.rootViewController = UIHostingController(rootView: NavigationStack { CompanionConversationView(store: loading, agent: agent) })
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
-        try await waitUntil {
+        try await waitUntil(in: window) {
             service.historyRequested && self.transcript(window).map {
                 $0.contentOffset.y + $0.adjustedContentInset.top > 500
             } == true
@@ -401,7 +447,7 @@ import UIKit
         // Force the history-load offset reset seen on 26.5. No gesture or status-bar tap occurs.
         scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: false)
         service.releaseHistory = true
-        try await waitUntil {
+        try await waitUntil(in: window) {
             window.layoutIfNeeded()
             return loading.conversation(for: target).items.count == 182
                 && bookmark.viewport.historyRevision == loading.conversation(for: target).historyRevision
@@ -426,11 +472,11 @@ import UIKit
         let seed = CompanionReadingPosition(followsLatest: false, entryID: entry,
             distanceFromEntry: 8, offset: frame.lowerBound + 8, shownEntries: bookmark.position.shownEntries)
         window.rootViewController = nil
-        try await Task.sleep(for: .milliseconds(50))
+        try await nextDisplayFrame(in: window)
         bookmark.position = seed
         window.rootViewController = UIHostingController(rootView: NavigationStack { CompanionConversationView(store: loading, agent: agent) })
         window.makeKeyAndVisible()
-        try await waitUntil { self.isRestored(seed, bookmark: bookmark) }
+        try await waitUntil(in: window) { self.isRestored(seed, bookmark: bookmark) }
         XCTAssertEqual(try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark)), seed.distanceFromEntry, accuracy: 1)
         let saved = bookmark.position
         XCTAssertFalse(saved.followsLatest)
@@ -451,7 +497,7 @@ import UIKit
         }
         defer { CompanionConversationBuildProbe.record = nil }
         await loading.load(target, force: true)
-        try await waitUntil {
+        try await waitUntil(in: window) {
             resetDuringRefresh && self.isRestored(saved, bookmark: bookmark)
         }
         XCTAssertTrue(resetDuringRefresh)
