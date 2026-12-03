@@ -151,7 +151,6 @@ struct CompanionConversationView: View {
                     .environment(\.companionSenderResolver, CompanionSenderResolver(host: store.host(for: target), hosts: store.hosts))
             }
         }
-        .companionBackground()
         // The bottom bar reserves its real size before this boundary observes the safe region.
         // This boundary stays mounted while disclosure/focus/status changes.
         return GeometryReader { available in
@@ -344,6 +343,9 @@ struct CompanionConversationView: View {
         } message: { Text(store.grantRequestNotice ?? "") }
         .modifier(CompanionSleepConfirmation(store: store, target: target, isPresented: $confirmSleep))
         }
+        // The transcript's viewport can end inside an overflowing glass footer. Draw one
+        // continuous ground behind both bar hosts, including keyboard and bottom safe areas.
+        .companionBackground()
         }
     }
 
