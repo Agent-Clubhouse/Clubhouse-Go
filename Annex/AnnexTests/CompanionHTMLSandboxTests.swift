@@ -21,6 +21,52 @@ import WebKit
         }
         return false
     }
+    func testNativeRuleCompilerAcceptsEveryEffectiveConfiguration() async throws {
+        for remote in [false, true] {
+            let identifier = "companion-native-rule-regression-" + UUID().uuidString
+            defer { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in } }
+            let url = URL(string: "clubhouse-html-preview://native-rule-test/document")!
+            let list = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier,
+                encodedContentRuleList: CompanionHTMLPreviewPolicy.rules(remote: remote, documentURL: url))
+            XCTAssertNotNil(list)
+        }
+    }
+    func testRealRuleCompileFailureRetiresWithoutLoadingAnyDocument() async throws {
+        var reason: String?
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason = $0 }, compileRules: { identifier, _ in
+            // Deliberately unsupported WebKit regex; exercise the real compiler failure path.
+            try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier,
+                encodedContentRuleList: #"[{"trigger":{"url-filter":"(data|blob):"},"action":{"type":"block"}}]"#)
+        })
+        self.coordinator = coordinator
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator); self.webView = view
+        coordinator.update(source: "<script>throw new Error('must never load')</script>", remote: true)
+        let unavailable = await waitUntil { coordinator.retired && reason != nil }
+        XCTAssertTrue(unavailable)
+        XCTAssertTrue(reason?.contains("isolation could not be configured") == true)
+        XCTAssertTrue(reason?.contains("Source remains available") == true)
+        XCTAssertFalse(coordinator.document.served)
+        XCTAssertNil(coordinator.document.data)
+        XCTAssertNil(coordinator.allowedInitial)
+        XCTAssertNil(view.url)
+        XCTAssertFalse(view.isLoading)
+        XCTAssertTrue(view.navigationDelegate === CompanionHTMLSandbox.RetiredDelegate.shared)
+    }
+    func testRetiredViewKeepsHardeningAndIndependentNavigationDenial() async throws {
+        let view = start("<p>Retirement fixture</p>")
+        let ready = await waitUntil { (try? await view.evaluateJavaScript("document.body?.textContent")) as? String == "Retirement fixture" }
+        XCTAssertTrue(ready)
+        let original = view.url
+        coordinator?.retire(); coordinator = nil // UIKit/test may still retain the actual view.
+        XCTAssertEqual(view.configuration.userContentController.userScripts.count, 1)
+        XCTAssertTrue(view.navigationDelegate === CompanionHTMLSandbox.RetiredDelegate.shared)
+        XCTAssertTrue(view.uiDelegate === CompanionHTMLSandbox.RetiredDelegate.shared)
+        let previousDenials = CompanionHTMLSandbox.RetiredDelegate.shared.deniedNavigations
+        view.load(URLRequest(url: URL(string: "data:text/html,retired-document-must-not-open")!))
+        let denied = await waitUntil { CompanionHTMLSandbox.RetiredDelegate.shared.deniedNavigations > previousDenials }
+        XCTAssertTrue(denied)
+        XCTAssertEqual(view.url, original)
+    }
     func testActualConfigurationAndInlineScriptInOpaqueGuest() async throws {
         let view = start("<h1 id='result'>Waiting</h1><script>document.getElementById('result').textContent='Inline result: '+(20+22)</script>")
         XCTAssertFalse(view.configuration.websiteDataStore.isPersistent)

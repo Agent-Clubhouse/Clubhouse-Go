@@ -1160,12 +1160,12 @@
     "CompanionHTMLSandbox.Document": {
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Views/CompanionHTMLSandboxView.swift",
-      "reason": "WKURLSchemeHandler lifetime is owned by WebKit configuration. Retain synthesized MainActor teardown for this NSObject delegate; URL, Data, CSP and served Bool storage do not justify weakening the SDK delegate affinity."
+      "reason": "WKURLSchemeHandler lifetime is owned by WebKit configuration. Retain synthesized MainActor teardown for this NSObject delegate; URL, Data, CSP and served Bool storage do not justify weakening the SDK delegate affinity. Retired compiled-rule identifier strings remain owned until this configuration-retained handler is destroyed; its isolated deinit removes only those owned compiled lists through the MainActor WebKit store."
     },
     "CompanionHTMLSandbox.Coordinator": {
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Views/CompanionHTMLSandboxView.swift",
-      "reason": "Owns the WebKit scheme delegate, a weak WKWebView, injected MainActor stopped callback and watchdog/heartbeat Tasks. The callback can capture SwiftUI state and UI owners; weak task captures do not prove the transitive graph UI-free. Retain isolated MainActor teardown. Explicit retire stops loading, detaches delegates and cancels tasks during dismantle, independently of deinit."
+      "reason": "Owns the WebKit scheme delegate, a weak WKWebView, injected MainActor stopped callback and watchdog/heartbeat Tasks. The callback can capture SwiftUI state and UI owners; weak task captures do not prove the transitive graph UI-free. Retain isolated MainActor teardown. Explicit retire stops loading, detaches delegates and cancels tasks during dismantle, independently of deinit. Also owns applied WKContentRuleList objects and an injected MainActor rule compiler (the production default uses WebKit directly). Retired views keep their applied rules and all-frame script; a page-independent deny delegate takes over until view deallocation."
     },
     "CompanionHTMLSafari.Coordinator": {
       "policy": "main_actor",
@@ -1176,6 +1176,11 @@
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Domain/CompanionHTMLPreviewPolicy.swift",
       "reason": "Observable MainActor consent state owns UserDefaults, identifier-only grant values and synthesized observation storage. Observation can retain UI observation callbacks. Preserve isolated teardown instead of assuming the observation graph is ARC-only."
+    },
+    "CompanionHTMLSandbox.RetiredDelegate": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionHTMLSandboxView.swift",
+      "reason": "Page-independent NSObject WebKit delegate singleton retains only an integer denial count and no page, view or injected callback. Preserve synthesized MainActor teardown for native delegate affinity; it keeps denial active while UIKit may retain a retired view."
     }
   },
   "captureSites": {

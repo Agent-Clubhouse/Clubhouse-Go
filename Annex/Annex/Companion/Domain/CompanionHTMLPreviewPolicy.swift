@@ -30,11 +30,18 @@ nonisolated enum CompanionHTMLPreviewPolicy {
         func allow(_ pattern: String) { rules.append(["trigger": ["url-filter": pattern], "action": ["type": "ignore-previous-rules"]]) }
         allow("^" + NSRegularExpression.escapedPattern(for: documentURL.absoluteString) + "$")
         // Embedded data is allowed by the shared policy, never local/relative files.
-        rules.append(["trigger": ["url-filter": "^(data|blob):", "resource-type": ["image", "font", "media"]], "action": ["type": "ignore-previous-rules"]])
+        // WebKit's content-rule regex dialect rejects alternation; use separate rules.
+        for scheme in ["data", "blob"] {
+            rules.append(["trigger": ["url-filter": "^" + scheme + ":", "resource-type": ["image", "font", "media"]], "action": ["type": "ignore-previous-rules"]])
+        }
         if remote && remoteContentEnabled {
             rules.append(["trigger": ["url-filter": "^https?://", "resource-type": ["image", "style-sheet", "script", "font", "fetch"]], "action": ["type": "ignore-previous-rules"]])
             rules.append(["trigger": ["url-filter": ".*", "resource-type": ["websocket", "popup", "child-document", "ping", "csp-report", "other"]], "action": ["type": "block"]])
-            rules.append(["trigger": ["url-filter": "^https?://(localhost|127\\.|0\\.|10\\.|192\\.168\\.|169\\.254\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|\\[)", "url-filter-is-case-sensitive": false], "action": ["type": "block"]])
+            for host in ["localhost", "127\\.", "0\\.", "10\\.", "192\\.168\\.", "169\\.254\\.", "172\\.1[6-9]\\.", "172\\.2[0-9]\\.", "172\\.3[01]\\.", "\\["] {
+                for authority in ["^https?://", "^https?://[^/]*@"] {
+                    rules.append(["trigger": ["url-filter": authority + host, "url-filter-is-case-sensitive": false], "action": ["type": "block"]])
+                }
+            }
             rules.append(["trigger": ["url-filter": ".*"], "action": ["type": "block-cookies"]])
         }
         return String(decoding: try JSONSerialization.data(withJSONObject: rules), as: UTF8.self)
