@@ -886,6 +886,11 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("companion-transcript")
             #if DEBUG
+            .onAppear {
+                CompanionReadingRestoreProbe.positionController?(target, { offset in
+                    readingScrollPosition.scrollTo(y: offset)
+                })
+            }
             .accessibilityValue("Following: \(followLatest ? 1 : 0); pauses: \(followPauseCount); decelerated: \(followSawDeceleration ? 1 : 0)", isEnabled: tracesFollow)
             #endif
             // Simultaneous recognition leaves links, cards and text selection in charge
@@ -944,6 +949,9 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 let restorationID = readingViewport.restoration?.id
                 guard conversation.isLoaded else { return }
                 await Task.yield()
+                #if DEBUG
+                await CompanionReadingRestoreProbe.beforeHistoryResume?(revision)
+                #endif
                 guard !Task.isCancelled, conversation.historyRevision == revision else {
                     if readingViewport.restoration?.id == restorationID { readingViewport.finishRestoration(.taskCancelled) }
                     return
@@ -1339,5 +1347,9 @@ private struct CompanionReadingFrames: PreferenceKey {
 @MainActor enum CompanionReadingRestoreProbe {
     /// Synthetic command loss/phase injection in bounded hosted tests and the opt-in UI fixture.
     static var deliver: ((UUID, Int, Double, @escaping (ScrollPhase) -> Void) -> Bool)?
+    /// Opt-in hosted scheduling gate. Nil in normal Debug use; absent from Release.
+    static var beforeHistoryResume: ((UUID) async -> Void)?
+    /// Let hosted fixtures pair synthetic UIKit moves with the same SwiftUI command production restoration uses.
+    static var positionController: ((CompanionTarget, @escaping (Double) -> Void) -> Void)?
 }
 #endif
