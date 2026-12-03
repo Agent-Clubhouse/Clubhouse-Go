@@ -18,17 +18,29 @@ import XCTest
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
     func testZIPNamesStayLiteralAndCannotOpenAndPartialListingIsExplicit() {
-        let app = launchFiles(); open("sample.zip", app: app)
-        XCTAssertTrue(app.scrollViews["companion-zip-listing"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["../never-open.txt"].exists)
-        XCTAssertFalse(app.links["../never-open.txt"].exists)
-        XCTAssertFalse(app.buttons["../never-open.txt"].exists)
-        XCTAssertTrue(app.staticTexts["companion-zip-truncated"].exists)
-        capture(app, name: "ZIP literal nested paths and partial listing")
-        app.segmentedControls["Sort entries"].buttons["Size"].tap()
-        XCTAssertTrue(app.staticTexts["reports/summary.txt"].exists)
-        app.buttons["companion-preview-done"].tap()
+        let app = launchFiles()
+        let samples: [(String, [String], Bool)] = [
+            ("sample.zip", ["docs/", "docs/readme.md"], false),
+            ("paths.zip", ["../outside.txt", "/absolute.txt", "C:\\\\not-a-destination.txt"], false),
+            ("limited.zip", ["entry-0000.txt"], true)
+        ]
+        for (file, names, partial) in samples {
+            open(file, app: app)
+            XCTAssertTrue(app.scrollViews["companion-zip-listing"].waitForExistence(timeout: 10))
+            for name in names {
+                let row = app.descendants(matching: .any).matching(identifier: "companion-zip-entry").matching(NSPredicate(format: "label == %@", name)).firstMatch
+                XCTAssertTrue(row.waitForExistence(timeout: 5), name)
+                XCTAssertFalse(app.links[name].exists)
+                XCTAssertFalse(app.buttons[name].exists)
+            }
+            XCTAssertEqual(app.staticTexts["companion-zip-truncated"].exists, partial)
+            capture(app, name: "\(file) literal desktop listing")
+            app.segmentedControls["Sort entries"].buttons["Size"].tap()
+            capture(app, name: "\(file) sorted by size")
+            app.buttons["companion-preview-done"].tap()
+        }
     }
+
     func testAudioAndVideoOpenWithoutAutoplayAndCanReopen() {
         let app = launchFiles()
         for name in ["sample.wav", "sample.mp4", "sample.wav"] {

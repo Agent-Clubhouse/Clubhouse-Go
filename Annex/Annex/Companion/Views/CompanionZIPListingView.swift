@@ -34,7 +34,9 @@ struct CompanionZIPListingView: View {
                             }
                         }
                         .padding(.leading, CGFloat(entry.depth) * 12).padding(.vertical, 8)
-                        .accessibilityElement(children: .combine).accessibilityIdentifier("companion-zip-entry")
+                        .accessibilityElement(children: .ignore).accessibilityLabel(entry.name)
+                        .accessibilityValue("\(entry.uncompressedSize) bytes, \(entry.compressedSize) compressed bytes")
+                        .accessibilityIdentifier("companion-zip-entry")
                         Divider()
                     }
                     if entries.isEmpty { Text("Empty archive") }

@@ -42,14 +42,6 @@ import UniformTypeIdentifiers
         "partial.json": "{\"prefix\":true}",
         "budget.swift": String(String(repeating: "/* ", count: (512 * 1024) / 3 + 1).prefix(512 * 1024))
     ]
-    static var zipSample: AnnexJSON {
-        .object(["kind": .string("zip"), "entryCount": .integer(4), "truncated": .bool(true),
-            "caps": .object(["maxEntries": .integer(1000), "maxDirectoryEntries": .integer(10000), "maxNameBytes": .integer(1024), "maxCentralDirectoryBytes": .integer(4194304), "maxTotalUncompressedBytes": .integer(1073741824), "maxCompressionRatio": .integer(1000)]), "entries": .array([
-            .object(["name": .string("reports/"), "compressedSize": .integer(0), "uncompressedSize": .integer(0), "isDirectory": .bool(true)]),
-            .object(["name": .string("reports/summary.txt"), "compressedSize": .integer(50), "uncompressedSize": .integer(100), "isDirectory": .bool(false)]),
-            .object(["name": .string("../never-open.txt"), "compressedSize": .integer(2), "uncompressedSize": .integer(5), "isDirectory": .bool(false)])
-        ])])
-    }
     static let audioSample: Data = {
         var data = Data()
         func string(_ value: String) { data.append(contentsOf: value.utf8) }
@@ -63,7 +55,7 @@ import UniformTypeIdentifiers
     static var history: CompanionHistory {
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-archive-media") {
             return .init(items: [.message(.init(id: "archive-media-acceptance", role: .assistant,
-                text: "Synthetic files: `sample.zip`, `sample.wav`, `sample.mp4`, `partial.wav`, `invalid.wav`."))], contentRoots: .init(anyPath: true))
+                text: "Synthetic files: `sample.zip`, `paths.zip`, `limited.zip`, `sample.wav`, `sample.mp4`, `partial.wav`, `invalid.wav`."))], contentRoots: .init(anyPath: true))
         }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-structured-files") {
             return .init(items: [.message(.init(id: "structured-file-acceptance", role: .assistant,
@@ -95,7 +87,7 @@ import UniformTypeIdentifiers
     /// The desktop's chat-link answers for the links above and the entries of the folders it lists.
     static func resolve(_ href: String) -> CompanionLinkTarget {
         switch href {
-        case "sample.zip", "sample.wav", "sample.mp4", "partial.wav", "invalid.wav":
+        case "sample.zip", "paths.zip", "limited.zip", "sample.wav", "sample.mp4", "partial.wav", "invalid.wav":
             return .file(path: href, name: href, kind: href.hasSuffix("zip") ? "zip" : href.hasSuffix("mp4") ? "video" : "audio", size: nil)
         case _ where structuredSources[href] != nil:
             return .file(path: href, name: href, kind: "text", size: structuredSources[href]!.utf8.count)
@@ -129,8 +121,10 @@ import UniformTypeIdentifiers
     static func content(path: String) throws -> CompanionContent {
         let name = (path as NSString).lastPathComponent
         switch path {
-        case "sample.zip":
-            return .init(kind: "zip", name: name, zipListing: try .init(json: zipSample, capabilityAvailable: true))
+        case "sample.zip", "paths.zip", "limited.zip":
+            let sample = try CompanionZIPFixtureSample.value(path == "sample.zip" ? "regular" : path == "paths.zip" ? "traversal-names" : "oversized-listed-count")
+            let listing = try CompanionZIPListing(json: sample, capabilityAvailable: true)
+            return .init(kind: "zip", name: name, mimeType: "application/zip", size: sample["size"]?.integer.flatMap { Int(exactly: $0) }, truncated: listing.truncated, zipListing: listing)
         case "sample.wav", "partial.wav", "invalid.wav":
             let bytes = path == "invalid.wav" ? Data("not media".utf8) : audioSample
             return .init(kind: "audio", name: name, mimeType: "audio/wav", size: bytes.count, bytes: bytes, truncated: path == "partial.wav")
