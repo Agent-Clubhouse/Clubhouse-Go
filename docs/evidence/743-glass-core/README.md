@@ -68,3 +68,11 @@ Seven further capture/keyboard methods passed. The default compact menu follows 
 | Footer, keyboard up | ![Light footer up](footer-light-keyboard-up-after.jpg) | ![Dark footer up](footer-dark-keyboard-up-after.jpg) |
 
 The full seven-class, three-pass validation is reported in the PR on the evidence commit; these artifacts add no further source or test changes.
+
+## Validation deferred by queue drain
+
+The first full run at `a6c8e2fa9` executed 57 methods: 54 passed, two existing forced-layout oracle self-tests reported their controlled expected failures, and one unexpected failure remained in `testOrdinaryWorkingOneThroughEightLinesKeepFullWidthAndFit`. Passes 2–3 did not run.
+
+The failing test's saved hierarchies show the keyboard below the window at y=952 with expanded approval controls, and on screen at y=583 with the bounded Review row. The exact label comparison crossed those different editing viewports after closing the approval sheet. The setup correction shares a fully on-screen keyboard requirement between the footer and composer tests, restores editing when a sheet leaves only an offscreen keyboard, and waits for the bounded approval row before recording the Options baseline. The exact pinned-request comparison, draft checks, fit checks, and pixel thresholds remain unchanged.
+
+The user paused builds and tests before this latest test-only correction could be compiled or validated. No new run is queued. The app design source and the captured UI remain unchanged; acceptance and PR creation await resumed focused proof and the full three-pass matrix.
