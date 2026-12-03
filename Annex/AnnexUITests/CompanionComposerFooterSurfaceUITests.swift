@@ -175,8 +175,23 @@ import Vision
     }
 
     private func focus(_ app: XCUIApplication) {
-        element(app, "companion-composer").tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let composer = element(app, "companion-composer")
+        composer.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let visible = NSPredicate { _, _ in
+            keyboard.exists && keyboard.frame.intersects(app.frame)
+        }
+        if !waitFor(keyboard, visible, timeout: 2) {
+            // A cold simulator can expose a keyboard below its window (exists, but no
+            // keyboard avoidance or interactive dismissal). A native edit presents it;
+            // restore the exact draft before measuring, rather than sampling a false "up" state.
+            let original = composer.value as? String
+            composer.typeText(" ")
+            composer.typeText(XCUIKeyboardKey.delete.rawValue)
+            XCTAssertEqual(composer.value as? String, original, "Keyboard setup preserves the draft")
+        }
+        XCTAssertTrue(waitFor(keyboard, visible, timeout: 5), "The keyboard is actually on screen before footer proof")
     }
 
     /// AX exposes the transcript's full frame under the header, footer and keyboard.
