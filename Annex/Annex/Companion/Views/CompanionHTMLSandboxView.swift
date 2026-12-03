@@ -100,8 +100,9 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         }
         func armWatchdog() {
             watchdog?.cancel()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(CompanionHTMLPreviewPolicy.watchdogSeconds))
             watchdog = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(CompanionHTMLPreviewPolicy.watchdogSeconds)) } catch { return }
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
                 self?.stop("Page stopped: the HTML preview did not respond within 5 seconds. Source remains available.")
             }
         }
@@ -109,11 +110,12 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
             guard !retired, let webView else { return }
             let generation = generation
             heartbeat?.cancel()
-            armWatchdog()
+            // Keep the existing deadline while waiting for a response. Starting a ping
+            // must not extend the five-second budget since the last confirmed response.
             webView.evaluateJavaScript("globalThis.__clubhousePreviewRealtimeDisabled === true") { [weak self] result, error in
                 guard let self, !self.retired, self.generation == generation else { return }
                 guard error == nil, result as? Bool == true else { self.stop("HTML isolation checks failed. Source remains available."); return }
-                self.watchdog?.cancel()
+                self.armWatchdog()
                 self.heartbeat = Task { [weak self] in
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                     self?.ping()
