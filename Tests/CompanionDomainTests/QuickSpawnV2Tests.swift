@@ -61,7 +61,8 @@ import Testing
 
 extension QuickSpawnV2LiveTests {
     @Test func desktopCatalogQuickAgentWithoutAPromptKeepsItsIdentity() async throws {
-        guard case .object(var row) = try ContractFixtures.body("rest-catalog.json", "agents").arrayValue.first else {
+        guard case .array(let rows) = try ContractFixtures.body("rest-catalog.json", "agents"),
+              case .object(var row)? = rows.first else {
             throw AnnexTransportError.malformedResponse
         }
         row["kind"] = .string("quick"); row["prompt"] = .string(""); row["mission"] = nil
