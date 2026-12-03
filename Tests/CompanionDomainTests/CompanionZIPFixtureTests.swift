@@ -16,7 +16,7 @@ import ClubhouseTransport
         #expect(source["path"]?.string == "test/fixtures/annex-mobile/received-artifact-previews-v1.json")
         #expect(source["sha256"]?.string == SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
         let fixture = try fixture()
-        guard case .object(var full) = try ContractFixtures.json("capabilities.json") else { Issue.record("Missing base capabilities"); return }
+        guard case .object(var full) = try ContractFixtures.body("capabilities.json") else { Issue.record("Missing base capabilities"); return }
         full["richContent"] = try #require(fixture["capabilities"]?["richContent"])
         let capability = try AnnexJSON.object(full).decode(AnnexCapabilities.self)
         #expect(capability.supportsZIPListing)
@@ -39,7 +39,7 @@ import ClubhouseTransport
                     #expect(listing.entryCount == body["entryCount"]?.integer)
                     #expect(listing.truncated == (body["truncated"] == .bool(true)))
                     if name == "traversal-names" {
-                        #expect(listing.entries.map(\.name) == ["../outside.txt", "/absolute.txt", "C:\\\\not-a-destination.txt"])
+                        #expect(listing.entries.map(\.name) == ["../outside.txt", "/absolute.txt", #"C:\not-a-destination.txt"#])
                     }
                     if name == "oversized-listed-count" { #expect(listing.entries.count == 1000); #expect(listing.entryCount == 1001); #expect(listing.truncated) }
                 } else {

@@ -21,7 +21,7 @@ import XCTest
         let app = launchFiles()
         let samples: [(String, [String], Bool)] = [
             ("sample.zip", ["docs/", "docs/readme.md"], false),
-            ("paths.zip", ["../outside.txt", "/absolute.txt", "C:\\\\not-a-destination.txt"], false),
+            ("paths.zip", ["../outside.txt", "/absolute.txt", #"C:\not-a-destination.txt"#], false),
             ("limited.zip", ["entry-0000.txt"], true)
         ]
         for (file, names, partial) in samples {
