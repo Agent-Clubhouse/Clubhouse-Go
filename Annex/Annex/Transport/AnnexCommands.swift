@@ -301,6 +301,7 @@ nonisolated public struct AnnexAgentCreate: Sendable, Equatable {
         case plain, blank, template(String)
     }
     public var managedSelection: ManagedSelection?
+    public var contextWindow: AnnexAgentUpdate.Clearable?
     public var isManaged: Bool {
         switch managedSelection { case .blank?, .template?: true; default: false }
     }
@@ -324,12 +325,13 @@ nonisolated public struct AnnexAgentCreate: Sendable, Equatable {
     public init(projectID: String, name: String, color: String, orchestrator: String? = nil, model: String? = nil,
                 freeAgentMode: Bool? = nil, useWorktree: Bool? = nil, mcpIDs: [String]? = nil, branchName: String? = nil, branchFrom: String? = nil,
                 folderName: String? = nil, orchestration: AnnexOrchestrationPatch? = nil, access: String? = nil,
-                managedSelection: ManagedSelection? = nil) {
+                managedSelection: ManagedSelection? = nil, contextWindow: AnnexAgentUpdate.Clearable? = nil) {
         self.projectID = projectID; self.name = name; self.color = color; self.orchestrator = orchestrator; self.model = model
         self.freeAgentMode = freeAgentMode; self.useWorktree = useWorktree; self.mcpIDs = mcpIDs
         self.branchName = branchName; self.branchFrom = branchFrom; self.folderName = folderName; self.orchestration = orchestration
         self.access = access
         self.managedSelection = managedSelection
+        self.contextWindow = contextWindow
     }
     var fields: [String: AnnexJSON] {
         var v: [String: AnnexJSON] = ["projectId": .string(projectID), "name": .string(name), "color": .string(color)]
@@ -337,6 +339,7 @@ nonisolated public struct AnnexAgentCreate: Sendable, Equatable {
         if let model { v["model"] = .string(model) }
         // Managed agents get workspace, tools and Access from the desktop service. Even false/empty
         // plain fields are forbidden, so this path cannot put them on the wire.
+        if isManaged, let contextWindow { v["contextWindow"] = contextWindow.json }
         switch managedSelection {
         case .blank?: v["managed"] = .bool(true); v["blank"] = .bool(true); return v
         case .template(let id)?: v["managed"] = .bool(true); v["templateId"] = .string(id); return v

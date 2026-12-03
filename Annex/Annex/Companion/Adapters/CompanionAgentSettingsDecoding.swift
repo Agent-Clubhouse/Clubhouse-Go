@@ -13,7 +13,7 @@ extension CompanionAgentOptions {
             guard let id = value["id"]?.string else { return nil }
             let models = value["models"].arrayValue.compactMap { model -> CompanionModelOption? in
                 guard let id = model["id"]?.string else { return nil }
-                return .init(id: id, label: model["label"]?.string ?? id)
+                return .init(id: id, label: model["label"]?.string ?? id, contextWindow: .init(creationJSON: model["contextWindow"]))
             }
             let levels = value["accessLevels"].arrayValue.compactMap { $0.string.flatMap(CompanionPermissionLevel.init(rawValue:)) }
             return .init(id: id, displayName: value["displayName"]?.string ?? id, shortName: value["shortName"]?.string ?? id,
@@ -42,7 +42,8 @@ extension CompanionCreateOptions {
                       let description = row["description"]?.string, let builtin = row["builtin"]?.boolOrNil else { return nil }
                 return .init(id: id, name: name, description: description, builtin: builtin,
                              orchestrator: row["orchestrator"]?.string, model: row["model"]?.string,
-                             access: row["access"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:)))
+                             access: row["access"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:)),
+                             contextWindow: row["contextWindow"]?.string)
             }
             managed = .init(defaultOn: defaultOn, templates: templates)
         }
@@ -131,6 +132,14 @@ extension CompanionAgentSettings {
 }
 
 extension CompanionContextWindow {
+    /// Create-options describes choices without a saved agent value or edit lifecycle.
+    init?(creationJSON: AnnexJSON?) {
+        guard case .object(var fields)? = creationJSON else { return nil }
+        fields["value"] = .null
+        fields["editable"] = .string("always")
+        self.init(json: .object(fields))
+    }
+
     /// A small wire seam: no provider/model IDs, inferred capacities or locally invented choices.
     init?(json: AnnexJSON?) {
         guard let json, case .object = json,
@@ -271,4 +280,18 @@ extension CompanionAccessChoice {
 
 extension AnnexJSON {
     nonisolated var boolOrNil: Bool? { if case .bool(let value) = self { value } else { nil } }
+}
+
+
+extension CompanionCreatedContext {
+    init?(json: AnnexJSON?, choice: CompanionContextWindow.Choice? = nil) {
+        guard let json, let saved = json["savedDesired"], saved == .null || saved.string?.isEmpty == false,
+              let activation = json["activation"]?.string, !activation.isEmpty else { return nil }
+        savedDesired = saved.string
+        if let choice, choice.id == saved.string { savedLabel = choice.label }
+        else { savedLabel = saved.string ?? "Default" }
+        launchRequested = json["launchRequested"]?.string
+        runtimeEffectiveTokens = json["runtimeEffectiveTokens"]?.integer.flatMap { Int(exactly: $0) }
+        self.activation = activation
+    }
 }

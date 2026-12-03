@@ -547,6 +547,14 @@ import ClubhouseTransport
         if request.managedSelection == nil, request.access != nil, capabilities[request.project.hostID]?.supportsAccess != true {
             throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to change saved Access from your phone.")
         }
+        if request.contextWindow != nil {
+            guard request.managedSelection != nil else {
+                throw CompanionServiceError.rejected(CompanionAgentCommandError.message(code: "managed_required", message: nil)!)
+            }
+            guard capabilities[request.project.hostID]?.contextWindow?.version == 1 else {
+                throw CompanionServiceError.rejected("This desktop does not offer Context at managed creation.")
+            }
+        }
         let freeAgentMode = capabilities[request.project.hostID]?.supportsAccess != true
             && capabilities[request.project.hostID]?.supportsFreeAgentMode == true ? request.freeAgentMode : nil
         let orchestration = capabilities[request.project.hostID]?.supportsOrchestration == true
@@ -556,13 +564,15 @@ import ClubhouseTransport
         }
         let create = AnnexAgentCreate(projectID: request.project.projectID, name: request.name, color: request.color, orchestrator: request.orchestrator,
                                       model: request.model, freeAgentMode: freeAgentMode, useWorktree: request.useWorktree, mcpIDs: request.mcpIDs,
-                                      orchestration: orchestration, access: request.access?.rawValue, managedSelection: managedSelection)
+                                      orchestration: orchestration, access: request.access?.rawValue, managedSelection: managedSelection,
+                                      contextWindow: request.contextWindow.map { if case .set(let value) = $0 { .set(value) } else { .clear } })
         let receipt = try await execute(.create(create), id: request.clientCommandID, hostID: request.project.hostID)
         guard let agentID = receipt.result?["agentId"]?.string else { throw CompanionServiceError.uncertain("The desktop created the agent but didn't say which one. Check its agent list.") }
         await refresh(hostID: request.project.hostID)
         let projectID = receipt.result?["projectId"]?.string ?? request.project.projectID
         return .init(target: .init(hostID: request.project.hostID, projectID: projectID, agentID: agentID),
-                     isCreating: receipt.result?["state"]?.string == "creating")
+                     isCreating: receipt.result?["state"]?.string == "creating",
+                     contextWindow: .init(json: receipt.result?["contextWindow"], choice: request.contextWindowChoice))
     }
     func helperRouting(hostID: String, projectID: String? = nil, agentID: String? = nil) async throws -> CompanionHelperRouting {
         guard capabilities[hostID]?.supportsHelperRouting == true else { throw CompanionServiceError.unavailable("This desktop does not offer helper presets.") }
