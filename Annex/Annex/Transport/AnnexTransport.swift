@@ -30,6 +30,7 @@ public actor AnnexTransport: AnnexTransporting {
     private var cursor = AnnexReplayCursor()
     private var socketUsesIconRefs = false
     private var awaitingFirstSnapshot = false
+    private var connectedSince: Date?
     private var snapshotFailureDeadline: Task<Void, Never>?
     private var droppedBeforeSnapshot = false
     private var awaitingInitialReplay = false
@@ -176,6 +177,7 @@ public actor AnnexTransport: AnnexTransporting {
         serverClient = nil
         capabilities = nil
         awaitingFirstSnapshot = false
+        connectedSince = nil
         snapshotFailureDeadline?.cancel(); snapshotFailureDeadline = nil
         initialReplayDeadline?.cancel(); initialReplayDeadline = nil
         droppedBeforeSnapshot = false; awaitingInitialReplay = false
@@ -454,7 +456,7 @@ public actor AnnexTransport: AnnexTransporting {
         var attempt = 0
         var hasConnected = false
         while !Task.isCancelled && current == generation {
-            let started = ContinuousClock.now
+            connectedSince = nil
             let diagnostic = telemetry.begin(hasConnected ? .reconnect : .connection, parent: nil)
             connectionDiagnostic = diagnostic
             endTelemetryHello(.cancelled)
@@ -497,6 +499,9 @@ public actor AnnexTransport: AnnexTransporting {
                 diagnostic.fail(error); diagnostic.end()
                 if current == generation { endTelemetryHello(AnnexDiagnosticFailure.classify(error)) }
                 guard current == generation && !Task.isCancelled else { return }
+                // Only time after an accepted initial snapshot can reset retry history.
+                let healthySeconds = connectedSince.map { clock.now().timeIntervalSince($0) } ?? 0
+                connectedSince = nil
                 fullEventReviews.removeAll()
                 capabilities = nil
                 socketControlEpoch = nil
@@ -505,7 +510,7 @@ public actor AnnexTransport: AnnexTransporting {
                 if let terminal = terminalError(error) {
                     transition(.failed(terminal)); loop = nil; return
                 }
-                if ContinuousClock.now - started > .seconds(30) { attempt = 0 }
+                if healthySeconds >= 30 { attempt = 0 }
                 attempt += 1
                 let oversized = error as? AnnexTransportError == .responseTooLarge
                 let delay = oversized ? backoff.delayAfterOversizedResponse() : backoff.delay(attempt: attempt)
@@ -719,6 +724,7 @@ public actor AnnexTransport: AnnexTransporting {
                     snapshotFailure.finish(throwing: URLError(.timedOut))
                 }
             }
+            if awaitingFirstSnapshot { connectedSince = clock.now() }
             awaitingFirstSnapshot = false
             snapshotFailureDeadline?.cancel(); snapshotFailureDeadline = nil
             connectionDiagnostic?.event(.connected); connectionDiagnostic?.end(); connectionDiagnostic = nil

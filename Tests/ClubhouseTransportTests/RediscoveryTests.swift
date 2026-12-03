@@ -175,3 +175,59 @@ private func tailnet() throws -> AnnexEndpoint { try .advertised(host: "100.81.2
     let without = try JSONDecoder().decode(AnnexCapabilities.self, from: Data((base + "}").utf8))
     #expect(without.routes == nil)
 }
+
+private actor RouteCancellations {
+    private(set) var routes: [AnnexEndpoint] = []
+    func append(_ route: AnnexEndpoint) { routes.append(route) }
+}
+
+@Test(.timeLimit(.minutes(1))) func routeRaceDeadlineCancelsEveryUnansweredProbe() async throws {
+    let clock = AnnexManualClock(); let cancellations = RouteCancellations()
+    let routes = [try lan(), try tailnet()]
+    let task = Task {
+        await AnnexRediscovery.firstAnswering(try remembered(), routes: routes, clock: clock.clock) { endpoint in
+            do { try await clock.clock.sleep(.seconds(10)); return pin }
+            catch { await cancellations.append(endpoint); throw error }
+        }
+    }
+    await clock.waitForSleepers(3) // two probes and the unchanged four-second deadline
+    clock.advance(by: .seconds(4))
+    #expect(try await task.value == nil)
+    #expect(Set(await cancellations.routes) == Set(routes))
+    #expect(clock.sleeperCount == 0)
+}
+
+@Test(.timeLimit(.minutes(1))) func routeRaceGraceCancelsLoserAndRequiresExactPin() async throws {
+    let clock = AnnexManualClock(); let cancellations = RouteCancellations()
+    let routes = [try lan(), try tailnet()]
+    let task = Task {
+        await AnnexRediscovery.firstAnswering(try remembered(), routes: routes, clock: clock.clock) { endpoint in
+            if endpoint.route == .tailscale { return pin }
+            do { try await clock.clock.sleep(.seconds(10)); return impostorPin }
+            catch { await cancellations.append(endpoint); throw error }
+        }
+    }
+    await clock.waitForSleepers(3) // deadline, grace, unanswered preferred route
+    clock.advance(by: .milliseconds(300))
+    #expect(try await task.value == routes[1])
+    #expect(await cancellations.routes == [routes[0]])
+    #expect(clock.sleeperCount == 0)
+    let rejected = await AnnexRediscovery.firstAnswering(try remembered(), routes: routes, clock: clock.clock) { _ in impostorPin }
+    #expect(rejected == nil)
+}
+
+@Test(.timeLimit(.minutes(1))) func routeRaceParentCancellationStopsEveryProbe() async throws {
+    let clock = AnnexManualClock(); let cancellations = RouteCancellations()
+    let routes = [try lan(), try tailnet()]
+    let task = Task {
+        await AnnexRediscovery.firstAnswering(try remembered(), routes: routes, clock: clock.clock) { endpoint in
+            do { try await clock.clock.sleep(.seconds(10)); return pin }
+            catch { await cancellations.append(endpoint); throw error }
+        }
+    }
+    await clock.waitForSleepers(3)
+    task.cancel()
+    #expect(try await task.value == nil)
+    #expect(Set(await cancellations.routes) == Set(routes))
+    #expect(clock.sleeperCount == 0)
+}

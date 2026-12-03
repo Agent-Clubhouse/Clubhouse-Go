@@ -44,3 +44,30 @@ Framebriar `src/telemetry.mjs` currently drops `service.instance.id`; preserve a
 validated UUIDv4 per resource group and test Azure mapping before claiming shared
 backend instance correlation. Destination configuration is independent of feedback.
 No remote exporter or credentials have been enabled by this change.
+
+## HTTP connection stages
+
+`requestBytes` is the HTTP body size, recorded before the request starts. A GET
+has zero body bytes even when the server receives it; this field does not measure
+transmitted bytes or establish where a timeout occurred.
+
+URLSession task metrics add numeric 0/1 observations: `dnsCompleted`,
+`connectCompleted`, `tlsCompleted`, `requestSent` (request end observed), and
+`responseStarted` (first response byte observed). `connectionReused` distinguishes
+reused connections, which may skip DNS/connect/TLS metrics. A zero means completion
+was not observed, not proof that the stage failed or was attempted. Observations
+cover at most the first four transactions, matching the existing timing cap.
+
+The existing `httpTiming` child of `http` preserves these observations even when
+URLSession delivers metrics after HTTP/identity has ended. Task errors, when
+available at metrics delivery, classify that child. Still-open HTTP and caller
+operation spans also receive the observations. Follow parent IDs from `httpTiming`
+to `http` and then `identity`; a timeout without metrics still has an unknown stage.
+Only completion flags and existing durations are recorded, never metrics URLs,
+headers, network addresses, certificates, or credentials.
+
+The four-second default in route rediscovery is a separate race deadline. It
+cancels unfinished inspection probes, as can a winner's 300 ms preference grace
+or caller cancellation. It does not cancel the pinned HTTP session. Inspecting a
+certificate deliberately rejects the TLS challenge without sending credentials or
+an application request; only an exact match to the saved pin selects a route.

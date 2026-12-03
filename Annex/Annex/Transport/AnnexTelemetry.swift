@@ -42,6 +42,7 @@ nonisolated public enum AnnexDiagnosticNumber: String, Codable, Sendable {
     case cacheBytes, durationMs
     case statusCode, requestBytes, responseBytes, firstTokenMs, interChunkMs, maxInterChunkMs
     case chunks, bytes, attempt, backoffMs, discoveredCount, dnsMs, connectMs, tlsMs, firstByteMs
+    case dnsCompleted, connectCompleted, tlsCompleted, requestSent, responseStarted, connectionReused
     case snapshotBytes, webSocketMessageLimitBytes, transportFrameLimitBytes
     case headerBarWidth, headerLeadingOrigin, headerTrailingInset, headerLeadingReservation, headerPrincipalWidth
     case headerTrailingReservation, headerOverflow, headerSampleAgeMs, headerStateBarWidth
@@ -228,6 +229,7 @@ nonisolated private extension AnnexDiagnosticNumber {
     static let allKeys: [Self] = {
         var keys: [Self] = [.cacheBytes, .durationMs, .statusCode, .requestBytes, .responseBytes, .firstTokenMs, .interChunkMs,
             .maxInterChunkMs, .chunks, .bytes, .attempt, .backoffMs, .discoveredCount, .dnsMs, .connectMs, .tlsMs, .firstByteMs,
+            .dnsCompleted, .connectCompleted, .tlsCompleted, .requestSent, .responseStarted, .connectionReused,
             .snapshotBytes, .webSocketMessageLimitBytes, .transportFrameLimitBytes,
             .headerBarWidth, .headerLeadingOrigin, .headerTrailingInset, .headerLeadingReservation, .headerPrincipalWidth,
             .headerTrailingReservation, .headerOverflow, .headerSampleAgeMs, .headerStateBarWidth]

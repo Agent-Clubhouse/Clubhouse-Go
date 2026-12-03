@@ -58,11 +58,13 @@ nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDele
     let host: TrustedAnnexHost
     let clientIdentity: AnnexClientIdentity?
     let diagnostic: AnnexDiagnosticSpan?
+    private let operationDiagnostic: AnnexDiagnosticSpan?
     let telemetry: AnnexTelemetry
     private let socketOwner: AnnexWebSocketOwnerLease?
-    init(host: TrustedAnnexHost, clientIdentity: AnnexClientIdentity?, diagnostic: AnnexDiagnosticSpan? = nil, telemetry: AnnexTelemetry = .shared, socketOwner: AnnexWebSocketOwnerLease? = nil) {
+    init(host: TrustedAnnexHost, clientIdentity: AnnexClientIdentity?, diagnostic: AnnexDiagnosticSpan? = nil, telemetry: AnnexTelemetry = .shared, socketOwner: AnnexWebSocketOwnerLease? = nil, operationDiagnostic: AnnexDiagnosticSpan? = nil) {
         self.host = host; self.clientIdentity = clientIdentity; self.diagnostic = diagnostic; self.telemetry = telemetry
         self.socketOwner = socketOwner
+        self.operationDiagnostic = operationDiagnostic
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
         // Completion metrics can arrive after the HTTP span ended. A dedicated child
@@ -70,8 +72,23 @@ nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDele
         guard let diagnostic else { return }
         let timing = telemetry.begin(.httpTiming, parent: diagnostic)
         defer { timing.end() }
+        if let error = task.error { timing.fail(error) }
+        // A zero means no completion observed, including stages skipped on a reused
+        // connection. Never inspect metrics.request/response or remote addresses.
+        let transactions = Array(metrics.transactionMetrics.prefix(4))
+        let stages: [(AnnexDiagnosticNumber, Bool)] = [
+            (.dnsCompleted, transactions.contains { $0.domainLookupEndDate != nil }),
+            (.connectCompleted, transactions.contains { $0.connectEndDate != nil }),
+            (.tlsCompleted, transactions.contains { $0.secureConnectionEndDate != nil }),
+            (.requestSent, transactions.contains { $0.requestEndDate != nil }),
+            (.responseStarted, transactions.contains { $0.responseStartDate != nil }),
+            (.connectionReused, transactions.contains { $0.isReusedConnection })
+        ]
+        for span in [timing, diagnostic, operationDiagnostic].compactMap({ $0 }) {
+            for (stage, completed) in stages { span.number(stage, completed ? 1 : 0) }
+        }
         // Only durations, never metrics.request/response, network addresses, protocols or headers.
-        for transaction in metrics.transactionMetrics.prefix(4) {
+        for transaction in transactions {
             func duration(_ key: AnnexDiagnosticNumber, _ start: Date?, _ end: Date?) {
                 if let start, let end { timing.number(key, end.timeIntervalSince(start) * 1000) }
             }
@@ -178,14 +195,16 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
         try await performBounded(request, limit: min(AnnexFullEvent.maximumBytes, max(1, maximumBytes)), fullEvent: true)
     }
     private func performBounded(_ request: URLRequest, limit: Int, fullEvent: Bool = false) async throws -> AnnexHTTPResponse {
+        let operationDiagnostic = AnnexTelemetry.current
         return try await telemetry.measure(.http) {
             try validate(request, scheme: "https")
             var request = request
             // Pairing has local spans only; authenticated API traffic carries context.
             telemetry.inject(into: &request, span: request.value(forHTTPHeaderField: "Authorization") == nil ? nil : AnnexTelemetry.current)
             let diagnostic = AnnexTelemetry.current
+            // Body size, not on-the-wire bytes: a GET records zero even when sent.
             diagnostic?.number(.requestBytes, Double(request.httpBody?.count ?? 0))
-            let delegate = AnnexPinnedSessionDelegate(host: host, clientIdentity: clientIdentity, diagnostic: diagnostic, telemetry: telemetry)
+            let delegate = AnnexPinnedSessionDelegate(host: host, clientIdentity: clientIdentity, diagnostic: diagnostic, telemetry: telemetry, operationDiagnostic: operationDiagnostic)
             let body: Data
             let http: HTTPURLResponse
             if fullEvent {

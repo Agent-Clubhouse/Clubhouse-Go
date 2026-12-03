@@ -1100,27 +1100,24 @@ func transportEnforcesItsByteLimitBeforeDecodingAndAcceptsTheBoundary(refresh: B
     #expect(backoff.delayAfterOversizedResponse(randomUnit: .nan) == 37.5)
 }
 
-// Uses the live clock deliberately: run's 30-second attempt reset uses ContinuousClock,
-// so advancing AnnexManualClock alone cannot prove the production cadence.
-@Test(.enabled(if: ProcessInfo.processInfo.environment["ANNEX_REAL_CADENCE_TESTS"] == "1"), .timeLimit(.minutes(2))) func persistentSnapshotFailureGraceResetsTheAttemptCounterOn147() async throws {
+// A 30-second snapshot_failed grace is startup, not a healthy connection.
+@Test(.timeLimit(.minutes(1))) func persistentSnapshotFailureGraceKeepsIncreasingTheAttemptCounter() async throws {
+    let clock = AnnexManualClock()
     let io = FailureSessionIO(sessionInitials: [[snapshotFailure], [snapshotFailure]])
-    let transport = try await liveTransport(io, backoff: AnnexBackoff())
+    let transport = try await liveTransport(io, clock: clock.clock, backoff: AnnexBackoff())
     let stream = await transport.events()
-    let started = ContinuousClock.now
     try await transport.connect()
-    var attempts: [Int] = []
-    var elapsed: [Duration] = []
-    var delays: [Double] = []
-    for try await frame in stream {
-        if case .connection(.reconnecting(let attempt, let delay)) = frame {
-            attempts.append(attempt); delays.append(delay); elapsed.append(ContinuousClock.now - started)
-            if attempts.count == 2 { break }
-        }
+    for expected in 1...2 {
+        await clock.waitForSleepers(2) // ping and explicit snapshot-failure deadline
+        clock.advance(by: .seconds(31))
+        let frames = try await collect(stream) { if case .connection(.reconnecting) = $0 { true } else { false } }
+        guard case .connection(.reconnecting(let attempt, let delay)) = frames.last else { Issue.record("Missing retry"); break }
+        #expect(attempt == expected)
+        let ceiling = 0.5 * pow(2, Double(expected - 1))
+        #expect((ceiling / 2...ceiling).contains(delay))
+        await clock.waitForSleepers()
+        if expected < 2 { clock.advance(by: .seconds(delay)) }
     }
-    #expect(attempts == [1, 1], "Each 30-second snapshot_failed grace exceeds run's reset threshold")
-    #expect(delays.allSatisfy { (0.25...0.5).contains($0) })
-    #expect(elapsed.last! >= .seconds(60))
-    print("Persistent snapshot_failed real-clock retries: attempts=\(attempts), delays=\(delays), elapsed=\(elapsed)")
     await transport.disconnect()
 }
 

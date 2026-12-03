@@ -14,7 +14,7 @@ nonisolated public enum AnnexRediscovery {
     /// `grace`. Nil when none answers before `timeout`. Away from home this takes about
     /// as long as one Tailscale round trip instead of a connection timeout.
     public static func firstAnswering(_ host: TrustedAnnexHost, routes: [AnnexEndpoint],
-                                      grace: Duration = .milliseconds(300), timeout: Duration = .seconds(4),
+                                      grace: Duration = .milliseconds(300), timeout: Duration = .seconds(4), clock: AnnexClock = .live,
                                       probe: @escaping @Sendable (AnnexEndpoint) async throws -> AnnexCertificatePin) async -> AnnexEndpoint? {
         var unique: [AnnexEndpoint] = []
         for route in routes where !unique.contains(where: { $0.sameAddress(as: route) }) { unique.append(route) }
@@ -25,14 +25,14 @@ nonisolated public enum AnnexRediscovery {
             for (index, route) in unique.enumerated() {
                 group.addTask { (try? await probe(route)) == pin ? index : nil }
             }
-            group.addTask { try? await Task.sleep(for: timeout); return deadline }
+            group.addTask { try? await clock.sleep(timeout); return deadline }
             var best: Int?
             var outstanding = unique.count
             for await result in group {
                 if result == deadline || result == graceOver { break }
                 outstanding -= 1
                 if let result {
-                    if best == nil { group.addTask { try? await Task.sleep(for: grace); return graceOver } }
+                    if best == nil { group.addTask { try? await clock.sleep(grace); return graceOver } }
                     best = min(best ?? result, result)
                 }
                 if best == 0 || outstanding == 0 { break }
