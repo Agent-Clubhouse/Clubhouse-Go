@@ -343,12 +343,7 @@ import ClubhouseTransport
         guard capabilities[target.hostID]?.supportsChatStat == true,
               hosts[target.hostID]?.richContentAvailable == true else { return [] }
         let value = try await transport(for: target.hostID).read(.chatStat(agentID: target.agentID, paths: paths))
-        guard value["version"]?.int == 1, case .array(let rows)? = value["paths"] else { throw AnnexTransportError.malformedResponse }
-        let requested = Set(paths)
-        return Set(rows.compactMap { row in
-            guard let path = row["path"]?.string, requested.contains(path), row["exists"] == .bool(true) else { return nil }
-            return path
-        })
+        return try CompanionFileStatResponse.confirmed(value, requested: paths)
     }
 
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {

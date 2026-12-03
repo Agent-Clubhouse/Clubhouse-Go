@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
 
 /// Conversation-owned metadata only. Pending, missing and unavailable paths never authorize chips.
 struct CompanionFileStatCache {
@@ -43,5 +46,19 @@ extension CompanionContentReference {
         case .image, .localImage: return true
         case .file, .link: return statPaths(windows: windows).contains { cache.isConfirmed($0) }
         }
+    }
+}
+
+/// Only requested metadata can authorize a chip; a malformed response authorizes nothing.
+enum CompanionFileStatResponse {
+    static func confirmed(_ value: AnnexJSON, requested paths: [String]) throws -> Set<String> {
+        guard value["version"]?.integer == 1, case .array(let rows)? = value["paths"], rows.count <= 200 else {
+            throw AnnexTransportError.malformedResponse
+        }
+        let requested = Set(paths)
+        return Set(rows.compactMap { row in
+            guard let path = row["path"]?.string, requested.contains(path), row["exists"] == .bool(true) else { return nil }
+            return path
+        })
     }
 }

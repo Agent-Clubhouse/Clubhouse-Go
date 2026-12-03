@@ -159,6 +159,19 @@ import Testing
         #expect(await h.transport.readRoutes.filter { $0.name == "chatContent" }.isEmpty)
     }
 
+    @Test func structuredMissingLinkAndFileKeepTheMissingPreviewState() async throws {
+        let h = try await Self.harness()
+        defer { h.stop() }
+        await h.transport.failRead("chatLink", .rejected(status: 404, code: "not_found"))
+        await #expect(throws: CompanionLinkError.missing(hostName: "Fixture")) {
+            try await h.store.content(.link("sample.md"), target: h.target)
+        }
+        await h.transport.failRead("chatContent", .rejected(status: 404, code: "not_found"))
+        await #expect(throws: CompanionLinkError.missing(hostName: "Fixture")) {
+            try await h.store.content(.file("sample.md"), target: h.target)
+        }
+    }
+
     @Test func routeRefusalsAreWorded() async throws {
         let h = try await Self.harness()
         defer { h.stop() }
