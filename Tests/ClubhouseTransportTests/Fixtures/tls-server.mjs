@@ -17,6 +17,7 @@ const cert = readFileSync(certPath);
 let received = 0;
 const server = https.createServer({ cert, key: readFileSync(keyPath), requestCert: true, rejectUnauthorized: false }, (req, res) => {
   received += 1;
+  if (req.url === '/stall') { return; } // Received request, deliberately no response bytes.
   if (req.url === '/redirect') { res.writeHead(302, { Location: '/secret-destination' }); res.end(); return; }
   if (req.url === '/large') { res.writeHead(200); res.end('x'.repeat(4096)); return; }
   const sized = new URL(req.url, 'https://fixture.invalid');
