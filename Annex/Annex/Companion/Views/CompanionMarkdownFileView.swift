@@ -45,7 +45,7 @@ struct CompanionMarkdownFileView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .frame(height: 420)
+                        .frame(maxHeight: .infinity)
                         .environment(\.openURL, OpenURLAction { url in
                             switch CompanionMarkdownFilePolicy.link(url.absoluteString) {
                             case .external:
@@ -64,13 +64,13 @@ struct CompanionMarkdownFileView: View {
                     Button("Try again") { attempt += 1 }
                 } else {
                     ProgressView("Rendering Markdown preview…")
-                        .frame(height: 420)
+                        .frame(maxHeight: .infinity)
                         .frame(maxWidth: .infinity)
                         .accessibilityIdentifier("companion-markdown-file-loading")
                 }
             } else {
                 CompanionMarkdownSourceView(source: source, range: line.map { CompanionMarkdownFilePreview.sourceRange(in: source, line: $0) })
-                    .frame(height: 420)
+                    .frame(maxHeight: .infinity)
                 if let line {
                     Text("Source line \(line)").font(.caption).foregroundStyle(.secondary)
                 }
@@ -82,6 +82,7 @@ struct CompanionMarkdownFileView: View {
             Button("Copy preview", systemImage: "doc.on.doc") { UIPasteboard.general.string = source }
                 .accessibilityIdentifier("companion-markdown-file-copy")
         }
+        .frame(maxHeight: .infinity, alignment: .top)
         .companionMarkdownBlockPreviews()
         .task(id: "\(mode.rawValue):\(attempt)") {
             guard mode == .preview, preview == nil else { return }

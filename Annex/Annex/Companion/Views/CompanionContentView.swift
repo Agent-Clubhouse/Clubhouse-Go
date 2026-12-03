@@ -10,6 +10,8 @@ struct CompanionContentPresenter {
     /// The displayed conversation's own snapshot hints, including negotiated any-path support.
     var contentRoots = CompanionContentRoots()
     var open: @MainActor (CompanionContentReference) -> Void
+    var details: [String: CompanionContentChipDetails] = [:]
+    var loadDetails: @MainActor (CompanionContentReference) async -> Void = { _ in }
     /// The bytes for an image in a user message, for its inline thumbnail.
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
 }
@@ -40,6 +42,8 @@ private struct CompanionContentPreviews: ViewModifier {
     let archiveRoots: CompanionContentRoots?
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
+    @State private var details: [String: CompanionContentChipDetails] = [:]
+    @State private var detailsLoading = false
     @State private var fullEvent: CompanionEventReference?
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
@@ -61,14 +65,33 @@ private struct CompanionContentPreviews: ViewModifier {
             })
             .environment(\.companionContentPresenter, .init(richContentAvailable: store.richContentAvailable(for: target),
                                                              contentRoots: archiveRoots ?? store.contentRoots(for: target), open: { selected = $0 },
+                                                             details: details, loadDetails: { reference in
+                    guard !detailsLoading else { return }
+                    detailsLoading = true
+                    defer { detailsLoading = false }
+                    do { await remember(try await store.content(reference, target: target, contentRoots: archiveRoots), for: reference) }
+                    catch {
+                        if details.count >= 24 { details.removeAll() }
+                        details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
+                },
                                                              loadImage: { await store.imageData($0, target: target) }))
+            .onChange(of: store.richContentAvailable(for: target)) { _, _ in details.removeAll() }
+            .onChange(of: roots) { _, _ in details.removeAll() }
             .sheet(item: $fullEvent) { reference in
                 CompanionFullEventReview(reference: reference, target: target, store: store)
             }
             .sheet(item: $selected) { reference in
-                CompanionContentView(reference: reference, store: store, target: target, archiveRoots: archiveRoots) { selected = nil }
+                CompanionContentView(reference: reference, store: store, target: target, archiveRoots: archiveRoots, loaded: { await remember($0, for: reference) }) { selected = nil }
+                    .presentationDetents([.large])
                     .interactiveDismissDisabled(false)
             }
+    }
+    private func remember(_ content: CompanionContent, for reference: CompanionContentReference) async {
+        let detail = await CompanionContentChipDetails.make(content)
+        guard !Task.isCancelled else { return }
+        // Metadata only plus at most 24 small downsampled thumbnails, never full preview bytes.
+        if details.count >= 24 { details.removeAll() }
+        details[reference.id] = detail
     }
 }
 
@@ -84,10 +107,7 @@ struct CompanionContentLinks: View {
             if !offered.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(offered) { reference in
-                        Button { presenter.open(reference) } label: {
-                            Label(reference.label, systemImage: reference.id.hasPrefix("image:") ? "photo" : "doc.text.magnifyingglass")
-                                .lineLimit(2).font(.subheadline)
-                        }.buttonStyle(.bordered).accessibilityIdentifier("companion-content-link")
+                        CompanionContentChip(reference: reference, presenter: presenter)
                     }
                 }
             }
@@ -110,10 +130,11 @@ private struct CompanionContentView: View {
     let store: CompanionStore
     let target: CompanionTarget
     let archiveRoots: CompanionContentRoots?
+    let loaded: @MainActor (CompanionContent) async -> Void
     let close: () -> Void
     var body: some View {
         NavigationStack {
-            CompanionContentPage(source: .reference(reference), store: store, target: target, archiveRoots: archiveRoots, close: close)
+            CompanionContentPage(source: .reference(reference), store: store, target: target, archiveRoots: archiveRoots, loaded: loaded, close: close)
                 .id(reference)
         }
     }
@@ -130,6 +151,7 @@ private struct CompanionContentPage: View {
     let store: CompanionStore
     let target: CompanionTarget
     let archiveRoots: CompanionContentRoots?
+    let loaded: @MainActor (CompanionContent) async -> Void
     let close: () -> Void
     private var reference: CompanionContentReference {
         switch source { case .reference(let reference): reference; case .entry(let path): .link(path) }
@@ -150,7 +172,7 @@ private struct CompanionContentPage: View {
     @State private var exportError: String?
 
     var body: some View {
-        ScrollView {
+        GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 16) {
                 if loading { ProgressView("Loading from your desktop…") }
                 if let linkError {
@@ -170,34 +192,40 @@ private struct CompanionContentPage: View {
                     Button("Try again") { Task { await load() } }.frame(maxWidth: .infinity)
                 }
                 if let content {
+                    Text("\(content.typeLabel) • \(content.sizeLabel)")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("companion-content-metadata")
+                    Text("\(store.host(for: target)?.name ?? "Desktop") • \(store.agent(for: target)?.name ?? target.agentID)")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        .accessibilityIdentifier("companion-content-origin")
                     if let folder = content.folder {
-                        CompanionFolderList(listing: folder) { path in
-                            CompanionContentPage(source: .entry(path), store: store, target: target, archiveRoots: archiveRoots, close: close)
+                        ScrollView { CompanionFolderList(listing: folder) { path in
+                            CompanionContentPage(source: .entry(path), store: store, target: target, archiveRoots: archiveRoots, loaded: { _ in }, close: close)
                                 .id(path)
-                        }
+                        } }
                     } else if content.kind == "folder" {
                         Text("This folder can't be listed on this iPhone. Open it on your desktop.")
                     } else if content.tooLarge {
                         Text("This file exceeds a preview size or image-dimension limit. Open it on your desktop.")
                     } else if let image {
-                        Image(uiImage: image).resizable().scaledToFit()
+                        ScrollView([.vertical, .horizontal]) { Image(uiImage: image).resizable().scaledToFit().frame(width: max(0, geometry.size.width - 40)) }
                             .accessibilityLabel({ if case .localImage = reference { "Image you sent" } else { "Chat image from your desktop" } }())
                         HStack {
                             Button("Copy image", systemImage: "doc.on.doc") { UIPasteboard.general.image = image }
                         }.buttonStyle(.bordered)
                     } else if let pdf {
-                        CompanionPDFPreview(document: pdf).containerRelativeFrame(.vertical) { length, _ in length * 0.8 }
+                        CompanionPDFPreview(document: pdf).frame(maxHeight: .infinity)
                             .accessibilityIdentifier("companion-pdf-preview")
                         Text("PDF preview").font(.caption).foregroundStyle(.secondary)
                     } else if content.kind != "pdf", content.mimeType == "image/svg+xml", let bytes = content.bytes {
                         // SVG is an image resource, never an executable document.
-                        CompanionSVGImage(bytes: bytes).frame(height: 360)
+                        CompanionSVGImage(bytes: bytes).frame(maxHeight: .infinity)
                         Text("SVG preview • scripts and external resources are blocked").font(.caption).foregroundStyle(.secondary)
                     } else if content.kind != "pdf", let text = content.text {
                         if CompanionMarkdownFilePreview.isMarkdown(content) {
                             CompanionMarkdownFileView(text: text, line: reference.markdownLineTarget?.line, truncated: content.truncated)
                         } else {
-                            Text(text).font(.callout.monospaced()).textSelection(.enabled)
+                            CompanionMarkdownSourceView(source: text).frame(maxHeight: .infinity)
                             if content.truncated { Text("Preview truncated by desktop.").font(.caption).foregroundStyle(.secondary) }
                             Button("Copy preview", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
                         }
@@ -219,7 +247,7 @@ private struct CompanionContentPage: View {
                         }
                     }
                 }
-            }.padding(20).frame(maxWidth: 900).frame(maxWidth: .infinity)
+            }.padding(20).frame(maxWidth: 900).frame(maxWidth: .infinity).frame(height: geometry.size.height)
         }
         .privacySensitive()
         .navigationTitle(content?.name ?? "Desktop preview")
@@ -285,6 +313,8 @@ private struct CompanionContentPage: View {
             guard !Task.isCancelled, loadID == id else { return }
             content = value
             loadedSource = source
+            await loaded(value)
+            guard !Task.isCancelled, loadID == id else { return }
             if value.kind == "image", value.mimeType != "image/svg+xml", let bytes = value.bytes {
                 guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
                       let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

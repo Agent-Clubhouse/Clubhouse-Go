@@ -1493,7 +1493,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             XCTAssertTrue(link.isHittable)
             contentAcceptanceCapture(app, name: "Scratch link before opening \(path)")
             link.tap()
-            let text = app.staticTexts["Synthetic scratch preview\nRaw path: \(path)"]
+            let text = app.textViews.matching(NSPredicate(format: "value == %@", "Synthetic scratch preview\nRaw path: \(path)")).firstMatch
             XCTAssertTrue(text.waitForExistence(timeout: 10), "The raw reference must reach the synthetic service unchanged")
             contentAcceptanceCapture(app, name: "Scratch text inside sheet \(path)")
             XCTAssertEqual(app.state, .runningForeground)
@@ -1528,7 +1528,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
                 .matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
         }
         func back() { app.navigationBars.buttons.element(boundBy: 0).tap() }
-        let preview = app.staticTexts["Synthetic local link preview"]
+        let preview = app.textViews.matching(NSPredicate(format: "value == %@", "Synthetic local link preview")).firstMatch
 
         open("Some%20Folder/notes.md#intro")
         XCTAssertTrue(preview.waitForExistence(timeout: 10))
@@ -1647,6 +1647,32 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             XCTAssertTrue(app.navigationBars["River"].exists)
             contentAcceptanceCapture(app, name: "PDF sheet dismissed \(opening)")
         }
+    }
+
+    func testFileChipsLoadDetailsExplicitlyAndRetainThemAfterSharedViewer() {
+        let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-artifact-export"], attempts: 1)
+        openRiver(app)
+        let path = "~/.clubhouse/scratch/original.png"
+        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", path)).firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 10))
+        XCTAssertTrue(scrollTo(chip, in: app))
+        XCTAssertTrue((chip.value as? String ?? "").contains("PNG"))
+        XCTAssertTrue((chip.value as? String ?? "").contains("Size not loaded"))
+        contentAcceptanceCapture(app, name: "Chip before explicit details load")
+        let load = app.buttons["Load details for \(path)"]
+        XCTAssertTrue(load.isHittable)
+        load.tap()
+        XCTAssertTrue(waitFor(chip, NSPredicate(format: "value CONTAINS %@", "preview"), timeout: 10))
+        contentAcceptanceCapture(app, name: "Chip with size and thumbnail after explicit load")
+        chip.tap()
+        XCTAssertTrue(app.navigationBars["original.png"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["companion-content-origin"].label.contains("Studio Mac"))
+        XCTAssertTrue(app.buttons["Copy image"].waitForExistence(timeout: 10))
+        contentAcceptanceCapture(app, name: "Shared full-height image viewer")
+        app.buttons["companion-preview-done"].tap()
+        XCTAssertTrue(chip.waitForExistence(timeout: 10))
+        XCTAssertFalse((chip.value as? String ?? "").contains("Size not loaded"))
+        XCTAssertFalse(app.buttons["Load details for \(path)"].exists)
     }
 
     private func contentAcceptanceCapture(_ app: XCUIApplication, name: String) {

@@ -401,9 +401,10 @@ import ClubhouseTransport
             // Future kinds stay named file chips, never active content selected by their MIME or payload.
             // Known `other` retains its existing semantics; malformed envelopes and caps still reject above.
             guard ["image", "text", "video", "audio", "pdf", "other"].contains(kind) else {
-                return .init(kind: "other", name: name, tooLarge: value["tooLarge"].boolValue)
+                return .init(kind: "other", name: name, size: value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil }, tooLarge: value["tooLarge"].boolValue)
             }
-            return .init(kind: kind, name: name, mimeType: value["mimeType"]?.string, bytes: bytes,
+            return .init(kind: kind, name: name, mimeType: value["mimeType"]?.string,
+                         size: value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil }, bytes: bytes,
                          text: value["text"]?.string, truncated: value["truncated"].boolValue, tooLarge: value["tooLarge"].boolValue)
     }
 
