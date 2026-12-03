@@ -51,7 +51,8 @@ import Testing
         .object(["version": .integer(1), "path": .string("/unknown/stat")])]
     for feature in variants {
         var value = fields; value["chatStat"] = feature
-        #expect(try !AnnexJSON.object(value).decode(AnnexCapabilities.self).supportsChatStat)
+        let decoded = try AnnexJSON.object(value).decode(AnnexCapabilities.self)
+        #expect(!decoded.supportsChatStat)
     }
 }
 
@@ -79,6 +80,9 @@ import Testing
     hosts[0].canStatFiles = true; hosts[0].richContentAvailable = false
     store.apply(.hosts(hosts))
     #expect(try await store.statFiles(["sample.md"], target: target).isEmpty)
+    hosts[0].richContentAvailable = true
+    store.apply(.hosts(hosts))
+    #expect(try await store.statFiles(["sample.md"], target: target) == ["sample.md"])
 }
 
 @Test func statCacheBoundsItsConversationMetadataBudget() {
@@ -95,4 +99,14 @@ import Testing
     }
     #expect(attempted == CompanionFileStatCache.capacity)
     #expect(!cache.isConfirmed(paths.last!))
+}
+
+@Test func malformedStatMetadataCannotAuthorizeFiles() {
+    for value: AnnexJSON in [.object(["version": .integer(2), "paths": .array([])]),
+        .object(["version": .integer(1), "paths": .string("invalid")]),
+        .object(["version": .integer(1), "paths": .array(Array(repeating: .object(["path": .string("sample.md"), "exists": .bool(true)]), count: 201))])] {
+        #expect(throws: AnnexTransportError.malformedResponse) {
+            try CompanionFileStatResponse.confirmed(value, requested: ["sample.md"])
+        }
+    }
 }
