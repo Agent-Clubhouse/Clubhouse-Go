@@ -208,6 +208,17 @@ import Testing
         try await LiveServiceHarness.start { await $0.setCapability("richContent", .object(["enabled": .bool(true)])) }
     }
 
+    @Test func contentSizePreservesOnlyNonnegativeDesktopValues() async throws {
+        let h = try await harness()
+        defer { h.stop() }
+        for (kind, size, expected) in [("text", 9000, 9000 as Int?), ("other", 0, 0), ("future", 700, 700), ("text", -1, nil)] {
+            await h.transport.setRead("chatContent", .object(["kind": .string(kind), "name": .string("file.txt"),
+                "size": .integer(Int64(size)), "text": .string("prefix"), "truncated": .bool(true)]))
+            let content = try await h.service.content(.file("file.txt"), target: h.target)
+            #expect(content.size == expected)
+        }
+    }
+
     @Test func pdfAndUnknownKindsPreserveBoundsButOnlyKnownKindsCarryActiveContent() async throws {
         let h = try await harness()
         defer { h.stop() }

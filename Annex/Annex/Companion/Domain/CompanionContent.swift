@@ -206,12 +206,30 @@ struct CompanionContent: Sendable {
     var kind: String
     var name: String
     var mimeType: String?
+    /// Total desktop file bytes, when declared; never inferred from a partial preview.
+    var size: Int?
     var bytes: Data?
     var text: String?
     var truncated = false
     var tooLarge = false
     /// Kind `folder`: the desktop's listing from the chat-link route.
     var folder: CompanionFolderListing?
+
+    var loadedBytes: Int? { bytes?.count ?? text.map { $0.utf8.count } }
+    var typeLabel: String {
+        let ext = (name as NSString).pathExtension.uppercased()
+        return ext.isEmpty ? kind.capitalized : ext
+    }
+    var sizeLabel: String {
+        let total = size.flatMap { $0 >= 0 ? Self.byteLabel($0) : nil }
+        let loaded = loadedBytes.map(Self.byteLabel)
+        if tooLarge { return [total, "Preview limit: 8 MiB / image dimensions"].compactMap { $0 }.joined(separator: " • ") }
+        if truncated { return [loaded.map { "\($0) loaded" }, total.map { "\($0) total" }, "Partial preview"].compactMap { $0 }.joined(separator: " • ") }
+        return total ?? loaded.map { "\($0) preview" } ?? "Size unavailable"
+    }
+    static func byteLabel(_ count: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
+    }
 
     /// Bytes the phone may give PDFKit: only a desktop `pdf` payload within the phone limit, never one picked by MIME or another kind.
     var pdfBytes: Data? {

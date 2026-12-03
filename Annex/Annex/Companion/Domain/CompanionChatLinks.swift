@@ -77,7 +77,10 @@ extension CompanionContentReference {
     @MainActor static func open(link href: String, hostName: String, resolve: (String) async throws -> CompanionLinkTarget,
                                 load: (Self) async throws -> CompanionContent) async throws -> CompanionContent {
         switch try await resolve(href) {
-        case .file(let path, _, _, _): return try await load(.file(path))
+        case .file(let path, _, _, let size):
+            var content = try await load(.file(path))
+            if content.size == nil { content.size = size.flatMap { $0 >= 0 ? $0 : nil } }
+            return content
         case .directory(let listing): return .init(kind: "folder", name: listing.name, folder: listing)
         case .missing: throw CompanionLinkError.missing(hostName: hostName)
         case .notAllowed: throw CompanionLinkError.notAllowed
