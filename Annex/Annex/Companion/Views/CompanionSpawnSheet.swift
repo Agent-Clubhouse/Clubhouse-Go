@@ -17,6 +17,10 @@ struct CompanionSpawnSheet: View {
     @State private var prompt = ""
     @State private var provider = ""
     @State private var model = ""
+    @State private var quickAccess: CompanionPermissionLevel?
+    @State private var quickParentID: String?
+    @State private var pendingQuickAccess: CompanionPermissionLevel?
+    @State private var confirmQuickAccess = false
     @State private var showOptions = false
     @State private var confirmReviewedSpawn = false
     @State private var confirmReviewedCreate = false
@@ -83,6 +87,14 @@ struct CompanionSpawnSheet: View {
             .confirmationDialog("Finish reviewing the previous request?", isPresented: $confirmReviewedCreate, titleVisibility: .visible) {
                 Button("Create another agent") { store.acknowledgeReviewedCreate() }
             } message: { Text("The earlier agent may already be on your desktop. Continue only after checking its agent list.") }
+            .confirmationDialog("Use \(pendingQuickAccess?.label ?? "elevated Access")?", isPresented: $confirmQuickAccess, titleVisibility: .visible) {
+                Button("Use \(pendingQuickAccess?.label ?? "elevated Access")", role: .destructive) {
+                    quickAccess = pendingQuickAccess; pendingQuickAccess = nil
+                }
+                Button("Cancel", role: .cancel) { pendingQuickAccess = nil }
+            } message: {
+                Text(durable.options?.options.accessLevels.first { $0.id == pendingQuickAccess }?.description ?? "")
+            }
             .confirmationDialog("Use \(pendingAccess?.label ?? "elevated Access")?", isPresented: $confirmAccess, titleVisibility: .visible) {
                 Button("Use \(pendingAccess?.label ?? "elevated Access")", role: .destructive) {
                     durable.access = pendingAccess
@@ -106,6 +118,9 @@ struct CompanionSpawnSheet: View {
         }
         .presentationDetents([.large])
         .onChange(of: store.projectEntries) { reconcileSelection($1) }
+        .onChange(of: project) { _, _ in
+            quickAccess = nil; quickParentID = nil; pendingQuickAccess = nil; confirmQuickAccess = false
+        }
     }
 
     @ViewBuilder private var formContent: some View {
@@ -163,6 +178,7 @@ struct CompanionSpawnSheet: View {
                             Divider().padding(.leading, 14)
                             TextField("Model default", text: $model).textInputAutocapitalization(.never).autocorrectionDisabled()
                                 .accessibilityLabel("Model, optional").padding(14)
+                            if supportsQuickSpawnV2 { quickSpawnChoices }
                         }
                         .background(Color(palette.card), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                         Text("Leave these blank to use the project's default CLI and model.")
@@ -183,6 +199,43 @@ struct CompanionSpawnSheet: View {
                 .padding(20)
             }
             .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var supportsQuickSpawnV2: Bool { durable.options?.supportsQuickSpawnV2 == true }
+    private var quickParents: [CompanionAgent] {
+        selectedHost?.projects.first { $0.id == project?.projectID }?.agents.filter { !$0.isQuick && !$0.isDispatcher } ?? []
+    }
+    private var quickProvider: String {
+        nonempty(provider) ?? quickParents.first { $0.id.agentID == quickParentID }?.orchestrator ?? durable.options?.defaultOrchestrator ?? ""
+    }
+    private var quickAccessChoices: [CompanionAccessChoice] { durable.options?.accessChoices(for: quickProvider) ?? [] }
+    private var invalidQuickSelection: Bool {
+        (quickAccess != nil && !quickAccessChoices.contains { $0.id == quickAccess }) ||
+        (quickParentID != nil && !quickParents.contains { $0.id.agentID == quickParentID })
+    }
+    private var quickSpawnChoices: some View {
+        VStack(spacing: 0) {
+            Divider().padding(.leading, 14)
+            choiceMenu("Access", value: quickAccess?.label ?? "Desktop default", selection: Binding(get: { quickAccess }, set: { level in
+                if let level, level.needsConfirmation(from: quickAccess ?? .ask) {
+                    pendingQuickAccess = level; confirmQuickAccess = true
+                } else { quickAccess = level }
+            })) {
+                Text("Desktop default").tag(Optional<CompanionPermissionLevel>.none)
+                if let quickAccess, !quickAccessChoices.contains(where: { $0.id == quickAccess }) {
+                    Text("\(quickAccess.label) (not available for this CLI)").tag(Optional(quickAccess)).disabled(true)
+                }
+                ForEach(quickAccessChoices) { Text($0.label).tag(Optional($0.id)) }
+            }.padding(14).accessibilityIdentifier("quick-agent-access")
+            Divider().padding(.leading, 14)
+            choiceMenu("Under agent", value: quickParents.first { $0.id.agentID == quickParentID }?.displayName ?? (quickParentID == nil ? "None" : "Unavailable"), selection: $quickParentID) {
+                Text("None").tag(Optional<String>.none)
+                if let quickParentID, !quickParents.contains(where: { $0.id.agentID == quickParentID }) {
+                    Text("Unavailable").tag(Optional(quickParentID)).disabled(true)
+                }
+                ForEach(quickParents) { Text($0.displayName).tag(Optional($0.id.agentID)) }
+            }.padding(14).accessibilityIdentifier("quick-agent-parent")
+        }
     }
 
     private var chips: some View {
@@ -259,7 +312,9 @@ struct CompanionSpawnSheet: View {
     private var startButton: some View {
         Button {
             guard let project else { return }
-            Task { if await store.spawn(project: project, prompt: prompt, provider: nonempty(provider), model: nonempty(model)) { dismiss() } }
+            Task { if await store.spawn(project: project, prompt: prompt, provider: nonempty(provider), model: nonempty(model),
+                contractVersion: supportsQuickSpawnV2 ? 2 : nil, access: supportsQuickSpawnV2 ? quickAccess : nil,
+                parentAgentID: supportsQuickSpawnV2 ? quickParentID : nil) { dismiss() } }
         } label: {
             Group {
                 if store.spawnInProgress { ProgressView().accessibilityLabel("Starting agent") }
@@ -268,7 +323,7 @@ struct CompanionSpawnSheet: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large)
-        .disabled(store.spawnInProgress || store.uncertainSpawnRequest != nil || selectedHost?.connection.canOperate != true || selectedHost?.canSpawn != true || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(invalidQuickSelection || store.spawnInProgress || store.uncertainSpawnRequest != nil || selectedHost?.connection.canOperate != true || selectedHost?.canSpawn != true || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .keyboardShortcut(.return, modifiers: .command)
     }
 

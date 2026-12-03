@@ -64,6 +64,7 @@ extension CompanionCreateOptions {
         defaultUseWorktree = defaults?["useWorktree"]?.boolOrNil ?? isGitRepo
         freeAgentModeAllowed = json["freeAgentMode"]?["allowed"].boolValue ?? false
         defaultAccess = defaults?["access"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:))
+        quickSpawnContractVersion = json["quickSpawn"]?["contractVersion"]?.integer.flatMap(Int.init(exactly:))
     }
 }
 

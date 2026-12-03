@@ -904,6 +904,9 @@ struct CompanionSpawnRequest: Sendable {
     var provider: String?
     var model: String?
     var clientCommandID: String
+    var contractVersion: Int? = nil
+    var access: CompanionPermissionLevel? = nil
+    var parentAgentID: String? = nil
 }
 
 /// A receipt confirms desktop acceptance, not agent completion.

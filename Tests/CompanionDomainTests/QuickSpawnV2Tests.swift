@@ -57,3 +57,20 @@ import Testing
         #expect(await h.transport.executed.isEmpty)
     }
 }
+
+
+extension QuickSpawnV2LiveTests {
+    @Test func desktopCatalogQuickAgentWithoutAPromptKeepsItsIdentity() async throws {
+        guard case .object(var row) = try ContractFixtures.body("rest-catalog.json", "agents").arrayValue.first else {
+            throw AnnexTransportError.malformedResponse
+        }
+        row["kind"] = .string("quick"); row["prompt"] = .string(""); row["mission"] = nil
+        row["id"] = .string("desktop-quick"); row["status"] = .string("running")
+        let catalog = AnnexJSON.array([.object(row)])
+        let h = try await LiveServiceHarness.start { transport in await transport.setAgents(catalog) }
+        defer { h.stop() }
+        let agent = try #require(h.host?.projects.first?.agents.first)
+        #expect(agent.isQuick && agent.id.agentID == "desktop-quick")
+        #expect(agent.subtitle == "Started on desktop")
+    }
+}

@@ -1164,6 +1164,7 @@ import ClubhouseTransport
               mcpDefaults: ["github"], isGitRepo: true, suggestedName: "brave-otter", defaultOrchestrator: "claude-code",
               defaultColor: "indigo", defaultModel: "default", defaultUseWorktree: true, freeAgentModeAllowed: true, defaultAccess: .ask)
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-quick-spawn-v2") { options.quickSpawnContractVersion = 2 }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-create") ||
             ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-options-only") {
             options.managed = .init(defaultOn: true, templates: [
