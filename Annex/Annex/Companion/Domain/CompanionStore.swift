@@ -283,6 +283,10 @@ import Observation
         catch { fail(error, for: target); await load(target, force: true) }
     }
     /// An archive supplies its own snapshot hints; it never updates or inherits the live conversation's policy.
+    func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
+        guard host(for: target)?.canStatFiles == true, richContentAvailable(for: target) else { return [] }
+        return try await service.statFiles(paths, target: target)
+    }
     func content(_ reference: CompanionContentReference, target: CompanionTarget, contentRoots archiveRoots: CompanionContentRoots? = nil) async throws -> CompanionContent {
         if case .localImage(let id) = reference {
             // The phone's own copy of an image it sent: no desktop setting or connection needed.

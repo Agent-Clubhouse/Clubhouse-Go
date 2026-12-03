@@ -324,6 +324,18 @@ import ClubhouseTransport
         }
     }
 
+    func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
+        guard capabilities[target.hostID]?.supportsChatStat == true,
+              hosts[target.hostID]?.richContentAvailable == true else { return [] }
+        let value = try await transport(for: target.hostID).read(.chatStat(agentID: target.agentID, paths: paths))
+        guard value["version"]?.int == 1, case .array(let rows)? = value["paths"] else { throw AnnexTransportError.malformedResponse }
+        let requested = Set(paths)
+        return Set(rows.compactMap { row in
+            guard let path = row["path"]?.string, requested.contains(path), row["exists"] == .bool(true) else { return nil }
+            return path
+        })
+    }
+
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
         return try await AnnexTelemetry.shared.measure(.media) {
             let hostName = hosts[target.hostID]?.name ?? "your desktop"
@@ -369,7 +381,7 @@ import ClubhouseTransport
         case .rejected(404, "agent_not_found", _): return "This agent is no longer on \(hostName)."
         case .rejected(404, "content_unavailable", _):
             return CompanionContentReference.unavailableLinkMessage(hostName: hostName)
-        case .rejected(404, "not_found", _): return CompanionContentReference.linksNeedUpdate
+        case .rejected(404, "not_found", _): return CompanionLinkError.missing(hostName: hostName).localizedDescription
         case .rejected(400, _, _), .invalidEndpoint: return "This link can't be opened from the phone. Open it on \(hostName)."
         case .malformedResponse: return "\(hostName) sent an answer this phone can't read. Updating the desktop may help."
         default: return readableError(error)
@@ -426,6 +438,7 @@ import ClubhouseTransport
     static func contentErrorMessage(_ error: Error, reference: CompanionContentReference, hostName: String) -> String {
         switch error as? AnnexTransportError {
         case .forbidden, .rejected(403, _, _): return previewAuthorizationMessage(hostName: hostName)
+        case .rejected(404, "not_found", _): return CompanionLinkError.missing(hostName: hostName).localizedDescription
         case .rejected(_, _, let message?): return message
         case .rejected(404, "agent_not_found", _): return "This agent is no longer on \(hostName)."
         // The desktop answers an invalid reference like a missing one (404 content_unavailable), so the phone does too.
@@ -1453,6 +1466,7 @@ import ClubhouseTransport
                     hosts[hostID]?.richContentAvailable = nil
                 }
                 hosts[hostID]?.canResolveLinks = newCapabilities?.supportsChatLinks == true
+                hosts[hostID]?.canStatFiles = newCapabilities?.supportsChatStat == true
                 hosts[hostID]?.canSpawn = newCapabilities?.commands.contains("agent.spawn") == true
                 hosts[hostID]?.canCreateDurable = newCapabilities?.supportsAgentCreate == true
                 hosts[hostID]?.canCreateManaged = newCapabilities?.supportsManagedCreate == true

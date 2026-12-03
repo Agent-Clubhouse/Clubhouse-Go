@@ -514,7 +514,7 @@ nonisolated extension AnnexReadRoute {
         case .agents, .agentState: .agents
         case .chat, .chatHistory: .history
         case .chatSessions, .sessions, .transcript: .archive
-        case .chatContent, .chatLink: .media
+        case .chatContent, .chatLink, .chatStat: .media
         case .createOptions: .agentOptions
         case .agentSettings, .helperRouting, .dispatcherSettings: .agentSettings
         case .gitStatus, .gitDiff: .changes
