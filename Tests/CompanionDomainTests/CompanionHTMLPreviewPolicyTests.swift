@@ -22,7 +22,7 @@ import ClubhouseTransport
             #expect((rules[0]["trigger"] as? [String: String])?["url-filter"] == ".*")
             #expect((rules[0]["action"] as? [String: String])?["type"] == "block")
             #expect(!CompanionHTMLPreviewPolicy.remoteContentEnabled)
-            #expect(rules.count == 3) // deny all; exact owned document; embedded data/blob resources
+            #expect(rules.count == 4) // deny all; exact owned document; separate embedded data and blob rules
             #expect(!rules.contains { (($0["trigger"] as? [String: Any])?["url-filter"] as? String) == "^https?://" })
             #expect(!CompanionHTMLPreviewPolicy.csp(remote: remote).contains("https:"))
         }
