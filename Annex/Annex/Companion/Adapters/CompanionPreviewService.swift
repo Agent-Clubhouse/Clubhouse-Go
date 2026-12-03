@@ -899,7 +899,9 @@ import ClubhouseTransport
         #if DEBUG && canImport(UIKit)
         if CompanionContentAcceptanceFixture.enabled {
             guard target == Self.target else { throw previewError }
-            let content = try CompanionContentAcceptanceFixture.content(path: path)
+            let content: CompanionContent
+            if path == "sample.mp4" { content = try await CompanionContentAcceptanceFixture.videoContent() }
+            else { content = try CompanionContentAcceptanceFixture.content(path: path) }
             CompanionContentAcceptanceFixture.recordExportContent(content, path: path)
             return content
         }
