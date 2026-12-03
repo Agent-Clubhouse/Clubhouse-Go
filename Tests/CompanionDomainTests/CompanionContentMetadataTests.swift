@@ -1,32 +1,33 @@
-import XCTest
+import Foundation
+import Testing
 @testable import CompanionDomain
 
-final class CompanionContentMetadataTests: XCTestCase {
-    func testPartialPreviewKeepsLoadedAndTotalSizesDistinct() {
+@Suite struct CompanionContentMetadataTests {
+    @Test func partialPreviewKeepsLoadedAndTotalSizesDistinct() {
         let content = CompanionContent(kind: "text", name: "main.swift", size: 2000, text: "é\r\n", truncated: true)
-        XCTAssertEqual(content.loadedBytes, 4)
-        XCTAssertTrue(content.sizeLabel.contains("4 bytes loaded"))
-        XCTAssertTrue(content.sizeLabel.contains("total"))
-        XCTAssertTrue(content.sizeLabel.contains("Partial preview"))
-        XCTAssertEqual(content.typeLabel, "SWIFT")
+        #expect(content.loadedBytes == 4)
+        #expect(content.sizeLabel.contains("4 bytes loaded"))
+        #expect(content.sizeLabel.contains("total"))
+        #expect(content.sizeLabel.contains("Partial preview"))
+        #expect(content.typeLabel == "SWIFT")
     }
-    func testUnknownTotalNeverClaimsOriginalSize() {
+    @Test func unknownTotalNeverClaimsOriginalSize() {
         let content = CompanionContent(kind: "image", name: "image", bytes: Data([1, 2, 3]))
-        XCTAssertTrue(content.sizeLabel.contains("preview"))
-        XCTAssertEqual(content.typeLabel, "Image")
-        XCTAssertEqual(CompanionContent(kind: "other", name: "file").sizeLabel, "Size unavailable")
+        #expect(content.sizeLabel.contains("preview"))
+        #expect(content.typeLabel == "Image")
+        #expect(CompanionContent(kind: "other", name: "file").sizeLabel == "Size unavailable")
     }
-    func testMetadataOnlyTooLargeHasTotalAndLimit() {
+    @Test func metadataOnlyTooLargeHasTotalAndLimit() {
         let content = CompanionContent(kind: "pdf", name: "large.pdf", size: 9 * 1024 * 1024, tooLarge: true)
-        XCTAssertNil(content.loadedBytes)
-        XCTAssertTrue(content.sizeLabel.contains("8 MiB"))
-        XCTAssertFalse(content.sizeLabel.contains("loaded"))
+        #expect(content.loadedBytes == nil)
+        #expect(content.sizeLabel.contains("8 MiB"))
+        #expect(!content.sizeLabel.contains("loaded"))
     }
-    @MainActor func testResolvedFilePreservesDeclaredSizeWhenPayloadHasNone() async throws {
+    @Test @MainActor func resolvedFilePreservesDeclaredSizeWhenPayloadHasNone() async throws {
         let content = try await CompanionContentReference.open(link: "file.txt", hostName: "Sample Mac", resolve: { _ in
             .file(path: "/project/file.txt", name: "file.txt", kind: "text", size: 4000)
         }, load: { _ in .init(kind: "text", name: "file.txt", text: "prefix", truncated: true) })
-        XCTAssertEqual(content.size, 4000)
-        XCTAssertEqual(content.loadedBytes, 6)
+        #expect(content.size == 4000)
+        #expect(content.loadedBytes == 6)
     }
 }
