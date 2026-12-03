@@ -4,6 +4,9 @@ import Observation
 
 /// iOS mapping: desktop docs/html-preview-policy.md at b515840c. Active rendering remains gated for security review.
 nonisolated enum CompanionHTMLPreviewPolicy {
+    /// Pending a policy-owner decision about resolved public-IP/DNS enforcement on iOS.
+    /// No launch argument, remembered grant or caller parameter can enable remote loads.
+    static let remoteContentEnabled = false
     static let maximumSourceBytes = 512 * 1024
     static let watchdogSeconds: Double = 5
     static let scheme = "clubhouse-html-preview"
@@ -18,8 +21,8 @@ nonisolated enum CompanionHTMLPreviewPolicy {
         content.kind == "text" && ["html", "htm"].contains((content.name as NSString).pathExtension.lowercased())
     }
     static func csp(remote: Bool) -> String {
-        let network = remote ? " http: https:" : ""
-        return "default-src 'none'; script-src 'unsafe-inline'\(network); style-src 'unsafe-inline'\(network); img-src data: blob:\(network); font-src data: blob:\(network); media-src data: blob:; connect-src \(remote ? "http: https:" : "'none'"); frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts"
+        let network = remote && remoteContentEnabled ? " http: https:" : ""
+        return "default-src 'none'; script-src 'unsafe-inline'\(network); style-src 'unsafe-inline'\(network); img-src data: blob:\(network); font-src data: blob:\(network); media-src data: blob:; connect-src \(remote && remoteContentEnabled ? "http: https:" : "'none'"); frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts"
     }
     /// These are ordinary content rules, not a claim of OS-level denial for WebRTC.
     static func rules(remote: Bool, documentURL: URL) throws -> String {
@@ -28,7 +31,7 @@ nonisolated enum CompanionHTMLPreviewPolicy {
         allow("^" + NSRegularExpression.escapedPattern(for: documentURL.absoluteString) + "$")
         // Embedded data is allowed by the shared policy, never local/relative files.
         rules.append(["trigger": ["url-filter": "^(data|blob):", "resource-type": ["image", "font", "media"]], "action": ["type": "ignore-previous-rules"]])
-        if remote {
+        if remote && remoteContentEnabled {
             rules.append(["trigger": ["url-filter": "^https?://", "resource-type": ["image", "style-sheet", "script", "font", "fetch"]], "action": ["type": "ignore-previous-rules"]])
             rules.append(["trigger": ["url-filter": ".*", "resource-type": ["websocket", "popup", "child-document", "ping", "csp-report", "other"]], "action": ["type": "block"]])
             rules.append(["trigger": ["url-filter": "^https?://(localhost|127\\.|0\\.|10\\.|192\\.168\\.|169\\.254\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|\\[)", "url-filter-is-case-sensitive": false], "action": ["type": "block"]])

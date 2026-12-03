@@ -65,7 +65,8 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         private var admitted = false
         init(ownerID: UUID = UUID(), stopped: @escaping @MainActor (String) -> Void) { self.ownerID = ownerID; self.stopped = stopped }
         func update(source: String, remote: Bool) {
-            guard !retired, current != source || self.remote != remote else { return }
+            let permitsRemote = remote && CompanionHTMLPreviewPolicy.remoteContentEnabled
+            guard !retired, current != source || self.remote != permitsRemote else { return }
             if !admitted {
                 if let active = Self.active, active !== self {
                     guard active.ownerID == ownerID else { stop("Another HTML preview is active. Close it before opening this page. Source remains available."); return }
@@ -73,7 +74,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
                 }
                 Self.active = self; admitted = true
             }
-            current = source; self.remote = remote
+            current = source; self.remote = permitsRemote
             generation = UUID(); let generation = generation
             watchdog?.cancel(); heartbeat?.cancel()
             armWatchdog()
@@ -84,14 +85,14 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
                     let url = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
                     let identifier = "companion-html-" + UUID().uuidString
                     self.ruleIdentifiers.append(identifier)
-                    let rules = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: CompanionHTMLPreviewPolicy.rules(remote: remote, documentURL: url))
+                    let rules = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: CompanionHTMLPreviewPolicy.rules(remote: permitsRemote, documentURL: url))
                     guard !self.retired, self.generation == generation, let rules else {
                         WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in }
                         return
                     }
                     webView.configuration.userContentController.removeAllContentRuleLists()
                     webView.configuration.userContentController.add(rules)
-                    self.document.url = url; self.document.data = data; self.document.csp = CompanionHTMLPreviewPolicy.csp(remote: remote); self.document.served = false
+                    self.document.url = url; self.document.data = data; self.document.csp = CompanionHTMLPreviewPolicy.csp(remote: permitsRemote); self.document.served = false
                     self.allowedInitial = url
                     self.armWatchdog()
                     webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))

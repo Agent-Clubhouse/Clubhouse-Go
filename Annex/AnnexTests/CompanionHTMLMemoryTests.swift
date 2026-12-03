@@ -26,7 +26,7 @@ import WebKit
             XCTAssertGreaterThan(heartbeats, 0)
             XCTAssertLessThan(maximumGap, .seconds(5), "The native main actor became unresponsive")
             let observation = """
-            Accepted iOS mapping; remote=\(remote)
+            Accepted iOS mapping; requestedRemote=\(remote); effectiveRemote=\(remote && CompanionHTMLPreviewPolicy.remoteContentEnabled)
             Native main-actor heartbeats: \(heartbeats)
             Longest native gap: \(maximumGap)
             Native retirement: \(reason ?? "none within the fixture safety window; manually retired afterward")
