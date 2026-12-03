@@ -44,6 +44,18 @@ import Testing
         #expect(throws: (any Error).self) { try CompanionJSONPreview("{}", checkCancellation: { throw CancellationError() }) }
         #expect(throws: (any Error).self) { try CompanionSyntaxPreview.tokens("let a = 1", checkCancellation: { throw CancellationError() }) }
     }
+    @Test func testSyntaxCanCancelAnUnsuccessfulMatchBeforeAnyToken() {
+        // Many open comment prefixes, no terminator and no other tokens. A token-only callback cannot cancel this scan.
+        let source = String(repeating: "/* ", count: 20_000)
+        var checks = 0
+        #expect(throws: CancellationError.self) {
+            try CompanionSyntaxPreview.tokens(source, checkCancellation: {
+                checks += 1
+                if checks > 1 { throw CancellationError() }
+            })
+        }
+        #expect(checks > 1)
+    }
     @Test func testSyntaxRangesSelectOriginalUTF16WithoutRewriting() throws {
         let source = "// Café 🚀\r\nlet value = \"tab\\t\" + 42\r\n"
         let tokens = try CompanionSyntaxPreview.tokens(source)
