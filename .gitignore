@@ -26,3 +26,6 @@ xcuserdata/
 
 # Python bytecode from scripts/
 __pycache__/
+
+# Host indexing metadata is not part of vendored fixture provenance.
+.metadata_never_index
