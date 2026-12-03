@@ -1,5 +1,6 @@
 #if DEBUG && canImport(UIKit)
 import UIKit
+import AVFoundation
 import CryptoKit
 import UniformTypeIdentifiers
 
@@ -40,7 +41,29 @@ import UniformTypeIdentifiers
         "sample.csv": "name,note\r\nCafé,\"hello, world\"\r\n",
         "partial.json": "{\"prefix\":true}"
     ]
+    static var zipSample: AnnexJSON {
+        .object(["kind": .string("zip"), "entryCount": .integer(4), "truncated": .bool(true),
+            "caps": .object(["maxEntries": .integer(1000), "maxDirectoryEntries": .integer(10000), "maxNameBytes": .integer(1024), "maxCentralDirectoryBytes": .integer(4194304), "maxTotalUncompressedBytes": .integer(1073741824), "maxCompressionRatio": .integer(1000)]), "entries": .array([
+            .object(["name": .string("reports/"), "compressedSize": .integer(0), "uncompressedSize": .integer(0), "isDirectory": .bool(true)]),
+            .object(["name": .string("reports/summary.txt"), "compressedSize": .integer(50), "uncompressedSize": .integer(100), "isDirectory": .bool(false)]),
+            .object(["name": .string("../never-open.txt"), "compressedSize": .integer(2), "uncompressedSize": .integer(5), "isDirectory": .bool(false)])
+        ])])
+    }
+    static let audioSample: Data = {
+        var data = Data()
+        func string(_ value: String) { data.append(contentsOf: value.utf8) }
+        func u16(_ value: UInt16) { data.append(UInt8(value & 255)); data.append(UInt8(value >> 8)) }
+        func u32(_ value: UInt32) { u16(UInt16(value & 65535)); u16(UInt16(value >> 16)) }
+        string("RIFF"); u32(8036); string("WAVEfmt "); u32(16); u16(1); u16(1)
+        u32(8000); u32(8000); u16(1); u16(8); string("data"); u32(8000)
+        data.append(Data(repeating: 128, count: 8000))
+        return data
+    }()
     static var history: CompanionHistory {
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-archive-media") {
+            return .init(items: [.message(.init(id: "archive-media-acceptance", role: .assistant,
+                text: "Synthetic files: `sample.zip`, `sample.wav`, `sample.mp4`, `partial.wav`, `invalid.wav`."))], contentRoots: .init(anyPath: true))
+        }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-structured-files") {
             return .init(items: [.message(.init(id: "structured-file-acceptance", role: .assistant,
                 text: "Sample files: `sample.swift`, `sample.json`, `sample.csv`, `partial.json`."))], contentRoots: .init(anyPath: true))
@@ -71,6 +94,8 @@ import UniformTypeIdentifiers
     /// The desktop's chat-link answers for the links above and the entries of the folders it lists.
     static func resolve(_ href: String) -> CompanionLinkTarget {
         switch href {
+        case "sample.zip", "sample.wav", "sample.mp4", "partial.wav", "invalid.wav":
+            return .file(path: href, name: href, kind: href.hasSuffix("zip") ? "zip" : href.hasSuffix("mp4") ? "video" : "audio", size: nil)
         case _ where structuredSources[href] != nil:
             return .file(path: href, name: href, kind: "text", size: structuredSources[href]!.utf8.count)
         case markdownPath, "phone-notes.markdown", "phone-notes.mdx":
@@ -103,6 +128,11 @@ import UniformTypeIdentifiers
     static func content(path: String) throws -> CompanionContent {
         let name = (path as NSString).lastPathComponent
         switch path {
+        case "sample.zip":
+            return .init(kind: "zip", name: name, zipListing: try .init(json: zipSample, capabilityAvailable: true))
+        case "sample.wav", "partial.wav", "invalid.wav":
+            let bytes = path == "invalid.wav" ? Data("not media".utf8) : audioSample
+            return .init(kind: "audio", name: name, mimeType: "audio/wav", size: bytes.count, bytes: bytes, truncated: path == "partial.wav")
         case _ where structuredSources[path] != nil:
             return .init(kind: "text", name: name, size: structuredSources[path]!.utf8.count, text: structuredSources[path], truncated: path == "partial.json")
         case markdownPath, "phone-notes.markdown", "phone-notes.mdx":
@@ -136,6 +166,41 @@ import UniformTypeIdentifiers
         default:
             throw CompanionContentError.unavailable(CompanionContentReference.unavailableLinkMessage(hostName: "Studio Mac"))
         }
+    }
+
+    /// Two generated frames only. No captured video, file picker, network or desktop content.
+    static func videoContent() async throws -> CompanionContent {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 64])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB, kCVPixelBufferWidthKey as String: 64, kCVPixelBufferHeightKey as String: 64])
+        writer.add(input)
+        defer { if writer.status != .completed { writer.cancelWriting() } }
+        guard writer.startWriting() else { throw CompanionContentError.unavailable("Synthetic video could not be generated.") }
+        writer.startSession(atSourceTime: .zero)
+        var pixel: CVPixelBuffer?
+        guard CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32ARGB, nil, &pixel) == kCVReturnSuccess, let pixel else {
+            throw CompanionContentError.unavailable("Synthetic video buffer could not be generated.")
+        }
+        CVPixelBufferLockBaseAddress(pixel, [])
+        if let address = CVPixelBufferGetBaseAddress(pixel) { memset(address, 128, CVPixelBufferGetDataSize(pixel)) }
+        CVPixelBufferUnlockBaseAddress(pixel, [])
+        for frame in 0..<2 {
+            var waits = 0
+            while !input.isReadyForMoreMediaData {
+                try Task.checkCancellation(); waits += 1
+                guard waits < 500, writer.status == .writing else { throw CompanionContentError.unavailable("Synthetic video encoder was unavailable.") }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            guard adaptor.append(pixel, withPresentationTime: CMTime(value: Int64(frame), timescale: 2)) else {
+                throw CompanionContentError.unavailable("Synthetic video frame could not be generated.")
+            }
+        }
+        input.markAsFinished(); await writer.finishWriting()
+        guard writer.status == .completed else { throw CompanionContentError.unavailable("Synthetic video could not finish.") }
+        let bytes = try Data(contentsOf: file)
+        return .init(kind: "video", name: "sample.mp4", mimeType: "video/mp4", size: bytes.count, bytes: bytes)
     }
 
     static func recordExportContent(_ content: CompanionContent, path: String) {

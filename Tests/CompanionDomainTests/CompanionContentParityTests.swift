@@ -208,6 +208,22 @@ import Testing
         try await LiveServiceHarness.start { await $0.setCapability("richContent", .object(["enabled": .bool(true)])) }
     }
 
+    @Test func zipListingRequiresTheDeclaredVersionAndMatchingCaps() async throws {
+        let caps: AnnexJSON = .object(["maxEntries": .integer(1000), "maxDirectoryEntries": .integer(10000), "maxNameBytes": .integer(1024), "maxCentralDirectoryBytes": .integer(4194304), "maxTotalUncompressedBytes": .integer(1073741824), "maxCompressionRatio": .integer(1000)])
+        let payload: AnnexJSON = .object(["kind": .string("zip"), "name": .string("sample.zip"), "size": .integer(100), "entryCount": .integer(1), "truncated": .bool(false), "caps": caps,
+            "entries": .array([.object(["name": .string("../literal.txt"), "compressedSize": .integer(5), "uncompressedSize": .integer(10), "isDirectory": .bool(false)])])])
+        for version in [0, 1, 2] {
+            let h = try await LiveServiceHarness.start {
+                await $0.setCapability("richContent", .object(["enabled": .bool(true), "zipListing": .object(["version": .integer(Int64(version)), "caps": caps])]))
+            }
+            await h.transport.setRead("chatContent", payload)
+            let content = try await h.service.content(.file("sample.zip"), target: h.target)
+            #expect((content.zipListing != nil) == (version == 1))
+            if version == 1 { #expect(content.zipListing?.entries.first?.name == "../literal.txt") }
+            h.stop()
+        }
+    }
+
     @Test func contentSizePreservesOnlyNonnegativeDesktopValues() async throws {
         let h = try await harness()
         defer { h.stop() }

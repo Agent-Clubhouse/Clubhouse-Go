@@ -214,6 +214,8 @@ struct CompanionContent: Sendable {
     var tooLarge = false
     /// Kind `folder`: the desktop's listing from the chat-link route.
     var folder: CompanionFolderListing?
+    /// Present only after a declared ZIP-listing contract is validated.
+    var zipListing: CompanionZIPListing?
 
     var loadedBytes: Int? { bytes?.count ?? text.map { $0.utf8.count } }
     var typeLabel: String {
@@ -233,7 +235,7 @@ struct CompanionContent: Sendable {
 
     /// Bytes the phone may give PDFKit: only a desktop `pdf` payload within the phone limit, never one picked by MIME or another kind.
     var pdfBytes: Data? {
-        guard kind == "pdf", !tooLarge, let bytes, bytes.count <= Self.maximumPreviewBytes else { return nil }
+        guard kind == "pdf", !tooLarge, !truncated, let bytes, bytes.count <= Self.maximumPreviewBytes else { return nil }
         return bytes
     }
 }
