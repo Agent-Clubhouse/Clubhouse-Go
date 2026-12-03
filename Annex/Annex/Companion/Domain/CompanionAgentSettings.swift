@@ -302,6 +302,7 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
     /// Absent unless the desktop supplies a usable context setting for this provider/model.
     var contextWindow: CompanionContextWindow?
     var contextWindowReset: CompanionContextWindowReset?
+    var executionPolicy: CompanionExecutionPolicy? = nil
     /// `default`, `chat` or `terminal`; `resolvedRuntime` is `chat` or `terminal`.
     var runtime: CompanionSetting<String>
     var resolvedRuntime: String
@@ -380,6 +381,10 @@ nonisolated struct CompanionSettingsChange: Sendable, Equatable {
     var idleSleep: CompanionIdleSleep?
     /// Only to desktops that take it (`orchestration` v1).
     var orchestration: CompanionOrchestrationChange?
+    var sandbox: Clearable?
+    var approvalPolicy: Clearable?
+    var expectedState: String?
+    var executionPolicyEpoch: String?
     var isEmpty: Bool { self == .init() || self == .init(orchestration: .init()) }
 }
 
@@ -402,6 +407,23 @@ nonisolated struct CompanionCreateRequest: Sendable, Equatable {
     /// Local display metadata; never sent to the desktop. Match it against the saved result.
     var contextWindowChoice: CompanionContextWindow.Choice? = nil
     var clientCommandID: String
+}
+
+/// The desktop's independently issued settings-read evidence for Codex execution policies.
+nonisolated struct CompanionExecutionPolicy: Sendable, Equatable {
+    enum Sandbox: String, CaseIterable, Sendable {
+        case readOnly = "read-only", workspaceWrite = "workspace-write", fullAccess = "danger-full-access"
+    }
+    enum ApprovalPolicy: String, CaseIterable, Sendable {
+        case untrusted, onRequest = "on-request", never
+    }
+    var epoch: String
+    var expectedState: String
+    var provider: String
+    var runtime: String
+    var cliVersion: String?
+    var sandbox: CompanionSetting<Sandbox?>
+    var approvalPolicy: CompanionSetting<ApprovalPolicy?>
 }
 
 /// The agent's record exists; its worktree is still being made while `isCreating`.
