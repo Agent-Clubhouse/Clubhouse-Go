@@ -58,11 +58,22 @@ nonisolated enum CompanionHTMLPreviewPolicy {
         var output: [UInt8] = [], index = 0, rawTag: String?, suppressRaw = false, suppressClosing = false
         while index < bytes.count {
             if let raw = rawTag {
-                let tail = String(decoding: bytes[index...], as: UTF8.self)
-                guard let end = tail.range(of: "</" + raw, options: .caseInsensitive) else { if !suppressRaw { output.append(contentsOf: bytes[index...]) }; break }
-                let prefix = tail[..<end.lowerBound].utf8
-                if !suppressRaw { output.append(contentsOf: prefix) }
-                index += prefix.count; rawTag = nil; suppressClosing = suppressRaw; suppressRaw = false
+                // Scan the existing buffer once. Rebuilding the whole remaining String for
+                // each short script/style body would copy a quadratic amount of hostile input.
+                let closing = Array(("</" + raw).utf8)
+                var end = index
+                while end + closing.count <= bytes.count {
+                    let matched = closing.indices.allSatisfy { offset in
+                        let byte = bytes[end + offset]
+                        return (byte >= 65 && byte <= 90 ? byte + 32 : byte) == closing[offset]
+                    }
+                    let next = end + closing.count
+                    if matched, next == bytes.count || [9, 10, 12, 13, 32, 47, 62].contains(bytes[next]) { break }
+                    end += 1
+                }
+                guard end + closing.count <= bytes.count else { if !suppressRaw { output.append(contentsOf: bytes[index...]) }; break }
+                if !suppressRaw { output.append(contentsOf: bytes[index..<end]) }
+                index = end; rawTag = nil; suppressClosing = suppressRaw; suppressRaw = false
             }
             guard index < bytes.count else { break }
             if bytes[index] != 60 { output.append(bytes[index]); index += 1; continue }

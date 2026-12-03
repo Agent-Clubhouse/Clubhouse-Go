@@ -36,6 +36,22 @@ import ClubhouseTransport
         #expect(throws: (any Error).self) { try CompanionHTMLPreviewPolicy.document(String(repeating: "x", count: 512 * 1024 + 1)) }
         #expect(CompanionHTMLPreviewPolicy.watchdogSeconds == 5)
     }
+    @Test func testRawScriptAndStyleClosingNamesUseHTMLDelimiters() throws {
+        let source = "<script>const literal = '</scripture><base href=bad>';const escaped='ok';</ScRiPt ><style>/* </stylesheet><base href=bad> */</STYLE><base href=blocked><h1>Kept</h1>"
+        let rendered = String(decoding: try CompanionHTMLPreviewPolicy.document(source), as: UTF8.self)
+        #expect(rendered.contains("</scripture><base href=bad>"))
+        #expect(rendered.contains("</stylesheet><base href=bad>"))
+        #expect(!rendered.contains("href=blocked"))
+        #expect(rendered.hasSuffix("<h1>Kept</h1>"))
+    }
+    @Test func testManyRawElementsAtTheSourceLimitRemainBoundedAndExact() throws {
+        let element = "<script>const x='Café';</script><style>/* literal */</style>"
+        let source = String(repeating: element, count: CompanionHTMLPreviewPolicy.maximumSourceBytes / element.utf8.count)
+        let clock = ContinuousClock(), start = clock.now
+        let rendered = try CompanionHTMLPreviewPolicy.document(source)
+        #expect(start.duration(to: clock.now) < .seconds(6))
+        #expect(rendered.suffix(source.utf8.count) == Data(source.utf8))
+    }
     @Test @MainActor func testRememberedGrantsBindHostProjectCanonicalFileAndRevokeLiveObservation() {
         let suite = "html-consent-tests-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
