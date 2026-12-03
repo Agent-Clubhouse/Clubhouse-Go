@@ -52,10 +52,11 @@ nonisolated struct CompanionSavedAccess: Sendable, Equatable {
 nonisolated struct CompanionModelOption: Identifiable, Sendable, Equatable, Hashable {
     var id: String
     var label: String
+    var contextWindow: CompanionContextWindow? = nil
 }
 
 /// The desktop owns labels, available choices and provider/model applicability.
-nonisolated struct CompanionContextWindow: Sendable, Equatable {
+nonisolated struct CompanionContextWindow: Sendable, Equatable, Hashable {
     enum Kind: String, Sendable, Equatable {
         case workingWindow = "working_window", contextWindow = "context_window", tier
         var fallbackLabel: String {
@@ -77,7 +78,7 @@ nonisolated struct CompanionContextWindow: Sendable, Equatable {
             }
         }
     }
-    struct Choice: Identifiable, Sendable, Equatable {
+    struct Choice: Identifiable, Sendable, Equatable, Hashable {
         var id: String
         var label: String
         var tokens: Int?
@@ -201,6 +202,7 @@ nonisolated struct CompanionManagedTemplate: Identifiable, Sendable, Equatable {
     var orchestrator: String?
     var model: String?
     var access: CompanionPermissionLevel?
+    var contextWindow: String? = nil
 }
 
 nonisolated struct CompanionManagedCreateOptions: Sendable, Equatable {
@@ -396,6 +398,9 @@ nonisolated struct CompanionCreateRequest: Sendable, Equatable {
     /// Nil leaves it to the default. Only sent to desktops that take it (`orchestration` v1).
     var orchestrate: Bool? = nil
     var managedSelection: CompanionManagedSelection? = nil
+    var contextWindow: CompanionSettingsChange.Clearable? = nil
+    /// Local display metadata; never sent to the desktop. Match it against the saved result.
+    var contextWindowChoice: CompanionContextWindow.Choice? = nil
     var clientCommandID: String
 }
 
@@ -403,6 +408,16 @@ nonisolated struct CompanionCreateRequest: Sendable, Equatable {
 nonisolated struct CompanionCreateReceipt: Sendable, Equatable {
     var target: CompanionTarget
     var isCreating: Bool
+    var contextWindow: CompanionCreatedContext? = nil
+}
+
+/// Receipt evidence is saved intent, not proof of the next runtime's effective size.
+nonisolated struct CompanionCreatedContext: Sendable, Equatable {
+    var savedDesired: String?
+    var savedLabel: String
+    var launchRequested: String?
+    var runtimeEffectiveTokens: Int?
+    var activation: String
 }
 
 /// Agent names become a folder and a git branch when the agent gets its own worktree, so the phone checks

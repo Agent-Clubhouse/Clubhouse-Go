@@ -181,6 +181,7 @@ import ClubhouseTransport
             }
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-create") {
                 hosts[0].canCreateManaged = true
+                if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-context") { hosts[0].canSetContextWindow = true }
             }
             let theme = Self.appearanceTheme
             if let theme {
@@ -1163,10 +1164,45 @@ import ClubhouseTransport
                       orchestrator: "claude-code", model: "opus", access: .plan)
             ])
         }
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-context") {
+            let context = CompanionContextWindow(value: nil, editable: .always, configurable: true, defaultLabel: "Auto",
+                choices: [.init(id: "300000", label: "300K"), .init(id: "1000000", label: "1M")], applies: [.launch])
+            for provider in options.options.orchestrators.indices {
+                for model in options.options.orchestrators[provider].models.indices {
+                    options.options.orchestrators[provider].models[model].contextWindow = context
+                }
+            }
+            if let index = options.managed?.templates.firstIndex(where: { $0.id == "user-lead" }) {
+                options.managed?.templates[index].contextWindow = "300000"
+            }
+        }
         #endif
         return options
     }
-    func create(_ request: CompanionCreateRequest) async throws -> CompanionCreateReceipt { throw previewError }
+    func create(_ request: CompanionCreateRequest) async throws -> CompanionCreateReceipt {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-context") {
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-context-refused") {
+                let code = ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-context-required") ? "managed_required" : "invalid_context_window"
+                throw CompanionServiceError.rejected(CompanionAgentCommandError.message(code: code, message: nil) ?? "The desktop refused this Context choice.")
+            }
+            guard let host = sentHosts.firstIndex(where: { $0.id == request.project.hostID }),
+                  let project = sentHosts[host].projects.firstIndex(where: { $0.id == request.project.projectID }),
+                  var agent = sentHosts[host].projects[project].agents.first else { throw previewError }
+            let target = CompanionTarget(hostID: request.project.hostID, projectID: request.project.projectID, agentID: "preview-created-context")
+            agent.id = target; agent.name = request.name; agent.status = .sleeping
+            agent.isSleepingOnDesktop = true; agent.hasSession = false; agent.isQuick = false
+            sentHosts[host].projects[project].agents.append(agent)
+            continuation?.yield(.hosts(sentHosts))
+            let saved: String? = { if case .set(let value)? = request.contextWindow { value } else { nil } }()
+            return .init(target: target, isCreating: false, contextWindow: .init(json: .object([
+                "savedDesired": saved.map(AnnexJSON.string) ?? .null, "launchRequested": .null,
+                "runtimeEffectiveTokens": .null, "activation": .string("not_confirmed")
+            ]), choice: request.contextWindowChoice))
+        }
+        #endif
+        throw previewError
+    }
     func answerHelperRequest(_ request: CompanionHelperRequest, approve: Bool, force: Bool, clientCommandID: String) async throws { throw previewError }
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, clientCommandID: String) async throws {
         #if DEBUG

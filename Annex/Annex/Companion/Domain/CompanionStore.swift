@@ -105,6 +105,7 @@ import Observation
     private(set) var uncertainCreateRequest: CompanionCreateRequest?
     /// The durable agent just created from this phone, so its chat can offer "Wake with a message".
     var justCreated: CompanionTarget?
+    var justCreatedContext: CompanionCreatedContext?
     /// Quick agents that exited, until dismissed: each project's "Finished, waiting on you".
     private(set) var finishedRuns = CompanionFinishedRuns() {
         didSet { finishedPersistence?.save(finishedRuns) }
@@ -1206,6 +1207,7 @@ import Observation
             let receipt = try await service.create(request)
             uncertainCreateRequest = nil
             justCreated = receipt.target
+            justCreatedContext = receipt.contextWindow
             selection = receipt.target
             return true
         } catch {

@@ -279,3 +279,16 @@ private let envelope: Set<String> = ["version", "commandId", "epoch", "type"]
     }
     #expect(await io.requests.count == 2, "Changed selections never become a second create")
 }
+
+@Test func managedCreationCarriesContextOnlyOnTheManagedBranch() throws {
+    for selection in [AnnexAgentCreate.ManagedSelection.blank, .template("lead")] {
+        let chosen = try decoded(.create(.init(projectID: "p", name: "n", color: "indigo", managedSelection: selection, contextWindow: .set("300000"))))
+        #expect(chosen["contextWindow"] == .string("300000"))
+        let cleared = try decoded(.create(.init(projectID: "p", name: "n", color: "indigo", managedSelection: selection, contextWindow: .clear)))
+        #expect(cleared["contextWindow"] == .null)
+        let omitted = try decoded(.create(.init(projectID: "p", name: "n", color: "indigo", managedSelection: selection)))
+        #expect(omitted["contextWindow"] == nil)
+    }
+    let plain = try decoded(.create(.init(projectID: "p", name: "n", color: "indigo", managedSelection: .plain, contextWindow: .set("300000"))))
+    #expect(plain["contextWindow"] == nil)
+}

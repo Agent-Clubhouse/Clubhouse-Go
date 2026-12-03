@@ -298,6 +298,7 @@ struct CompanionSpawnSheet: View {
         var managedSelection: CompanionManagedSelection?
         var managedOrchestratorOverride: String?
         var managedModelOverride: String?
+        var managedContextOverride: CompanionSettingsChange.Clearable?
         var options: CompanionCreateOptions?
         var loading = false
         var error: String?
@@ -317,6 +318,7 @@ struct CompanionSpawnSheet: View {
             managedSelection = nil
             managedOrchestratorOverride = nil
             managedModelOverride = nil
+            managedContextOverride = nil
             name = options.suggestedName.isEmpty ? CompanionAgentName.random() : options.suggestedName
             color = options.defaultColor
             orchestrator = options.defaultOrchestrator ?? options.options.orchestrators.first?.id ?? ""
@@ -335,6 +337,26 @@ struct CompanionSpawnSheet: View {
             // Explicit runtime choices win; otherwise the template fills them, then desktop defaults.
             orchestrator = managedOrchestratorOverride ?? template?.orchestrator ?? options.defaultOrchestrator ?? options.options.orchestrators.first?.id ?? ""
             model = managedModelOverride ?? template?.model ?? options.defaultModel
+        }
+        var contextOptions: CompanionContextWindow? {
+            options?.options.orchestrator(orchestrator)?.models.first { $0.id == model }?.contextWindow
+        }
+        var contextValue: String? {
+            if let managedContextOverride {
+                if case .set(let value) = managedContextOverride { return value }
+                return nil
+            }
+            guard case .template(let id)? = managedSelection else { return nil }
+            return options?.managed?.templates.first { $0.id == id }?.contextWindow
+        }
+        var contextChange: CompanionSettingsChange.Clearable? {
+            guard contextOptions?.configurable == true else { return nil }
+            return managedContextOverride ?? contextValue.map(CompanionSettingsChange.Clearable.set)
+        }
+        var invalidContext: Bool {
+            contextOptions?.configurable == true && contextValue.map { value in
+                contextOptions?.choices.contains { $0.id == value } != true
+            } == true
         }
         var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
         /// Managed setup and worktrees use the name for a folder, so it's checked as the desktop does.
@@ -541,6 +563,21 @@ struct CompanionSpawnSheet: View {
                 ForEach(models) { Text($0.label).tag($0.id) }
             }
             .accessibilityIdentifier("new-agent-model")
+            if isManaged, selectedHost?.canSetContextWindow == true, let context = durable.contextOptions {
+                if context.configurable {
+                    choiceMenu("Context", value: context.choices.first { $0.id == durable.contextValue }?.label
+                               ?? durable.contextValue.map { "\($0) (not available)" } ?? context.displayDefaultLabel,
+                               selection: Binding(get: { durable.contextValue }, set: { value in
+                                   durable.managedContextOverride = value.map(CompanionSettingsChange.Clearable.set) ?? .clear
+                               })) {
+                        Text(context.displayDefaultLabel).tag(Optional<String>.none)
+                        ForEach(context.choices) { Text($0.label).tag(Optional($0.id)) }
+                    }
+                    .accessibilityIdentifier("new-agent-context")
+                } else {
+                    LabeledContent("Context", value: context.availabilityReason ?? "Unavailable for this model")
+                }
+            }
         } footer: {
             if let warning = options.options.orchestrator(durable.orchestrator)?.warning {
                 Text(warning).foregroundStyle(Color(palette.warning))
@@ -718,6 +755,7 @@ struct CompanionSpawnSheet: View {
     private var createDisabled: Bool {
         managedUnavailable || store.createInProgress || store.uncertainCreateRequest != nil || selectedHost?.connection.canOperate != true
             || durable.options == nil || durable.nameProblem != nil || (isManaged && durable.managedSelection == nil)
+            || (isManaged && selectedHost?.canSetContextWindow == true && durable.invalidContext)
     }
 
     private var createAccessibilityHint: String {
@@ -725,7 +763,7 @@ struct CompanionSpawnSheet: View {
     }
 
     private func createDurableAgent() {
-        guard !managedUnavailable, let project, let options = durable.options,
+        guard !createDisabled, !managedUnavailable, let project, let options = durable.options,
               !isManaged || durable.managedSelection != nil else { return }
         let request = CompanionCreateRequest(
             project: project, name: durable.trimmedName, color: durable.color,
@@ -736,6 +774,8 @@ struct CompanionSpawnSheet: View {
             mcpIDs: isManaged || options.mcpCatalog.isEmpty ? nil : options.mcpCatalog.map(\.id).filter(durable.mcpIDs.contains),
             orchestrate: !isManaged && offersOrchestration && durable.orchestrate ? true : nil,
             managedSelection: isManaged ? durable.managedSelection : nil,
+            contextWindow: isManaged && selectedHost?.canSetContextWindow == true ? durable.contextChange : nil,
+            contextWindowChoice: durable.contextOptions?.choices.first { $0.id == durable.contextValue },
             clientCommandID: UUID().uuidString)
         Task { if await store.create(request) { dismiss() } }
     }

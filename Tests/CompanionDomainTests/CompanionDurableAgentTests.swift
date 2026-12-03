@@ -275,11 +275,13 @@ private actor DurableTransport: AnnexTransporting {
     let freeAgentMode: Bool
     let access: Bool
     let managed: Bool
+    let context: Bool
     private(set) var executed: [AnnexCommand] = []
     private(set) var reads: [String] = []
     var receipt: AnnexJSON = .null
-    init(durable: Bool, freeAgentMode: Bool = false, access: Bool = false, managed: Bool = false) {
+    init(durable: Bool, freeAgentMode: Bool = false, access: Bool = false, managed: Bool = false, context: Bool = false) {
         self.managed = managed
+        self.context = context
         self.durable = durable
         self.freeAgentMode = freeAgentMode
         self.access = access
@@ -301,6 +303,7 @@ private actor DurableTransport: AnnexTransporting {
                                              "commands": .array(commands.map(AnnexJSON.string))]
             if freeAgentMode { caps["permissions"] = .object(["version": .integer(1), "freeAgentMode": .bool(true)]) }
             if managed { caps["managedCreate"] = .object(["version": .integer(1)]) }
+            if context { caps["contextWindow"] = .object(["version": .integer(1)]) }
             if access { caps["access"] = .object(["version": .integer(1)]) }
             if durable {
                 caps["createOptions"] = .object(["version": .integer(1), "path": .string("/api/v1/mobile/projects/{projectId}/create-options")])
@@ -547,6 +550,29 @@ private actor DurableTransport: AnnexTransporting {
         }
         for code in ["managed_required", "invalid_managed_selection", "managed_options_conflict", "template_not_found", "command_conflict", "authorization_revoked"] {
             #expect(CompanionAgentCommandError.message(code: code, message: nil) != nil)
+        }
+    }
+}
+
+
+extension CompanionDurableAgentLiveTests {
+    @Test func managedCreationContextRequiresDeclaredCapabilityAndRetainsSavedEvidence() async throws {
+        for supported in [false, true] {
+            let transport = DurableTransport(durable: true, managed: true, context: supported)
+            let (service, store) = try await setup(transport)
+            defer { store.stop() }
+            await transport.setReceipt(try json(#"{"version":1,"commandId":"context-create","epoch":"epoch","status":"completed","result":{"agentId":"durable_1","projectId":"p1","state":"sleeping","contextWindow":{"savedDesired":"300000","launchRequested":null,"runtimeEffectiveTokens":null,"activation":"not_confirmed"}}}"#))
+            let request = CompanionCreateRequest(project: project, name: "brave-otter", color: "indigo", managedSelection: .blank,
+                contextWindow: .set("300000"), contextWindowChoice: .init(id: "300000", label: "300K"), clientCommandID: "context-create")
+            if supported {
+                #expect(await store.create(request))
+                #expect(store.justCreatedContext?.savedLabel == "300K")
+                let sent = try #require(await transport.executed.last)
+                #expect(try JSONDecoder().decode(AnnexJSON.self, from: sent.encoded())["contextWindow"] == .string("300000"))
+            } else {
+                await #expect(throws: CompanionServiceError.self) { try await service.create(request) }
+                #expect(await transport.executed.isEmpty)
+            }
         }
     }
 }

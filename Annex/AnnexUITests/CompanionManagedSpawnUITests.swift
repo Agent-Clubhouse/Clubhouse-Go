@@ -123,3 +123,48 @@ import XCTest
         try appearance("accessibility XXXL", flags: ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
     }
 }
+
+extension CompanionManagedSpawnUITests {
+    func testContextPrefillsTemplateAndSavedValueAppearsOnReadyCard() throws {
+        let app = try open(["--companion-preview-light", "--companion-preview-managed-context"])
+        let lead = app.buttons["new-agent-template-user-lead"]
+        XCTAssertTrue(scrollTo(lead, in: app, maxSwipes: 6)); lead.tap()
+        let context = app.buttons["new-agent-context"]
+        XCTAssertTrue(scrollTo(context, in: app, up: false, maxSwipes: 6))
+        XCTAssertTrue(context.label.contains("300K"), context.label)
+        capture(app, "Context from template")
+        context.tap()
+        XCTAssertTrue(app.buttons["1M"].waitForExistence(timeout: 5)); app.buttons["1M"].tap()
+        XCTAssertTrue(context.label.contains("1M"))
+        app.buttons["new-agent-create"].tap()
+        let saved = element(app, "companion-created-context")
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.label.contains("Saved Context: 1M"), saved.label)
+        XCTAssertTrue(saved.label.contains("not yet confirmed"))
+        capture(app, "saved Context ready card")
+    }
+
+    private func contextRefusalPreservesTheForm(required: Bool) throws {
+        let flags = ["--companion-preview-managed-context", "--companion-preview-managed-context-refused"]
+            + (required ? ["--companion-preview-managed-context-required"] : [])
+        let app = try open(flags)
+        let lead = app.buttons["new-agent-template-user-lead"]
+        XCTAssertTrue(scrollTo(lead, in: app, maxSwipes: 6)); lead.tap()
+        app.buttons["new-agent-create"].tap()
+        let message = required ? "Turn on Clubhouse managed to create from a template or Blank."
+            : "That context setting is no longer available for this model. Choose one offered by the desktop or reset to Default."
+        let error = app.staticTexts[message]
+        XCTAssertTrue(scrollTo(error, in: app, up: false, maxSwipes: 6))
+        XCTAssertEqual(app.textFields["new-agent-name"].value as? String, "brave-otter")
+        let context = app.buttons["new-agent-context"]
+        XCTAssertTrue(scrollTo(context, in: app, maxSwipes: 6))
+        XCTAssertTrue(context.label.contains("300K"))
+        XCTAssertTrue(app.buttons["new-agent-create"].isEnabled)
+    }
+}
+
+
+extension CompanionManagedSpawnUITests {
+    func testContextRefusalPreservesTheForm() throws { try contextRefusalPreservesTheForm(required: false) }
+    func testManagedRequiredRefusalPreservesTheContextForm() throws { try contextRefusalPreservesTheForm(required: true) }
+}

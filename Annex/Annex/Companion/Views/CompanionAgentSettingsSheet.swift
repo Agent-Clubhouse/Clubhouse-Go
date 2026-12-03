@@ -933,6 +933,11 @@ struct CompanionCreatedAgentNotice: View {
                 Image(systemName: "checkmark.circle").foregroundStyle(Color(palette.success))
                 VStack(alignment: .leading, spacing: 8) {
                     text("\(agent.name) is ready", "It sleeps until you wake it.")
+                    if let context = store.justCreatedContext {
+                        Text("Saved Context: \(context.savedLabel). Runtime not yet confirmed.")
+                            .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
+                            .accessibilityIdentifier("companion-created-context")
+                    }
                     Button("Wake with a message", systemImage: "text.bubble") {
                         CompanionUIActions.record(.wakeAgent, on: screen)
                         onWakeWithMessage()

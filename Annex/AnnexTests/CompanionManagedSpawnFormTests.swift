@@ -86,3 +86,30 @@ import XCTest
         XCTAssertNil(form.nameProblem)
     }
 }
+
+extension CompanionManagedSpawnFormTests {
+    func testManagedContextFollowsTemplateAndExplicitDefaultCanClearIt() {
+        let context = CompanionContextWindow(value: nil, editable: .always, configurable: true, defaultLabel: "Auto",
+            choices: [.init(id: "300000", label: "300K"), .init(id: "1000000", label: "1M")], applies: [.launch])
+        let options = CompanionCreateOptions(options: .init(orchestrators: [
+            .init(id: "claude-code", displayName: "Claude Code", shortName: "CC", available: true, permissions: true, chat: true,
+                  models: [.init(id: "opus", label: "Opus", contextWindow: context)])
+        ]), managed: .init(defaultOn: true, templates: [
+            .init(id: "lead", name: "Team lead", description: "Coordinates work", builtin: false,
+                  orchestrator: "claude-code", model: "opus", contextWindow: "300000")
+        ]), defaultOrchestrator: "claude-code", defaultModel: "opus")
+        var form = CompanionSpawnSheet.DurableForm()
+        form.reset(to: options, supportsManaged: true)
+        form.selectTemplate(.template("lead"))
+        XCTAssertEqual(form.contextValue, "300000")
+        XCTAssertEqual(form.contextChange, .set("300000"))
+        form.managedContextOverride = .clear
+        XCTAssertNil(form.contextValue)
+        XCTAssertEqual(form.contextChange, .clear)
+        form.managedContextOverride = .set("1000000")
+        form.selectTemplate(.blank)
+        XCTAssertEqual(form.contextValue, "1000000", "An explicit Context choice wins over template changes")
+        form.reset(to: options, supportsManaged: true)
+        XCTAssertNil(form.contextChange)
+    }
+}
