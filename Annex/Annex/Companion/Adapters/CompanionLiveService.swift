@@ -766,13 +766,13 @@ import ClubhouseTransport
               let original = savedCommands[key], original.epoch == capabilities[target.hostID]?.epoch,
               !expiredCommandIDs.contains(key), case .update(let update) = original.kind,
               update.agentID == target.agentID, update.sandbox != nil || update.approvalPolicy != nil else {
-            throw CompanionServiceError.rejected("The original desktop or policy request changed. Read its settings and make a fresh explicit edit.")
+            throw CompanionServiceError.uncertain("The original desktop or policy request changed. Check the desktop before editing again.")
         }
         let receipt: AnnexCommandReceipt
         do { receipt = try await transport(for: target.hostID).recoverCommandReceipt(original) }
         catch { throw CompanionServiceError.uncertain("The previous policy request is still unconfirmed. Check its outcome again.") }
         guard owner == registeredTransportIDs[target.hostID], original.epoch == capabilities[target.hostID]?.epoch else {
-            throw CompanionServiceError.rejected("The original desktop connection changed. Read its settings again.")
+            throw CompanionServiceError.uncertain("The original desktop connection changed. Check the desktop before editing again.")
         }
         if let error = Self.receiptError(receipt) { throw error }
         return try await confirmedPolicySettings(for: target)
