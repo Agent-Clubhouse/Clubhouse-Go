@@ -1092,7 +1092,7 @@
     "CompanionProviderV2Flow": {
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Domain/CompanionProviderV2Flow.swift",
-      "reason": "Injected CompanionService and two callbacks retain synthesized MainActor destruction, as V1. Production callbacks capture Store weakly and target values; no UI owner is captured. Store.shutdown explicitly releases providerV2Flows inside Runtime’s real MainActor task before any await. Other fields are target, runtime Strings, Bool, optional typed Sendable preview/receipt/transition structs; no deinit work or resend queue."
+      "reason": "Injected CompanionService and two callbacks retain synthesized MainActor destruction, as V1. Production callbacks capture Store weakly and target values; no UI owner is captured. Store.shutdown explicitly releases providerV2Flows inside Runtime\u2019s real MainActor task before any await. Other fields are target, runtime Strings, Bool, optional typed Sendable preview/receipt/transition structs; no deinit work or resend queue."
     },
     "CompanionHeaderReflowRecorder": {
       "policy": "main_actor",
@@ -1136,6 +1136,26 @@
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Views/CompanionStructuredFileView.swift",
       "reason": "UITextView/UIView superclass owns UIKit text layout, selection, input and hierarchy state, so retain synthesized MainActor teardown. Own fields are only [Int] line offsets, an Int token count, optional UUID request identifiers and an optional Bool wrapping state. SwiftUI owns the view returned by makeUIView; updateUIView borrows it. The draw enumeration captures self synchronously, and deferred line scrolling strongly captures the view only on DispatchQueue.main. No Store, service, task, observer or injected callback is retained. Value-only added fields do not waive UIKit superclass affinity; no ARC-only exemption."
+    },
+    "CompanionHTMLSandbox.Document": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionHTMLSandboxView.swift",
+      "reason": "WKURLSchemeHandler lifetime is owned by WebKit configuration. Retain synthesized MainActor teardown for this NSObject delegate; URL, Data, CSP and served Bool storage do not justify weakening the SDK delegate affinity."
+    },
+    "CompanionHTMLSandbox.Coordinator": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionHTMLSandboxView.swift",
+      "reason": "Owns the WebKit scheme delegate, a weak WKWebView, injected MainActor stopped callback and watchdog/heartbeat Tasks. The callback can capture SwiftUI state and UI owners; weak task captures do not prove the transitive graph UI-free. Retain isolated MainActor teardown. Explicit retire stops loading, detaches delegates and cancels tasks during dismantle, independently of deinit."
+    },
+    "CompanionHTMLSafari.Coordinator": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionHTMLFullView.swift",
+      "reason": "SFSafariViewController delegate retains an injected MainActor completion callback capturing preview SwiftUI state and the full-view session. Preserve synthesized MainActor teardown; no ARC-only exemption for callback captures."
+    },
+    "CompanionHTMLConsentStore": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Domain/CompanionHTMLPreviewPolicy.swift",
+      "reason": "Observable MainActor consent state owns UserDefaults, identifier-only grant values and synthesized observation storage. Observation can retain UI observation callbacks. Preserve isolated teardown instead of assuming the observation graph is ARC-only."
     }
   },
   "captureSites": {

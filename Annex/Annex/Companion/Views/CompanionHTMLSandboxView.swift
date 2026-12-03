@@ -30,7 +30,6 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { coordinator.retire() }
 
     @MainActor final class Document: NSObject, WKURLSchemeHandler {
-        nonisolated deinit {}
         var url: URL?
         var data: Data?
         var csp = ""
@@ -47,7 +46,6 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
     }
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        nonisolated deinit {}
         let document = Document()
         weak var webView: WKWebView?
         let stopped: @MainActor (String) -> Void
