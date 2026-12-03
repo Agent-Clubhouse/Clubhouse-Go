@@ -3,7 +3,7 @@ import Testing
 @testable import ClubhouseTransport
 
 private actor ReceiptDesktop {
-    enum Post: Sendable { case timeout, pending, completed, cancelled, cancelledCompleted }
+    enum Post: Sendable { case timeout, pending, completed, cancelled, cancelledCompleted, crossEpochMalformed }
     var epoch = "fixture-epoch"
     let post: Post
     var receiptCapability: AnnexJSON? = nil
@@ -29,6 +29,12 @@ private actor ReceiptDesktop {
             case .timeout: throw URLError(.timedOut)
             case .pending: return try receiptResponse("pending")
             case .completed: return try receiptResponse("completedLookup")
+            case .crossEpochMalformed:
+                guard case .object(var body)? = try AnnexContract.json("command-receipts-v1.json")["rejectedLookup"]?["body"] else {
+                    throw AnnexTransportError.malformedResponse
+                }
+                body["epoch"] = .string("replacement-epoch")
+                return .init(status: 400, data: try AnnexContract.encode(.object(body)))
             case .cancelledCompleted:
                 withUnsafeCurrentTask { $0?.cancel() }
                 return try receiptResponse("completedLookup")
@@ -219,5 +225,29 @@ extension CommandReceiptRecoveryTests {
         #expect(await io.requests.filter { $0.httpMethod == "POST" }.count == 1)
         #expect(try await transport.recoverCommandReceipt(command).status == .completed)
         #expect(await io.requests.filter { $0.httpMethod == "POST" }.count == 1)
+    }
+}
+
+
+extension CommandReceiptRecoveryTests {
+    @Test func crossEpochPostReplyCannotRecoverAnOldSuccess() async throws {
+        let io = ReceiptDesktop(post: .crossEpochMalformed, lookups: [try receiptResponse("completedLookup")])
+        let transport = try await receiptTransport(io)
+        let command = receiptCommand()
+        for _ in 0..<2 {
+            await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)) {
+                try await transport.execute(command)
+            }
+        }
+        await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)) {
+            try await transport.recoverCommandReceipt(command)
+        }
+        let requests = await io.requests
+        let steps = requests.map { request in
+            "\(request.httpMethod ?? "GET") \(request.url?.path ?? "")\(request.url?.query.map { "?" + $0 } ?? "")"
+        }
+        #expect(steps == ["GET /api/v1/mobile/capabilities", "POST /api/v1/mobile/commands?receiptVersion=1"])
+        #expect(requests.filter { $0.httpMethod == "POST" }.count == 1)
+        #expect(requests.filter { $0.url?.path == "/api/v1/mobile/command-receipt" }.isEmpty)
     }
 }
