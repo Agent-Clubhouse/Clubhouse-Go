@@ -55,6 +55,7 @@ private struct CompanionContentPreviews: ViewModifier {
 
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
+        let scope = CompanionStatScope(target: target, session: archiveSessionID ?? store.conversation(for: target).sessionID, roots: roots)
         let references = archiveStatReferences ?? store.timelineRows(for: target).flatMap { CompanionContentReference.references(in: $0) }
         let offered = CompanionContentReference.offered(references, richContentAvailable: store.richContentAvailable(for: target), roots: roots)
         var seen = Set<String>()
@@ -78,7 +79,7 @@ private struct CompanionContentPreviews: ViewModifier {
             })
             .environment(\.companionContentPresenter, .init(richContentAvailable: store.richContentAvailable(for: target),
                                                              contentRoots: archiveRoots ?? store.contentRoots(for: target), open: { selected = $0 },
-                                                             fileStats: store.host(for: target)?.canStatFiles == true ? fileStats : .init(), details: details, loadDetails: { reference in
+                                                             fileStats: store.host(for: target)?.canStatFiles == true && statScope == scope ? fileStats : .init(), details: details, loadDetails: { reference in
                     guard !detailsLoading else { return }
                     detailsLoading = true
                     let epoch = detailsEpoch
@@ -92,11 +93,10 @@ private struct CompanionContentPreviews: ViewModifier {
                                                              loadImage: { await store.imageData($0, target: target) }))
             .task(id: CompanionStatRequest(target: target, session: archiveSessionID ?? store.conversation(for: target).sessionID,
                                           paths: candidatePaths, revision: statRevision, enabled: store.host(for: target)?.canStatFiles == true && store.richContentAvailable(for: target))) {
-                let scope = CompanionStatScope(target: target, session: archiveSessionID ?? store.conversation(for: target).sessionID)
                 if statScope != scope { fileStats = .init(); statScope = scope }
                 let generation = fileStats.begin()
                 defer { fileStats.cancel(generation: generation) }
-                guard store.host(for: target)?.canStatFiles == true, store.richContentAvailable(for: target) else { return }
+                guard store.host(for: target)?.canStatFiles == true, store.richContentAvailable(for: target) else { fileStats = .init(); return }
                 do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
                 while !Task.isCancelled {
                     let batch = fileStats.nextBatch(candidatePaths, generation: generation)
@@ -153,6 +153,7 @@ private struct CompanionContentPreviews: ViewModifier {
 private struct CompanionStatScope: Equatable {
     var target: CompanionTarget
     var session: String?
+    var roots: CompanionContentRoots
 }
 private struct CompanionStatRequest: Hashable {
     var target: CompanionTarget
