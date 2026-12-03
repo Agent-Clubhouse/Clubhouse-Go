@@ -38,12 +38,13 @@ import UniformTypeIdentifiers
         "sample.swift": "// Sample only\r\nlet greeting = \"Café 🚀\"\r\n",
         "sample.json": "{\"name\":\"Café\",\"items\":[1,true,null,{\"nested\":\"value\"}]}",
         "sample.csv": "name,note\r\nCafé,\"hello, world\"\r\n",
-        "partial.json": "{\"prefix\":true}"
+        "partial.json": "{\"prefix\":true}",
+        "budget.swift": String(String(repeating: "/* ", count: (512 * 1024) / 3 + 1).prefix(512 * 1024))
     ]
     static var history: CompanionHistory {
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-structured-files") {
             return .init(items: [.message(.init(id: "structured-file-acceptance", role: .assistant,
-                text: "Sample files: `sample.swift`, `sample.json`, `sample.csv`, `partial.json`."))], contentRoots: .init(anyPath: true))
+                text: "Sample files: `sample.swift`, `sample.json`, `sample.csv`, `partial.json`, `budget.swift`."))], contentRoots: .init(anyPath: true))
         }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-artifact-export") {
             return .init(items: [

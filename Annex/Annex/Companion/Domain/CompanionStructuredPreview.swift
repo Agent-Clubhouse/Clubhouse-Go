@@ -130,17 +130,22 @@ nonisolated enum CompanionSyntaxPreview {
     enum Kind: Sendable { case string, comment, keyword, number }
     struct Token: Sendable { var range: NSRange; var kind: Kind }
     static let extensions: Set<String> = ["swift", "js", "jsx", "ts", "tsx", "py", "rb", "go", "rs", "c", "h", "cpp", "hpp", "cs", "java", "kt", "sh", "bash", "zsh", "json", "yaml", "yml", "toml", "css", "sql"]
-    static func tokens(_ source: String, checkCancellation: () throws -> Void = {}) throws -> [Token] {
+    static func tokens(_ source: String, maximumDuration: Duration = .milliseconds(1500), checkCancellation: () throws -> Void = {}) throws -> [Token] {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: maximumDuration)
         guard source.utf8.count <= 512 * 1024 else { throw CompanionStructuredPreviewError.limit }
         let pattern = #""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|/\*[\s\S]*?\*/|//[^\r\n]*|#[^\r\n]*|--[^\r\n]*|\b(?:class|struct|enum|func|function|let|var|const|if|else|for|while|return|import|from|public|private|static|async|await|try|catch|throw|throws|true|false|null|nil|def|in|switch|case|break|continue|guard|type|interface|export|package|select|SELECT|FROM|WHERE)\b|\b[0-9]+(?:\.[0-9]+)?\b"#
         try checkCancellation()
+        guard clock.now < deadline else { return [] }
         let regex = try NSRegularExpression(pattern: pattern)
         var result: [Token] = []
         let text = source as NSString
         var cancelled: Error?
+        var exceededBudget = false
         // Progress callbacks also run during long unsuccessful matches, before there is a token.
         regex.enumerateMatches(in: source, options: [.reportProgress], range: NSRange(location: 0, length: text.length)) { match, _, stop in
             do { try checkCancellation() } catch { cancelled = error; stop.pointee = true; return }
+            guard clock.now < deadline else { exceededBudget = true; stop.pointee = true; return }
             guard let match else { return }
             guard result.count < 12_000 else { stop.pointee = true; return }
             let token = text.substring(with: match.range)
@@ -150,6 +155,8 @@ nonisolated enum CompanionSyntaxPreview {
             result.append(.init(range: match.range, kind: kind))
         }
         if let cancelled { throw cancelled }
+        // A deadline is a presentation downgrade, not a content error. Discard partial colors.
+        guard !exceededBudget, clock.now < deadline else { return [] }
         return result
     }
 }

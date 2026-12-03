@@ -47,6 +47,17 @@ import XCTest
         XCTAssertTrue(app.staticTexts["That line is outside this received preview."].exists)
         capture(app, name: "Exact code Source with out-of-range line notice")
     }
+    func testSyntaxDeadlineKeepsLargeFileReadableAsPlainSource() {
+        let app = launchFiles(); open("budget.swift", app: app)
+        let source = app.textViews["companion-file-source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        let text = source.value as? String
+        XCTAssertEqual(text?.utf8.count, 512 * 1024)
+        XCTAssertTrue(text?.hasPrefix("/* /* /* ") == true)
+        XCTAssertFalse(app.buttons["Show Source"].exists, "A highlighting timeout must not become a preview error")
+        XCTAssertTrue(app.buttons["companion-source-copy"].exists)
+        capture(app, name: "Budget-limited code remains readable as plain text")
+    }
     func testJSONTreeCollapsesAndPrettyViewKeepsExactSourceSeparate() {
         let app = launchFiles(); open("sample.json", app: app)
         let tree = app.scrollViews["companion-json-tree"]

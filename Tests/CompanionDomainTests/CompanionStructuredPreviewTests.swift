@@ -57,6 +57,21 @@ import Testing
         }
         #expect(checks > 1)
     }
+    @Test func testSyntaxDeadlineFallsBackToPlainTextWithoutAnError() throws {
+        #expect(try CompanionSyntaxPreview.tokens("let value = 42", maximumDuration: .zero).isEmpty)
+    }
+    @Test func testHostile512KiBCommentInputsReturnWithinWallClockBudget() throws {
+        let size = 512 * 1024
+        let repeated = String(repeating: "/*", count: size / 2)
+        // Spaces prevent adjacent prefixes from forming a closing */ token.
+        let unterminated = String(String(repeating: "/* ", count: size / 3 + 1).prefix(size))
+        for source in [repeated, unterminated] {
+            #expect(source.utf8.count == size)
+            let clock = ContinuousClock(), started = ContinuousClock.now
+            _ = try CompanionSyntaxPreview.tokens(source)
+            #expect(clock.now - started < .seconds(6), "Generous hosted-runner ceiling for the 1.5-second deadline")
+        }
+    }
     @Test func testSyntaxRangesSelectOriginalUTF16WithoutRewriting() throws {
         let source = "// Café 🚀\r\nlet value = \"tab\\t\" + 42\r\n"
         let tokens = try CompanionSyntaxPreview.tokens(source)
