@@ -173,8 +173,7 @@ import XCTest
     private func focus(_ composer: XCUIElement, in app: XCUIApplication) {
         composer.tap()
         dismissQuickPathIntroductionIfPresent(in: app)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(composer.debugDescription.contains("Keyboard Focused"), "One tap focuses the draft")
+        requireVisibleKeyboard(app, for: composer)
     }
 
     /// A fresh isolated simulator can present this one-time system keyboard tutorial instead of the keys.
@@ -776,7 +775,11 @@ import XCTest
             XCTAssertTrue(viewport.buttons["Deny"].isEnabled && viewport.buttons["Allow once"].isEnabled)
             waitAndTap(close, untilGone: close, attempts: 1)
             XCTAssertEqual(composer.value as? String, draft, "Review preserves the entire draft")
-            if !app.keyboards.firstMatch.exists { focus(composer, in: app) }
+            let keyboard = app.keyboards.firstMatch
+            if !keyboard.exists || !pixelContains(app.frame, keyboard.frame) { focus(composer, in: app) }
+            XCTAssertTrue(waitFor(review, NSPredicate { _, _ in review.exists && review.isHittable }, timeout: 5),
+                          "Closing review restores the bounded approval in the editing viewport")
+            captureGeometry(try layout(app), state: "ordinary after review, keyboard restored")
         } else {
             XCTAssertTrue(app.buttons["Deny"].exists && app.buttons["Allow once"].exists, "The approval doesn't disappear to make space")
         }
