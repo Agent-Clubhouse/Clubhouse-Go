@@ -69,10 +69,18 @@ Seven further capture/keyboard methods passed. The default compact menu follows 
 
 The full seven-class, three-pass validation is reported in the PR on the evidence commit; these artifacts add no further source or test changes.
 
-## Validation deferred by queue drain
+## Queue-drain checkpoint
 
 The first full run at `a6c8e2fa9` executed 57 methods: 54 passed, two existing forced-layout oracle self-tests reported their controlled expected failures, and one unexpected failure remained in `testOrdinaryWorkingOneThroughEightLinesKeepFullWidthAndFit`. Passes 2–3 did not run.
 
 The failing test's saved hierarchies show the keyboard below the window at y=952 with expanded approval controls, and on screen at y=583 with the bounded Review row. The exact label comparison crossed those different editing viewports after closing the approval sheet. The setup correction shares a fully on-screen keyboard requirement between the footer and composer tests, restores editing when a sheet leaves only an offscreen keyboard, and waits for the bounded approval row before recording the Options baseline. The exact pinned-request comparison, draft checks, fit checks, and pixel thresholds remain unchanged.
 
-The user paused builds and tests before this latest test-only correction could be compiled or validated. No new run is queued. The app design source and the captured UI remain unchanged; acceptance and PR creation await resumed focused proof and the full three-pass matrix.
+That checkpoint was saved before the test-only correction could be compiled. The resumed proof below supersedes its deferred status; the app design source was unchanged by the keyboard setup correction.
+
+## Resumed proof on the merged base
+
+The feature branch was rebased onto `e23583cfb`. Four focused methods passed on rebased source `534b93058`, including the post-review eight-line case, XXXL menu, light footer flow, and overflow footer in both themes. Nine additional capture/contrast/keyboard methods passed. All 27 after captures above were refreshed from this build; before captures remain from `27a532a9e` plus the same socket-free sample fixture.
+
+Composer and footer proof now share a fully on-screen keyboard precondition. After approval review, the existing refocus fallback checks keyboard geometry and waits for the bounded approval row before recording the Options baseline. The exact pinned-request comparison and all layout, draft, fit, dismissal, and contrast assertions remain intact.
+
+This evidence commit adds no further application or test changes. The full seven-class ×3 results and final-binary deinit gate are recorded in the PR. The two existing forced-layout oracle methods are controlled expected failures and are checked by name; no unexpected failures or skipped methods are accepted.
