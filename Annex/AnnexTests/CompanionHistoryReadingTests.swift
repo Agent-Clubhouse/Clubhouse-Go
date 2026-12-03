@@ -372,20 +372,42 @@ import UIKit
         }
         XCTAssertGreaterThan(openedScroll.contentOffset.y + openedScroll.adjustedContentInset.top, 500)
         print("HISTORY_NATIVE_TOP entry=\(entry) seedDistance=\(seed.distanceFromEntry) measuredDistance=\(try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark))) offset=\(openedScroll.contentOffset.y + openedScroll.adjustedContentInset.top)")
+        // Let SwiftUI process the refresh layout before intercepting the suspended restore.
+        // This recreates the runner ordering without competing with the desktop for CPU.
+        var readyToIntercept = false
+        var resumeHistory: CheckedContinuation<Void, Never>?
+        func releaseResume() { let pending = resumeHistory; resumeHistory = nil; pending?.resume() }
+        var requestedPoint: Double?
+        CompanionReadingOpeningProbe.record = { sample in
+            guard sample.target == target else { return }
+            if sample.phase == .historyTask || sample.phase == .geometry { requestedPoint = sample.pointY }
+        }
+        CompanionReadingRestoreProbe.beforeHistoryResume = { _ in
+            for _ in 0..<3 { try? await self.nextDisplayFrame(in: window) }
+            readyToIntercept = true
+            await withCheckedContinuation { resumeHistory = $0 }
+        }
+        defer {
+            CompanionReadingRestoreProbe.beforeHistoryResume = nil
+            CompanionReadingOpeningProbe.record = nil
+            releaseResume()
+        }
         var interceptedYield = false
         let monitor = Task { @MainActor in
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             while !Task.isCancelled, ContinuousClock.now < deadline {
-                if !bookmark.viewport.hasInitialized, let restore = bookmark.viewport.restoration, restore.outcome == nil {
+                if readyToIntercept, !bookmark.viewport.hasInitialized, let restore = bookmark.viewport.restoration, restore.outcome == nil {
                     let scroll = try XCTUnwrap(self.transcript(window))
                     if scroll.contentOffset.y + scroll.adjustedContentInset.top <= 500 {
                         self.attachFixtureSnapshot(in: window, framesDelivered: 0, context: "yield interception", observedScroll: scroll, bookmark: bookmark)
                     }
+                    print("HISTORY_YIELD_POINT requested=\(requestedPoint ?? -1) native=\(scroll.contentOffset.y + scroll.adjustedContentInset.top) saved=\(bookmark.position.offset) content=\(scroll.contentSize.height)")
                     XCTAssertGreaterThan(scroll.contentOffset.y + scroll.adjustedContentInset.top, 500)
                     XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
                     XCTAssertTrue(bookmark.viewport.isScrollingToTop)
                     XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1)
                     interceptedYield = true
+                    releaseResume()
                     let restoreDeadline = ContinuousClock.now.advanced(by: .seconds(5))
                     while !bookmark.viewport.hasInitialized, !Task.isCancelled, ContinuousClock.now < restoreDeadline {
                         await Task.yield()
