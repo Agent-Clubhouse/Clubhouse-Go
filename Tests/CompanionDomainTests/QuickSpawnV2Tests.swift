@@ -24,7 +24,7 @@ import Testing
         let raw = AnnexJSON.object(options)
         return try await LiveServiceHarness.start { transport in
             await transport.addCommands(["agent.spawn", "agent.create"])
-            await transport.setFeature("agentCreate", .object(["version": .integer(1)]))
+            await transport.setFeature("createOptions", .object(["version": .integer(1)]))
             await transport.setRead("createOptions", raw)
         }
     }
