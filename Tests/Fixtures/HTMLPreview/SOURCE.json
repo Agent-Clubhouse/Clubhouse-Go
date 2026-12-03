@@ -1,0 +1,78 @@
+{
+  "repository": "Agent-Clubhouse/Clubhouse",
+  "commit": "659eb45026d37b8f9d9d15ef557a11cc877f2ecb",
+  "files": [
+    {
+      "path": "test/html-preview/README.md",
+      "sha256": "0d9bf36dc177a415b2774acfde7abc4c55952e39fcdf05e224628a645e978d59"
+    },
+    {
+      "path": "test/html-preview/a-cdn-chart.html",
+      "sha256": "0f03634ced5874587f1ed6ccb9a03d261677a400d610b4231e071c6a9b5311a6"
+    },
+    {
+      "path": "test/html-preview/b-web-font-image.html",
+      "sha256": "55c2acf93ad3e276dbfa3bb86efb20a9c0546c6c2700b35290339fc4dc43925b"
+    },
+    {
+      "path": "test/html-preview/base-href.html",
+      "sha256": "0147555e2d1e7c9e9433a590a4ed2cbc9ded93f39b596633080de725bcbd1ddb"
+    },
+    {
+      "path": "test/html-preview/blob-navigation.html",
+      "sha256": "e48af37fcf164675dc6fe280df75d3f4f8a38611dcb7637bcfcdaea2e5a378cb"
+    },
+    {
+      "path": "test/html-preview/busy-loop.html",
+      "sha256": "898fc5e20fc550d248ed3af0f23d48c06a119a1d5f8f0bb77ab6f6f684c7e029"
+    },
+    {
+      "path": "test/html-preview/c-inline-report.html",
+      "sha256": "c295632f70320b1dd4db54421035a30acbce72aaf692a31f5323e29ffc550795"
+    },
+    {
+      "path": "test/html-preview/d-agent-dashboard.html",
+      "sha256": "27ff53d73b824dc964e09db538144f8e69ccd461f502dee0546629e7df2fc0fc"
+    },
+    {
+      "path": "test/html-preview/data-navigation.html",
+      "sha256": "c0d0304a12b832e1673dc2d0af0df472c2abdadd6cdc6fe6cd77cd7e9ffed6a3"
+    },
+    {
+      "path": "test/html-preview/dns-prefetch.html",
+      "sha256": "23c81bb50dbb8827c69849a0c2682816ca340c369e15f8a1d08f07a86b6a2c85"
+    },
+    {
+      "path": "test/html-preview/escape-origin.html",
+      "sha256": "9cb0c0f8678bded3ba4fce042c22b6c15a69a49030e9a180c6891237d47aad48"
+    },
+    {
+      "path": "test/html-preview/form-action.html",
+      "sha256": "d71515dc15d05c95c5acb87ed14e8a2195c619544cadb7ca6d48c093d1eeebc6"
+    },
+    {
+      "path": "test/html-preview/manifest.json",
+      "sha256": "d17159c5a7db304c3a5608329e2a9faa76131754061f47e1245ad327ecdabda3"
+    },
+    {
+      "path": "test/html-preview/memory-bomb.html",
+      "sha256": "022b920e689a20ac58a4bc3149e1a46291c289458080c36c805100a5b810928b"
+    },
+    {
+      "path": "test/html-preview/meta-refresh.html",
+      "sha256": "d9a97caebe35db62441cf561d721db975295bb81e69949ad2bf9bb88b821e7b7"
+    },
+    {
+      "path": "test/html-preview/nested-srcdoc.html",
+      "sha256": "958707a90e82288a30cc7b64c4fd90de1b8c23434309cf897f08fb33b9b129d2"
+    },
+    {
+      "path": "test/html-preview/webrtc.html",
+      "sha256": "08255f24fd68fbf2225fb7a33285f7be7e6d2947a18813a56d0686d0c7af8f97"
+    },
+    {
+      "path": "test/html-preview/window-open-top.html",
+      "sha256": "62d326861e37e96690c0290ee8abb771821ed5f669125ff90d23384a2c8778a4"
+    }
+  ]
+}

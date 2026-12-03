@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 
 /// Composition root for presentation. UI never reads bearer tokens or private
 /// keys. Legacy trust-all credentials are deliberately not migrated implicitly.
@@ -7,6 +8,8 @@ public actor AnnexTransportRegistry {
     public struct Registration: Sendable {
         /// Stable across snapshot copies; a replacement transport gets a new identity.
         public let transportID = UUID()
+        /// Opaque scope for local content permissions. Nil for unproven/session-only pairings; never a credential.
+        public var contentPermissionScope: String? = nil
         public let host: TrustedAnnexHost
         public let alias: String
         public let transport: any AnnexTransporting
@@ -37,7 +40,21 @@ public actor AnnexTransportRegistry {
          pairingIO: @escaping @Sendable (TrustedAnnexHost, AnnexClientIdentity) -> any AnnexIO) {
         self.credentials = credentials; self.pairings = pairings; self.pairingIO = pairingIO
     }
-    public func all() -> [Registration] { Array(registrations.values) }
+    public func all() -> [Registration] {
+        registrations.values.map { value in
+            var value = value
+            value.contentPermissionScope = Self.contentPermissionScope(host: value.host, network: networkStates[value.host.hostID])
+            return value
+        }
+    }
+    nonisolated static func contentPermissionScope(host: TrustedAnnexHost, network: AnnexNetworkState?) -> String? {
+        guard let network, !network.pairing.id.isEmpty,
+              let server = network.member.flatMap({ member in member.pairingId.map { AnnexNetworkPairing(id: $0, joinedAt: member.joinedAt) } }) ?? network.serverPairing,
+              !server.id.isEmpty, AnnexNetworkRemoval.date(network.pairing.joinedAt) != nil, AnnexNetworkRemoval.date(server.joinedAt) != nil else { return nil }
+        let fields = ["content-scope-v1", host.hostID, host.certificatePin.sha256, network.pairing.id, network.pairing.joinedAt, server.id, server.joinedAt]
+        let data = Data(fields.map { "\($0.utf8.count):\($0)" }.joined().utf8)
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
     public func transport(for hostID: String) -> (any AnnexTransporting)? { registrations[hostID]?.transport }
     /// Every known address for a desktop, current first.
     public func routes(for hostID: String) -> [AnnexEndpoint] {
@@ -106,7 +123,7 @@ public actor AnnexTransportRegistry {
             try await activeCredentials.save(credential, for: host.hostID)
             let transport = AnnexTransport(host: host, credentials: activeCredentials, clientIdentity: identity, io: io)
             if let old = registrations[host.hostID] { await old.transport.disconnect() }
-            let registration = Registration(host: host, alias: hostLabel, transport: transport)
+            let registration = Registration(contentPermissionScope: Self.contentPermissionScope(host: host, network: network), host: host, alias: hostLabel, transport: transport)
             networkStates[host.hostID] = network
             if let network {
                 for id in Array(networkStates.keys) where id != host.hostID {
@@ -134,11 +151,11 @@ public actor AnnexTransportRegistry {
         defer { busyHosts.remove(host.hostID) }
         return try await restoreRegistration(host: host, alias: alias, clientIdentity: clientIdentity)
     }
-    private func restoreRegistration(host: TrustedAnnexHost, alias: String, clientIdentity: AnnexClientIdentity) async throws -> Registration {
+    private func restoreRegistration(host: TrustedAnnexHost, alias: String, clientIdentity: AnnexClientIdentity, network: AnnexNetworkState? = nil) async throws -> Registration {
         guard try await credentials.credential(for: host.hostID) != nil else { throw AnnexTransportError.credentialMissing }
         if let old = registrations[host.hostID] { await old.transport.disconnect() }
         let transport = AnnexTransport(host: host, credentials: credentials, clientIdentity: clientIdentity, io: pairingIO(host, clientIdentity))
-        let registration = Registration(host: host, alias: alias, transport: transport)
+        let registration = Registration(contentPermissionScope: Self.contentPermissionScope(host: host, network: network ?? networkStates[host.hostID]), host: host, alias: alias, transport: transport)
         identities[host.hostID] = clientIdentity; registrations[host.hostID] = registration
         return registration
     }
@@ -161,7 +178,7 @@ public actor AnnexTransportRegistry {
         let store: any AnnexCredentialStore = try await credentials.credential(for: hostID) != nil ? credentials : sessionCredentials
         await current.transport.disconnect()
         let transport = AnnexTransport(host: host, credentials: store, clientIdentity: identity, io: pairingIO(host, identity))
-        let registration = Registration(host: host, alias: current.alias, transport: transport)
+        let registration = Registration(contentPermissionScope: current.contentPermissionScope, host: host, alias: current.alias, transport: transport)
         registrations[hostID] = registration
         alternates[hostID] = others
         return registration
@@ -240,7 +257,7 @@ public actor AnnexTransportRegistry {
                 busyHosts.insert(pairing.host.hostID)
                 do {
                     try await credentials.save(pairing.credential, for: pairing.host.hostID)
-                    _ = try await restoreRegistration(host: pairing.host, alias: pairing.alias, clientIdentity: pairing.identity)
+                    _ = try await restoreRegistration(host: pairing.host, alias: pairing.alias, clientIdentity: pairing.identity, network: pairing.network)
                     networkStates[pairing.host.hostID] = pairing.network
                     setAlternates(pairing.routes, hostID: pairing.host.hostID)
                     busyHosts.remove(pairing.host.hostID)

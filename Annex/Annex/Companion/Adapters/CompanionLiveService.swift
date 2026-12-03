@@ -79,7 +79,8 @@ import ClubhouseTransport
     var onNetworkRefusal: ((String) async -> Void)?
     var registeredHostIDs: Set<String> { Set(transports.keys) }
     func hasRegistration(_ registration: AnnexTransportRegistry.Registration) -> Bool {
-        registeredTransportIDs[registration.host.hostID] == registration.transportID
+        registeredTransportIDs[registration.host.hostID] == registration.transportID &&
+            hosts[registration.host.hostID]?.contentPermissionScope == registration.contentPermissionScope
     }
     /// Addresses a connected desktop reports for itself (home Wi-Fi, Tailscale).
     var onRoutes: ((String, AnnexCapabilities.Routes) -> Void)?
@@ -122,6 +123,7 @@ import ClubhouseTransport
         registeredTransportIDs[id] = registration.transportID
         let endpoint = registration.host.endpoint
         var host = hosts[id] ?? .init(id: id, name: "", endpoint: "", connection: .connecting, projects: [])
+        host.contentPermissionScope = registration.contentPermissionScope
         host.name = registration.alias.isEmpty ? endpoint.host : registration.alias
         host.endpoint = "\(endpoint.host):\(endpoint.port)"
         host.connection = .connecting
