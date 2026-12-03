@@ -44,6 +44,7 @@ private struct CompanionContentPreviews: ViewModifier {
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
     @State private var detailsLoading = false
+    @State private var detailsEpoch = UUID()
     @State private var fullEvent: CompanionEventReference?
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
@@ -71,12 +72,14 @@ private struct CompanionContentPreviews: ViewModifier {
                     defer { detailsLoading = false }
                     do { await remember(try await store.content(reference, target: target, contentRoots: archiveRoots), for: reference) }
                     catch {
+                        guard !Task.isCancelled, store.richContentAvailable(for: target) else { return }
                         if details.count >= 24 { details.removeAll() }
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
                                                              loadImage: { await store.imageData($0, target: target) }))
-            .onChange(of: store.richContentAvailable(for: target)) { _, _ in details.removeAll() }
-            .onChange(of: roots) { _, _ in details.removeAll() }
+            .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
+            .onChange(of: roots) { _, _ in invalidateDetails() }
+            .onChange(of: target) { _, _ in invalidateDetails() }
             .sheet(item: $fullEvent) { reference in
                 CompanionFullEventReview(reference: reference, target: target, store: store)
             }
@@ -86,9 +89,15 @@ private struct CompanionContentPreviews: ViewModifier {
                     .interactiveDismissDisabled(false)
             }
     }
+    private func invalidateDetails() {
+        detailsEpoch = UUID()
+        details.removeAll()
+    }
     private func remember(_ content: CompanionContent, for reference: CompanionContentReference) async {
+        let epoch = detailsEpoch
         let detail = await CompanionContentChipDetails.make(content)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, epoch == detailsEpoch, store.richContentAvailable(for: target),
+              reference.isOffered(roots: archiveRoots ?? store.contentRoots(for: target)) else { return }
         // Metadata only plus at most 24 small downsampled thumbnails, never full preview bytes.
         if details.count >= 24 { details.removeAll() }
         details[reference.id] = detail

@@ -223,7 +223,7 @@ struct CompanionContent: Sendable {
     var sizeLabel: String {
         let total = size.flatMap { $0 >= 0 ? Self.byteLabel($0) : nil }
         let loaded = loadedBytes.map(Self.byteLabel)
-        if tooLarge { return [total, "Over preview limit (8 MiB)"].compactMap { $0 }.joined(separator: " • ") }
+        if tooLarge { return [total, "Preview limit: 8 MiB / image dimensions"].compactMap { $0 }.joined(separator: " • ") }
         if truncated { return [loaded.map { "\($0) loaded" }, total.map { "\($0) total" }, "Partial preview"].compactMap { $0 }.joined(separator: " • ") }
         return total ?? loaded.map { "\($0) preview" } ?? "Size unavailable"
     }
