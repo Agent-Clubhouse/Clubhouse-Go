@@ -45,6 +45,14 @@ import Testing
 @Test func sharedStatCapabilityRequiresLatestDeclaredRoute() throws {
     let capability = try ContractFixtures.body("capabilities.json").decode(AnnexCapabilities.self)
     #expect(capability.supportsChatStat)
+    guard case .object(let fields) = try ContractFixtures.body("capabilities.json") else { Issue.record("Missing capability fields"); return }
+    let variants: [AnnexJSON?] = [nil,
+        .object(["version": .integer(0), "path": .string("/api/v1/mobile/agents/{agentId}/stat")]),
+        .object(["version": .integer(1), "path": .string("/unknown/stat")])]
+    for feature in variants {
+        var value = fields; value["chatStat"] = feature
+        #expect(try !AnnexJSON.object(value).decode(AnnexCapabilities.self).supportsChatStat)
+    }
 }
 
 @Test func sharedStatFixtureIsMetadataOnlyAndMarksMissingPaths() throws {
