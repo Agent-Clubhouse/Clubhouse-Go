@@ -72,6 +72,7 @@ import Testing
             await transport.setRead("helperRouting", initialPage)
         }
         defer { h.stop() }
+        try await h.waitUntil { h.host?.helperRoutingLabels.isEmpty == false }
         await h.transport.setRead("helperRouting", page)
         if scenario != "no-read" { _ = try await h.service.helperRouting(hostID: LiveServiceHarness.hostID) }
         let policy = AnnexHelperRoutingUpdate.AutoBudgetPolicy(enabled: true, reserves: ["claude-code": 10, "codex-cli": 20])
