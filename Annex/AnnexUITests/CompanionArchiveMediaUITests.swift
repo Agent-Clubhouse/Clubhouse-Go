@@ -30,8 +30,13 @@ import XCTest
             for name in names {
                 let row = app.descendants(matching: .any).matching(identifier: "companion-zip-entry").matching(NSPredicate(format: "label == %@", name)).firstMatch
                 XCTAssertTrue(row.waitForExistence(timeout: 5), name)
+                XCTAssertTrue((row.value as? String ?? "").hasPrefix("Listing only; cannot be opened."), name)
                 XCTAssertFalse(app.links[name].exists)
                 XCTAssertFalse(app.buttons[name].exists)
+                XCTAssertEqual(row.links.count, 0); XCTAssertEqual(row.buttons.count, 0)
+                row.tap()
+                XCTAssertTrue(app.navigationBars[file].exists)
+                XCTAssertTrue(app.scrollViews["companion-zip-listing"].exists)
             }
             XCTAssertEqual(app.staticTexts["companion-zip-truncated"].exists, partial)
             capture(app, name: "\(file) literal desktop listing")

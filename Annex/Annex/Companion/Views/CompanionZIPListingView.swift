@@ -35,7 +35,7 @@ struct CompanionZIPListingView: View {
                         }
                         .padding(.leading, CGFloat(entry.depth) * 12).padding(.vertical, 8)
                         .accessibilityElement(children: .ignore).accessibilityLabel(entry.name)
-                        .accessibilityValue("\(entry.uncompressedSize) bytes, \(entry.compressedSize) compressed bytes")
+                        .accessibilityValue("Listing only; cannot be opened. \(entry.uncompressedSize) bytes, \(entry.compressedSize) compressed bytes")
                         .accessibilityIdentifier("companion-zip-entry")
                         Divider()
                     }
