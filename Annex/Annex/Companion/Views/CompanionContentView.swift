@@ -115,7 +115,7 @@ private struct CompanionContentPreviews: ViewModifier {
             .overlay(alignment: .topTrailing) {
                 if CompanionContentAcceptanceFixture.enabled && ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
                     Button("Confirm sample file stat") { CompanionContentAcceptanceFixture.statReleased = true }
-                        .accessibilityIdentifier("fixture-release-file-stat")
+                        .padding(.top, 64).accessibilityIdentifier("fixture-release-file-stat")
                 }
             }
             #endif
