@@ -142,6 +142,8 @@ nonisolated public protocol AnnexTransporting: Sendable {
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent
     func icon(kind: String, id: String, version: String, ifNoneMatch: String?) async throws -> AnnexHTTPResponse
     func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt
+    /// Read the original disposition only. This entry point must never submit or replay a POST.
+    func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt
     func revokeSessionPairing() async throws
     /// Uploads one image's raw bytes for a later `chat.send`. Not idempotent: each call returns a new id.
     func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload
@@ -156,6 +158,9 @@ nonisolated public protocol AnnexTransporting: Sendable {
 }
 
 nonisolated public extension AnnexTransporting {
+    func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
+        throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
+    }
     func desktopClientInfo() async -> AnnexPeerClientInfo? { nil }
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent { throw AnnexTransportError.unsupportedCapability("fullEvents") }
     func icon(kind: String, id: String, version: String, ifNoneMatch: String? = nil) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("iconRefs") }

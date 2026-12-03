@@ -379,6 +379,9 @@ nonisolated public struct AnnexAgentUpdate: Sendable, Equatable {
         }
     }
     public var agentID: String
+    public var sandbox: Clearable?
+    public var approvalPolicy: Clearable?
+    public var expectedState: String?
     public var name: String?
     public var color: String?
     public var emoji: Clearable?
@@ -397,11 +400,13 @@ nonisolated public struct AnnexAgentUpdate: Sendable, Equatable {
     public var orchestration: AnnexOrchestrationPatch?
     public init(agentID: String, name: String? = nil, color: String? = nil, emoji: Clearable? = nil, orchestrator: String? = nil, model: String? = nil, contextWindow: Clearable? = nil,
                 runtime: Runtime? = nil, freeAgentMode: Bool? = nil, idleSleep: IdleSleep? = nil,
-                orchestration: AnnexOrchestrationPatch? = nil, access: String? = nil) {
+                orchestration: AnnexOrchestrationPatch? = nil, access: String? = nil,
+                sandbox: Clearable? = nil, approvalPolicy: Clearable? = nil, expectedState: String? = nil) {
         self.agentID = agentID; self.name = name; self.color = color; self.emoji = emoji; self.orchestrator = orchestrator
         self.model = model; self.contextWindow = contextWindow; self.runtime = runtime
         self.freeAgentMode = freeAgentMode; self.idleSleep = idleSleep; self.orchestration = orchestration
         self.access = access
+        self.sandbox = sandbox; self.approvalPolicy = approvalPolicy; self.expectedState = expectedState
     }
     /// True when it changes nothing; the desktop needs at least one setting.
     public var isEmpty: Bool { fields.count == 1 }
