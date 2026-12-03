@@ -6,6 +6,16 @@ import WebKit
     private var coordinator: CompanionHTMLSandbox.Coordinator?
     private var webView: WKWebView?
     override func tearDown() { coordinator?.retire(); coordinator = nil; webView = nil; super.tearDown() }
+    /// Test-target-only observer; forwards native policy to the unchanged production coordinator.
+    @MainActor private final class NativeOriginProbe: NSObject, WKNavigationDelegate {
+        let downstream: CompanionHTMLSandbox.Coordinator
+        var origin: WKSecurityOrigin?
+        init(downstream: CompanionHTMLSandbox.Coordinator) { self.downstream = downstream }
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            origin = action.sourceFrame.securityOrigin
+            downstream.webView(webView, decidePolicyFor: action, decisionHandler: decisionHandler)
+        }
+    }
     private func start(_ source: String, remote: Bool = false, stopped: @escaping @MainActor (String) -> Void = { _ in }) -> WKWebView {
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: stopped)
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
@@ -76,7 +86,9 @@ import WebKit
         XCTAssertFalse(view.configuration.userContentController.userScripts[0].isForMainFrameOnly)
         let ready = await waitUntil { (try? await view.evaluateJavaScript("document.getElementById('result')?.textContent")) as? String == "Inline result: 42" }
         XCTAssertTrue(ready, "The real WebKit engine must execute inline data scripts")
-        let origin = try await view.evaluateJavaScript("location.origin")
+        // Location.origin serializes the URL origin; the Window origin is the document security origin.
+        // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-location-origin
+        let origin = try await view.evaluateJavaScript("globalThis.origin")
         XCTAssertEqual(origin as? String, "null")
         let rtc = try await view.evaluateJavaScript("typeof RTCPeerConnection")
         XCTAssertEqual(rtc as? String, "undefined")
@@ -90,6 +102,15 @@ import WebKit
         XCTAssertEqual(cookiesDenied as? Bool, true)
         let bridge = try await view.evaluateJavaScript("typeof window.webkit?.messageHandlers?.clubhouse")
         XCTAssertEqual(bridge as? String, "undefined")
+        let probe = NativeOriginProbe(downstream: try XCTUnwrap(coordinator))
+        view.navigationDelegate = probe
+        defer { view.navigationDelegate = coordinator }
+        view.load(URLRequest(url: URL(string: "data:text/html,native-origin-probe-must-not-open")!))
+        let observed = await waitUntil { probe.origin != nil }
+        XCTAssertTrue(observed, "Collect source-frame origin from WebKit's native navigation metadata")
+        let nativeOrigin = try XCTUnwrap(probe.origin)
+        XCTAssertEqual(nativeOrigin.host, "")
+        XCTAssertEqual(nativeOrigin.protocol, "")
     }
     func testBusyLoopRetiresFromNativeWatchdogAndReleasesGuest() async {
         for remote in [false, true] {
