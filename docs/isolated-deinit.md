@@ -236,3 +236,14 @@ Provider v2 client ownership delta: LiveService stores only Set<CompanionCommand
 Provider capability read revisions add only [String: UUID] to LiveService’s existing value state, without callbacks, reference owners or teardown work. The generation is separate from connection review and advances on relevant same-epoch capability changes.
 
 The opt-in #582 `CompanionReadingOpeningFixture` uses the same lazily constructed Store/reading-preview ownership as `CompanionReadingPrefixTrimFixture`. Its two exact constructor-capture records contain no producers; the Store/Preview service teardown audit is unchanged. Transcript opening state is value-only SwiftUI State and adds no actor-owned holder. The DEBUG observation hook is reset when the fixture task ends.
+
+### HTML preview prototype ownership (review gated)
+
+The HTML sandbox remains a WIP with active production rendering disabled. Its native tests, emitted-symbol check and independent iOS security review are pending. These records preserve actor affinity; they are not runtime acceptance or a security approval.
+
+| Owner | Policy | Retained graph |
+| --- | --- | --- |
+| `CompanionHTMLSandbox.Document` | main_actor | WKURLSchemeHandler lifetime is owned by WebKit configuration. Retain synthesized MainActor teardown for this NSObject delegate; URL, Data, CSP and served Bool storage do not justify weakening the SDK delegate affinity. |
+| `CompanionHTMLSandbox.Coordinator` | main_actor | Owns the WebKit scheme delegate, a weak WKWebView, injected MainActor stopped callback and watchdog/heartbeat Tasks. The callback can capture SwiftUI state and UI owners; weak task captures do not prove the transitive graph UI-free. Retain isolated MainActor teardown. Explicit retire stops loading, detaches delegates and cancels tasks during dismantle, independently of deinit. |
+| `CompanionHTMLSafari.Coordinator` | main_actor | SFSafariViewController delegate retains an injected MainActor completion callback capturing preview SwiftUI state and the full-view session. Preserve synthesized MainActor teardown; no ARC-only exemption for callback captures. |
+| `CompanionHTMLConsentStore` | main_actor | Observable MainActor consent state owns UserDefaults, identifier-only grant values and synthesized observation storage. Observation can retain UI observation callbacks. Preserve isolated teardown instead of assuming the observation graph is ARC-only. |

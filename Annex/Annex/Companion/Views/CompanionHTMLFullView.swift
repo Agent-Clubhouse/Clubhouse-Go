@@ -43,8 +43,7 @@ private struct CompanionHTMLSafari: UIViewControllerRepresentable {
         view.delegate = context.coordinator; return view
     }
     func updateUIViewController(_ view: SFSafariViewController, context: Context) {}
-    final class Coordinator: NSObject, SFSafariViewControllerDelegate {
-        nonisolated deinit {}
+    @MainActor final class Coordinator: NSObject, SFSafariViewControllerDelegate {
         let done: @MainActor () -> Void
         init(done: @escaping @MainActor () -> Void) { self.done = done }
         func safariViewControllerDidFinish(_ controller: SFSafariViewController) { done() }
