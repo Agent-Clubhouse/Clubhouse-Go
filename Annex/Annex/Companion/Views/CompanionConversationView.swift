@@ -774,7 +774,11 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                     }
                     CompanionNativeScrollTopObserver(requested: { nativeScrollToTopRequested() },
                         pending: { readingViewport.isScrollingToTop },
-                        repaired: { traceFollow(reason: .nativeTopRepair, previous: followLatest, next: followLatest) },
+                        repaired: {
+                            // Pair the one-shot UIKit repair with its SwiftUI target before native delegate callbacks.
+                            readingScrollPosition.scrollTo(edge: .top)
+                            traceFollow(reason: .nativeTopRepair, previous: followLatest, next: followLatest)
+                        },
                         geometryChanged: { readingViewport.nativeMetrics = $0 })
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
