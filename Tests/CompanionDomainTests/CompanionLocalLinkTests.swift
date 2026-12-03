@@ -170,7 +170,7 @@ import Testing
         let unavailable = await refused(.rejected(status: 404, code: "content_unavailable"))
         #expect(unavailable?.contains("can't be previewed from Fixture") == true)
         #expect(unavailable?.contains("Rich chat content is off") == false)
-        #expect(await refused(.rejected(status: 404, code: "not_found")) == CompanionContentReference.linksNeedUpdate)
+        #expect(await refused(.rejected(status: 404, code: "not_found")) == CompanionLinkError.missing(hostName: "Fixture").localizedDescription)
         #expect(await refused(.rejected(status: 400, code: "invalid_query")) == "This link can't be opened from the phone. Open it on Fixture.")
         await h.transport.setRead("chatLink", .object(["version": .integer(1), "type": .string("socket")]))
         await #expect(throws: CompanionServiceError.self) { try await h.store.content(.link("a.md"), target: h.target) }
@@ -181,7 +181,7 @@ import Testing
         defer { h.stop() }
         #expect(h.host?.canResolveLinks == false)
         do { _ = try await h.store.content(.link("a.md"), target: h.target); Issue.record("Needs chatLinks") }
-        catch { #expect(error.localizedDescription == CompanionContentReference.linksNeedUpdate) }
+        catch { #expect(error.localizedDescription == CompanionLinkError.missing(hostName: "Fixture").localizedDescription) }
         await #expect(throws: CompanionServiceError.self) { try await h.service.resolveLink("a.md", target: h.target) }
         #expect(await h.transport.readRoutes.filter { ["chatLink", "chatContent"].contains($0.name) }.isEmpty)
     }

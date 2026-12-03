@@ -46,3 +46,13 @@ import Testing
     let capability = try ContractFixtures.body("capabilities.json").decode(AnnexCapabilities.self)
     #expect(capability.supportsChatStat)
 }
+
+@Test func sharedStatFixtureIsMetadataOnlyAndMarksMissingPaths() throws {
+    let body = try ContractFixtures.json("chat-stat.json")["found"]?["response"]?["body"]
+    #expect(body?["version"]?.int == 1)
+    let rows = try #require(body?["paths"]).arrayValue
+    #expect(rows.count == 2)
+    #expect(rows[0]["exists"] == .bool(true))
+    #expect(rows[1]["exists"] == .bool(false))
+    #expect(rows.allSatisfy { $0["bytes"] == nil && $0["text"] == nil })
+}

@@ -34,10 +34,10 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
                 guard !linkPaths(value).isEmpty else { continue }
                 reference = .link(value)
             } else {
-                let path = Self.file(value).markdownLineTarget.map { if case .file(let path) = $0.reference { path } else { value } } ?? value
+                let path = Self.pathWithoutLocation(value)
                 guard isValidFilePath(path), isInsideAgentFolders(path) || isAbsolute(path) || isHomeRelative(path),
-                      Self.looksLikePath(path) else { continue }
-                reference = .file(value)
+                      Self.looksLikePath(path, explicit: index == 1) else { continue }
+                reference = .file(Self.file(value).markdownLineTarget == nil ? path : value)
             }
             guard seen.insert(reference.id).inserted else { continue }
             result.append(reference)
@@ -50,24 +50,32 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
     /// commit hashes stay plain text instead of becoming chips that resolve to nothing on the desktop.
     static func looksLikeFileName(_ name: String) -> Bool {
         let ext = URL(fileURLWithPath: name).pathExtension
-        guard let first = ext.first, first.isASCII, first.isLetter, ext.count >= 2, ext.count <= 10,
+        guard let first = ext.first, first.isASCII, first.isLetter, ext.count <= 16,
               ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else { return false }
         // Semantic-version shaped (`v1.2.3`, `1.2.3-rc.1+build.5`) even when a later part has letters.
         let version = #"^[vV]?\d+(\.\d+)+([-+][0-9A-Za-z.-]+)?$"#
         return name.range(of: version, options: .regularExpression) == nil
-            && name.range(of: #"^[A-Za-z_][\w.-]*[^\/.]\.[A-Za-z][A-Za-z0-9]{1,9}$"#, options: .regularExpression) != nil
     }
-    private static func looksLikePath(_ path: String) -> Bool {
+    static func pathWithoutLocation(_ value: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"^(.+?)(?::[0-9]{1,7}(?:(?::|-)[0-9]{1,7})?|#L[0-9]{1,7}(?:-L?[0-9]{1,7})?)$"#),
+              let match = regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
+              let range = Range(match.range(at: 1), in: value) else { return value }
+        let path = String(value[range])
+        return path.count == 1 && path.first?.isLetter == true ? value : path
+    }
+    private static func looksLikePath(_ path: String, explicit: Bool) -> Bool {
+        if explicit { return path.contains("/") || path.contains("\\") || isHomeRelative(path) || looksLikeFileName(path) }
         let parts = path.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+        let extensionPattern = #"[^\\/]\.[A-Za-z][A-Za-z0-9]{0,9}$"#
         if isAbsolute(path) || isHomeRelative(path) || path.hasPrefix("./") || path.hasPrefix("../") {
-            return parts.count >= 2 || looksLikeFileName(path)
+            return parts.count >= 2 || path.range(of: extensionPattern, options: .regularExpression) != nil
         }
         if parts.count >= 2 {
             return path.contains(where: { $0.isASCII && $0.isLetter })
                 && path.range(of: #"^\d+[\\/]\d+"#, options: .regularExpression) == nil
-                && (parts.count >= 3 || path.range(of: #"[^\\/]\.[A-Za-z][A-Za-z0-9]{0,9}$"#, options: .regularExpression) != nil)
+                && (parts.count >= 3 || path.range(of: extensionPattern, options: .regularExpression) != nil)
         }
-        return looksLikeFileName(path)
+        return looksLikeFileName(path) && path.range(of: #"^[A-Za-z_][\w.-]*[^\/.]\.[A-Za-z][A-Za-z0-9]{1,9}$"#, options: .regularExpression) != nil
     }
 
     /// A relative-path candidate, resolved by the desktop against the agent's base folder.

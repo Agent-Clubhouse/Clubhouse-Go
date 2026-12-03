@@ -33,7 +33,7 @@ struct CompanionFileStatCache {
 extension CompanionContentReference {
     func statPaths(windows: Bool = false) -> [String] {
         switch self {
-        case .file(let path): return [(markdownLineTarget?.reference.label ?? path)]
+        case .file(let path): return [Self.pathWithoutLocation(path)]
         case .link(let href): return Self.linkPaths(href, windows: windows)
         case .image, .localImage: return []
         }
