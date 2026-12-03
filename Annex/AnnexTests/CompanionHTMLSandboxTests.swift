@@ -41,7 +41,7 @@ import WebKit
     func testBusyLoopRetiresFromNativeWatchdogAndReleasesGuest() async {
         let stopped = expectation(description: "Native watchdog retires the runaway view")
         let started = Date()
-        _ = start("<script>while(true){}</script>") { reason in
+        _ = start(CompanionHTMLFixtureSample.sources["busy-loop.html"]!) { reason in
             XCTAssertTrue(reason.contains("5 seconds")); self.webView = nil; stopped.fulfill()
         }
         // This expectation is delivered by native code, outside the blocked WebContent loop.
@@ -50,6 +50,35 @@ import WebKit
         XCTAssertTrue(coordinator?.retired == true)
         XCTAssertNil(coordinator?.document.data)
     }
+    func testPublishedNonBudgetHostileFixturesCannotLeaveTheAdmittedDocument() async throws {
+        let fixtures = ["escape-origin", "meta-refresh", "base-href", "nested-srcdoc", "data-navigation", "blob-navigation", "form-action", "dns-prefetch", "webrtc", "window-open-top"]
+        for remote in [false, true] {
+            for name in fixtures {
+                coordinator?.retire(); coordinator = nil; webView = nil
+                let source = try XCTUnwrap(CompanionHTMLFixtureSample.sources[name + ".html"])
+                let view = start(source, remote: remote) { reason in XCTFail("\(name), remote=\(remote): \(reason)") }
+                let served = await waitUntil { self.coordinator?.document.served == true }
+                XCTAssertTrue(served, "\(name) never reached the WebKit document handler")
+                try await Task.sleep(for: .milliseconds(600))
+                XCTAssertEqual(view.url, coordinator?.document.url, "\(name) navigated out of its admitted document")
+                XCTAssertFalse(coordinator?.retired == true, "\(name) unexpectedly retired its preview")
+                // Native URL/delegate state is checked here. Page data-* markers are never a security assertion.
+            }
+        }
+    }
+    func testFreshDataStoreAndNativeProcessLossRetainSourceReason() async {
+        let first = start("<h1>First preview</h1>")
+        let firstStore = first.configuration.websiteDataStore
+        coordinator?.retire()
+        var reason: String?
+        let second = start("<h1>Second preview</h1>", stopped: { reason = $0 })
+        XCTAssertFalse(firstStore === second.configuration.websiteDataStore)
+        coordinator?.webViewWebContentProcessDidTerminate(second)
+        XCTAssertTrue(coordinator?.retired == true)
+        XCTAssertNil(coordinator?.document.data)
+        XCTAssertTrue(reason?.contains("Source remains available") == true)
+    }
+
     func testNativeNavigationGuardRejectsAllSubsequentLoads() async throws {
         let view = start("<h1>Initial file</h1>")
         let ready = await waitUntil { self.coordinator?.allowedInitial == nil && view.url != nil }
