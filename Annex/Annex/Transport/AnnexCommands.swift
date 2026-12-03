@@ -544,6 +544,13 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     /// The composer's `/` menu: the chat snapshot's `slashCommands` and `commands_available` events (`slashCommands` v1).
     public let slashCommands: Feature?
     /// What a chat link names, and a folder's listing (`chatLinks` v1). Older desktops only read files through `/content`.
+    public struct RichContent: Decodable, Sendable {
+        public let enabled: Bool
+        public struct ZIPListing: Decodable, Sendable { public let version: Int; public let caps: AnnexZIPListingCaps }
+        public let zipListing: ZIPListing?
+    }
+    public let richContent: RichContent?
+    public var supportsZIPListing: Bool { richContent?.enabled == true && richContent?.zipListing?.version == 1 && richContent?.zipListing?.caps.isSupported == true }
     public let chatLinks: Feature?
     public var supportsChatLinks: Bool { (chatLinks?.version ?? 0) >= 1 }
     public var supportsSlashCommands: Bool { commands.contains("chat.send") && (slashCommands?.version ?? 0) >= 1 }
@@ -741,6 +748,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         access = optional(.access)
         slashCommands = optional(.slashCommands)
         chatLinks = optional(.chatLinks)
+        richContent = optional(.richContent)
         iconRefs = optional(.iconRefs)
         snapshotTruncation = optional(.snapshotTruncation)
         permissions = optional(.permissions)
@@ -758,7 +766,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, epoch, controlAuth, controlAvailable, commands, events, fullEvents, pairing, network, agentAddress, idempotency, routes, createOptions, agentSettings, agentState, providerControl, providerControlV2, providerStartV2
         case iconRefs, projectState, finishedQuickAgents, chatControls, access, chatLinks, slashCommands, permissions, helperRequests, attachments, terminal, orchestration, contextWindow, dispatcher, helperRouting, shellReattach
-        case client, grantRequests, appUpdate, snapshotTruncation, projectLinks, managedCreate, linkedProjectState
+        case richContent, client, grantRequests, appUpdate, snapshotTruncation, projectLinks, managedCreate, linkedProjectState
     }
 }
 
