@@ -36,7 +36,11 @@ import XCTest
         XCTAssertEqual(source.value as? String, "// Sample only\r\nlet greeting = \"Café 🚀\"\r\n")
         app.segmentedControls["companion-file-mode"].buttons["Source"].tap()
         XCTAssertEqual(source.value as? String, "// Sample only\r\nlet greeting = \"Café 🚀\"\r\n")
-        app.buttons["companion-source-wrap"].tap()
+        let wrap = app.switches["companion-source-wrap"]
+        XCTAssertTrue(wrap.waitForExistence(timeout: 5))
+        XCTAssertEqual(wrap.value as? String, "1")
+        wrap.tap()
+        XCTAssertEqual(wrap.value as? String, "0")
         let line = app.textFields["Source line number"]
         line.tap(); line.typeText("999")
         app.buttons["companion-source-go"].tap()
@@ -54,7 +58,10 @@ import XCTest
         XCTAssertFalse(app.staticTexts["name: \"Café\""].exists)
         container.tap()
         XCTAssertTrue(app.staticTexts["name: \"Café\""].exists)
-        app.switches["Pretty-printed text"].tap()
+        let pretty = app.switches["Pretty-printed text"].switches.firstMatch
+        XCTAssertTrue(pretty.waitForExistence(timeout: 5))
+        pretty.tap()
+        XCTAssertEqual(pretty.value as? String, "1")
         let source = app.textViews["companion-file-source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         XCTAssertTrue((source.value as? String ?? "").contains("\n"))
