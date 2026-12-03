@@ -36,7 +36,15 @@ import Testing
                     }
                 }
             }
-            #expect(await io.requests.count == 2, "Neither a definite refusal nor an unknown outcome resends")
+            let requests = await io.requests
+            #expect(steps(requests) == ["GET /api/v1/mobile/capabilities", "POST /api/v1/mobile/commands?receiptVersion=1"])
+            #expect(requests.filter { $0.httpMethod == "POST" }.count == 1, "Neither a definite refusal nor a retired epoch resends")
+        }
+    }
+
+    private func steps(_ requests: [URLRequest]) -> [String] {
+        requests.map { request in
+            "\(request.httpMethod ?? "GET") \(request.url?.path ?? "")\(request.url?.query.map { "?" + $0 } ?? "")"
         }
     }
 
@@ -61,7 +69,9 @@ import Testing
         #expect(receipt.status == .rejected && receipt.commandId == nil && receipt.error?.code == "too_large")
         #expect(receipt.epoch == body["epoch"]?.string)
         #expect(try await transport.execute(command) == receipt)
-        #expect(await io.requests.count == 2, "The cached refusal cannot resend the same command")
+        let requests = await io.requests
+        #expect(steps(requests) == ["GET /api/v1/mobile/capabilities", "POST /api/v1/mobile/commands?receiptVersion=1"])
+        #expect(requests.filter { $0.httpMethod == "POST" }.count == 1, "The cached refusal cannot resend the same command")
     }
 
     @Test func crossEpochExceptionRequiresEveryFieldAndNeverResendsUnknownOutcomes() async throws {
@@ -92,7 +102,14 @@ import Testing
                     try await transport.execute(command)
                 }
             }
-            #expect(await io.requests.count == 2, "\(name) must not resend")
+            let requests = await io.requests
+            var expectedSteps = ["GET /api/v1/mobile/capabilities", "POST /api/v1/mobile/commands?receiptVersion=1"]
+            if name == "missing epoch remains malformed" {
+                // Same-lifetime ambiguity may only query the original authenticated epoch and ID.
+                expectedSteps += Array(repeating: "GET /api/v1/mobile/command-receipt?epoch=\(epoch)&commandId=test", count: 2)
+            }
+            #expect(steps(requests) == expectedSteps, "\(name)")
+            #expect(requests.filter { $0.httpMethod == "POST" }.count == 1, "\(name) must not resend")
         }
     }
 }
