@@ -191,10 +191,8 @@ extension View {
         background { CompanionCardGlass(shape: shape, interactive: interactive, scrim: CompanionChromeGlass.scrim) }
     }
 
-    /// The two toolbar pills (#534) draw the chrome glass over the palette's card colour (#642). They appeared white on
-    /// a dark palette after #548 pinned the appearance; the platform cause is unproven. The labels stay outside the
-    /// glass rendering and in the palette's own scheme. Other card glass, native bar buttons and the controls'
-    /// actions/targets are unchanged.
+    /// System interactive glass tinted by the active palette, matching the native toolbar controls.
+    /// Keep labels outside the effect so their semantic theme colours retain their contrast.
     func companionToolbarCard() -> some View { modifier(CompanionToolbarCard()) }
 }
 
@@ -208,9 +206,9 @@ private struct CompanionToolbarCard: ViewModifier {
     @Environment(\.companionPalette) private var palette
     func body(content: Content) -> some View {
         content
-            .companionChromeGlass(Capsule())
             .background {
-                Capsule().strokeBorder(Color(palette.separator), lineWidth: 0.5)
+                Capsule().fill(.clear)
+                    .glassEffect(.regular.tint(Color(palette.card).opacity(CompanionChromeGlass.scrim)).interactive(), in: Capsule())
             }
             .environment(\.colorScheme, palette.isDark ? .dark : .light)
     }
@@ -229,7 +227,7 @@ private struct CompanionCardGlass<S: Shape>: View {
 }
 
 /// Stacks the details disclosure above the other-agent banner. The banner keeps its natural height; the
-/// disclosure takes at most a third of what's left above the composer and scrolls within that.
+/// disclosure takes a bounded share of what's left above the composer and scrolls within that.
 /// Nothing measured is stored in State or fed back into the disclosure's own reservation.
 struct CompanionConversationHeaderBarLayout: Layout {
     /// The details' 50pt minimum (44pt of content plus 6pt padding) and as much again for the transcript.
@@ -237,6 +235,7 @@ struct CompanionConversationHeaderBarLayout: Layout {
     /// The height between the top of the screen and the composer, which already reserves its own space.
     let residualHeight: CGFloat
     let showsDetails: Bool
+    var accessibilityDetails = false
 
     private func sizes(width: CGFloat, subviews: Subviews) -> (details: CGSize, banner: CGSize)? {
         guard subviews.count == 2 else {
@@ -248,10 +247,10 @@ struct CompanionConversationHeaderBarLayout: Layout {
         let ideal = subviews[0].sizeThatFits(.init(width: width, height: nil))
         let remaining = residualHeight - banner.height
         guard remaining.isFinite else { return (ideal, banner) }
-        // Normally a third of the room above the composer, but never less than 50pt (44pt of content plus the 6pt
+        // A third of the room above the composer (half for wrapped accessibility text), but never less than 50pt (44pt of content plus the 6pt
         // bottom padding) while that fits. In a short window, such as landscape with the keyboard up, the details get
         // only what's left and scroll there; they never cover the navigation bar or the composer.
-        let budget = min(ideal.height, remaining >= 50 ? max(50, remaining / 3) : max(0, remaining))
+        let budget = min(ideal.height, remaining >= 50 ? max(50, remaining / (accessibilityDetails ? 2 : 3)) : max(0, remaining))
         let details = subviews[0].sizeThatFits(.init(width: width, height: budget))
         // The viewport's padding has a minimum; the slot clips to the budget rather than overflow it.
         return (.init(width: details.width, height: min(details.height, budget)), banner)

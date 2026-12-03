@@ -46,6 +46,11 @@ import XCTest
         let review = app.staticTexts["app-update-working-agents"]
         waitAndTap(request, until: review)
         XCTAssertTrue(review.label.contains("River"))
+        XCTAssertFalse(app.staticTexts["grant-request-arguments"].exists, "Restart review never shows protocol JSON")
+        let deadline = app.staticTexts["app-update-deadline"]
+        XCTAssertTrue(deadline.exists)
+        XCTAssertTrue(deadline.label.hasPrefix("Deadline: "))
+        XCTAssertFalse(deadline.label.contains("T18:21:43"))
         attach(app, "Desktop update - interruption review")
         let whenIdle = app.buttons["app-update-restart-when-idle"]
         XCTAssertTrue(scrollTo(app.buttons["app-update-decline"], in: app))
@@ -70,7 +75,10 @@ import XCTest
     func testRestartChoicesShareOneWidthAndStackInOrder() {
         for size in [nil, "UICTContentSizeCategoryAccessibilityXXXL"] {
             let app = openUpdate(contentSize: size)
-            waitAndTap(app.buttons["app-update-request"], until: app.staticTexts["app-update-working-agents"])
+            let request = app.buttons["app-update-request"]
+            XCTAssertTrue(scrollTo(request, in: app))
+            request.tap()
+            XCTAssertTrue(scrollTo(app.staticTexts["app-update-working-agents"], in: app), "Large text can place the interruption review below the summary")
             let ids = ["app-update-restart-now", "app-update-restart-when-idle", "app-update-decline"]
             let buttons = ids.map { app.buttons[$0] }
             XCTAssertTrue(scrollTo(buttons[2], in: app))

@@ -159,7 +159,8 @@ struct CompanionConversationView: View {
             // The transcript still scrolls beneath.
             CompanionConversationHeaderBarLayout(
                 residualHeight: geometry.size.height,
-                showsDetails: showHeaderDetails
+                showsDetails: showHeaderDetails,
+                accessibilityDetails: dynamicTypeSize.isAccessibilitySize
             ) {
                 // Both slots are stable, including the empty disclosure/banner cases.
                 VStack(spacing: 0) {
@@ -397,19 +398,20 @@ struct CompanionConversationView: View {
 
     /// A slim worker/activity footer stays above the composer; idle chats reserve no footer line.
     private var activityLine: some View {
-        let ticking = agent.status == .working && agent.turnStartedAt != nil
+        let live = connection.canOperate && !conversation.requiresResync && !conversation.isLoading
+        let ticking = live && agent.status == .working && agent.turnStartedAt != nil
         return TimelineView(.periodic(from: .now, by: ticking ? 1 : 60)) { context in
             if let activity = CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt, items: conversation.items, now: context.date) {
                 HStack(spacing: 4) {
                     Text(agent.displayName).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
                     Text("·")
-                    Text(activity)
+                    Text(live ? activity : "Last seen \(agent.status.label.lowercased())")
                         .lineLimit(1).truncationMode(.tail)
                 }
                 .font(.caption.monospacedDigit()).foregroundStyle(Color(palette.secondaryLabel))
                 // One element for VoiceOver: who is working and on what, without the separator.
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(agent.displayName), \(rawActivity(at: context.date) ?? activity)")
+                .accessibilityLabel("\(agent.displayName), \(live ? (rawActivity(at: context.date) ?? activity) : "Last seen \(agent.status.label.lowercased())")")
                 .accessibilityAddTraits(.isStaticText)
                 .accessibilityIdentifier("companion-chat-activity")
             }

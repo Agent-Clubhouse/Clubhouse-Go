@@ -1201,7 +1201,7 @@ import ClubhouseTransport
             update: .init(version: "1.1.0", workingAgents: [.init(agentId: Self.target.agentID, name: "River")]),
             controlEpoch: sentHosts[0].controlEpoch)
         sentHosts[0].grantRequests = [request]
-        sentHosts[0].appUpdate = Self.previewAppUpdate(request: .init(requestId: request.id, state: .pendingApproval, version: "1.1.0"))
+        sentHosts[0].appUpdate = Self.previewAppUpdate(request: .init(requestId: request.id, state: .pendingApproval, version: "1.1.0", expiresAt: "2026-11-27T18:21:43.643Z"))
         continuation?.yield(.hosts(sentHosts))
     }
     func checkAppUpdate(hostID: String, clientCommandID: String) async throws {
