@@ -8,7 +8,7 @@ import Testing
     @Test func currentDesktopFieldsPreserveReportedAndUnknownValues() throws {
         let page = try CompanionHelperRouting(json: fixture())
         let budget = try #require(page.autoBudget)
-        #expect(budget.policy == nil && !budget.invalid && !budget.editable)
+        #expect(budget.policy == nil && !budget.invalid && budget.editable)
         #expect(page.autoRules?.rules.isEmpty == true)
         #expect(page.providers["claude-code"]?.enabled == true)
         #expect(page.providers["claude-code"]?.available == true)
@@ -59,12 +59,20 @@ import Testing
         raw["autoBudget"] = .object(["policy": .null, "invalid": .bool(false), "editable": .bool(true)])
         if scenario == "no-auto-mode" { feature["modes"] = .array([.string("preset")]) }
         let page = AnnexJSON.object(raw), capability = AnnexJSON.object(feature)
+        var initialRaw = raw
+        if scenario == "no-read" {
+            // Registration may read helper settings for labels. That is a genuine app read:
+            // keep it noneditable, then offer an editable response without reading it.
+            initialRaw["autoBudget"] = .object(["policy": .null, "invalid": .bool(false), "editable": .bool(false)])
+        }
+        let initialPage = AnnexJSON.object(initialRaw)
         let h = try await LiveServiceHarness.start { transport in
             await transport.addCommands(["helperRouting.update"])
             await transport.setFeature("helperRouting", capability)
-            await transport.setRead("helperRouting", page)
+            await transport.setRead("helperRouting", initialPage)
         }
         defer { h.stop() }
+        await h.transport.setRead("helperRouting", page)
         if scenario != "no-read" { _ = try await h.service.helperRouting(hostID: LiveServiceHarness.hostID) }
         let policy = AnnexHelperRoutingUpdate.AutoBudgetPolicy(enabled: true, reserves: ["claude-code": 10, "codex-cli": 20])
         let update = AnnexHelperRoutingUpdate(revision: scenario == "wrong-revision" ? "another-reading" : raw["revision"]?.string ?? "",
