@@ -87,6 +87,7 @@ extension CompanionAgentSettings {
         model = .init(value: string("model") ?? "default", editable: editable("model"))
         contextWindow = CompanionContextWindow(json: settings["contextWindow"])
         contextWindowReset = CompanionContextWindowReset(json: json["contextWindowReset"])
+        executionPolicy = CompanionExecutionPolicy(json: json)
         runtime = .init(value: string("runtime") ?? "default", editable: editable("runtime"))
         resolvedRuntime = settings["runtime"]?["resolved"]?.string ?? "chat"
         // `never` on desktops that keep it for themselves; `sleeping` when the CLI has permission support and the phone may set it.
@@ -263,7 +264,8 @@ extension AnnexAgentUpdate {
         self.init(agentID: agentID, name: change.name, color: change.color, emoji: clearable(change.emoji), orchestrator: change.orchestrator,
                   model: change.model, contextWindow: clearable(change.contextWindow), runtime: change.runtime.flatMap(Runtime.init(rawValue:)),
                   freeAgentMode: change.freeAgentMode, idleSleep: idle,
-                  orchestration: change.orchestration.map(AnnexOrchestrationPatch.init), access: change.access?.rawValue)
+                  orchestration: change.orchestration.map(AnnexOrchestrationPatch.init), access: change.access?.rawValue,
+                  sandbox: clearable(change.sandbox), approvalPolicy: clearable(change.approvalPolicy), expectedState: change.expectedState)
     }
 }
 
@@ -293,5 +295,30 @@ extension CompanionCreatedContext {
         launchRequested = json["launchRequested"]?.string
         runtimeEffectiveTokens = json["runtimeEffectiveTokens"]?.integer.flatMap { Int(exactly: $0) }
         self.activation = activation
+    }
+}
+
+
+extension CompanionExecutionPolicy {
+    init?(json: AnnexJSON) {
+        guard json["isDispatcher"]?.boolOrNil != true, json["sleeping"]?.boolOrNil != nil,
+              let epoch = json["epoch"]?.string, !epoch.isEmpty,
+              let metadata = json["executionPolicy"], metadata["version"] == .integer(1),
+              metadata["provider"] == .string("codex-cli"),
+              json["settings"]?["orchestrator"]?["resolved"] == .string("codex-cli"),
+              let runtime = metadata["runtime"]?.string, !runtime.isEmpty,
+              json["settings"]?["runtime"]?["resolved"]?.string == runtime,
+              let expected = metadata["expectedState"]?.string, expected.utf8.count == 48,
+              expected.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        func axis<Value: RawRepresentable & Sendable & Equatable>(_ key: String, _ type: Value.Type) -> CompanionSetting<Value?>? where Value.RawValue == String {
+            guard let field = json["settings"]?[key], let value = field["value"],
+                  let editable = field["editable"]?.string.flatMap(CompanionSettingEditable.init(rawValue:)) else { return nil }
+            if value == .null { return .init(value: nil, editable: editable) }
+            guard let raw = value.string, let typed = Value(rawValue: raw) else { return nil }
+            return .init(value: typed, editable: editable)
+        }
+        guard let sandbox = axis("sandbox", Sandbox.self), let approval = axis("approvalPolicy", ApprovalPolicy.self) else { return nil }
+        self.init(epoch: epoch, expectedState: expected, provider: "codex-cli", runtime: runtime,
+                  cliVersion: metadata["cliVersion"]?.string, sandbox: sandbox, approvalPolicy: approval)
     }
 }

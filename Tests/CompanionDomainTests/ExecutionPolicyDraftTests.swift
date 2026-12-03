@@ -1,0 +1,25 @@
+import Testing
+@testable import CompanionDomain
+
+@Suite struct ExecutionPolicyDraftTests {
+    private var policy: CompanionExecutionPolicy {
+        .init(epoch: "original-epoch", expectedState: String(repeating: "a", count: 48), provider: "codex-cli", runtime: "terminal",
+              sandbox: .init(value: .readOnly, editable: .sleeping), approvalPolicy: .init(value: .untrusted, editable: .sleeping))
+    }
+    @Test func aPolicyDraftKeepsTheOriginalReadAndOnlyChangedAxes() {
+        let draft = CompanionExecutionPolicyDrafts(approvalPolicy: .clear)
+        let change = draft.change(using: policy)
+        #expect(change.sandbox == nil && change.approvalPolicy == .clear)
+        #expect(change.expectedState == policy.expectedState && change.executionPolicyEpoch == policy.epoch)
+        #expect(change.access == nil, "Execution policy never changes Access by implication")
+        #expect(CompanionExecutionPolicyDrafts().change(using: policy).isEmpty)
+    }
+    @Test func elevatedChoicesAndRemovingAnExplicitOverrideNeedConfirmation() {
+        #expect(CompanionExecutionPolicyDrafts(sandbox: .set("danger-full-access")).needsConfirmation(using: policy))
+        #expect(CompanionExecutionPolicyDrafts(approvalPolicy: .set("never")).needsConfirmation(using: policy))
+        #expect(CompanionExecutionPolicyDrafts(sandbox: .clear).needsConfirmation(using: policy), "Default may inherit broader host settings")
+        #expect(CompanionExecutionPolicyDrafts(approvalPolicy: .clear).needsConfirmation(using: policy))
+        #expect(!CompanionExecutionPolicyDrafts(sandbox: .set("workspace-write")).needsConfirmation(using: policy))
+        #expect(!CompanionExecutionPolicyDrafts(approvalPolicy: .set("on-request")).needsConfirmation(using: policy))
+    }
+}
