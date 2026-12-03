@@ -1,0 +1,47 @@
+import Foundation
+
+/// Conversation-owned metadata only. Pending, missing and unavailable paths never authorize chips.
+struct CompanionFileStatCache {
+    static let batchLimit = 200
+    static let capacity = 2_000
+    private var answers: [String: Bool] = [:]
+    private var pending = Set<String>()
+    private var generation = UUID()
+    mutating func begin() -> UUID {
+        pending.removeAll(); generation = UUID(); return generation
+    }
+    mutating func cancel(generation token: UUID) {
+        guard generation == token else { return }
+        pending.removeAll(); generation = UUID()
+    }
+    func isConfirmed(_ path: String) -> Bool { answers[path] == true }
+    mutating func nextBatch(_ paths: [String], generation token: UUID) -> [String] {
+        guard token == generation else { return [] }
+        var batch: [String] = []
+        for path in paths where answers[path] == nil && !pending.contains(path) {
+            guard answers.count + pending.count < Self.capacity, batch.count < Self.batchLimit else { break }
+            pending.insert(path); batch.append(path)
+        }
+        return batch
+    }
+    mutating func complete(_ paths: [String], confirmed: Set<String>, generation token: UUID) {
+        guard token == generation else { return }
+        for path in paths where pending.remove(path) != nil { answers[path] = confirmed.contains(path) }
+    }
+}
+
+extension CompanionContentReference {
+    func statPaths(windows: Bool = false) -> [String] {
+        switch self {
+        case .file(let path): return [(markdownLineTarget?.reference.label ?? path)]
+        case .link(let href): return Self.linkPaths(href, windows: windows)
+        case .image, .localImage: return []
+        }
+    }
+    func statConfirmed(in cache: CompanionFileStatCache, windows: Bool = false) -> Bool {
+        switch self {
+        case .image, .localImage: return true
+        case .file, .link: return statPaths(windows: windows).contains { cache.isConfirmed($0) }
+        }
+    }
+}

@@ -1,0 +1,34 @@
+import Foundation
+import Testing
+@testable import ClubhouseTransport
+@testable import CompanionDomain
+
+@Test func statCacheRequiresConfirmationAndDeduplicatesBoundedBatches() {
+    var cache = CompanionFileStatCache()
+    let generation = cache.begin()
+    let paths = (0..<205).map { "file\($0).md" }
+    let first = cache.nextBatch(paths + paths, generation: generation)
+    #expect(first.count == 200 && Set(first).count == 200)
+    #expect(!cache.isConfirmed("file0.md")) // pending stays text
+    cache.complete(first, confirmed: ["file0.md"], generation: generation)
+    #expect(cache.isConfirmed("file0.md"))
+    #expect(!cache.isConfirmed("file1.md")) // not_found stays text
+    let second = cache.nextBatch(paths, generation: generation)
+    #expect(second == Array(paths.suffix(5)))
+    cache.complete(second, confirmed: [], generation: generation) // unavailable is cached
+    #expect(cache.nextBatch(paths, generation: generation).isEmpty)
+}
+
+@Test func canceledStatGenerationCannotPublishAndCanBeRequestedOnReturn() {
+    var cache = CompanionFileStatCache()
+    let old = cache.begin()
+    let pending = cache.nextBatch(["sample.md"], generation: old)
+    cache.cancel(generation: old)
+    cache.complete(pending, confirmed: ["sample.md"], generation: old)
+    #expect(!cache.isConfirmed("sample.md"))
+    let fresh = cache.begin()
+    #expect(cache.nextBatch(["sample.md"], generation: fresh) == ["sample.md"])
+    cache.complete(["sample.md"], confirmed: ["sample.md"], generation: fresh)
+    #expect(cache.isConfirmed("sample.md"))
+    #expect(!CompanionFileStatCache().isConfirmed("sample.md")) // another conversation has no shared cache
+}

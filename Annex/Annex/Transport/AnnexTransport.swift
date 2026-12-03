@@ -246,6 +246,10 @@ public actor AnnexTransport: AnnexTransporting {
                 path = ["api", "v1", "mobile", "agents", agent, "content"]
                 if let reference { query = [.init(name: "mediaRef", value: reference)] }
                 if let file { query = [.init(name: "path", value: file)] }
+            case .chatStat(let agent, let paths):
+                guard !paths.isEmpty, paths.count <= 200, paths.allSatisfy({ !$0.isEmpty && $0.utf16.count <= 1024 }) else { throw AnnexTransportError.invalidEndpoint }
+                path = ["api", "v1", "mobile", "agents", agent, "stat"]
+                query = paths.map { URLQueryItem(name: "path", value: $0) }
             case .chatLink(let agent, let href):
                 guard !href.isEmpty else { throw AnnexTransportError.invalidEndpoint }
                 path = ["api", "v1", "mobile", "agents", agent, "link"]

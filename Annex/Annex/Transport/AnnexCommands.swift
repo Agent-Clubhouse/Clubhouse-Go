@@ -570,6 +570,8 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public let richContent: RichContent?
     public var supportsZIPListing: Bool { richContent?.enabled == true && richContent?.zipListing?.version == 1 && richContent?.zipListing?.caps.isSupported == true }
     public let chatLinks: Feature?
+    public let chatStat: Feature?
+    public var supportsChatStat: Bool { (chatStat?.version ?? 0) >= 1 && chatStat?.path == "/api/v1/mobile/agents/{agentId}/stat" }
     public var supportsChatLinks: Bool { (chatLinks?.version ?? 0) >= 1 }
     public var supportsSlashCommands: Bool { commands.contains("chat.send") && (slashCommands?.version ?? 0) >= 1 }
     /// What a paired phone may do with permissions. Older desktops have no block: one-off approvals only, and no Free Agent Mode.
@@ -780,6 +782,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         slashCommands = optional(.slashCommands)
         chatLinks = optional(.chatLinks)
         richContent = optional(.richContent)
+        chatStat = optional(.chatStat)
         iconRefs = optional(.iconRefs)
         commandReceipts = optional(.commandReceipts)
         snapshotTruncation = optional(.snapshotTruncation)
@@ -797,7 +800,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     }
     private enum CodingKeys: String, CodingKey {
         case version, epoch, controlAuth, controlAvailable, commands, events, fullEvents, pairing, network, agentAddress, idempotency, routes, createOptions, agentSettings, agentState, providerControl, providerControlV2, providerStartV2
-        case commandReceipts, iconRefs, projectState, finishedQuickAgents, chatControls, access, chatLinks, slashCommands, permissions, helperRequests, attachments, terminal, orchestration, contextWindow, dispatcher, helperRouting, shellReattach
+        case commandReceipts, iconRefs, projectState, finishedQuickAgents, chatControls, access, chatLinks, chatStat, slashCommands, permissions, helperRequests, attachments, terminal, orchestration, contextWindow, dispatcher, helperRouting, shellReattach
         case richContent, client, grantRequests, appUpdate, snapshotTruncation, projectLinks, managedCreate, linkedProjectState
     }
 }

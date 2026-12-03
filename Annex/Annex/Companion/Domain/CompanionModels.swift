@@ -155,6 +155,7 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     var richContentAvailable: Bool? = nil
     /// The desktop says what a chat link names and lists folders (`chatLinks` v1).
     var canResolveLinks = false
+    var canStatFiles = false
     var canSpawn = false
     /// The desktop creates durable agents (`agent.create` and create options v1). Older ones offer quick agents only.
     var canCreateDurable = false
@@ -1005,6 +1006,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     /// Uploads one image for a later send and returns its desktop id.
     func upload(_ image: CompanionImageAttachment, target: CompanionTarget) async throws -> String
     func wake(_ target: CompanionTarget, resume: Bool, clientCommandID: String) async throws
+    func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String>
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent
     /// What a chat link names on the desktop (`chatLinks` v1). `href` is the link as the agent wrote it, or a listed folder entry's path.
     func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget
@@ -1124,6 +1126,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func wake(_ target: CompanionTarget, resume: Bool, clientCommandID: String) async throws {
         throw CompanionServiceError.unavailable("This desktop does not support waking this agent.")
     }
+    func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> { [] }
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
         throw CompanionServiceError.unavailable("Rich content is unavailable. Enable Rich chat content on your desktop and use a compatible Annex version.")
     }
