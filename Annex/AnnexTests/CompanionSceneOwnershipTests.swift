@@ -429,7 +429,19 @@ import Darwin
             window.rootViewController = UIHostingController(rootView: CompanionAppRoot(runtimeLifetime: lifetime).environment(\.scenePhase, .active))
             window.makeKeyAndVisible()
             try await wait { runtimes.last?.value?.restoredHostIDs != nil }
-            if let previousRelease { await fulfillment(of: [previousRelease], timeout: 30) }
+            if let previousRelease {
+                let previousClients = Array(clients.dropLast())
+                let diagnostic = Task { @MainActor in
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    let addresses = previousClients.compactMap { weak -> String? in
+                        guard let value = weak.value else { return nil }
+                        return String(describing: Unmanaged.passUnretained(value).toOpaque())
+                    }
+                    if !addresses.isEmpty { print("SCENE_RETAINED pid=\(getpid()) clients=\(addresses.joined(separator: ","))") }
+                }
+                await fulfillment(of: [previousRelease], timeout: 30)
+                diagnostic.cancel()
+            }
             XCTAssertTrue(runtimes.dropLast().allSatisfy { $0.value == nil }, "Previous runtimes must deallocate")
             XCTAssertTrue(presenters.dropLast().allSatisfy { $0.value == nil }, "Previous feedback presenters must deallocate")
             XCTAssertTrue(clients.dropLast().allSatisfy { $0.value == nil }, "Previous feedback clients must deallocate")
