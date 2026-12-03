@@ -128,6 +128,8 @@ enum CompanionConnection: Equatable, Sendable {
 }
 
 struct CompanionHost: Identifiable, Sendable, Equatable {
+    /// Authenticated persistent pairing scope for local HTML consent; never a host name or file-supplied identity.
+    var contentPermissionScope: String? = nil
     var desktopClient: AnnexPeerClientInfo? = nil
     var desktopVersionDisplay: String { desktopClient?.versionDisplay ?? "Version: unknown · Build: unknown" }
     var id: String

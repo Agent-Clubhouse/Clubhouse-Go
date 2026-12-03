@@ -46,8 +46,12 @@ import XCTest
         let tree = app.scrollViews["companion-json-tree"]
         XCTAssertTrue(tree.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["name: \"Café\""].exists)
-        let container = app.disclosureTriangles.firstMatch
-        if container.exists { container.tap(); container.tap() }
+        let container = app.buttons.matching(identifier: "companion-json-container").firstMatch
+        XCTAssertTrue(container.waitForExistence(timeout: 5))
+        container.tap()
+        XCTAssertFalse(app.staticTexts["name: \"Café\""].exists)
+        container.tap()
+        XCTAssertTrue(app.staticTexts["name: \"Café\""].exists)
         app.switches["Pretty-printed text"].tap()
         let source = app.textViews["companion-file-source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))

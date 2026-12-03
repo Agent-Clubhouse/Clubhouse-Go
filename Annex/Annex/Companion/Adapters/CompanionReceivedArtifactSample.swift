@@ -2,7 +2,7 @@
 import Foundation
 import ClubhouseTransport
 
-/// Exact response-only subset of received-artifact-previews-v1.json at desktop ebcc0d2a.
+/// Exact response-only subset of received-artifact-previews-v1.json at desktop aa56c49f.
 /// Archive source bytes are deliberately excluded. Full fixture + provenance are vendored under Tests/Fixtures.
 @MainActor enum CompanionReceivedArtifactSample {
     private static let json = #"""

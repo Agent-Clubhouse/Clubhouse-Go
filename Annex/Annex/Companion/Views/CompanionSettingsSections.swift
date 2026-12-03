@@ -50,6 +50,11 @@ struct CompanionSettingsSections: View {
             if store.hosts.isEmpty { Text("Pair a desktop to manage agents.").foregroundStyle(.secondary) }
         }
         Section("This phone") {
+            if !CompanionHTMLConsentStore.shared.grants.isEmpty {
+                NavigationLink { CompanionHTMLPermissionSettings() } label: {
+                    CompanionSettingsRowLabel("HTML remote permissions", symbol: "network", tone: .secondary)
+                }.accessibilityIdentifier("settings-html-permissions")
+            }
             NavigationLink {
                 CompanionIdleProjectSettings(store: store, preferences: preferences)
             } label: {

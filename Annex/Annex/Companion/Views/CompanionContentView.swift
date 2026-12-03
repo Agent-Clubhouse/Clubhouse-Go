@@ -251,6 +251,10 @@ private struct CompanionContentPage: View {
                                     }
                                     return bytes
                                 })
+                        } else if CompanionHTMLPreviewPolicy.enabled, CompanionHTMLPreviewPolicy.isHTML(content) {
+                            CompanionHTMLFileView(content: content, identity: store.host(for: target)?.contentPermissionScope.map {
+                                .init(hostID: target.hostID, pairingScope: $0, projectID: target.projectID, desktopPath: content.desktopPath)
+                            })
                         } else if CompanionSyntaxPreview.extensions.contains((content.name as NSString).pathExtension.lowercased()) || (content.name as NSString).pathExtension.lowercased() == "csv" {
                             CompanionStructuredFileView(content: content)
                         } else {

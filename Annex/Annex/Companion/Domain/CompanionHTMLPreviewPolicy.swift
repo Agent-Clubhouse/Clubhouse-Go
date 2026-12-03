@@ -7,6 +7,13 @@ nonisolated enum CompanionHTMLPreviewPolicy {
     static let maximumSourceBytes = 512 * 1024
     static let watchdogSeconds: Double = 5
     static let scheme = "clubhouse-html-preview"
+    static var enabled: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--companion-preview") && ProcessInfo.processInfo.arguments.contains("--companion-preview-html-sandbox")
+        #else
+        false
+        #endif
+    }
     static func isHTML(_ content: CompanionContent) -> Bool {
         content.kind == "text" && ["html", "htm"].contains((content.name as NSString).pathExtension.lowercased())
     }
@@ -20,10 +27,10 @@ nonisolated enum CompanionHTMLPreviewPolicy {
         func allow(_ pattern: String) { rules.append(["trigger": ["url-filter": pattern], "action": ["type": "ignore-previous-rules"]]) }
         allow("^" + NSRegularExpression.escapedPattern(for: documentURL.absoluteString) + "$")
         // Embedded data is allowed by the shared policy, never local/relative files.
-        allow("^(data|blob):")
+        rules.append(["trigger": ["url-filter": "^(data|blob):", "resource-type": ["image", "font", "media"]], "action": ["type": "ignore-previous-rules"]])
         if remote {
-            allow("^https?://")
-            rules.append(["trigger": ["url-filter": ".*", "resource-type": ["websocket", "popup", "child-document"]], "action": ["type": "block"]])
+            rules.append(["trigger": ["url-filter": "^https?://", "resource-type": ["image", "style-sheet", "script", "font", "fetch"]], "action": ["type": "ignore-previous-rules"]])
+            rules.append(["trigger": ["url-filter": ".*", "resource-type": ["websocket", "popup", "child-document", "ping", "csp-report", "other"]], "action": ["type": "block"]])
             rules.append(["trigger": ["url-filter": "^https?://(localhost|127\\.|0\\.|10\\.|192\\.168\\.|169\\.254\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|\\[)", "url-filter-is-case-sensitive": false], "action": ["type": "block"]])
             rules.append(["trigger": ["url-filter": ".*"], "action": ["type": "block-cookies"]])
         }
@@ -35,8 +42,11 @@ nonisolated enum CompanionHTMLPreviewPolicy {
       const deny = (object, name) => {
         Object.defineProperty(object, name, {value: undefined, writable: false, configurable: false});
       };
-      for (const name of ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel','WebTransport','Worker','SharedWorker']) deny(globalThis, name);
-      for (const name of ['mediaDevices','getUserMedia','webkitGetUserMedia','mozGetUserMedia','getDisplayMedia']) deny(navigator, name);
+      for (const name of Object.getOwnPropertyNames(globalThis).filter(name => /^(RTC|webkitRTC|mozRTC)/.test(name))) deny(globalThis, name);
+      for (const name of ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel','WebTransport','Worker','SharedWorker']) {
+        if (!Object.getOwnPropertyDescriptor(globalThis, name) || Object.getOwnPropertyDescriptor(globalThis, name).configurable) deny(globalThis, name);
+      }
+      for (const name of ['mediaDevices','getUserMedia','webkitGetUserMedia','mozGetUserMedia','getDisplayMedia','sendBeacon']) deny(navigator, name);
       Object.defineProperty(globalThis, '__clubhousePreviewRealtimeDisabled', {value: true, writable: false, configurable: false});
     })();
     """#
@@ -45,13 +55,14 @@ nonisolated enum CompanionHTMLPreviewPolicy {
     static func document(_ source: String) throws -> Data {
         guard source.utf8.count <= maximumSourceBytes else { throw CompanionStructuredPreviewError.limit }
         let bytes = Array(source.utf8)
-        var output: [UInt8] = [], index = 0, rawTag: String?
+        var output: [UInt8] = [], index = 0, rawTag: String?, suppressRaw = false, suppressClosing = false
         while index < bytes.count {
             if let raw = rawTag {
                 let tail = String(decoding: bytes[index...], as: UTF8.self)
-                guard let end = tail.range(of: "</" + raw, options: .caseInsensitive) else { output.append(contentsOf: bytes[index...]); break }
+                guard let end = tail.range(of: "</" + raw, options: .caseInsensitive) else { if !suppressRaw { output.append(contentsOf: bytes[index...]) }; break }
                 let prefix = tail[..<end.lowerBound].utf8
-                output.append(contentsOf: prefix); index += prefix.count; rawTag = nil
+                if !suppressRaw { output.append(contentsOf: prefix) }
+                index += prefix.count; rawTag = nil; suppressClosing = suppressRaw; suppressRaw = false
             }
             guard index < bytes.count else { break }
             if bytes[index] != 60 { output.append(bytes[index]); index += 1; continue }
@@ -68,26 +79,27 @@ nonisolated enum CompanionHTMLPreviewPolicy {
             let token = String(decoding: bytes[start..<index], as: UTF8.self)
             let lower = token.lowercased()
             let name = lower.dropFirst().drop(while: { $0.isWhitespace }).prefix(while: { $0.isLetter || $0 == "/" })
+            if suppressClosing { suppressClosing = false; continue }
             if name == "base" || name == "meta" { continue }
             if name == "link", ["dns-prefetch", "preconnect", "prefetch", "prerender", "modulepreload"].contains(where: { lower.contains($0) }) { continue }
-            if name == "script", lower.contains("speculationrules") { rawTag = "script"; continue }
+            if name == "script", lower.contains("speculationrules") { rawTag = "script"; suppressRaw = true; continue }
             output.append(contentsOf: bytes[start..<index])
             if name == "script" || name == "style" { rawTag = String(name) }
         }
-        return Data("<!doctype html><meta charset=\"utf-8\">".utf8) + Data(output)
+        return Data("<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>img,canvas{max-width:100% !important}</style>".utf8) + Data(output)
     }
 }
 
 nonisolated struct CompanionHTMLIdentity: Sendable, Equatable {
     let fileID: String?
     let projectID: String
-    init(hostID: String, projectID: String, desktopPath: String?) {
+    init(hostID: String, pairingScope: String, projectID: String, desktopPath: String?) {
         func hash(_ fields: [String]) -> String {
             let value = fields.map { "\($0.utf8.count):\($0)" }.joined()
             return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
         }
-        self.projectID = hash(["project-v1", hostID, projectID])
-        fileID = desktopPath.map { hash(["file-v1", hostID, projectID, $0]) }
+        self.projectID = hash(["project-v1", hostID, pairingScope, projectID])
+        fileID = desktopPath.map { hash(["file-v1", hostID, pairingScope, projectID, $0]) }
     }
 }
 
@@ -98,9 +110,18 @@ nonisolated struct CompanionHTMLIdentity: Sendable, Equatable {
         let identifier: String
         var id: String { scope.rawValue + ":" + identifier }
     }
-    static let shared = CompanionHTMLConsentStore(defaults: .standard)
+    static let shared: CompanionHTMLConsentStore = {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview") {
+            let suite = "companion-preview-html"
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            return .init(defaults: UserDefaults(suiteName: suite)!)
+        }
+        #endif
+        return .init(defaults: .standard)
+    }()
     private let defaults: UserDefaults
-    private(set) var grants: [Grant]
+    private(set) var grants: [Grant] = []
     private let key = "companion.htmlRemoteGrants.v1"
     init(defaults: UserDefaults) {
         self.defaults = defaults

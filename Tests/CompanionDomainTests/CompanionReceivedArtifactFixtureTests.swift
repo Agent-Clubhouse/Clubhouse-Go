@@ -1,71 +1,82 @@
-import XCTest
+import Foundation
+import Testing
 import ClubhouseTransport
 @testable import CompanionDomain
 
-final class CompanionReceivedArtifactFixtureTests: XCTestCase {
+@Suite struct CompanionReceivedArtifactFixtureTests {
     private func fixture() throws -> AnnexJSON {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         return try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: root.appendingPathComponent("Fixtures/AnnexContract/received-artifact-previews-v1.json")))
     }
-    func testPublishedCapabilityAndInboxAndRolloutGate() throws {
+    @Test func testPublishedCapabilityAndInboxAndRolloutGate() throws {
         let fixture = try fixture()
-        let capability = try XCTUnwrap(fixture["capabilities"]?["receivedArtifacts"]).decode(AnnexReceivedArtifactCapability.self)
-        XCTAssertTrue(capability.isSupported)
-        XCTAssertFalse(CompanionReceivedArtifactRollout.enabled)
-        XCTAssertNil(fixture["legacyCapabilities"]?["receivedArtifacts"])
-        let body = try XCTUnwrap(fixture["inbox"])
-        XCTAssertThrowsError(try CompanionReceivedArtifactInbox(json: body, capabilityAvailable: false))
+        let capability = try #require(fixture["capabilities"]?["receivedArtifacts"]).decode(AnnexReceivedArtifactCapability.self)
+        #expect(capability.isSupported)
+        #expect(!(CompanionReceivedArtifactRollout.enabled))
+        #expect(fixture["legacyCapabilities"]?["receivedArtifacts"] == nil)
+        let body = try #require(fixture["inbox"])
+        #expect(throws: (any Error).self) { try CompanionReceivedArtifactInbox(json: body, capabilityAvailable: false) }
         let inbox = try CompanionReceivedArtifactInbox(json: body, capabilityAvailable: true)
-        XCTAssertEqual(inbox.artifacts.count, 2)
-        XCTAssertEqual(inbox.artifacts[1].previewStatus, "Too large to preview")
-        XCTAssertFalse(inbox.artifacts[1].previewAvailable)
+        #expect(inbox.artifacts.count == 2)
+        #expect(inbox.artifacts[1].previewStatus == "Too large to preview")
+        #expect(!(inbox.artifacts[1].previewAvailable))
     }
-    func testEveryPublishedContentEnvelopeDecodesUsingDetectedKind() throws {
+    @Test func testEveryPublishedContentEnvelopeDecodesUsingDetectedKind() throws {
         let fixture = try fixture()
-        guard case .object(let previews)? = fixture["previews"] else { return XCTFail("Missing published previews") }
+        guard case .object(let previews)? = fixture["previews"] else { Issue.record("Missing published previews"); return }
         for (name, body) in previews {
             let preview = try CompanionReceivedArtifactPreview(json: body, capabilityAvailable: true, zipCapabilityAvailable: true)
-            XCTAssertEqual(preview.content.name, body["name"]?.string, name)
-            XCTAssertEqual(preview.content.kind, body["kind"]?.string, name)
-            XCTAssertEqual(preview.content.size, body["size"]?.integer.map(Int.init), name)
-            if name == "sniffMismatch" { XCTAssertTrue(preview.typeMismatch); XCTAssertEqual(preview.content.kind, "image"); XCTAssertEqual(preview.reportedType, "zip") }
-            if name == "overStagingCap" { XCTAssertEqual(preview.unavailableReason, "preview_staging_limit"); XCTAssertTrue(preview.content.tooLarge) }
-            XCTAssertThrowsError(try CompanionReceivedArtifactPreview(json: body, capabilityAvailable: false, zipCapabilityAvailable: true))
+            #expect(preview.content.name == body["name"]?.string, Comment(rawValue: name))
+            #expect(preview.content.kind == body["kind"]?.string, Comment(rawValue: name))
+            #expect(preview.content.size == body["size"]?.integer.map(Int.init), Comment(rawValue: name))
+            if name == "sniffMismatch" { #expect(preview.typeMismatch); #expect(preview.content.kind == "image"); #expect(preview.reportedType == "binary") }
+            if name == "overStagingCap" { #expect(preview.unavailableReason == "preview_staging_limit"); #expect(preview.content.tooLarge) }
+            #expect(throws: (any Error).self) { try CompanionReceivedArtifactPreview(json: body, capabilityAvailable: false, zipCapabilityAvailable: true) }
         }
-        XCTAssertEqual(previews.count, 9)
+        #expect(previews.count == 9)
     }
-    func testEveryPublishedZIPCaseOnBothSurfaces() throws {
+    @Test func testEveryPublishedZIPCaseOnBothSurfaces() throws {
         let fixture = try fixture()
-        guard case .array(let cases)? = fixture["zipCases"] else { return XCTFail("Missing ZIP matrix") }
+        guard case .array(let cases)? = fixture["zipCases"] else { Issue.record("Missing ZIP matrix"); return }
         for item in cases {
             for surface in ["response", "artifactResponse"] {
-                let response = try XCTUnwrap(item[surface]); let body = try XCTUnwrap(response["json"])
+                let response = try #require(item[surface]); let body = try #require(response["json"])
                 if response["status"]?.integer == 200 {
                     let listing = try CompanionZIPListing(json: body, capabilityAvailable: true)
-                    XCTAssertEqual(listing.entryCount, body["entryCount"]?.integer)
+                    #expect(listing.entryCount == body["entryCount"]?.integer)
                     if item["name"]?.string == "traversal-names" {
-                        XCTAssertEqual(listing.entries.map(\.name), ["../outside.txt", "/absolute.txt", "C:\\not-a-destination.txt"])
+                        #expect(listing.entries.map(\.name) == ["../outside.txt", "/absolute.txt", "C:\\not-a-destination.txt"])
                     }
-                    if listing.truncated { XCTAssertEqual(listing.entries.count, 1000); XCTAssertEqual(listing.entryCount, 1001) }
-                    if surface == "artifactResponse" { XCTAssertNoThrow(try CompanionReceivedArtifactPreview(json: body, capabilityAvailable: true, zipCapabilityAvailable: true)) }
+                    if listing.truncated { #expect(listing.entries.count == 1000); #expect(listing.entryCount == 1001) }
+                    if surface == "artifactResponse" { #expect(throws: Never.self) { try CompanionReceivedArtifactPreview(json: body, capabilityAvailable: true, zipCapabilityAvailable: true) } }
                 } else {
-                    XCTAssertEqual(response["status"]?.integer, 422)
-                    XCTAssertEqual(CompanionReceivedArtifactFailure(status: 422, json: body), .zipUnavailable)
-                    XCTAssertThrowsError(try CompanionZIPListing(json: body, capabilityAvailable: true))
+                    #expect(response["status"]?.integer == 422)
+                    #expect(CompanionReceivedArtifactFailure(status: 422, json: body) == .zipUnavailable)
+                    #expect(throws: (any Error).self) { try CompanionZIPListing(json: body, capabilityAvailable: true) }
                 }
             }
             // source.base64 is deliberately never decoded/extracted by the phone.
         }
-        XCTAssertGreaterThanOrEqual(cases.count, 8)
+        #expect(cases.count >= 8)
     }
-    func testEveryPublishedErrorHasHonestStateAndNeverSuccess() throws {
+    @Test func testEveryPublishedErrorHasHonestStateAndNeverSuccess() throws {
         let fixture = try fixture()
-        guard case .object(let errors)? = fixture["errors"] else { return XCTFail("Missing published errors") }
+        guard case .object(let errors)? = fixture["errors"] else { Issue.record("Missing published errors"); return }
         for (name, response) in errors {
-            let failure = CompanionReceivedArtifactFailure(status: Int(try XCTUnwrap(response["status"]?.integer)), json: try XCTUnwrap(response["json"]))
-            XCTAssertNotEqual(failure, .other, name)
-            if name == "notReady" { XCTAssertEqual(failure.message, "Prepare this on the desktop to preview") }
+            let failure = CompanionReceivedArtifactFailure(status: Int(try #require(response["status"]?.integer)), json: try #require(response["json"]))
+            #expect(failure != .other, Comment(rawValue: name))
+            if name == "notReady" { #expect(failure.message == "Prepare this on the desktop to preview") }
         }
-        XCTAssertEqual(errors.count, 9)
+        #expect(errors.count == 9)
     }
+    @Test func hashAndInspectionMismatchesAreRefusalsNeverPreviewEnvelopes() {
+        // The receiver deliberately folds these failures into artifact_unavailable;
+        // they differ from the filename-hint/sniffMismatch success fixture.
+        for _ in ["sender hash mismatch", "sender inspection mismatch"] {
+            let refusal: AnnexJSON = .object(["error": .string("artifact_unavailable")])
+            #expect(CompanionReceivedArtifactFailure(status: 404, json: refusal) == .unavailable)
+            #expect(throws: (any Error).self) { try CompanionReceivedArtifactPreview(json: refusal, capabilityAvailable: true, zipCapabilityAvailable: true) }
+        }
+    }
+
 }
