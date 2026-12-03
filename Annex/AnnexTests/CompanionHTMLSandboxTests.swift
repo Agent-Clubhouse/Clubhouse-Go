@@ -39,17 +39,20 @@ import WebKit
         XCTAssertEqual(try await view.evaluateJavaScript("typeof window.webkit?.messageHandlers?.clubhouse") as? String, "undefined")
     }
     func testBusyLoopRetiresFromNativeWatchdogAndReleasesGuest() async {
-        let stopped = expectation(description: "Native watchdog retires the runaway view")
-        let started = Date()
-        _ = start(CompanionHTMLFixtureSample.sources["busy-loop.html"]!) { reason in
-            XCTAssertTrue(reason.contains("5 seconds")); self.webView = nil; stopped.fulfill()
+        for remote in [false, true] {
+            let stopped = expectation(description: "Native watchdog retires the runaway view, remote=\(remote)")
+            let started = Date()
+            _ = start(CompanionHTMLFixtureSample.sources["busy-loop.html"]!, remote: remote) { reason in
+                XCTAssertTrue(reason.contains("5 seconds")); self.webView = nil; stopped.fulfill()
+            }
+            await fulfillment(of: [stopped], timeout: 8)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 8)
+            XCTAssertTrue(coordinator?.retired == true)
+            XCTAssertNil(coordinator?.document.data)
+            coordinator = nil; webView = nil
         }
-        // This expectation is delivered by native code, outside the blocked WebContent loop.
-        await fulfillment(of: [stopped], timeout: 8)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 8)
-        XCTAssertTrue(coordinator?.retired == true)
-        XCTAssertNil(coordinator?.document.data)
     }
+
     func testPublishedNonBudgetHostileFixturesCannotLeaveTheAdmittedDocument() async throws {
         let fixtures = ["escape-origin", "meta-refresh", "base-href", "nested-srcdoc", "data-navigation", "blob-navigation", "form-action", "dns-prefetch", "webrtc", "window-open-top"]
         for remote in [false, true] {
@@ -66,13 +69,20 @@ import WebKit
             }
         }
     }
-    func testFreshDataStoreAndNativeProcessLossRetainSourceReason() async {
+    func testFreshDataStoreAndNativeProcessLossRetainSourceReason() async throws {
         let first = start("<h1>First preview</h1>")
         let firstStore = first.configuration.websiteDataStore
+        // Native positive control: a synthetic cookie in the first ephemeral store must not enter a new store.
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [.domain: "cookie.html-preview-test.invalid", .path: "/", .name: "native-probe", .value: "synthetic"]))
+        await firstStore.httpCookieStore.setCookie(cookie)
+        let firstCookies = await firstStore.httpCookieStore.getAllCookies()
+        XCTAssertTrue(firstCookies.contains { $0.name == "native-probe" })
         coordinator?.retire()
         var reason: String?
         let second = start("<h1>Second preview</h1>", stopped: { reason = $0 })
         XCTAssertFalse(firstStore === second.configuration.websiteDataStore)
+        let secondCookies = await second.configuration.websiteDataStore.httpCookieStore.getAllCookies()
+        XCTAssertFalse(secondCookies.contains { $0.name == "native-probe" })
         coordinator?.webViewWebContentProcessDidTerminate(second)
         XCTAssertTrue(coordinator?.retired == true)
         XCTAssertNil(coordinator?.document.data)
