@@ -1,0 +1,132 @@
+{
+  "head": "30926c0f35bc1324b78f9a223287f4b6c12559ba",
+  "beforeHead": "dde28a60b0e8782f0288153c6662f8a790478fd8",
+  "beforeBase": "dc4bceb8c",
+  "beforeOverlay": "Synthetic fixture + capture test only; viewer unchanged",
+  "package": {
+    "passed": 20,
+    "suites": 3,
+    "logSHA256": "b40065f8270aaf0adc6c675d7bcfca4c5d2e11bf9706bf6ae30eae8ed90a19be"
+  },
+  "ui": {
+    "devicesAndConfigurations": [
+      {
+        "device": {
+          "architecture": "arm64",
+          "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+          "deviceName": "go-previews-26.5",
+          "modelName": "iPhone 17 Pro",
+          "osBuildNumber": "23F73",
+          "osVersion": "26.5",
+          "platform": "iOS Simulator"
+        },
+        "expectedFailures": 0,
+        "failedTests": 0,
+        "passedTests": 5,
+        "skippedTests": 0,
+        "testPlanConfiguration": {
+          "configurationId": "1",
+          "configurationName": "Test Scheme Action"
+        }
+      }
+    ],
+    "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+    "expectedFailures": 0,
+    "failedTests": 0,
+    "finishTime": 1796315361.115,
+    "passedTests": 5,
+    "result": "Passed",
+    "skippedTests": 0,
+    "startTime": 1796315266.596,
+    "statistics": [],
+    "testFailures": [],
+    "title": "Test - ClubhouseGo",
+    "topInsights": [],
+    "totalTestCount": 5
+  },
+  "beforeUI": {
+    "devicesAndConfigurations": [
+      {
+        "device": {
+          "architecture": "arm64",
+          "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+          "deviceName": "go-previews-26.5",
+          "modelName": "iPhone 17 Pro",
+          "osBuildNumber": "23F73",
+          "osVersion": "26.5",
+          "platform": "iOS Simulator"
+        },
+        "expectedFailures": 0,
+        "failedTests": 0,
+        "passedTests": 1,
+        "skippedTests": 0,
+        "testPlanConfiguration": {
+          "configurationId": "1",
+          "configurationName": "Test Scheme Action"
+        }
+      }
+    ],
+    "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+    "expectedFailures": 0,
+    "failedTests": 0,
+    "finishTime": 1796313754.463,
+    "passedTests": 1,
+    "result": "Passed",
+    "skippedTests": 0,
+    "startTime": 1796313724.684,
+    "statistics": [],
+    "testFailures": [],
+    "title": "Test - ClubhouseGo",
+    "topInsights": [],
+    "totalTestCount": 1
+  },
+  "appTree": "8fda1ea0ab91e6b276568ab4bb64618a17ba2c99",
+  "uiTestTree": "bdeaf3af646496bc35677a6507c8b885f2a3d506",
+  "captures": {
+    "before-csv.png": {
+      "sha256": "2101bdfdf0913b41f35e461ad11c38988965b47ae439fd3b78b4c600516e9da6",
+      "test": "CompanionStructuredFileUITests/testSampleFilesBeforeAndAfter()",
+      "timestamp": 1796313753.486
+    },
+    "before-json.png": {
+      "sha256": "92c4a4d377fb45b69750ce935f25599b51a1bddb6a11408f958f6c9fd109342e",
+      "test": "CompanionStructuredFileUITests/testSampleFilesBeforeAndAfter()",
+      "timestamp": 1796313749.134
+    },
+    "before-swift.png": {
+      "sha256": "548bfe26d236fcd16dea25f4164a54028506e740d3a29d1489ee9fc5ec95ad59",
+      "test": "CompanionStructuredFileUITests/testSampleFilesBeforeAndAfter()",
+      "timestamp": 1796313744.832
+    },
+    "code-line-notice.png": {
+      "sha256": "7d20f448da4e11b16cda15a9374755cd0a55e1d24ddfa82b606cb0c941db9dc7",
+      "test": "CompanionStructuredFileUITests/testCodeHasExactSourceWrapAndLineNavigation()",
+      "timestamp": 1796315308.125
+    },
+    "partial-json-source.png": {
+      "sha256": "899fc1443f39e89b418b59f0f442c874f5caee8a7d1293a98e34198e0dce04d0",
+      "test": "CompanionStructuredFileUITests/testCSVTableAndPartialJSONSourceFallback()",
+      "timestamp": 1796315324.264
+    },
+    "json-source.png": {
+      "sha256": "5875b23f433e9207c7cc239186033226b346312ac3490666e325c93881051ff1",
+      "test": "CompanionStructuredFileUITests/testJSONTreeCollapsesAndPrettyViewKeepsExactSourceSeparate()",
+      "timestamp": 1796315340.475
+    },
+    "after-csv.png": {
+      "sha256": "d910be848c7b6dbf3f4bd5738dee8d9cbcc852b80b33e4a3533a71f83e4024f2",
+      "test": "CompanionStructuredFileUITests/testSampleFilesBeforeAndAfter()",
+      "timestamp": 1796315360.138
+    },
+    "after-json.png": {
+      "sha256": "cb7ad45ffec19312da36dc5d5b00953714ccba45a9bc257ec27bf18253f67511",
+      "test": "CompanionStructuredFileUITests/testSampleFilesBeforeAndAfter()",
+      "timestamp": 1796315355.854
+    },
+    "after-swift.png": {
+      "sha256": "797f0562fca86699f9a9ee40bbb28d8f43e7dec957ac888fda78d57940fe778f",
+      "test": "CompanionStructuredFileUITests/testSampleFilesBeforeAndAfter()",
+      "timestamp": 1796315351.585
+    }
+  }
+}
