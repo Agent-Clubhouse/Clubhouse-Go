@@ -1,0 +1,124 @@
+import Foundation
+import CryptoKit
+import Observation
+
+/// iOS mapping: desktop docs/html-preview-policy.md at 3c2d3142. Active rendering remains gated for security review.
+nonisolated enum CompanionHTMLPreviewPolicy {
+    static let maximumSourceBytes = 512 * 1024
+    static let watchdogSeconds: Double = 5
+    static let scheme = "clubhouse-html-preview"
+    static func isHTML(_ content: CompanionContent) -> Bool {
+        content.kind == "text" && ["html", "htm"].contains((content.name as NSString).pathExtension.lowercased())
+    }
+    static func csp(remote: Bool) -> String {
+        let network = remote ? " http: https:" : ""
+        return "default-src 'none'; script-src 'unsafe-inline'\(network); style-src 'unsafe-inline'\(network); img-src data: blob:\(network); font-src data: blob:\(network); media-src data: blob:; connect-src \(remote ? "http: https:" : "'none'"); frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts"
+    }
+    /// These are ordinary content rules, not a claim of OS-level denial for WebRTC.
+    static func rules(remote: Bool, documentURL: URL) throws -> String {
+        var rules: [[String: Any]] = [["trigger": ["url-filter": ".*"], "action": ["type": "block"]]]
+        func allow(_ pattern: String) { rules.append(["trigger": ["url-filter": pattern], "action": ["type": "ignore-previous-rules"]]) }
+        allow("^" + NSRegularExpression.escapedPattern(for: documentURL.absoluteString) + "$")
+        // Embedded data is allowed by the shared policy, never local/relative files.
+        allow("^(data|blob):")
+        if remote {
+            allow("^https?://")
+            rules.append(["trigger": ["url-filter": ".*", "resource-type": ["websocket", "popup", "child-document"]], "action": ["type": "block"]])
+            rules.append(["trigger": ["url-filter": "^https?://(localhost|127\\.|0\\.|10\\.|192\\.168\\.|169\\.254\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|\\[)", "url-filter-is-case-sensitive": false], "action": ["type": "block"]])
+            rules.append(["trigger": ["url-filter": ".*"], "action": ["type": "block-cookies"]])
+        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: rules), as: UTF8.self)
+    }
+    /// Installed at document start in every frame, in the page world, with no app/IPC bridge.
+    static let disableRealtime = #"""
+    (() => {
+      const deny = (object, name) => {
+        Object.defineProperty(object, name, {value: undefined, writable: false, configurable: false});
+      };
+      for (const name of ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel','WebTransport','Worker','SharedWorker']) deny(globalThis, name);
+      for (const name of ['mediaDevices','getUserMedia','webkitGetUserMedia','mozGetUserMedia','getDisplayMedia']) deny(navigator, name);
+      Object.defineProperty(globalThis, '__clubhousePreviewRealtimeDisabled', {value: true, writable: false, configurable: false});
+    })();
+    """#
+
+    /// Filter policy/identity overrides as data while preserving raw script/style bodies.
+    static func document(_ source: String) throws -> Data {
+        guard source.utf8.count <= maximumSourceBytes else { throw CompanionStructuredPreviewError.limit }
+        let bytes = Array(source.utf8)
+        var output: [UInt8] = [], index = 0, rawTag: String?
+        while index < bytes.count {
+            if let raw = rawTag {
+                let tail = String(decoding: bytes[index...], as: UTF8.self)
+                guard let end = tail.range(of: "</" + raw, options: .caseInsensitive) else { output.append(contentsOf: bytes[index...]); break }
+                let prefix = tail[..<end.lowerBound].utf8
+                output.append(contentsOf: prefix); index += prefix.count; rawTag = nil
+            }
+            guard index < bytes.count else { break }
+            if bytes[index] != 60 { output.append(bytes[index]); index += 1; continue }
+            let start = index
+            var quote: UInt8?
+            index += 1
+            while index < bytes.count {
+                let byte = bytes[index]
+                if let current = quote { if byte == current { quote = nil } }
+                else if byte == 34 || byte == 39 { quote = byte }
+                else if byte == 62 { index += 1; break }
+                index += 1
+            }
+            let token = String(decoding: bytes[start..<index], as: UTF8.self)
+            let lower = token.lowercased()
+            let name = lower.dropFirst().drop(while: { $0.isWhitespace }).prefix(while: { $0.isLetter || $0 == "/" })
+            if name == "base" || name == "meta" { continue }
+            if name == "link", ["dns-prefetch", "preconnect", "prefetch", "prerender", "modulepreload"].contains(where: { lower.contains($0) }) { continue }
+            if name == "script", lower.contains("speculationrules") { rawTag = "script"; continue }
+            output.append(contentsOf: bytes[start..<index])
+            if name == "script" || name == "style" { rawTag = String(name) }
+        }
+        return Data("<!doctype html><meta charset=\"utf-8\">".utf8) + Data(output)
+    }
+}
+
+nonisolated struct CompanionHTMLIdentity: Sendable, Equatable {
+    let fileID: String?
+    let projectID: String
+    init(hostID: String, projectID: String, desktopPath: String?) {
+        func hash(_ fields: [String]) -> String {
+            let value = fields.map { "\($0.utf8.count):\($0)" }.joined()
+            return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        self.projectID = hash(["project-v1", hostID, projectID])
+        fileID = desktopPath.map { hash(["file-v1", hostID, projectID, $0]) }
+    }
+}
+
+@Observable @MainActor final class CompanionHTMLConsentStore {
+    enum Scope: String, Codable { case file, project }
+    struct Grant: Codable, Equatable, Identifiable {
+        let scope: Scope
+        let identifier: String
+        var id: String { scope.rawValue + ":" + identifier }
+    }
+    static let shared = CompanionHTMLConsentStore(defaults: .standard)
+    private let defaults: UserDefaults
+    private(set) var grants: [Grant]
+    private let key = "companion.htmlRemoteGrants.v1"
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        grants = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([Grant].self, from: $0) } ?? []
+        grants = Array(grants.filter { $0.identifier.count == 64 && $0.identifier.allSatisfy(\.isHexDigit) }.prefix(200))
+    }
+    func permits(_ identity: CompanionHTMLIdentity) -> Bool {
+        grants.contains { $0.scope == .file ? $0.identifier == identity.fileID : $0.identifier == identity.projectID }
+    }
+    func remember(_ identity: CompanionHTMLIdentity, scope: Scope) {
+        guard let id = scope == .file ? identity.fileID : identity.projectID else { return }
+        let grant = Grant(scope: scope, identifier: id)
+        guard !grants.contains(grant), grants.count < 200 else { return }
+        grants.append(grant); save()
+    }
+    func forget(_ grant: Grant) { grants.removeAll { $0 == grant }; save() }
+    func revoke(_ identity: CompanionHTMLIdentity) {
+        grants.removeAll { $0.scope == .file ? $0.identifier == identity.fileID : $0.identifier == identity.projectID }; save()
+    }
+    private func save() { defaults.set(try? JSONEncoder().encode(grants), forKey: key) }
+}
