@@ -19,6 +19,15 @@ import XCTest
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
+    private func cancelPolicyConfirmation(_ app: XCUIApplication) {
+        let cancel = app.buttons["Cancel"]
+        if cancel.exists { cancel.tap() }
+        else {
+            // iOS can present confirmationDialog as a popover: outside tap is its cancel gesture.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.90)).tap()
+        }
+        XCTAssertTrue(app.buttons["Apply policy"].waitForNonExistence(timeout: 5))
+    }
     func testMissingPolicyReadHidesBothControls() {
         let app = open(offered: false)
         XCTAssertFalse(app.buttons["agent-settings-sandbox"].exists)
@@ -35,11 +44,11 @@ import XCTest
         sandbox.tap(); app.buttons["Full filesystem access"].tap()
         XCTAssertTrue(app.buttons["Apply policy"].waitForExistence(timeout: 5))
         capture(app, "Execution policy — filesystem confirmation")
-        app.buttons["Cancel"].tap()
+        cancelPolicyConfirmation(app)
         XCTAssertTrue(sandbox.label.contains("Read only"))
         approval.tap(); app.buttons["Never ask"].tap()
         XCTAssertTrue(app.buttons["Apply policy"].waitForExistence(timeout: 5))
-        app.buttons["Cancel"].tap()
+        cancelPolicyConfirmation(app)
         XCTAssertTrue(approval.label.contains("Ask when needed"))
     }
     func testStaleRefusalKeepsDesiredPolicyAndShowsTheCurrentDesktopValue() {
@@ -55,8 +64,12 @@ import XCTest
     func testLostReplyChecksTheOriginalRequestBeforeAnotherEdit() {
         let app = open(["--companion-preview-execution-policy-unknown"])
         app.buttons["agent-settings-sandbox"].tap(); app.buttons["Workspace write"].tap()
-        let check = app.buttons["agent-settings-policy-check"]
-        XCTAssertTrue(scrollTo(check, in: app, up: false, maxSwipes: 8))
+        capture(app, "Execution policy — after ambiguous reply")
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "Policy recovery accessibility hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
+        let check = app.buttons["Check previous policy request"]
+        XCTAssertTrue(scrollTo(check, in: app, up: false, maxSwipes: 8), app.debugDescription)
+        XCTAssertTrue(check.isEnabled, check.debugDescription)
         capture(app, "Execution policy — outcome unconfirmed")
         check.tap()
         XCTAssertTrue(check.waitForNonExistence(timeout: 10))
