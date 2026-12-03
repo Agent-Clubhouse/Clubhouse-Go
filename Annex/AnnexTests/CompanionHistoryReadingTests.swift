@@ -61,6 +61,91 @@ import UIKit
         if let scroll = view as? UIScrollView, scroll.bounds.width > 300, scroll.contentSize.height > scroll.bounds.height { return scroll }
         return view.subviews.lazy.compactMap(transcript).first
     }
+    /// Keep the window's root stable. Replacing a visible root while NavigationStack is
+    /// appearing leaves UIKit transitions in flight and can change its native scroll offset later.
+    private final class ReadingHost: UIViewController {
+        private var hosted: UIViewController?
+        private(set) var hasAppeared = false
+        override var shouldAutomaticallyForwardAppearanceMethods: Bool { false }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            hosted?.beginAppearanceTransition(true, animated: animated)
+        }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            hosted?.endAppearanceTransition()
+            hasAppeared = true
+        }
+        override func viewWillDisappear(_ animated: Bool) {
+            hasAppeared = false
+            hosted?.beginAppearanceTransition(false, animated: animated)
+            super.viewWillDisappear(animated)
+        }
+        override func viewDidDisappear(_ animated: Bool) {
+            hosted?.endAppearanceTransition()
+            super.viewDidDisappear(animated)
+        }
+
+        func mount<Content: View>(_ content: Content) {
+            precondition(hosted == nil)
+            loadViewIfNeeded()
+            let child = UIHostingController(rootView: content)
+            addChild(child)
+            child.view.frame = view.bounds
+            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            if hasAppeared { child.beginAppearanceTransition(true, animated: false) }
+            view.addSubview(child.view)
+            child.didMove(toParent: self)
+            if hasAppeared { child.endAppearanceTransition() }
+            hosted = child
+        }
+
+        func unmount() {
+            guard let child = hosted else { return }
+            child.willMove(toParent: nil)
+            if hasAppeared { child.beginAppearanceTransition(false, animated: false) }
+            child.view.removeFromSuperview()
+            if hasAppeared { child.endAppearanceTransition() }
+            child.removeFromParent()
+            hosted = nil
+        }
+    }
+
+    private var deliveredDisplayFrames = 0
+
+    override func setUp() {
+        super.setUp()
+        deliveredDisplayFrames = 0
+    }
+
+    private func attachFixtureSnapshot(in window: UIWindow, framesDelivered: Int, context: String,
+                                       observedScroll: UIScrollView? = nil, bookmark: CompanionReadingBookmark? = nil) {
+        var lines = ["context=\(context) framesDelivered=\(framesDelivered) totalFixtureFrames=\(deliveredDisplayFrames)",
+                     "window bounds=\(window.bounds) key=\(window.isKeyWindow) hidden=\(window.isHidden) alpha=\(window.alpha) rootAppeared=\((window.rootViewController as? ReadingHost)?.hasAppeared.description ?? "n/a")"]
+        func describe(_ scroll: UIScrollView, label: String) {
+            let shown = scroll.convert(scroll.bounds, to: window).intersection(window.bounds)
+            lines.append("\(label)=\(ObjectIdentifier(scroll)) offset=\(scroll.contentOffset) content=\(scroll.contentSize) bounds=\(scroll.bounds) insets=\(scroll.adjustedContentInset) attached=\(scroll.window === window) hidden=\(scroll.isHidden) alpha=\(scroll.alpha) visibleRect=\(shown) animating=\(scroll.isScrollAnimating) delegate=\(String(describing: scroll.delegate))")
+        }
+        if let observedScroll { describe(observedScroll, label: "observedScroll") }
+        func visit(_ view: UIView) {
+            if let scroll = view as? UIScrollView, scroll.bounds.width > 300 { describe(scroll, label: "windowScroll") }
+            view.subviews.forEach(visit)
+        }
+        visit(window)
+        if let bookmark {
+            let viewport = bookmark.viewport, position = bookmark.position
+            lines.append("bookmark entry=\(position.entryID ?? "nil") distance=\(position.distanceFromEntry) offset=\(position.offset) follows=\(position.followsLatest) initialized=\(viewport.hasInitialized) restoring=\(viewport.isRestoring) nativeTop=\(viewport.isScrollingToTop) outcome=\(String(describing: viewport.restoration?.outcome))")
+            lines.append("metrics=\(String(describing: viewport.metrics)) nativeMetrics=\(String(describing: viewport.nativeMetrics)) frameContentHeight=\(String(describing: viewport.frameContentHeight))")
+        }
+        let report = lines.joined(separator: "\n")
+        print("HISTORY_FIXTURE_SNAPSHOT \(report)")
+        let attachment = XCTAttachment(string: report)
+        attachment.name = "Hosted reading fixture — " + context
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     /// Resume after UIKit has had a display opportunity, rather than racing a wall-clock sleep
     /// against a busy simulator. The link owns its target until the one-shot callback invalidates it.
     private final class DisplayFrame: NSObject {
@@ -81,19 +166,22 @@ import UIKit
             let link = CADisplayLink(target: target, selector: #selector(DisplayFrame.delivered(_:)))
             link.add(to: .main, forMode: .common)
         }
+        deliveredDisplayFrames += 1
         try Task.checkCancellation()
     }
 
-    private func waitUntil(in window: UIWindow, file: StaticString = #filePath, line: UInt = #line,
+    private func waitUntil(in window: UIWindow, observedScroll: UIScrollView? = nil,
+                           bookmark: CompanionReadingBookmark? = nil, file: StaticString = #filePath, line: UInt = #line,
                            _ condition: () -> Bool) async throws {
         // Bound delivered layout opportunities, not runner speed. XCTest's per-test watchdog
         // still catches a display server that stops delivering entirely.
         for _ in 0..<300 {
             window.layoutIfNeeded()
             window.rootViewController?.view.layoutIfNeeded()
-            if condition() { return }
+            if (window.rootViewController as? ReadingHost)?.hasAppeared != false, condition() { return }
             try await nextDisplayFrame(in: window)
         }
+        attachFixtureSnapshot(in: window, framesDelivered: 300, context: "settle line \(line)", observedScroll: observedScroll, bookmark: bookmark)
         XCTFail("The hosted reading fixture did not settle after 300 display frames", file: file, line: line)
         throw FixtureDidNotSettle()
     }
@@ -228,14 +316,17 @@ import UIKit
         store.apply(.hosts(hosts))
         await store.load(target)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene); window.frame = scene.screen.bounds
         let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let host = ReadingHost()
+        window.rootViewController = host
         func mount() {
-            window.rootViewController = UIHostingController(rootView: NavigationStack { CompanionConversationView(store: store, agent: agent) })
+            host.mount(NavigationStack { CompanionConversationView(store: store, agent: agent) })
             window.makeKeyAndVisible()
         }
         mount()
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
         let bookmark = store.readingBookmark(for: target)
         try await waitUntil(in: window) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
         let entry = "message:reading-100"
@@ -244,7 +335,7 @@ import UIKit
         let frame = try XCTUnwrap(bookmark.viewport.frames[entry])
         let seed = CompanionReadingPosition(followsLatest: false, entryID: entry,
             distanceFromEntry: 8, offset: frame.lowerBound + 8, shownEntries: bookmark.position.shownEntries)
-        window.rootViewController = nil
+        host.unmount()
         try await nextDisplayFrame(in: window)
         bookmark.position = seed
         mount()
@@ -272,6 +363,9 @@ import UIKit
             while !Task.isCancelled, ContinuousClock.now < deadline {
                 if !bookmark.viewport.hasInitialized, let restore = bookmark.viewport.restoration, restore.outcome == nil {
                     let scroll = try XCTUnwrap(self.transcript(window))
+                    if scroll.contentOffset.y + scroll.adjustedContentInset.top <= 500 {
+                        self.attachFixtureSnapshot(in: window, framesDelivered: 0, context: "yield interception", observedScroll: scroll, bookmark: bookmark)
+                    }
                     XCTAssertGreaterThan(scroll.contentOffset.y + scroll.adjustedContentInset.top, 500)
                     XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
                     XCTAssertTrue(bookmark.viewport.isScrollingToTop)
@@ -304,11 +398,14 @@ import UIKit
         store.apply(.hosts(hosts))
         await store.load(target)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene); window.frame = scene.screen.bounds
         let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
-        window.rootViewController = UIHostingController(rootView: NavigationStack { CompanionConversationView(store: store, agent: agent) })
+        let host = ReadingHost()
+        window.rootViewController = host
+        host.mount(NavigationStack { CompanionConversationView(store: store, agent: agent) })
         window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
         let bookmark = store.readingBookmark(for: target)
         try await waitUntil(in: window) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
         let scroll = try XCTUnwrap(transcript(window))
@@ -375,11 +472,14 @@ import UIKit
         store.apply(.hosts(hosts))
         await store.load(target)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene); window.frame = scene.screen.bounds
         let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
-        window.rootViewController = UIHostingController(rootView: NavigationStack { CompanionConversationView(store: store, agent: agent) })
+        let host = ReadingHost()
+        window.rootViewController = host
+        host.mount(NavigationStack { CompanionConversationView(store: store, agent: agent) })
         window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
         let bookmark = store.readingBookmark(for: target)
         try await waitUntil(in: window) { bookmark.viewport.hasInitialized && bookmark.viewport.metrics?.isAtTrueBottom == true }
         let scroll = try XCTUnwrap(transcript(window))
@@ -393,11 +493,11 @@ import UIKit
         store.apply(.upsert(target, .message(.init(id: "reading-helper", role: .assistant,
             text: String(repeating: "A chunk arriving as the native jump starts. ", count: 100),
             isStreaming: true, subagentID: "preview-helper")), sequence: nil))
-        try await waitUntil(in: window) { scroll.contentSize.height > before }
+        try await waitUntil(in: window, observedScroll: scroll, bookmark: bookmark) { scroll.contentSize.height > before }
         XCTAssertFalse(bookmark.position.followsLatest, "A pending bottom sample cannot take ownership back")
         XCTAssertEqual(bookmark.position.offset, 0, accuracy: 1, "Pending geometry cannot replace the requested top bookmark")
         scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: true)
-        try await waitUntil(in: window) { abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) <= 1 }
+        try await waitUntil(in: window, observedScroll: scroll, bookmark: bookmark) { abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) <= 1 }
         XCTAssertEqual(scroll.contentOffset.y + scroll.adjustedContentInset.top, 0, accuracy: 1,
                        "A same-turn follow command must not cancel native top")
         XCTAssertFalse(bookmark.position.followsLatest)
@@ -411,7 +511,7 @@ import UIKit
         let bottom = max(-scroll.adjustedContentInset.top,
                          scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
         scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
-        try await waitUntil(in: window) { bookmark.position.followsLatest && bookmark.viewport.metrics?.isAtTrueBottom == true }
+        try await waitUntil(in: window, observedScroll: scroll, bookmark: bookmark) { bookmark.position.followsLatest && bookmark.viewport.metrics?.isAtTrueBottom == true }
     }
 
     func testFiveLiveItemsThenHistoryCannotSaveAnOffsetResetAsReadingIntent() async throws {
@@ -422,6 +522,7 @@ import UIKit
         let hosts = CompanionPreviewService.hosts(now: .now)
         loading.apply(.hosts(hosts))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene); window.frame = scene.screen.bounds
         // Explicit paragraphs keep five items taller than the viewport even when iPad wraps less text.
         let paragraphs = Int(ceil((window.bounds.height + 600) / (5 * UIFont.preferredFont(forTextStyle: .body).lineHeight)))
@@ -431,9 +532,11 @@ import UIKit
                 text: liveText)), sequence: nil))
         }
         let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
-        window.rootViewController = UIHostingController(rootView: NavigationStack { CompanionConversationView(store: loading, agent: agent) })
+        let host = ReadingHost()
+        window.rootViewController = host
+        host.mount(NavigationStack { CompanionConversationView(store: loading, agent: agent) })
         window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
         try await waitUntil(in: window) {
             service.historyRequested && self.transcript(window).map {
                 $0.contentOffset.y + $0.adjustedContentInset.top > 500
@@ -471,10 +574,10 @@ import UIKit
         let frame = try XCTUnwrap(bookmark.viewport.frames[entry])
         let seed = CompanionReadingPosition(followsLatest: false, entryID: entry,
             distanceFromEntry: 8, offset: frame.lowerBound + 8, shownEntries: bookmark.position.shownEntries)
-        window.rootViewController = nil
+        host.unmount()
         try await nextDisplayFrame(in: window)
         bookmark.position = seed
-        window.rootViewController = UIHostingController(rootView: NavigationStack { CompanionConversationView(store: loading, agent: agent) })
+        host.mount(NavigationStack { CompanionConversationView(store: loading, agent: agent) })
         window.makeKeyAndVisible()
         try await waitUntil(in: window) { self.isRestored(seed, bookmark: bookmark) }
         XCTAssertEqual(try XCTUnwrap(visibleEntryDistance(entry, bookmark: bookmark)), seed.distanceFromEntry, accuracy: 1)
