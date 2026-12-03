@@ -88,9 +88,12 @@ import UIKit
         }
 
         func mount<Content: View>(_ content: Content) {
+            mount(UIHostingController(rootView: content))
+        }
+
+        func mount(_ child: UIViewController) {
             precondition(hosted == nil)
             loadViewIfNeeded()
-            let child = UIHostingController(rootView: content)
             addChild(child)
             child.view.frame = view.bounds
             child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -208,11 +211,14 @@ import UIKit
             && abs(bookmark.position.distanceFromEntry - expected.distanceFromEntry) <= 1
     }
 
-    func testNativeTopAdapterPreservesTheEnclosingScrollDelegate() throws {
+    func testNativeTopAdapterPreservesTheEnclosingScrollDelegate() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene); window.frame = scene.screen.bounds
         let controller = UIViewController()
-        window.rootViewController = controller
+        let host = ReadingHost()
+        window.rootViewController = host
+        host.mount(controller)
         let scroll = UIScrollView(frame: window.bounds)
         scroll.contentSize = CGSize(width: window.bounds.width, height: window.bounds.height * 3)
         let original = NativeTopDelegate()
@@ -225,7 +231,8 @@ import UIKit
         scroll.addSubview(anchor)
         controller.view.addSubview(scroll)
         window.makeKeyAndVisible()
-        defer { anchor.disconnect(); window.isHidden = true; window.rootViewController = nil }
+        defer { anchor.disconnect(); host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
+        try await waitUntil(in: window) { host.hasAppeared }
         scroll.contentInset = UIEdgeInsets(top: 8, left: 0, bottom: 100, right: 0)
         scroll.bounds.size.height -= 50
         scroll.contentOffset.y = 500
@@ -254,11 +261,14 @@ import UIKit
         XCTAssertTrue(scroll.delegate === replacement, "Dismantling must restore the latest delegate")
     }
 
-    func testNativeTopAdapterSurvivesItsOriginalDelegate() throws {
+    func testNativeTopAdapterSurvivesItsOriginalDelegate() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene); window.frame = scene.screen.bounds
         let controller = UIViewController()
-        window.rootViewController = controller
+        let host = ReadingHost()
+        window.rootViewController = host
+        host.mount(controller)
         let scroll = UIScrollView(frame: window.bounds)
         scroll.contentSize = CGSize(width: window.bounds.width, height: window.bounds.height * 3)
         var original: NativeTopDelegate? = NativeTopDelegate()
@@ -268,7 +278,8 @@ import UIKit
         scroll.addSubview(anchor)
         controller.view.addSubview(scroll)
         window.makeKeyAndVisible()
-        defer { anchor.disconnect(); window.isHidden = true; window.rootViewController = nil }
+        defer { anchor.disconnect(); host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
+        try await waitUntil(in: window) { host.hasAppeared }
         scroll.contentOffset.y = 500
         XCTAssertTrue(scroll.delegate === anchor)
         XCTAssertGreaterThan(original?.scrolls ?? 0, 0)
@@ -278,11 +289,14 @@ import UIKit
         XCTAssertTrue(scroll.delegate === anchor)
     }
 
-    func testNativeTopAdapterPreservesUIKitDefaultsWithoutAnOriginalDelegate() throws {
+    func testNativeTopAdapterPreservesUIKitDefaultsWithoutAnOriginalDelegate() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene); window.frame = scene.screen.bounds
         let controller = UIViewController()
-        window.rootViewController = controller
+        let host = ReadingHost()
+        window.rootViewController = host
+        host.mount(controller)
         let scroll = UIScrollView(frame: window.bounds)
         scroll.contentSize = CGSize(width: window.bounds.width, height: window.bounds.height * 3)
         scroll.maximumZoomScale = 3
@@ -295,7 +309,8 @@ import UIKit
         scroll.addSubview(anchor)
         controller.view.addSubview(scroll)
         window.makeKeyAndVisible()
-        defer { anchor.disconnect(); window.isHidden = true; window.rootViewController = nil }
+        defer { anchor.disconnect(); host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
+        try await waitUntil(in: window) { host.hasAppeared }
         scroll.contentOffset.y = 500
         XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) == true)
         XCTAssertEqual(requests, 1)
@@ -428,9 +443,12 @@ import UIKit
     func testNativeTopRepairIsOneShotAndNewUserIntentDisarmsIt() async throws {
         for intent in ["stalled", "ended", "drag", "navigation"] {
             let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let previousWindow = scene.windows.first(where: \.isKeyWindow)
             let window = UIWindow(windowScene: scene); window.frame = scene.screen.bounds
             let controller = UIViewController()
-            window.rootViewController = controller
+            let host = ReadingHost()
+            window.rootViewController = host
+            host.mount(controller)
             let scroll = UIScrollView(frame: window.bounds)
             scroll.contentSize = CGSize(width: window.bounds.width, height: window.bounds.height * 3)
             let anchor = CompanionNativeScrollTopObserver.Anchor()
@@ -441,7 +459,8 @@ import UIKit
             scroll.addSubview(anchor)
             controller.view.addSubview(scroll)
             window.makeKeyAndVisible()
-            defer { anchor.disconnect(); window.isHidden = true; window.rootViewController = nil }
+            defer { anchor.disconnect(); host.unmount(); window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
+            try await waitUntil(in: window) { host.hasAppeared }
             scroll.contentOffset.y = 500
             XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) == true)
             if intent == "drag" { scroll.delegate?.scrollViewWillBeginDragging?(scroll) }
