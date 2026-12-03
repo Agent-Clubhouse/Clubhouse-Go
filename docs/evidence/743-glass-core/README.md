@@ -1,7 +1,5 @@
 # Glass core review (#743)
 
-Work in progress: after captures and final validation are deferred until the shared Go CPU slot is available.
-
 All images come from the built-in sample desktop (`CompanionPreviewService`), with DEBUG-only, socket-free header-fixture states. No paired desktop or personal content was used.
 
 Before: `27a532a9e` (#739) plus the same sample-state fixture and capture tests. After: the implementation in this PR. Device: one iPhone 17 Pro simulator, iOS 26.5 (23F73).
@@ -10,7 +8,7 @@ Display copies are 603-pixel-wide JPEGs. Contrast checks use the original full-r
 
 The working state has the keyboard open and Interrupt beside Send. Every state includes the other-agent banner. The ready state also shows the sleeping card with a fresh-session Wake action. The terminal state disables the sample desktop's phone terminal attachment so the terminal notice is visible.
 
-The material changes intentionally replace nested glass controls with filled/plain controls, use one 24pt continuous card radius, and apply the composer's palette-owned regular-glass recipe to the surrounding floating surfaces. The native header-pill treatment from #739 is preserved. No existing UI oracle was relaxed.
+The material changes intentionally replace nested glass controls with filled/plain controls, use one 24pt continuous card radius, and apply one palette-owned, tinted regular-glass recipe to the surrounding floating surfaces. The native header-pill treatment from #739 is preserved. No existing UI oracle was relaxed.
 
 ## Light — Catppuccin Latte
 
@@ -48,3 +46,11 @@ The material changes intentionally replace nested glass controls with filled/pla
 | Ready | ![Before ready](terminal-ready-before.jpg) | ![After ready](terminal-ready-after.jpg) |
 | Terminal | ![Before terminal](terminal-terminal-before.jpg) | ![After terminal](terminal-terminal-after.jpg) |
 
+
+## Focused preflight
+
+The four contrast/keyboard/Dispatcher-clearance probes passed on source commit `c0428eb58`. The three capture tests passed (21 after images). Dark bright-wash rendered label contrast was 15.52:1 for the slash command, 13.67:1 for the other-agent banner, and 7.67:1 for the terminal notice (minimum 4.5:1).
+
+Grouping stays local to each SwiftUI bar host. An exploratory container spanning the conversation's native bar hosts hid foreground labels; the rendered contrast probe caught it before final validation. The shared modifier now applies native tinted glass directly to each floating surface, preserving the theme's own color scheme.
+
+The existing `CompanionGlassSchemeUITests` oracles are unchanged; its pixel sampler is shared with the new floating-surface checks. Final three-pass validation is reported in the PR. The unrelated standalone feedback-capture and app-restoration glass effects remain outside this lane.
