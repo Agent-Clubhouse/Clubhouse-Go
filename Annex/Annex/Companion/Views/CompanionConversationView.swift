@@ -111,8 +111,12 @@ struct CompanionConversationView: View {
         // Build the transcript outside the geometry callback: native editor layout can reevaluate
         // that callback without changing conversation data. Header measurement still uses its live geometry.
         let conversationContent = VStack(spacing: 0) {
-            if store.justCreated == target { CompanionCreatedAgentNotice(store: store, agent: agent) { focusComposer() } }
-            connectionBanner
+            GlassEffectContainer(spacing: 4) {
+                VStack(spacing: 0) {
+                    if store.justCreated == target { CompanionCreatedAgentNotice(store: store, agent: agent) { focusComposer() } }
+                    connectionBanner
+                }
+            }
             CompanionDecisionNoticesView(store: store, notices: store.decisionNotices(for: target))
                 .padding(.horizontal)
             if store.hasPendingProviderAction(target) {
@@ -155,27 +159,30 @@ struct CompanionConversationView: View {
         conversationContent
         // Bars, not insets: the transcript gets the system scroll-edge effect under the glass instead of showing through.
         .safeAreaBar(edge: .top, spacing: 0) {
-            // The photo's name pill hangs just below the bar, like Messages; status rows and banners start under it.
-            // The transcript still scrolls beneath.
-            CompanionConversationHeaderBarLayout(
-                residualHeight: geometry.size.height,
-                showsDetails: showHeaderDetails,
-                accessibilityDetails: dynamicTypeSize.isAccessibilitySize
-            ) {
-                // Both slots are stable, including the empty disclosure/banner cases.
-                VStack(spacing: 0) {
-                    // Too short for a usable disclosure (landscape with the keyboard up): keep the choice, show nothing,
-                    // so neither the screen nor VoiceOver has details squeezed behind the bar or composer.
-                    if showHeaderDetails, geometry.size.height >= CompanionConversationHeaderBarLayout.minimumRoomForDetails {
-                        CompanionConversationDetailsViewport(agent: agent, contextName: contextName)
+            // Keep each sampling group inside its bar's SwiftUI host.
+            GlassEffectContainer(spacing: 4) {
+                // The photo's name pill hangs just below the bar, like Messages; status rows and banners start under it.
+                // The transcript still scrolls beneath.
+                CompanionConversationHeaderBarLayout(
+                    residualHeight: geometry.size.height,
+                    showsDetails: showHeaderDetails,
+                    accessibilityDetails: dynamicTypeSize.isAccessibilitySize
+                ) {
+                    // Both slots are stable, including the empty disclosure/banner cases.
+                    VStack(spacing: 0) {
+                        // Too short for a usable disclosure (landscape with the keyboard up): keep the choice, show nothing,
+                        // so neither the screen nor VoiceOver has details squeezed behind the bar or composer.
+                        if showHeaderDetails, geometry.size.height >= CompanionConversationHeaderBarLayout.minimumRoomForDetails {
+                            CompanionConversationDetailsViewport(agent: agent, contextName: contextName)
+                        }
                     }
-                }
-                .frame(maxWidth: .infinity)
-                .clipped()
-                VStack(spacing: 0) { otherAgentBanner }
                     .frame(maxWidth: .infinity)
+                    .clipped()
+                    VStack(spacing: 0) { otherAgentBanner }
+                        .frame(maxWidth: .infinity)
+                }
+                .padding(.top, Self.headerPillClearance)
             }
-            .padding(.top, Self.headerPillClearance)
         }
         }
         // VoiceOver says when an expanded disclosure is hidden for lack of room, rather than "expanded".
@@ -283,13 +290,15 @@ struct CompanionConversationView: View {
             }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            // A short editing viewport must fit the composer before reserving transcript space.
-            CompanionConversationGrantFooter(store: store, target: target,
-                maximumHeight: max(44, available.size.height),
-                showInChat: { decisionChatJumps.request(.init(itemID: $0)) }) {
-                    composerBar(compactHeight: available.size.height < 360)
-                        .environment(\.companionPermissionMenuAvailableHeight, available.size.height)
-                        .environment(\.companionPermissionMenuKeyboardVisible, keyboardVisible)
+            GlassEffectContainer(spacing: 4) {
+                // A short editing viewport must fit the composer before reserving transcript space.
+                CompanionConversationGrantFooter(store: store, target: target,
+                    maximumHeight: max(44, available.size.height),
+                    showInChat: { decisionChatJumps.request(.init(itemID: $0)) }) {
+                        composerBar(compactHeight: available.size.height < 360)
+                            .environment(\.companionPermissionMenuAvailableHeight, available.size.height)
+                            .environment(\.companionPermissionMenuKeyboardVisible, keyboardVisible)
+                }
             }
         }
         .sheet(isPresented: $showContextSettings) { CompanionConversationUsageSheet(store: store, target: target) }
@@ -467,14 +476,15 @@ struct CompanionConversationView: View {
                     Label("\(other.name) \(other.status == .failed ? "hit an error" : "needs you")", systemImage: other.status.symbol)
                         .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16).frame(minHeight: 44)
+                        .companionFloatingSurface(interactive: true)
                 }
-                .buttonStyle(.glass).buttonBorderShape(.capsule)
+                .buttonStyle(.plain)
                 .accessibilityLabel("View \(other.name), \(other.status == .failed ? "hit an error" : "needs you")")
                 .padding(.horizontal, 16).padding(.bottom, 6)
             } else {
                 CompanionGlassBanner(systemImage: other.status.symbol,
                                      text: Text("**\(other.name)** \(other.status == .failed ? "hit an error" : "needs you")")) {
-                    Button("View") { openAgent(other.id) }.buttonStyle(.glass)
+                    Button("View") { openAgent(other.id) }
                         .accessibilityLabel("View \(other.name)")
                 }
                 .padding(.bottom, 6)
@@ -587,7 +597,7 @@ struct CompanionConversationView: View {
             .font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
-            .glassEffect(.regular, in: .rect(cornerRadius: 24))
+            .companionFloatingSurface()
             .padding(.horizontal, 16).padding(.vertical, 10)
     }
 
@@ -1306,7 +1316,7 @@ private struct CompanionTranscriptLatest: View {
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 14)
             .frame(minWidth: 44, minHeight: 44)
-            .companionCardGlass(Capsule(), interactive: true)
+            .companionFloatingSurface(Capsule(), interactive: true)
         }
         .buttonStyle(.plain)
         .foregroundStyle(Color(palette.label))

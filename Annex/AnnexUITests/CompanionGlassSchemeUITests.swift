@@ -126,7 +126,7 @@ import Vision
 
 /// Decode to one known RGBA layout. A missing/out-of-bounds region fails rather than clipping the oracle.
 /// Median fill and the 2% ink core are measured within each separate text/glyph region, not borrowed from palette values.
-private struct HeaderContrastPixels {
+struct HeaderContrastPixels {
     struct Sample {
         let background: Double
         let foreground: Double
