@@ -65,11 +65,11 @@ import XCTest
         let app = open(["--companion-preview-execution-policy-unknown"])
         app.buttons["agent-settings-sandbox"].tap(); app.buttons["Workspace write"].tap()
         capture(app, "Execution policy — after ambiguous reply")
-        let hierarchy = XCTAttachment(string: app.debugDescription)
-        hierarchy.name = "Policy recovery accessibility hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
         let check = app.buttons["Check previous policy request"]
         XCTAssertTrue(scrollTo(check, in: app, up: false, maxSwipes: 8), app.debugDescription)
         XCTAssertTrue(check.isEnabled, check.debugDescription)
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "Policy recovery accessibility hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
         capture(app, "Execution policy — outcome unconfirmed")
         check.tap()
         XCTAssertTrue(check.waitForNonExistence(timeout: 10))
