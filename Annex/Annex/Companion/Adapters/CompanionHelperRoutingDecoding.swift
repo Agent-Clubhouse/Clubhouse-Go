@@ -29,9 +29,31 @@ extension CompanionHelperRouting {
                 guard let id = value["id"]?.string, !id.isEmpty, id != "default", id != "auto" else { return nil }
                 return .init(id: id, label: value["label"]?.string ?? id, efforts: value["efforts"].arrayValue.compactMap(\.string))
             }
-            return Provider(autoEligible: raw["autoEligible"].boolValue, autoCandidate: raw["autoCandidate"]?.boolOrNil ?? raw["autoEligible"].boolValue, reason: raw["reason"]?.string,
+            return Provider(autoEligible: raw["autoEligible"].boolValue, autoCandidate: raw["autoCandidate"]?.boolOrNil, enabled: raw["enabled"]?.boolOrNil,
+                            available: raw["available"]?.boolOrNil, reason: raw["reason"]?.string,
                             choicesSource: raw["choices"]?["source"]?.string, choicesAsOf: raw["choices"]?["asOf"]?.string,
                             models: models ?? [], cells: cells, quota: CompanionHelperQuota(json: raw["quota"]))
+        }
+        if let raw = json["autoBudget"], raw["policy"] != nil,
+           let invalid = raw["invalid"]?.boolOrNil, let editable = raw["editable"]?.boolOrNil {
+            let policy = raw["policy"].flatMap { try? $0.decode(AnnexHelperRoutingUpdate.AutoBudgetPolicy.self) }
+            let valid = policy?.isValid == true
+            let unreadable = raw["policy"] != nil && raw["policy"] != .null && !valid
+            autoBudget = .init(policy: valid ? policy : nil, invalid: invalid || unreadable, editable: editable)
+        }
+        if case .array(let rawRules)? = json["autoRules"]?["rules"] {
+            var seen: Set<String> = []
+            let rules = rawRules.compactMap { raw -> ScheduledRule? in
+                guard let id = raw["id"]?.string, !id.isEmpty, id.count <= 128, seen.insert(id).inserted,
+                      let provider = raw["provider"]?.string, !provider.isEmpty,
+                      let startMs = raw["startMs"]?.integer, let endMs = raw["endMs"]?.integer,
+                      let createdMs = raw["createdAtMs"]?.integer,
+                      [startMs, endMs, createdMs].allSatisfy({ abs(Double($0)) <= 8.64e15 }), startMs < endMs,
+                      let zone = raw["zone"]?.string, TimeZone(identifier: zone) != nil else { return nil }
+                return .init(id: id, provider: provider, start: Date(timeIntervalSince1970: Double(startMs) / 1000),
+                    end: Date(timeIntervalSince1970: Double(endMs) / 1000), createdAt: Date(timeIntervalSince1970: Double(createdMs) / 1000), zone: zone)
+            }
+            autoRules = .init(rules: rules, unreadableCount: rawRules.count - rules.count)
         }
         auto = CompanionHelperAuto(json: json["auto"])
         copilotAuto = json["copilotAuto"]?.boolOrNil

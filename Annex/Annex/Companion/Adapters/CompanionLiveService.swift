@@ -72,6 +72,7 @@ import ClubhouseTransport
         var transportID: UUID
     }
     private var quickSpawnReads: [CompanionProjectTarget: QuickSpawnRead] = [:]
+    private var budgetReads: [String: (revision: String, epoch: String, owner: UUID, editable: Bool)] = [:]
     private var policyCommandOwners: [CompanionCommandKey: UUID] = [:]
     /// Value-only v2 receipts and mutation tombstones survive reconnect; never a retry queue.
     private var providerV2CapabilityRevisions: [String: UUID] = [:]
@@ -135,6 +136,7 @@ import ClubhouseTransport
         invalidateEvents(hostID: id)
         policyReads = policyReads.filter { $0.key.target.hostID != id }
         quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != id }
+        budgetReads[id] = nil
         transports[id] = registration.transport
         registeredTransportIDs[id] = registration.transportID
         let endpoint = registration.host.endpoint
@@ -626,12 +628,18 @@ import ClubhouseTransport
     func helperRouting(hostID: String, projectID: String? = nil, agentID: String? = nil) async throws -> CompanionHelperRouting {
         guard capabilities[hostID]?.supportsHelperRouting == true else { throw CompanionServiceError.unavailable("This desktop does not offer helper presets.") }
         let generation = eventGenerations[hostID]
+        let owner = registeredTransportIDs[hostID]
+        let epoch = capabilities[hostID]?.epoch
         let revision = hosts[hostID]?.helperRoutingRevision
         let raw = try await transport(for: hostID).read(.helperRouting(projectID: projectID, agentID: agentID))
         try Task.checkCancellation()
         guard eventGenerations[hostID] == generation, capabilities[hostID]?.supportsHelperRouting == true else { throw CancellationError() }
         let page = try CompanionHelperRouting(json: raw)
         guard hosts[hostID]?.helperRoutingRevision == revision || hosts[hostID]?.helperRoutingRevision == page.revision else { throw CancellationError() }
+        if projectID == nil && agentID == nil, let owner, let epoch,
+           owner == registeredTransportIDs[hostID], epoch == capabilities[hostID]?.epoch {
+            budgetReads[hostID] = (page.revision, epoch, owner, page.autoBudget?.editable == true)
+        }
         rememberHelperRouting(page, hostID: hostID)
         return page
     }
@@ -646,17 +654,36 @@ import ClubhouseTransport
               update.cells?.allSatisfy({ feature.difficulties.contains($0.difficulty) }) != false else {
             throw CompanionServiceError.unavailable("This desktop does not offer these helper preset changes.")
         }
+        if let policy = update.autoBudgetPolicy {
+            guard policy.isValid, update.scope == "app", update.projectId == nil, feature.modes.contains("auto"),
+                  let read = budgetReads[hostID], read.editable, read.revision == update.revision,
+                  read.owner == registeredTransportIDs[hostID], read.epoch == capabilities[hostID]?.epoch else {
+                throw CompanionServiceError.unavailable("Reload editable Auto budget settings from this desktop before saving.")
+            }
+        }
+        let budgetOwner = registeredTransportIDs[hostID]
+        let budgetEpoch = capabilities[hostID]?.epoch
         let receipt = try await execute(.updateHelperRouting(update), id: clientCommandID, hostID: hostID, validateReceipt: false)
         if receipt.status == .rejected, receipt.error?.code == "helper_routing_stale", let raw = receipt.settings {
             let fresh = try CompanionHelperRouting(json: raw)
+            if update.scope == "app", update.projectId == nil {
+                rememberBudgetReading(fresh, hostID: hostID, owner: budgetOwner, epoch: budgetEpoch)
+            }
             rememberHelperRouting(fresh, hostID: hostID)
             throw CompanionHelperRoutingError.stale(fresh, Self.rejectionMessage(receipt.error))
         }
         if let error = Self.receiptError(receipt) { throw error }
         // The result is already fresh. Never repeat a write or follow it with another read.
         let page = try CompanionHelperRouting(json: receipt.result ?? .null)
+        if update.scope == "app", update.projectId == nil {
+            rememberBudgetReading(page, hostID: hostID, owner: budgetOwner, epoch: budgetEpoch)
+        }
         rememberHelperRouting(page, hostID: hostID)
         return page
+    }
+    private func rememberBudgetReading(_ page: CompanionHelperRouting, hostID: String, owner: UUID?, epoch: String?) {
+        guard let owner, let epoch, owner == registeredTransportIDs[hostID], epoch == capabilities[hostID]?.epoch else { return }
+        budgetReads[hostID] = (page.revision, epoch, owner, page.autoBudget?.editable == true)
     }
     private func rememberHelperRouting(_ page: CompanionHelperRouting, hostID: String) {
         guard hosts[hostID] != nil else { return }
@@ -1066,6 +1093,7 @@ import ClubhouseTransport
         registrationIntents.removeValue(forKey: hostID)
         policyReads = policyReads.filter { $0.key.target.hostID != hostID }
         quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != hostID }
+        budgetReads[hostID] = nil
         streamDiagnostics.remove(hostID: hostID)
         invalidateEvents(hostID: hostID)
         transports.removeValue(forKey: hostID)
@@ -1113,7 +1141,7 @@ import ClubhouseTransport
         registeredTransportIDs.removeAll()
         capabilities.removeAll()
         savedCommands.removeAll()
-        policyReads.removeAll(); policyCommandOwners.removeAll(); quickSpawnReads.removeAll()
+        policyReads.removeAll(); policyCommandOwners.removeAll(); quickSpawnReads.removeAll(); budgetReads.removeAll()
         expiredCommandIDs.removeAll()
         requestedUpdateVersions.removeAll()
         updateEpochChanged.removeAll()

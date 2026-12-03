@@ -69,6 +69,7 @@ private struct CompanionPlanLimitsMachine: View {
     private func providerIDs(in page: CompanionHelperRouting) -> [String] {
         providerID.map { [$0] } ?? group.providerIDs(in: page)
     }
+    private func providerName(_ id: String) -> String { group.host.providers.first { $0.id == id }?.name ?? id }
     @ViewBuilder var body: some View {
         if let unavailable = group.unavailableText {
             Text(unavailable).foregroundStyle(.secondary).accessibilityIdentifier("plan-limits-unavailable-\(group.id)")
@@ -83,6 +84,7 @@ private struct CompanionPlanLimitsMachine: View {
                     VStack(alignment: .leading, spacing: 8) {
                         // The desktop catalog supplies displayName/shortName; routing-only IDs have no label in v1.
                         Text(group.host.providers.first { $0.id == id }?.name ?? id).font(.headline)
+                        Text(page.providers[id]?.flagSummary ?? "Not reported").font(.caption).foregroundStyle(.secondary)
                         if let quota = page.providers[id]?.quota {
                             if reading?.error == nil || quota.asOf != nil {
                                 if reading?.error != nil { Text("Last reading · refresh failed").font(.caption).foregroundStyle(.secondary) }
@@ -96,6 +98,16 @@ private struct CompanionPlanLimitsMachine: View {
                     .padding(.vertical, 4)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("plan-limits-\(group.id)-\(id)")
+                }
+                if providerID == nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Auto budget").font(.headline)
+                        CompanionHelperBudgetReadout(budget: page.autoBudget, providerName: providerName)
+                    }.padding(.vertical, 4)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Scheduled preferences").font(.headline)
+                        CompanionScheduledPreferencesReadout(page: page, receivedAt: reading?.receivedAt, providerName: providerName)
+                    }.padding(.vertical, 4)
                 }
             } else if reading?.error == nil { ProgressView("Checking plan limits…") }
         }

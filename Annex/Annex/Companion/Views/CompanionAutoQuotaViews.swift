@@ -36,7 +36,7 @@ struct CompanionHelperAutoSection: View {
                 Text(reason).accessibilityIdentifier("helper-auto-reason")
             }
             if let page = screen.settings, let capability = host?.helperRouting {
-                ForEach((capability.autoCandidates ?? page.providers.filter { $0.value.autoCandidate }.keys.sorted()), id: \.self) { id in
+                ForEach((capability.autoCandidates ?? page.providers.filter { $0.value.autoCandidate == true }.keys.sorted()), id: \.self) { id in
                     LabeledContent(host?.providers.first { $0.id == id }?.name ?? id,
                                    value: page.autoCandidateText(id, capability: capability))
                         .accessibilityIdentifier("helper-auto-candidate-\(id)")
@@ -240,5 +240,114 @@ struct CompanionHelperStartAlerts: ViewModifier {
             } message: {
                 Text(store.helperStartWarning.map { "At approval: \($0.message)\n\($0.knownAtText)" } ?? "")
             }
+    }
+}
+
+/// App-wide policy and scheduled preferences are desktop readings, separate from measured quota.
+struct CompanionHelperBudgetReadout: View {
+    let budget: CompanionHelperRouting.AutoBudget?
+    var providerName: (String) -> String = { $0 }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let budget {
+                if budget.invalid { Text("Invalid budget policy. Auto is blocked until the desktop policy is corrected.").foregroundStyle(.red) }
+                if let policy = budget.policy {
+                    LabeledContent("Auto budget", value: policy.enabled ? "On" : "Off")
+                    ForEach(policy.reserves.keys.sorted(), id: \.self) { id in
+                        LabeledContent(providerName(id), value: policy.reserves[id].map { "\($0)% retained" } ?? "Not reported")
+                    }
+                } else if !budget.invalid { Text("No saved budget policy").foregroundStyle(.secondary) }
+            } else { Text("Not reported").foregroundStyle(.secondary) }
+        }.accessibilityIdentifier("helper-auto-budget")
+    }
+}
+
+struct CompanionScheduledPreferencesReadout: View {
+    let page: CompanionHelperRouting
+    var receivedAt: ContinuousClock.Instant? = nil
+    var providerName: (String) -> String = { $0 }
+    var body: some View {
+        if let rules = page.autoRules {
+            if rules.unreadableCount > 0 { Text("Some scheduled preferences could not be read.").foregroundStyle(.secondary) }
+            if rules.rules.isEmpty && rules.unreadableCount == 0 { Text("No scheduled preferences").foregroundStyle(.secondary) }
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                let elapsed = receivedAt?.duration(to: .now).components
+                let seconds = elapsed.map { Double($0.seconds) + Double($0.attoseconds) / 1e18 } ?? 0
+                let now = page.serverTime?.addingTimeInterval(seconds) ?? context.date
+                ForEach(rules.rules) { rule in
+                    VStack(alignment: .leading, spacing: 4) {
+                        LabeledContent(providerName(rule.provider), value: rule.status(at: now))
+                        Text(rule.windowDescription()).font(.caption).foregroundStyle(.secondary)
+                    }.accessibilityIdentifier("helper-auto-rule-\(rule.id)")
+                }
+            }
+        } else { Text("Not reported").foregroundStyle(.secondary) }
+    }
+}
+
+struct CompanionHelperBudgetEditor: View {
+    @Bindable var store: CompanionStore
+    @Bindable var screen: CompanionHelperPresetsScreen
+    let hostID: String
+    let revision: String
+    let original: AnnexHelperRoutingUpdate.AutoBudgetPolicy?
+    @State private var enabled: Bool?
+    @State private var reserves: [String: String]
+    @Environment(\.dismiss) private var dismiss
+    init(store: CompanionStore, screen: CompanionHelperPresetsScreen, hostID: String, page: CompanionHelperRouting) {
+        self.store = store; self.screen = screen; self.hostID = hostID; revision = page.revision
+        original = page.autoBudget?.policy
+        _enabled = State(initialValue: page.autoBudget?.policy?.enabled)
+        _reserves = State(initialValue: page.autoBudget?.policy?.reserves.mapValues { String($0) } ?? [:])
+    }
+    private var draft: AnnexHelperRoutingUpdate.AutoBudgetPolicy? {
+        guard let enabled, let claude = Int(reserves["claude-code"] ?? ""), let codex = Int(reserves["codex-cli"] ?? "") else { return nil }
+        let policy = AnnexHelperRoutingUpdate.AutoBudgetPolicy(enabled: enabled, reserves: ["claude-code": claude, "codex-cli": codex])
+        return policy.isValid ? policy : nil
+    }
+    private var canSave: Bool {
+        guard let draft else { return false }
+        let host = store.hosts.first { $0.id == hostID }
+        return draft != original && screen.settings?.revision == revision && screen.settings?.autoBudget?.editable == true
+            && host?.connection.canOperate == true && host?.canEditHelperPresets == true && !screen.saving
+    }
+    var body: some View {
+        Form {
+            Section {
+                Picker("Auto budget", selection: $enabled) {
+                    if enabled == nil { Text("Choose").tag(Optional<Bool>.none) }
+                    Text("On").tag(Optional(true)); Text("Off").tag(Optional(false))
+                }.accessibilityIdentifier("helper-budget-enabled")
+                ForEach(["claude-code", "codex-cli"], id: \.self) { id in
+                    HStack {
+                        Text(store.hosts.first { $0.id == hostID }?.providers.first { $0.id == id }?.name ?? id)
+                        TextField("Retained percent", text: Binding(get: { reserves[id] ?? "" }, set: { reserves[id] = $0 }))
+                            .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                            .accessibilityIdentifier("helper-budget-reserve-\(id)")
+                        Text("%")
+                    }
+                }
+            } footer: {
+                Text("Keep 0–100% of each reported plan window for other work. This controls new Auto helper starts; running work can still use more.")
+            }
+            if screen.settings?.revision != revision {
+                Text("Desktop settings changed. Reopen Auto budget to review its current values.").foregroundStyle(.secondary)
+            }
+            if let error = screen.error { Text(error).foregroundStyle(.red) }
+        }
+        .navigationTitle("Auto budget").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") {
+                    guard canSave, let draft else { return }
+                    Task {
+                        await screen.save { _ in
+                            try await store.updateHelperRouting(.init(revision: revision, autoBudgetPolicy: draft), hostID: hostID)
+                        }
+                        if screen.error == nil { dismiss() }
+                    }
+                }.disabled(!canSave).accessibilityIdentifier("helper-budget-save")
+            }
+        }
     }
 }

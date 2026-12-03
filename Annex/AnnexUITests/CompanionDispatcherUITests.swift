@@ -771,3 +771,14 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         screenshot(app, "Relayed task")
     }
 }
+
+extension CompanionDispatcherUITests {
+    func testUsageNamesTheDesktopCalendarDay() {
+        let app = openDispatcherSettings()
+        let day = element(app, "dispatcher-usage-day")
+        scrollSettings(to: day, in: app)
+        XCTAssertTrue(day.exists)
+        XCTAssertTrue(day.label.contains("2026-11-09"), day.label)
+        screenshot(app, "Dispatcher usage desktop day")
+    }
+}

@@ -61,6 +61,26 @@ struct CompanionHelperPresetsView: View {
                     CompanionHelperAutoSection(store: store, screen: screen, hostID: hostID, projectID: projectID, agentID: agentID, policy: auto)
                 }
                 scopeLinks
+                Section("Provider availability") {
+                    ForEach(page.providers.keys.sorted(), id: \.self) { id in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(providerName(id)).font(.headline)
+                            Text(page.providers[id]?.flagSummary ?? "Not reported").font(.caption).foregroundStyle(.secondary)
+                        }.accessibilityIdentifier("helper-provider-flags-\(id)")
+                    }
+                }
+                Section("Auto budget") {
+                    CompanionHelperBudgetReadout(budget: page.autoBudget, providerName: providerName)
+                    if projectID == nil, agentID == nil, page.autoBudget?.editable == true,
+                       host?.helperRouting?.modes.contains("auto") == true {
+                        NavigationLink("Edit Auto budget") {
+                            CompanionHelperBudgetEditor(store: store, screen: screen, hostID: hostID, page: page)
+                        }.disabled(!canEdit).accessibilityIdentifier("helper-budget-edit")
+                    }
+                }
+                Section("Scheduled preferences") {
+                    CompanionScheduledPreferencesReadout(page: page, receivedAt: screen.receivedAt, providerName: providerName)
+                }
                 if host?.helperRouting?.quota == true {
                     Section("Plan limits") {
                         ForEach(page.providers.keys.sorted(), id: \.self) { id in

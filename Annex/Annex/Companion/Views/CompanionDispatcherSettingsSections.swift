@@ -306,6 +306,8 @@ struct CompanionDispatcherSettingsSections: View {
 
     private func usageSection(_ usage: CompanionDispatcherSettings.Usage) -> some View {
         Section("Usage") {
+            LabeledContent("Desktop day", value: usage.day ?? "Not reported")
+                .accessibilityIdentifier("dispatcher-usage-day")
             usageRow(CompanionDispatcherSettings.conversationsLabel, usage.conversations, id: "conversations")
             usageRow(CompanionDispatcherSettings.backgroundLabel, usage.background, id: "background")
         }

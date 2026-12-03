@@ -26,6 +26,22 @@ extension CompanionPreviewService {
         page.providers["copilot-cli"]?.autoCandidate = true
         page.providers["copilot-cli"]?.quota = .init(state: "unknown", unknownReason: "not_supported")
         page.copilotAuto = true
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-tables") {
+            for id in page.providers.keys {
+                page.providers[id]?.enabled = id != "codex-cli"
+                page.providers[id]?.available = id != "copilot-cli"
+                page.providers[id]?.autoCandidate = true
+            }
+            page.autoBudget = .init(policy: .init(enabled: true, reserves: ["claude-code": 20, "codex-cli": 35]),
+                invalid: false, editable: projectID == nil && agentID == nil)
+            if let now = page.serverTime {
+                page.autoRules = .init(rules: [
+                    .init(id: "preview-active", provider: "codex-cli", start: now.addingTimeInterval(-3600), end: now.addingTimeInterval(3600), createdAt: now.addingTimeInterval(-7200), zone: "America/Los_Angeles"),
+                    .init(id: "preview-scheduled", provider: "claude-code", start: now.addingTimeInterval(7200), end: now.addingTimeInterval(10800), createdAt: now, zone: "Europe/London"),
+                    .init(id: "preview-expired", provider: "claude-code", start: now.addingTimeInterval(-10800), end: now.addingTimeInterval(-7200), createdAt: now.addingTimeInterval(-14400), zone: "Asia/Tokyo")
+                ])
+            }
+        }
         var scopes: [String: CompanionHelperAuto.Scope] = ["app": .init(value: .enabled(true), editable: true, choices: [])]
         page.auto = .init(effective: true, source: "app", scopes: scopes)
         if agentID == dispatcherTarget.agentID {

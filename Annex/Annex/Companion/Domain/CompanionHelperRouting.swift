@@ -34,7 +34,12 @@ nonisolated struct CompanionHelperRouting: Sendable, Equatable {
     }
     struct Provider: Sendable, Equatable {
         var autoEligible: Bool
-        var autoCandidate = true
+        var autoCandidate: Bool? = nil
+        var enabled: Bool? = nil
+        var available: Bool? = nil
+        var flagSummary: String {
+            "Enabled: \(CompanionHelperRouting.reportedFlag(enabled)) · Available: \(CompanionHelperRouting.reportedFlag(available)) · Auto candidate: \(CompanionHelperRouting.reportedFlag(autoCandidate))"
+        }
         var reason: String?
         var choicesSource: String?
         var choicesAsOf: String?
@@ -53,13 +58,43 @@ nonisolated struct CompanionHelperRouting: Sendable, Equatable {
     var auto: CompanionHelperAuto?
     var serverTime: Date?
     var copilotAuto: Bool?
+    struct AutoBudget: Sendable, Equatable {
+        var policy: AnnexHelperRoutingUpdate.AutoBudgetPolicy?
+        var invalid: Bool
+        var editable: Bool
+    }
+    struct ScheduledRule: Identifiable, Sendable, Equatable {
+        var id: String
+        var provider: String
+        var start: Date
+        var end: Date
+        var createdAt: Date
+        var zone: String
+        var timeZone: TimeZone? { TimeZone(identifier: zone) }
+        func status(at now: Date) -> String { now < start ? "Scheduled" : now < end ? "Active" : "Expired" }
+        func windowDescription(locale: Locale = .autoupdatingCurrent) -> String {
+            guard let timeZone else { return "Time zone not reported" }
+            let formatter = DateFormatter()
+            formatter.locale = locale; formatter.timeZone = timeZone
+            formatter.dateStyle = .medium; formatter.timeStyle = .short
+            return "\(formatter.string(from: start)) – \(formatter.string(from: end)) · \(zone)"
+        }
+    }
+    struct AutoRules: Sendable, Equatable {
+        var rules: [ScheduledRule]
+        var unreadableCount = 0
+    }
+    var autoBudget: AutoBudget?
+    var autoRules: AutoRules?
+    static func reportedFlag(_ value: Bool?) -> String { value.map { $0 ? "Yes" : "No" } ?? "Not reported" }
     var nextRefreshDelay: Double? { CompanionHelperQuota.nextRefreshDelay(providers.values.compactMap(\.quota)) }
     static func label(_ labels: Labels, family: String, code: String) -> String {
         labels[family]?[code] ?? labels["generic"]?["unknownCode"] ?? "Other"
     }
     func label(_ family: String, _ code: String) -> String { Self.label(labels, family: family, code: code) }
     func autoCandidateText(_ id: String, capability: AnnexCapabilities.HelperRouting) -> String {
-        guard providers[id]?.autoCandidate == true, capability.autoCandidates?.contains(id) != false else {
+        guard let reported = providers[id]?.autoCandidate else { return "Not reported" }
+        guard reported, capability.autoCandidates?.contains(id) != false else {
             return "Preset only. Auto doesn’t choose this provider."
         }
         if id == "copilot-cli", copilotAuto == false { return label("skipped", "auto_disabled") }

@@ -35,7 +35,7 @@ import Testing
         #expect(rule.status(at: rule.start) == "Active")
         #expect(rule.status(at: rule.end) == "Expired")
         #expect(rule.windowDescription(locale: Locale(identifier: "en_US_POSIX")).contains("America/Los_Angeles"))
-        #expect(rule.timeZone.identifier == "America/Los_Angeles")
+        #expect(rule.timeZone?.identifier == "America/Los_Angeles")
         raw["autoBudget"] = .object(["editable": .bool(true), "invalid": .bool(true), "policy": .null])
         #expect(try CompanionHelperRouting(json: .object(raw)).autoBudget?.invalid == true)
     }
@@ -46,5 +46,34 @@ import Testing
         let page = try CompanionHelperRouting(json: .object(raw))
         #expect(page.autoRules?.unreadableCount == 1)
         #expect(page.autoBudget?.invalid == true && page.autoBudget?.policy == nil)
+    }
+}
+
+@Suite @MainActor struct HelperBudgetAdmissionTests {
+    @Test func aBudgetWriteRequiresAnEditableReadAtItsOriginalRevision() async throws {
+        for editable in [false, true] {
+            guard case .object(var raw) = try ContractFixtures.body("helper-routing.json", "bare") else { throw AnnexTransportError.malformedResponse }
+            raw["autoBudget"] = .object(["policy": .null, "invalid": .bool(false), "editable": .bool(editable)])
+            let page = AnnexJSON.object(raw)
+            let feature = try #require(ContractFixtures.body("capabilities.json")["helperRouting"])
+            let h = try await LiveServiceHarness.start { transport in
+                await transport.addCommands(["helperRouting.update"])
+                await transport.setFeature("helperRouting", feature)
+                await transport.setRead("helperRouting", page)
+            }
+            defer { h.stop() }
+            let read = try await h.service.helperRouting(hostID: LiveServiceHarness.hostID)
+            let policy = AnnexHelperRoutingUpdate.AutoBudgetPolicy(enabled: true, reserves: ["claude-code": 10, "codex-cli": 20])
+            if editable {
+                await h.transport.enqueue(.completed(page))
+                _ = try await h.service.updateHelperRouting(.init(revision: read.revision, autoBudgetPolicy: policy), hostID: LiveServiceHarness.hostID, clientCommandID: "budget")
+                #expect(await h.transport.executed.count == 1)
+            } else {
+                await #expect(throws: CompanionServiceError.self) {
+                    try await h.service.updateHelperRouting(.init(revision: read.revision, autoBudgetPolicy: policy), hostID: LiveServiceHarness.hostID, clientCommandID: "budget")
+                }
+                #expect(await h.transport.executed.isEmpty)
+            }
+        }
     }
 }

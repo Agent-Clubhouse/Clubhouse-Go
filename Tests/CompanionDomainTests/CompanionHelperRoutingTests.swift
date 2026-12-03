@@ -55,7 +55,7 @@ import Testing
         for id in ["claude-code", "codex-cli", "copilot-cli"] {
             let provider = try #require(page.providers[id])
             #expect(provider.autoEligible)
-            #expect(provider.autoCandidate)
+            #expect(provider.autoCandidate == true)
             for (level, follows) in [("minimum", "easy"), ("maximum", "hard")] {
                 let cell = try #require(provider.cells[level])
                 #expect(cell.follows == follows && cell.custom == nil)
