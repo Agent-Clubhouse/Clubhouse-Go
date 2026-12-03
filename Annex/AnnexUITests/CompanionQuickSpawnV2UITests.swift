@@ -35,7 +35,10 @@ import XCTest
             let confirm = app.buttons["Use \(level)"]
             XCTAssertTrue(confirm.waitForExistence(timeout: 5))
             capture(app, "confirm \(level)")
-            app.buttons["Cancel"].tap()
+            let cancel = app.buttons["Cancel"]
+            if cancel.exists { cancel.tap() }
+            else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.90)).tap() }
+            XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
             XCTAssertTrue(access.label.contains("Desktop default"))
         }
     }
