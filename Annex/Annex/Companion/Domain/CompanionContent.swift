@@ -31,13 +31,25 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
             } else {
                 let path = Self.file(value).markdownLineTarget.map { if case .file(let path) = $0.reference { path } else { value } } ?? value
                 guard isValidFilePath(path), isInsideAgentFolders(path) || isAbsolute(path) || isHomeRelative(path),
-                      (path.contains("/") || isHomeRelative(path) || !URL(fileURLWithPath: path).pathExtension.isEmpty) else { continue }
+                      (path.contains("/") || path.contains("\\") || isHomeRelative(path) || looksLikeFileName(path)) else { continue }
                 reference = .file(value)
             }
             guard seen.insert(reference.id).inserted else { continue }
             result.append(reference)
         }
         return result
+    }
+    /// A bare code span (no path separator) is a file name only when its extension starts with a letter (the desktop's
+    /// findFilePaths rule, Clubhouse#4318).
+    /// Version numbers and tags (`v0.43.0-beta.10`, `1.2.3`), numeric suffixes (`notes.10`), issue refs and
+    /// commit hashes stay plain text instead of becoming chips that resolve to nothing on the desktop.
+    static func looksLikeFileName(_ name: String) -> Bool {
+        let ext = URL(fileURLWithPath: name).pathExtension
+        guard let first = ext.first, first.isASCII, first.isLetter, ext.count <= 16,
+              ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else { return false }
+        // Semantic-version shaped (`v1.2.3`, `1.2.3-rc.1+build.5`) even when a later part has letters.
+        let version = #"^[vV]?\d+(\.\d+)+([-+][0-9A-Za-z.-]+)?$"#
+        return name.range(of: version, options: .regularExpression) == nil
     }
     /// A relative-path candidate, resolved by the desktop against the agent's base folder.
     /// Absolute paths need roots or any-path; home-relative paths need any-path.
