@@ -5,6 +5,23 @@ import Testing
 @Suite struct AnnexContractFixtureUsageTests {
     // Intentionally lack dedicated contract assertions; keep these gaps visible rather than counting the decode-all smoke test.
     private static let intentionallyUnused: [String: String] = [
+        "command-receipts-v1.json": "Receipt recovery is deferred to #760.",
+        "commands/agent.deleteWithPatch.json": "Dark desktop deletion contract; not advertised for phones (#743).",
+        "commands/agent.restart.json": "Agent restart is not implemented by the phone (#743).",
+        "commands/dispatcher.restart.json": "Dispatcher restart is not implemented by the phone (#743).",
+        "commands/group.create.json": "Group create is deferred to #741 and receipt recovery in #760.",
+        "commands/handoff.cancel.json": "Handoff controls are deferred to #741.",
+        "commands/handoff.offer.json": "Handoff controls are deferred to #741.",
+        "commands/handoff.respond.json": "Handoff controls are deferred to #741.",
+        "delete-with-patch-dark.json": "Dark desktop deletion contract; not advertised for phones (#743).",
+        "execution-policy-v1.json": "Execution-policy settings are deferred to #760.",
+        "file-attachments-v1.json": "File attachments beyond images are not implemented by the phone (#743).",
+        "group-create-v1.json": "Group create is deferred to #741.",
+        "helper-follow-ups.json": "Helper follow-up operations lack dedicated phone consumption (#743).",
+        "project-files-v1.json": "Project file APIs lack dedicated phone consumption (#743).",
+        "project-maintenance-v1.json": "Project maintenance APIs lack dedicated phone consumption (#743).",
+        "project-management-v1.json": "Project management APIs lack dedicated phone consumption (#743).",
+        "reviewed-grant-answers.json": "Reviewed grant-answer extensions lack dedicated phone consumption (#743).",
         "canvas-route.json": "Canvas route responses have no dedicated phone contract test.",
         "chat-snapshot-errors.json": "Read failures use synthetic transport responses, not this recorded error matrix.",
         "dispatcher-requests.json": "Dispatcher request cases have no dedicated phone contract test.",

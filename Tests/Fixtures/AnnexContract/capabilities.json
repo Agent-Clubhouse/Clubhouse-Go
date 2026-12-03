@@ -22,6 +22,33 @@
         "path": "/api/v1/mobile/agents/state",
         "version": 1
       },
+      "appSettings": {
+        "path": "/api/v1/app/settings",
+        "version": 1,
+        "writes": [
+          "richChatContent",
+          "experimental.chat",
+          "experimental.richChatContent",
+          "experimental.themeGradients",
+          "experimental.newChrome",
+          "experimental.goobers",
+          "experimental.dispatcherDebug",
+          "experimental.antigravityProvider",
+          "annex.on",
+          "annex.loopbackOnly",
+          "annex.acceptHandoffs",
+          "annex.alias",
+          "annex.color",
+          "annex.reachableAs",
+          "telemetry.azure.enabled",
+          "telemetry.otlp.enabled",
+          "telemetry.framebriar.enabled",
+          "update.autoUpdate",
+          "update.previewChannel",
+          "app.restart",
+          "annex.reset"
+        ]
+      },
       "appUpdate": {
         "approvalCommand": "grant.answer",
         "approvalModeField": "updateMode",
@@ -54,6 +81,7 @@
         "version": 1
       },
       "chatLinks": {
+        "cursorParam": "cursor",
         "maxEntries": 500,
         "path": "/api/v1/mobile/agents/{agentId}/link?href={href}",
         "version": 1
@@ -65,6 +93,12 @@
         "protocol": 1,
         "version": "0.43.0-beta.8"
       },
+      "commandReceipts": {
+        "path": "/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}",
+        "pendingStatus": 202,
+        "submitPath": "/api/v1/mobile/commands?receiptVersion=1",
+        "version": 1
+      },
       "commands": [
         "chat.send",
         "chat.interrupt",
@@ -73,6 +107,8 @@
         "chat.queue.remove",
         "agent.start",
         "agent.stop",
+        "agent.restart",
+        "dispatcher.restart",
         "agent.spawn",
         "agent.create",
         "agent.update",
@@ -95,7 +131,11 @@
         "dispatcher.forgetEverything",
         "app.update.check",
         "app.update.request",
-        "app.update.cancel"
+        "app.update.cancel",
+        "handoff.offer",
+        "handoff.respond",
+        "handoff.cancel",
+        "group.create"
       ],
       "contextWindow": {
         "version": 1
@@ -138,6 +178,18 @@
         "replayRequest": "mobile:replay",
         "transport": "annex-websocket"
       },
+      "fileAttachments": {
+        "identity": "sent-file-version",
+        "legacy": "filename",
+        "maxFileBytes": 20971520,
+        "maxPreviewBytes": 8388608,
+        "maxReferences": 1000,
+        "maxTextBytes": 524288,
+        "path": "/api/v1/mobile/agents/{agentId}/attachments/{ref}?sessionId={sessionId}",
+        "previewQuery": "preview=1",
+        "retentionMs": 2592000000,
+        "version": 1
+      },
       "finishedQuickAgents": {
         "version": 1
       },
@@ -160,13 +212,36 @@
           "opened": "grant_request:opened",
           "resolved": "grant_request:resolved"
         },
+        "reviewFeatures": [
+          "delete-review-mode"
+        ],
         "snapshotField": "grantRequests",
+        "version": 1
+      },
+      "groupCreate": {
+        "capability": "human-group-create-v1",
+        "command": "group.create",
+        "outcomePath": "/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}",
+        "pairedDesktopOnly": true,
+        "resultOnGetOnly": true,
+        "submitPath": "/api/v1/mobile/commands?receiptVersion=1",
+        "version": 1
+      },
+      "groupRoles": {
+        "capability": "human-group-roles-v1",
+        "localDesktopOnly": true,
+        "outcomePath": "/api/v1/group-projects/{groupProjectId}/roles/operations/{operation}",
+        "path": "/api/v1/group-projects/{groupProjectId}/roles",
         "version": 1
       },
       "helperRequests": {
         "commands": [
           "helper.approve",
           "helper.decline"
+        ],
+        "followUps": [
+          "recheck",
+          "sleep"
         ],
         "snapshotField": "helperRequests",
         "version": 1
@@ -252,7 +327,8 @@
           "last_resort_unmeasured",
           "sticky",
           "default_order",
-          "reset_urgency"
+          "reset_urgency",
+          "scheduled_provider"
         ],
         "resetAwareBudget": 1,
         "scopes": [
@@ -315,6 +391,21 @@
         "version": 1
       },
       "pairing": {
+        "recovery": {
+          "actions": [
+            "show-code",
+            "allow-pairing"
+          ],
+          "method": "POST",
+          "path": "/api/v1/annex/pairing/recovery",
+          "version": 1
+        },
+        "selfRevoke": {
+          "method": "DELETE",
+          "reviewPath": "/api/v1/mobile/pairing",
+          "reviewTtlMs": 60000,
+          "version": 1
+        },
         "sessionRevokePath": "/api/v1/mobile/pairing"
       },
       "permissions": {
@@ -322,9 +413,62 @@
         "persistentApprovals": true,
         "version": 1
       },
+      "projectFiles": {
+        "errors": [
+          "invalid_path",
+          "path_denied",
+          "invalid_range",
+          "unsupported",
+          "too_large",
+          "changed",
+          "session_budget",
+          "stale_target",
+          "authorization_revoked",
+          "ENOENT"
+        ],
+        "list": {
+          "pageEntries": 500
+        },
+        "operations": [
+          "capabilities",
+          "stat",
+          "read",
+          "list"
+        ],
+        "read": {
+          "align": [
+            "utf8"
+          ],
+          "chunkBytes": 262144,
+          "maxFileBytes": 67108864,
+          "sessionTtlMs": 300000
+        },
+        "route": {
+          "method": "POST",
+          "path": "/api/v1/projects/{projectId}/files/operation"
+        },
+        "scopes": [
+          "project",
+          "agentWorktree"
+        ],
+        "version": 1
+      },
       "projectLinks": {
         "event": "project-links:changed",
         "snapshotField": "projectLinks",
+        "version": 1
+      },
+      "projectManagement": {
+        "add": "/api/v1/mobile/projects/add",
+        "approval": "grant.answer",
+        "cancelImport": "/api/v1/mobile/projects/imports/cancel",
+        "close": "/api/v1/mobile/projects/{projectId}/close",
+        "defaults": "/api/v1/mobile/projects/{projectId}/defaults",
+        "imports": "/api/v1/mobile/projects/imports",
+        "preview": "/api/v1/mobile/projects/{projectId}/close-preview",
+        "reset": "/api/v1/mobile/projects/{projectId}/reset",
+        "resetPreview": "/api/v1/mobile/projects/{projectId}/reset-preview",
+        "settings": "/api/v1/mobile/projects/{projectId}/settings",
         "version": 1
       },
       "projectState": {

@@ -8,7 +8,7 @@ import Testing
         let helper = try CompanionAgentSettings(json: ContractFixtures.body("agent-settings-helper.json"))
         #expect(helper.parentAgentID == "durable_chat")
         #expect(helper.orchestration?.connectToDispatcher == false)
-        #expect(helper.name.editable == .sleeping && helper.model.editable == .sleeping)
+        #expect(helper.name.editable == .always && helper.model.editable == .sleeping)
         guard case .object(var handedOffBody) = try ContractFixtures.body("agent-settings-running.json") else { return }
         handedOffBody.removeValue(forKey: "options") // agent.update results omit options, so merging is required.
         let topLevel = try CompanionAgentSettings(json: .object(handedOffBody))

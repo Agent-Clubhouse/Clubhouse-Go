@@ -41,6 +41,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": false,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -93,6 +97,7 @@
             "persona_pinned": "Set by the persona",
             "preset_on_cli": "From the helper settings for this difficulty",
             "reset_urgency": "Preferred usable weekly budget before its reset",
+            "scheduled_provider": "Preferred by an active provider rule",
             "sticky": "Stayed on the provider chosen last",
             "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"
           },
@@ -555,6 +560,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": true,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -607,6 +616,7 @@
             "persona_pinned": "Set by the persona",
             "preset_on_cli": "From the helper settings for this difficulty",
             "reset_urgency": "Preferred usable weekly budget before its reset",
+            "scheduled_provider": "Preferred by an active provider rule",
             "sticky": "Stayed on the provider chosen last",
             "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"
           },
@@ -1057,6 +1067,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": true,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -1109,6 +1123,7 @@
             "persona_pinned": "Set by the persona",
             "preset_on_cli": "From the helper settings for this difficulty",
             "reset_urgency": "Preferred usable weekly budget before its reset",
+            "scheduled_provider": "Preferred by an active provider rule",
             "sticky": "Stayed on the provider chosen last",
             "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"
           },
@@ -1570,6 +1585,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": true,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -1622,6 +1641,7 @@
             "persona_pinned": "Set by the persona",
             "preset_on_cli": "From the helper settings for this difficulty",
             "reset_urgency": "Preferred usable weekly budget before its reset",
+            "scheduled_provider": "Preferred by an active provider rule",
             "sticky": "Stayed on the provider chosen last",
             "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"
           },
@@ -2092,6 +2112,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": false,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -2144,6 +2168,7 @@
             "persona_pinned": "Set by the persona",
             "preset_on_cli": "From the helper settings for this difficulty",
             "reset_urgency": "Preferred usable weekly budget before its reset",
+            "scheduled_provider": "Preferred by an active provider rule",
             "sticky": "Stayed on the provider chosen last",
             "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"
           },
@@ -2602,6 +2627,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": false,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -2654,6 +2683,7 @@
             "persona_pinned": "Set by the persona",
             "preset_on_cli": "From the helper settings for this difficulty",
             "reset_urgency": "Preferred usable weekly budget before its reset",
+            "scheduled_provider": "Preferred by an active provider rule",
             "sticky": "Stayed on the provider chosen last",
             "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"
           },
@@ -3116,6 +3146,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": true,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -3168,6 +3202,7 @@
             "persona_pinned": "Set by the persona",
             "preset_on_cli": "From the helper settings for this difficulty",
             "reset_urgency": "Preferred usable weekly budget before its reset",
+            "scheduled_provider": "Preferred by an active provider rule",
             "sticky": "Stayed on the provider chosen last",
             "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"
           },
@@ -3625,6 +3660,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": true,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -3677,6 +3716,7 @@
             "persona_pinned": "Set by the persona",
             "preset_on_cli": "From the helper settings for this difficulty",
             "reset_urgency": "Preferred usable weekly budget before its reset",
+            "scheduled_provider": "Preferred by an active provider rule",
             "sticky": "Stayed on the provider chosen last",
             "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"
           },
@@ -4114,6 +4154,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": true,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -4166,6 +4210,7 @@
             "persona_pinned": "Set by the persona",
             "preset_on_cli": "From the helper settings for this difficulty",
             "reset_urgency": "Preferred usable weekly budget before its reset",
+            "scheduled_provider": "Preferred by an active provider rule",
             "sticky": "Stayed on the provider chosen last",
             "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"
           },
@@ -4623,6 +4668,10 @@
           "invalid": false,
           "policy": null
         },
+        "autoRules": {
+          "editable": true,
+          "rules": []
+        },
         "copilotAuto": true,
         "epoch": "00000000-0000-4000-8000-000000000001",
         "labels": {
@@ -4675,6 +4724,7 @@
             "persona_pinned": "Set by the persona",
             "preset_on_cli": "From the helper settings for this difficulty",
             "reset_urgency": "Preferred usable weekly budget before its reset",
+            "scheduled_provider": "Preferred by an active provider rule",
             "sticky": "Stayed on the provider chosen last",
             "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"
           },

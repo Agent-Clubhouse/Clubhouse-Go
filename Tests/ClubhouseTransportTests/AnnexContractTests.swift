@@ -15,6 +15,10 @@ import Testing
         "commands/dispatcher.forgetEverything.json", "commands/app.update.request.json", "commands/app.update.cancel.json",
         "commands/app.update.check.json"
     ]
+    // Newly advertised desktop commands stay explicit until their phone implementation lands.
+    private static let deferredCommandTypes: Set<String> = [
+        "agent.restart", "dispatcher.restart", "group.create", "handoff.offer", "handoff.respond", "handoff.cancel"
+    ]
     private static var commandTypes: [String] {
         commandFiles.map { String($0.dropFirst("commands/".count).dropLast(".json".count)) }
     }
@@ -39,7 +43,7 @@ import Testing
     @Test func capabilitiesDecodeWithEveryFeatureTheDesktopAdvertises() throws {
         let caps = try capabilities()
         #expect(caps.version == 1 && caps.controlAuth == "mtls-pinned-client" && caps.controlAvailable == true)
-        #expect(Set(caps.commands) == Set(Self.commandTypes))
+        #expect(Set(caps.commands) == Set(Self.commandTypes).union(Self.deferredCommandTypes))
         #expect(caps.supportsDispatcherSettings && caps.dispatcher?.settings?.path == "/api/v1/mobile/dispatcher/settings")
         #expect(caps.supportsGrantRequests)
         #expect(caps.grantRequests == .init(version: 1, snapshotField: "grantRequests", answers: ["allow_once", "allow_lasting", "decline"], commands: ["grant.answer"]))
@@ -66,9 +70,9 @@ import Testing
     }
 
     /// The desktop's field list for every command is what the phone checks its encoder against.
-    @Test func everyAdvertisedCommandHasAPhoneEncodingWithinTheDesktopsFields() throws {
+    @Test func everySupportedCommandHasAPhoneEncodingWithinTheDesktopsFields() throws {
         let schema = try AnnexContract.json("commands/_fields.json")
-        #expect(Optional(schema["commands"] ?? .null).keys == Set(Self.commandTypes))
+        #expect(Optional(schema["commands"] ?? .null).keys == Set(Self.commandTypes).union(Self.deferredCommandTypes).union(["agent.deleteWithPatch"]))
         for command in Self.maximalCommands() {
             let encoded = try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())
             let entry = schema["commands"]?[command.type]
@@ -120,6 +124,13 @@ import Testing
                 let transport = try await annexContractTransport(io)
                 _ = try await transport.read(.capabilities)
                 let name = "\(file) \(item["name"]?.string ?? "")"
+                if body["status"]?.string == "pending" {
+                    // This is an acknowledgement, not a final outcome. Receipt recovery lands in #760.
+                    await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: id)) {
+                        try await transport.execute(AnnexCommand(commandID: id, epoch: epoch, kind: .stop(agentID: "durable_term")))
+                    }
+                    continue
+                }
                 do {
                     let receipt = try await transport.execute(AnnexCommand(commandID: id, epoch: epoch, kind: .stop(agentID: "durable_term")))
                     #expect(receipt.status.rawValue == body["status"]?.string, "\(name)")
@@ -136,6 +147,10 @@ import Testing
         for file in try AnnexContract.files() where file.hasPrefix("commands/") && file != "commands/_fields.json" {
             for item in try AnnexContract.cases(file) {
                 guard let body = item["response"]?["body"], body["status"] != nil else { continue }
+                if body["status"]?.string == "pending" {
+                    #expect(throws: DecodingError.self) { try body.decode(AnnexCommandReceipt.self) }
+                    continue // An acknowledgement must not decode as a completed receipt.
+                }
                 let receipt = try body.decode(AnnexCommandReceipt.self)
                 #expect(receipt.version == 1)
                 #expect((receipt.status == .completed) == (receipt.error == nil), "\(file) \(item["name"]?.string ?? "")")
