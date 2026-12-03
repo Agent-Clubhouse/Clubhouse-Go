@@ -26,6 +26,7 @@ import ClubhouseTransport
         guard case .object(let previews)? = fixture["previews"] else { Issue.record("Missing published previews"); return }
         for (name, body) in previews {
             let preview = try CompanionReceivedArtifactPreview(json: body, capabilityAvailable: true, zipCapabilityAvailable: true)
+            #expect(!preview.content.permitsScriptedHTML, Comment(rawValue: name))
             #expect(preview.content.name == body["name"]?.string, Comment(rawValue: name))
             #expect(preview.content.kind == body["kind"]?.string, Comment(rawValue: name))
             #expect(preview.content.size == body["size"]?.integer.map(Int.init), Comment(rawValue: name))

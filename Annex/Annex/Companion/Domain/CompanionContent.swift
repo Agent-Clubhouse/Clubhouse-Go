@@ -212,6 +212,9 @@ struct CompanionContent: Sendable {
     var text: String?
     var truncated = false
     var tooLarge = false
+    /// Set by the app's trusted origin projection, never by filename, MIME, or a response flag.
+    /// Received-artifact v1 keeps its own inert/Source-only policy while chat HTML adopts policy v2.
+    var permitsScriptedHTML = true
     /// Kind `folder`: the desktop's listing from the chat-link route.
     var folder: CompanionFolderListing?
     /// Present only after a declared ZIP-listing contract is validated.

@@ -252,7 +252,7 @@ private struct CompanionContentPage: View {
                                     }
                                     return bytes
                                 })
-                        } else if CompanionHTMLPreviewPolicy.enabled, CompanionHTMLPreviewPolicy.isHTML(content) {
+                        } else if content.permitsScriptedHTML, CompanionHTMLPreviewPolicy.enabled, CompanionHTMLPreviewPolicy.isHTML(content) {
                             CompanionHTMLFileView(content: content, identity: store.host(for: target)?.contentPermissionScope.map {
                                 .init(hostID: target.hostID, pairingScope: $0, projectID: target.projectID, desktopPath: content.desktopPath)
                             })

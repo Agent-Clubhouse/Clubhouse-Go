@@ -72,6 +72,7 @@ nonisolated struct CompanionReceivedArtifactPreview: Sendable {
             // Unknown kinds and reported types never select a renderer or promote a payload.
             content = .init(kind: "other", name: name, size: size, tooLarge: tooLarge)
         }
+        content.permitsScriptedHTML = false
         self.content = content; reportedType = reported
         typeMismatch = json["typeMismatch"].boolValue; unavailableReason = json["previewUnavailableReason"]?.string
     }
