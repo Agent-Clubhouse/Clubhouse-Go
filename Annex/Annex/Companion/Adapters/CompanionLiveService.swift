@@ -364,7 +364,7 @@ import ClubhouseTransport
             catch let error as CompanionLinkError { throw error }
             catch let error as CompanionServiceError { throw error }
             catch let error as AnnexTransportError {
-                if case .rejected(404, "not_found", _) = error { throw CompanionLinkError.missing(hostName: hostName) }
+                if case .rejected(404, "not_found", _) = error, case .file = reference { throw CompanionLinkError.missing(hostName: hostName) }
                 let message = Self.contentErrorMessage(error, reference: reference, hostName: hostName)
                 if case .rejected(404, "content_unavailable", _) = error { throw CompanionContentError.unavailable(message) }
                 throw CompanionServiceError.unavailable(message)
@@ -456,7 +456,11 @@ import ClubhouseTransport
     static func contentErrorMessage(_ error: Error, reference: CompanionContentReference, hostName: String) -> String {
         switch error as? AnnexTransportError {
         case .forbidden, .rejected(403, _, _): return previewAuthorizationMessage(hostName: hostName)
-        case .rejected(404, "not_found", _): return CompanionLinkError.missing(hostName: hostName).localizedDescription
+        case .rejected(404, "not_found", _):
+            switch reference {
+            case .file, .link: return CompanionLinkError.missing(hostName: hostName).localizedDescription
+            case .image, .localImage: return "This image can't be previewed from \(hostName). Open it on your desktop to check."
+            }
         case .rejected(_, _, let message?): return message
         case .rejected(404, "agent_not_found", _): return "This agent is no longer on \(hostName)."
         // The desktop answers an invalid reference like a missing one (404 content_unavailable), so the phone does too.
