@@ -184,6 +184,8 @@ private struct CompanionContentPage: View {
     @State private var shareArtifact: CompanionArtifactExport?
     @State private var saving = false
     @State private var exportError: String?
+    @State private var linkedDocument: String?
+    @State private var markdownReading: CompanionMarkdownReadingState?
 
     var body: some View {
         GeometryReader { geometry in
@@ -239,7 +241,16 @@ private struct CompanionContentPage: View {
                         Text("SVG preview • scripts and external resources are blocked").font(.caption).foregroundStyle(.secondary)
                     } else if content.kind != "pdf", let text = content.text {
                         if CompanionMarkdownFilePreview.isMarkdown(content) {
-                            CompanionMarkdownFileView(text: text, line: reference.markdownLineTarget?.line, truncated: content.truncated)
+                            CompanionMarkdownFileView(text: text, line: reference.markdownLineTarget?.line, truncated: content.truncated, reading: markdownReading,
+                                context: content.desktopPath.map { .init(documentPath: $0, windows: (archiveRoots ?? store.contentRoots(for: target)).windows) },
+                                openDocument: { linkedDocument = $0 }, loadDesktopImage: { path in
+                                    let image = try await store.linkContent(path, target: target)
+                                    guard image.kind == "image", !image.tooLarge, !image.truncated,
+                                          CompanionMarkdownFilePolicy.rasterMIMETypes.contains(image.mimeType ?? ""), let bytes = image.bytes else {
+                                        throw CompanionContentError.unavailable("This desktop image is missing, refused, or unsupported.")
+                                    }
+                                    return bytes
+                                })
                         } else if CompanionSyntaxPreview.extensions.contains((content.name as NSString).pathExtension.lowercased()) || (content.name as NSString).pathExtension.lowercased() == "csv" {
                             CompanionStructuredFileView(content: content)
                         } else {
@@ -267,6 +278,9 @@ private struct CompanionContentPage: View {
                     }
                 }
             }.padding(20).frame(maxWidth: 900).frame(maxWidth: .infinity).frame(height: geometry.size.height)
+        }
+        .navigationDestination(item: $linkedDocument) { path in
+            CompanionContentPage(source: .entry(path), store: store, target: target, archiveRoots: archiveRoots, loaded: { _ in }, close: close).id(path)
         }
         .privacySensitive()
         .navigationTitle(content?.name ?? "Desktop preview")
@@ -330,6 +344,9 @@ private struct CompanionContentPage: View {
             case .entry(let path): try await store.linkContent(path, target: target)
             }
             guard !Task.isCancelled, loadID == id else { return }
+            if CompanionMarkdownFilePreview.isMarkdown(value), markdownReading == nil {
+                markdownReading = .init(mode: reference.markdownLineTarget == nil ? .preview : .source)
+            }
             content = value
             loadedSource = source
             await loaded(value)

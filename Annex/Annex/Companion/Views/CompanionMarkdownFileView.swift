@@ -1,35 +1,49 @@
 import SwiftUI
 import ImageIO
+import Observation
+
+@Observable @MainActor final class CompanionMarkdownReadingState {
+    var mode: CompanionMarkdownFilePreview.Mode
+    var previewAnchor: Int?
+    var sourceOffset = CGPoint.zero
+    init(mode: CompanionMarkdownFilePreview.Mode = .preview) { self.mode = mode }
+}
 
 struct CompanionMarkdownFileView: View {
     @Environment(\.openURL) private var openExternalURL
     let source: String
     var line: Int?
     let truncated: Bool
+    let context: CompanionMarkdownFileContext?
+    let openDocument: @MainActor (String) -> Void
+    let loadDesktopImage: @MainActor (String) async throws -> Data
+    @State private var reading: CompanionMarkdownReadingState
     private let parse: (@MainActor @Sendable (String) async throws -> CompanionMarkdownFilePreview)?
-    @State private var mode: CompanionMarkdownFilePreview.Mode
     @State private var preview: CompanionMarkdownFilePreview?
     @State private var error: String?
     @State private var attempt = 0
 
-    init(text: String, line: Int?, truncated: Bool,
+    init(text: String, line: Int?, truncated: Bool, reading: CompanionMarkdownReadingState? = nil, context: CompanionMarkdownFileContext? = nil,
+         openDocument: @escaping @MainActor (String) -> Void = { _ in },
+         loadDesktopImage: @escaping @MainActor (String) async throws -> Data = { _ in throw CompanionContentError.unavailable("This desktop image isn't available from this view.") },
          parse: (@MainActor @Sendable (String) async throws -> CompanionMarkdownFilePreview)? = nil) {
         source = text
         self.line = line
         self.truncated = truncated
+        self.context = context; self.openDocument = openDocument; self.loadDesktopImage = loadDesktopImage
         self.parse = parse
-        _mode = State(initialValue: line == nil ? .preview : .source)
+        _reading = State(initialValue: reading ?? CompanionMarkdownReadingState(mode: line == nil ? .preview : .source))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Picker("Markdown view", selection: $mode) {
+            Picker("Markdown view", selection: $reading.mode) {
                 Text("Preview").tag(CompanionMarkdownFilePreview.Mode.preview)
                 Text("Source").tag(CompanionMarkdownFilePreview.Mode.source)
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("companion-markdown-file-mode")
-            if mode == .preview {
+            if reading.mode == .preview {
                 if let preview {
                     ScrollViewReader { reader in
                         ScrollView {
@@ -38,15 +52,18 @@ struct CompanionMarkdownFileView: View {
                                     Group {
                                         switch element {
                                         case .block(let block): CompanionMarkdownBlockView(block: block, depth: 0)
-                                        case .image(let alt, let resource): CompanionMarkdownFileImage(alt: alt, resource: resource)
+                                        case .image(let alt, let resource): CompanionMarkdownFileImage(alt: alt, resource: resource, loadDesktopImage: loadDesktopImage)
                                         }
                                     }.id(index)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .scrollTargetLayout()
                         }
+                        .scrollPosition(id: $reading.previewAnchor, anchor: .top)
                         .frame(maxHeight: .infinity)
                         .environment(\.openURL, OpenURLAction { url in
+                            if let path = context?.resolve(url.absoluteString) { openDocument(path); return .handled }
                             switch CompanionMarkdownFilePolicy.link(url.absoluteString) {
                             case .external:
                                 openExternalURL(url)
@@ -69,7 +86,7 @@ struct CompanionMarkdownFileView: View {
                         .accessibilityIdentifier("companion-markdown-file-loading")
                 }
             } else {
-                CompanionMarkdownSourceView(source: source, range: line.map { CompanionMarkdownFilePreview.sourceRange(in: source, line: $0) })
+                CompanionMarkdownSourceView(source: source, range: line.map { CompanionMarkdownFilePreview.sourceRange(in: source, line: $0) }, position: $reading.sourceOffset)
                     .frame(maxHeight: .infinity)
                 if let line {
                     Text("Source line \(line)").font(.caption).foregroundStyle(.secondary)
@@ -84,15 +101,15 @@ struct CompanionMarkdownFileView: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .companionMarkdownBlockPreviews()
-        .task(id: "\(mode.rawValue):\(attempt)") {
-            guard mode == .preview, preview == nil else { return }
+        .task(id: "\(reading.mode.rawValue):\(attempt)") {
+            guard reading.mode == .preview, preview == nil else { return }
             error = nil
             do {
                 let result: CompanionMarkdownFilePreview
                 if let parse {
                     result = try await parse(source)
                 } else {
-                    result = try await CompanionMarkdownFilePreview.load(source)
+                    result = try await CompanionMarkdownFilePreview.load(source, context: context)
                 }
                 try Task.checkCancellation()
                 preview = result
@@ -109,6 +126,13 @@ struct CompanionMarkdownFileView: View {
 struct CompanionMarkdownSourceView: UIViewRepresentable {
     let source: String
     var range: NSRange?
+    var position: Binding<CGPoint>?
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var position: Binding<CGPoint>?
+        init(position: Binding<CGPoint>?) { self.position = position }
+        func scrollViewDidScroll(_ scrollView: UIScrollView) { position?.wrappedValue = scrollView.contentOffset }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(position: position) }
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
         view.isEditable = false
@@ -119,12 +143,17 @@ struct CompanionMarkdownSourceView: UIViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.accessibilityIdentifier = "companion-markdown-file-source"
+        view.delegate = context.coordinator
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.position = position
         guard view.text != source else { return }
+        let saved = position?.wrappedValue ?? .zero
         view.text = source
-        if let range {
+        if saved != .zero {
+            DispatchQueue.main.async { view.layoutIfNeeded(); view.setContentOffset(saved, animated: false) }
+        } else if let range {
             view.selectedRange = range
             DispatchQueue.main.async { view.scrollRangeToVisible(range) }
         }
@@ -140,6 +169,7 @@ private extension UIFont {
 private struct CompanionMarkdownFileImage: View {
     let alt: String
     let resource: CompanionMarkdownFilePolicy.Image
+    let loadDesktopImage: @MainActor (String) async throws -> Data
     @State private var image: UIImage?
     @State private var loading = false
     @State private var error: String?
@@ -170,6 +200,11 @@ private struct CompanionMarkdownFileImage: View {
             switch resource {
             case .blocked: return
             case .data(let bytes): data = bytes
+            case .desktop(let path):
+                data = try await loadDesktopImage(path)
+                guard data.count <= CompanionMarkdownFilePolicy.maximumImageBytes else {
+                    throw CompanionContentError.unavailable("This image exceeds the 2 MB Markdown image limit. Open the image separately on your desktop.")
+                }
             case .remote(let url):
                 let configuration = URLSessionConfiguration.ephemeral
                 configuration.urlCredentialStorage = nil

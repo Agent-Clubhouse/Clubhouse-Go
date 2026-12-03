@@ -11,6 +11,7 @@ nonisolated enum CompanionMarkdownFilePolicy {
     enum Image: Equatable, Sendable {
         case remote(URL)
         case data(Data)
+        case desktop(String)
         case blocked
     }
     static let maximumImageBytes = 2 * 1024 * 1024
@@ -60,11 +61,11 @@ nonisolated struct CompanionMarkdownFilePreview: Sendable {
     /// Candidate dictionary lookups, including collisions, for deterministic complexity regressions.
     let anchorCandidateChecks: Int
 
-    init(source: String) {
-        self.init(source: source, checkCancellation: {})
+    init(source: String, context: CompanionMarkdownFileContext? = nil) {
+        self.init(source: source, context: context, checkCancellation: {})
     }
 
-    init(source: String, checkCancellation: () throws -> Void) rethrows {
+    init(source: String, context: CompanionMarkdownFileContext? = nil, checkCancellation: () throws -> Void) rethrows {
         self.source = source
         var elements: [Element] = []
         var anchors: [String: Int] = [:]
@@ -75,9 +76,9 @@ nonisolated struct CompanionMarkdownFilePreview: Sendable {
             try checkCancellation()
             if let paragraph = markup as? Paragraph, paragraph.childCount == 1,
                let image = paragraph.child(at: 0) as? Markdown.Image {
-                elements.append(.image(alt: image.plainText, resource: CompanionMarkdownFilePolicy.image(image.source)))
+                elements.append(.image(alt: image.plainText, resource: Self.image(image.source, context: context)))
             } else {
-                let blocks = CompanionMarkdown.blocks(from: markup, imagesAsPlaceholders: true).map(Self.safe)
+                let blocks = CompanionMarkdown.blocks(from: markup, imagesAsPlaceholders: true).map { Self.safe($0, context: context) }
                 for block in blocks {
                     if case .heading(_, let text) = block {
                         let slug = String(text.characters).lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0.isWhitespace }
@@ -97,6 +98,14 @@ nonisolated struct CompanionMarkdownFilePreview: Sendable {
                     }
                     elements.append(.block(block))
                 }
+                // Preserve the native list/quote/paragraph. Images get named, explicit-load companions
+                // after their containing block instead of silently disappearing from nested markup.
+                func appendImages(_ node: any Markup) {
+                    if let image = node as? Markdown.Image {
+                        elements.append(.image(alt: image.plainText, resource: Self.image(image.source, context: context)))
+                    } else { for child in node.children { appendImages(child) } }
+                }
+                appendImages(markup)
             }
         }
         self.elements = elements
@@ -105,9 +114,9 @@ nonisolated struct CompanionMarkdownFilePreview: Sendable {
     }
 
     /// cmark's initial parse is synchronous; cancellation is checked before it and between native blocks.
-    static func load(_ source: String) async throws -> Self {
+    static func load(_ source: String, context: CompanionMarkdownFileContext? = nil) async throws -> Self {
         let worker = Task.detached(priority: .userInitiated) {
-            try Self(source: source, checkCancellation: { try Task.checkCancellation() })
+            try Self(source: source, context: context, checkCancellation: { try Task.checkCancellation() })
         }
         return try await withTaskCancellationHandler {
             let result = try await worker.value
@@ -138,26 +147,30 @@ nonisolated struct CompanionMarkdownFilePreview: Sendable {
         return range
     }
 
-    private static func safe(_ text: AttributedString) -> AttributedString {
+    private static func image(_ destination: String?, context: CompanionMarkdownFileContext?) -> CompanionMarkdownFilePolicy.Image {
+        if let destination, let path = context?.resolve(destination) { return .desktop(path) }
+        return CompanionMarkdownFilePolicy.image(destination)
+    }
+    private static func safe(_ text: AttributedString, context: CompanionMarkdownFileContext?) -> AttributedString {
         var result = text
         for run in text.runs {
-            if let url = run.link, CompanionMarkdownFilePolicy.link(url.absoluteString) == .blocked {
+            if let url = run.link, CompanionMarkdownFilePolicy.link(url.absoluteString) == .blocked, context?.resolve(url.absoluteString) == nil {
                 result[run.range].link = nil
             }
         }
         return result
     }
-    private static func safe(_ block: CompanionMarkdownBlock) -> CompanionMarkdownBlock {
+    private static func safe(_ block: CompanionMarkdownBlock, context: CompanionMarkdownFileContext?) -> CompanionMarkdownBlock {
         switch block {
-        case .paragraph(let text): return .paragraph(safe(text))
-        case .heading(let level, let text): return .heading(level: level, text: safe(text))
-        case .quote(let blocks): return .quote(blocks.map(safe))
+        case .paragraph(let text): return .paragraph(safe(text, context: context))
+        case .heading(let level, let text): return .heading(level: level, text: safe(text, context: context))
+        case .quote(let blocks): return .quote(blocks.map { safe($0, context: context) })
         case .list(var list):
-            list.items = list.items.map { .init(checkbox: $0.checkbox, blocks: $0.blocks.map(safe)) }
+            list.items = list.items.map { .init(checkbox: $0.checkbox, blocks: $0.blocks.map { safe($0, context: context) }) }
             return .list(list)
         case .table(var table):
-            table.header = table.header.map(safe)
-            table.rows = table.rows.map { $0.map(safe) }
+            table.header = table.header.map { safe($0, context: context) }
+            table.rows = table.rows.map { $0.map { safe($0, context: context) } }
             return .table(table)
         default: return block
         }
@@ -180,5 +193,22 @@ extension CompanionContentReference {
         case .link: return (.link(path), line)
         default: return nil
         }
+    }
+}
+
+/// A document base belongs to the serving desktop. No URL/file APIs consult the phone filesystem.
+nonisolated struct CompanionMarkdownFileContext: Sendable, Equatable {
+    let documentPath: String
+    var windows = false
+    func resolve(_ href: String) -> String? {
+        guard CompanionContentReference.isAbsolute(documentPath), !href.isEmpty,
+              href.first != "#", href.first != "?", !href.hasPrefix("/"), !href.hasPrefix("\\"), !href.hasPrefix("~"),
+              !href.contains(where: { "\0\r\n".contains($0) }),
+              !CompanionContentReference.isAbsolute(href), URLComponents(string: href)?.scheme == nil else { return nil }
+        let separators = windows ? "/\\" : "/"
+        guard let slash = documentPath.lastIndex(where: { separators.contains($0) }) else { return nil }
+        let path = String(documentPath[...slash]) + href
+        guard CompanionContentReference.isValidFilePath(path, windows: windows) else { return nil }
+        return path
     }
 }

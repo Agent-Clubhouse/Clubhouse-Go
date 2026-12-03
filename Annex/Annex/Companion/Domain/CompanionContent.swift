@@ -216,6 +216,8 @@ struct CompanionContent: Sendable {
     var folder: CompanionFolderListing?
     /// Present only after a declared ZIP-listing contract is validated.
     var zipListing: CompanionZIPListing?
+    /// Resolved only by the paired desktop's link route, never inferred from the basename.
+    var desktopPath: String?
 
     var loadedBytes: Int? { bytes?.count ?? text.map { $0.utf8.count } }
     var typeLabel: String {
