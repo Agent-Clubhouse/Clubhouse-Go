@@ -71,4 +71,29 @@ import XCTest
             waitAndTap(app.buttons["companion-preview-done"], untilGone: picker)
         }
     }
+    func testResolvedSiblingLinkNestedImageAndModeReadingState() {
+        let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-markdown-context"], attempts: 1)
+        open("context/guide.md", app: app)
+        let picker = app.segmentedControls["companion-markdown-file-mode"]
+        XCTAssertTrue(app.staticTexts["Guide"].waitForExistence(timeout: 10))
+        let placeholder = app.descendants(matching: .any).matching(identifier: "companion-markdown-file-image-placeholder").firstMatch
+        XCTAssertTrue(placeholder.label.contains("Sample chart"))
+        app.buttons["Load image"].tap()
+        XCTAssertTrue(app.images["Sample chart"].waitForExistence(timeout: 10))
+        screenshot(app, name: "Resolved Markdown nested image loaded explicitly")
+        app.links["Other document"].tap()
+        XCTAssertTrue(app.navigationBars["other.md"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        picker.buttons["Source"].tap()
+        let source = app.textViews["companion-markdown-file-source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        source.swipeUp(); source.swipeUp()
+        picker.buttons["Preview"].tap()
+        XCTAssertTrue(app.staticTexts["Guide"].waitForExistence(timeout: 10))
+        picker.buttons["Source"].tap()
+        XCTAssertEqual((source.value as? String)?.prefix(7), "# Guide")
+        screenshot(app, name: "Markdown exact Source returned to reading position")
+    }
+
 }

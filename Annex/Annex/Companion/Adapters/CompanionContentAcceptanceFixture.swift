@@ -51,7 +51,12 @@ import UniformTypeIdentifiers
         data.append(Data(repeating: 128, count: 8000))
         return data
     }()
+    static let contextualMarkdown = "# Guide\n\n[Other document](./other.md)\n\n- A nested ![Sample chart](./diagram.png)\n\n" + (1...80).map { "## Section \($0)\n\nSample paragraph \($0).\n\n" }.joined()
     static var history: CompanionHistory {
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-markdown-context") {
+            return .init(items: [.message(.init(id: "markdown-context-acceptance", role: .assistant,
+                text: "Resolved document: `context/guide.md`."))], contentRoots: .init(anyPath: true))
+        }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-archive-media") {
             return .init(items: [.message(.init(id: "archive-media-acceptance", role: .assistant,
                 text: "Synthetic files: `sample.zip`, `paths.zip`, `limited.zip`, `sample.wav`, `sample.mp4`, `partial.wav`, `invalid.wav`."))], contentRoots: .init(anyPath: true))
@@ -86,6 +91,12 @@ import UniformTypeIdentifiers
     /// The desktop's chat-link answers for the links above and the entries of the folders it lists.
     static func resolve(_ href: String) -> CompanionLinkTarget {
         switch href {
+        case "context/guide.md", "/sample-docs/guide.md":
+            return .file(path: "/sample-docs/guide.md", name: "guide.md", kind: "text", size: contextualMarkdown.utf8.count)
+        case "/sample-docs/./other.md":
+            return .file(path: href, name: "other.md", kind: "text", size: nil)
+        case "/sample-docs/./diagram.png":
+            return .file(path: href, name: "diagram.png", kind: "image", size: nil)
         case "sample.zip", "paths.zip", "limited.zip", "sample.wav", "sample.mp4", "partial.wav", "invalid.wav":
             return .file(path: href, name: href, kind: href.hasSuffix("zip") ? "zip" : href.hasSuffix("mp4") ? "video" : "audio", size: nil)
         case _ where structuredSources[href] != nil:
@@ -120,6 +131,9 @@ import UniformTypeIdentifiers
     static func content(path: String) throws -> CompanionContent {
         let name = (path as NSString).lastPathComponent
         switch path {
+        case "/sample-docs/guide.md": return .init(kind: "text", name: name, text: contextualMarkdown)
+        case "/sample-docs/./other.md": return .init(kind: "text", name: name, text: "# Other document\n\nSample sibling on the same desktop.")
+        case "/sample-docs/./diagram.png": return .init(kind: "image", name: name, mimeType: "image/png", bytes: exportImageBytes)
         case "sample.zip", "paths.zip", "limited.zip":
             let sample = try CompanionZIPFixtureSample.value(path == "sample.zip" ? "regular" : path == "paths.zip" ? "traversal-names" : "oversized-listed-count")
             let listing = try CompanionZIPListing(json: sample, capabilityAvailable: true)
