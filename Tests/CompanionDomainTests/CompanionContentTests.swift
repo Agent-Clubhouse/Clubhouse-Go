@@ -54,3 +54,14 @@ func versionsTagsIssueRefsAndHashesInCodeSpansNeverBecomeFileChips(text: String)
     #expect(tool.images == [.image(ref)])
     #expect(tool.state == .completed)
 }
+
+@Test func sharedDesktopFileDetectionCandidates() throws {
+    for row in try ContractFixtures.cases("chat-file-detection.json") {
+        let input = try #require(row["input"]?.string)
+        let expected = row["chips"].arrayValue.compactMap(\.string)
+        let actual = CompanionContentReference.files(in: input).map { reference in
+            reference.markdownLineTarget?.reference.label ?? reference.label
+        }
+        #expect(actual == expected, "Desktop detection parity: \(input)")
+    }
+}
