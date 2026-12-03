@@ -81,14 +81,20 @@ import WebKit
         let firstStore = first.configuration.websiteDataStore
         // Native positive control: a synthetic cookie in the first ephemeral store must not enter a new store.
         let cookie = try XCTUnwrap(HTTPCookie(properties: [.domain: "cookie.html-preview-test.invalid", .path: "/", .name: "native-probe", .value: "synthetic"]))
-        await firstStore.httpCookieStore.setCookie(cookie)
-        let firstCookies = await firstStore.httpCookieStore.getAllCookies()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            firstStore.httpCookieStore.setCookie(cookie) { continuation.resume() }
+        }
+        let firstCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+            firstStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+        }
         XCTAssertTrue(firstCookies.contains { $0.name == "native-probe" })
         coordinator?.retire()
         var reason: String?
         let second = start("<h1>Second preview</h1>", stopped: { reason = $0 })
         XCTAssertFalse(firstStore === second.configuration.websiteDataStore)
-        let secondCookies = await second.configuration.websiteDataStore.httpCookieStore.getAllCookies()
+        let secondCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+            second.configuration.websiteDataStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+        }
         XCTAssertFalse(secondCookies.contains { $0.name == "native-probe" })
         coordinator?.webViewWebContentProcessDidTerminate(second)
         XCTAssertTrue(coordinator?.retired == true)
