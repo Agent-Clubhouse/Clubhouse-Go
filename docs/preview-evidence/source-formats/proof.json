@@ -1,12 +1,12 @@
 {
-  "head": "30926c0f35bc1324b78f9a223287f4b6c12559ba",
+  "head": "4bbe2e4fdf2d418eb956b370ecd7cb389bdbe1ad",
   "beforeHead": "dde28a60b0e8782f0288153c6662f8a790478fd8",
   "beforeBase": "dc4bceb8c",
   "beforeOverlay": "Synthetic fixture + capture test only; viewer unchanged",
   "package": {
-    "passed": 20,
+    "passed": 22,
     "suites": 3,
-    "logSHA256": "b40065f8270aaf0adc6c675d7bcfca4c5d2e11bf9706bf6ae30eae8ed90a19be"
+    "logSHA256": "7282b20c590c8934948eeb4c25cd285e390787da18e3748a7399fa0eaff7a108"
   },
   "ui": {
     "devicesAndConfigurations": [
@@ -33,11 +33,11 @@
     "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
     "expectedFailures": 0,
     "failedTests": 0,
-    "finishTime": 1796315361.115,
+    "finishTime": 1796330496.226,
     "passedTests": 5,
     "result": "Passed",
     "skippedTests": 0,
-    "startTime": 1796315266.596,
+    "startTime": 1796330405.869,
     "statistics": [],
     "testFailures": [],
     "title": "Test - ClubhouseGo",
@@ -80,8 +80,8 @@
     "topInsights": [],
     "totalTestCount": 1
   },
-  "appTree": "8fda1ea0ab91e6b276568ab4bb64618a17ba2c99",
-  "uiTestTree": "bdeaf3af646496bc35677a6507c8b885f2a3d506",
+  "appTree": "2a3616b37241a00a3eb8b3c14f238c2b37987328",
+  "uiTestTree": "80877c72165ae6bb60d8b34bc68bf00d244b1292",
   "captures": {
     "before-csv.png": {
       "sha256": "2101bdfdf0913b41f35e461ad11c38988965b47ae439fd3b78b4c600516e9da6",
@@ -99,34 +99,44 @@
       "timestamp": 1796313744.832
     },
     "code-line-notice.png": {
-      "sha256": "7d20f448da4e11b16cda15a9374755cd0a55e1d24ddfa82b606cb0c941db9dc7",
+      "sha256": "2e64b4cf3af15561f40a82c00ee2ddffc8e3fe4abf867473c2c264244cd8aa50",
       "test": "CompanionStructuredFileUITests/testCodeHasExactSourceWrapAndLineNavigation()",
-      "timestamp": 1796315308.125
+      "timestamp": 1796330430.057
     },
     "partial-json-source.png": {
-      "sha256": "899fc1443f39e89b418b59f0f442c874f5caee8a7d1293a98e34198e0dce04d0",
+      "sha256": "27c151d2c1d317fdbbe2579e3003c5de3251a4c0121d64b6e7d9baf1106c7c8b",
       "test": "CompanionStructuredFileUITests/testCSVTableAndPartialJSONSourceFallback()",
-      "timestamp": 1796315324.264
+      "timestamp": 1796330446.505
     },
     "json-source.png": {
-      "sha256": "5875b23f433e9207c7cc239186033226b346312ac3490666e325c93881051ff1",
+      "sha256": "c761ba80c85c3a9dbd10b064577e9eb1392dceabe3397b77d6fc40cf1621bc3c",
       "test": "CompanionStructuredFileUITests/testJSONTreeCollapsesAndPrettyViewKeepsExactSourceSeparate()",
-      "timestamp": 1796315340.475
+      "timestamp": 1796330462.831
     },
     "after-csv.png": {
-      "sha256": "d910be848c7b6dbf3f4bd5738dee8d9cbcc852b80b33e4a3533a71f83e4024f2",
+      "sha256": "f6872159c9de337357d7928c5834a81ecec0d52dfcfb71ef5d20f043ea1be14d",
       "test": "CompanionStructuredFileUITests/testSampleFilesBeforeAndAfter()",
-      "timestamp": 1796315360.138
+      "timestamp": 1796330482.71
     },
     "after-json.png": {
-      "sha256": "cb7ad45ffec19312da36dc5d5b00953714ccba45a9bc257ec27bf18253f67511",
+      "sha256": "387c1cfe21c70ffc9ccb8a92edd987db12850f743a76355cccc2527861f6beb0",
       "test": "CompanionStructuredFileUITests/testSampleFilesBeforeAndAfter()",
-      "timestamp": 1796315355.854
+      "timestamp": 1796330478.412
     },
     "after-swift.png": {
-      "sha256": "797f0562fca86699f9a9ee40bbb28d8f43e7dec957ac888fda78d57940fe778f",
+      "sha256": "95376db4657e848d4332f92a05bcac61d3c7df28c4160740f2a5a2d8fad0d3d9",
       "test": "CompanionStructuredFileUITests/testSampleFilesBeforeAndAfter()",
-      "timestamp": 1796315351.585
+      "timestamp": 1796330474.134
+    },
+    "budget-plain-text.png": {
+      "sha256": "7bc5625e8d4e6e2e28211a9add3b6cdc1e9ccb5457aa7c6c86c9bc749ed43c03",
+      "test": "CompanionStructuredFileUITests/testSyntaxDeadlineKeepsLargeFileReadableAsPlainSource()",
+      "timestamp": 1796330495.577
     }
+  },
+  "deinit": {
+    "unitTests": 20,
+    "unitLog": "....................\n----------------------------------------------------------------------\nRan 20 tests in 6.997s\n\nOK\n",
+    "binaryPolicyLog": "Deinit policy: 42 ARC-only protections; 2 deferred main-actor protections; 25 reviewed isolated paths retained. UI affinity is not waived.\n"
   }
 }
