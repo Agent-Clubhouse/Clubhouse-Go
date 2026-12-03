@@ -58,12 +58,12 @@ struct CompanionContentChip: View {
                             .accessibilityIdentifier("companion-content-thumbnail").accessibilityHidden(true)
                     } else {
                         Image(systemName: reference.id.hasPrefix("image:") ? "photo" : "doc.text")
-                            .frame(width: 32, height: 48).accessibilityHidden(true)
+                            .frame(width: 48, height: 48).accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(reference.label).font(.subheadline).lineLimit(2)
                         Text("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)) • \(detail?.status ?? "Size not loaded")")
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -80,7 +80,7 @@ struct CompanionContentChip: View {
                 .accessibilityLabel("Load details for \(reference.label)")
                 .accessibilityHint("Fetches a bounded preview from your desktop for size and thumbnail")
                 .accessibilityIdentifier("companion-content-details")
-            }
+            } else { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
         }
         // No automatic content fetch in the transcript's non-lazy VStack.
         .task(id: requested) {

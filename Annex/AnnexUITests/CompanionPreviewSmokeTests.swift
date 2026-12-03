@@ -1662,7 +1662,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         let load = app.buttons["Load details for \(path)"]
         XCTAssertTrue(load.isHittable)
         load.tap()
-        XCTAssertTrue(waitFor(chip, NSPredicate(format: "value CONTAINS %@", "preview"), timeout: 10))
+        XCTAssertTrue(waitFor(chip, NSPredicate(format: "value CONTAINS %@ AND NOT (value CONTAINS %@)", "PNG", "Size not loaded"), timeout: 10))
         contentAcceptanceCapture(app, name: "Chip with size and thumbnail after explicit load")
         chip.tap()
         XCTAssertTrue(app.navigationBars["original.png"].waitForExistence(timeout: 10))

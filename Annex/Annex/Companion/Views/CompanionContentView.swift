@@ -69,10 +69,11 @@ private struct CompanionContentPreviews: ViewModifier {
                                                              details: details, loadDetails: { reference in
                     guard !detailsLoading else { return }
                     detailsLoading = true
+                    let epoch = detailsEpoch
                     defer { detailsLoading = false }
                     do { await remember(try await store.content(reference, target: target, contentRoots: archiveRoots), for: reference) }
                     catch {
-                        guard !Task.isCancelled, store.richContentAvailable(for: target) else { return }
+                        guard !Task.isCancelled, epoch == detailsEpoch, store.richContentAvailable(for: target) else { return }
                         if details.count >= 24 { details.removeAll() }
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
@@ -92,6 +93,7 @@ private struct CompanionContentPreviews: ViewModifier {
     private func invalidateDetails() {
         detailsEpoch = UUID()
         details.removeAll()
+        selected = nil
     }
     private func remember(_ content: CompanionContent, for reference: CompanionContentReference) async {
         let epoch = detailsEpoch
