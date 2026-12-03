@@ -11,7 +11,7 @@ The authored native tests separately exercise:
 - the published infinite-loop fixture and native watchdog, plus the process-termination callback's cleanup path;
 - bounded loopback TCP and UDP traps with native positive controls; WebKit HTTP/XHR/image/font/WebSocket positive controls; the production rule lists with a deliberately permissive **test-only** CSP to isolate the host rule layer; and the combined production policy in both modes.
 
-The local trap serves synthetic bytes, binds only loopback, limits concurrent connections and header sizes, and is closed after each test. Refused WebSocket upgrade attempts still count as traffic. Its WebKit positive control must reach every HTTP/WS path; otherwise the corresponding denial test fails as inconclusive. A native UDP positive control only validates the packet listener. It does not establish that WebKit could originate WebRTC from an opaque origin without the hardener.
+The local trap serves synthetic bytes, binds only loopback, limits concurrent connections and header sizes, and is closed after each test. Accepted TCP connections count before header parsing, so a preconnect without an HTTP request is observable too. Refused WebSocket upgrade attempts still count as traffic. Its WebKit positive control must reach every HTTP/WS path; otherwise the corresponding denial test fails as inconclusive. A native UDP positive control only validates the packet listener. It does not establish that WebKit could originate WebRTC from an opaque origin without the hardener.
 
 Outstanding measurements before an HTML PR:
 

@@ -73,6 +73,7 @@ import Network
             try await ruleProbe(probes(trap), rules: remote)
             try await Task.sleep(for: .seconds(2))
             XCTAssertEqual(trap.snapshot.paths, [], "Host rules leaked HTTP/WebSocket traffic in remote=\(remote)")
+            XCTAssertEqual(trap.snapshot.tcpConnections, 0, "Host rules allowed a TCP/preconnect in remote=\(remote)")
             XCTAssertEqual(trap.snapshot.datagrams, 0, "Realtime hardening leaked a datagram")
             coordinator?.retire(); coordinator = nil; view = nil
         }
@@ -89,6 +90,7 @@ import Network
             try await Task.sleep(for: .seconds(2))
             XCTAssertFalse(coordinator.retired)
             XCTAssertEqual(trap.snapshot.paths, [])
+            XCTAssertEqual(trap.snapshot.tcpConnections, 0)
             XCTAssertEqual(trap.snapshot.datagrams, 0)
             XCTAssertEqual(view.url, coordinator.document.url)
             coordinator.retire(); self.coordinator = nil; self.view = nil

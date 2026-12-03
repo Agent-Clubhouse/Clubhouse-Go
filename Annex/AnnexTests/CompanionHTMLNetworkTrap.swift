@@ -4,7 +4,7 @@ import Network
 /// Test-only native TCP/UDP observations. A quiet HTTP trap is not evidence of quiet DNS.
 /// Everything binds to loopback, serves synthetic bytes, and closes within the test lifetime.
 nonisolated final class CompanionHTMLNetworkTrap: @unchecked Sendable {
-    struct Snapshot { let paths: [String]; let datagrams: Int }
+    struct Snapshot { let paths: [String]; let tcpConnections: Int; let datagrams: Int }
     private let tcp: NWListener
     private let udp: NWListener
     private let queue = DispatchQueue(label: "companion-html-test-trap")
@@ -13,13 +13,14 @@ nonisolated final class CompanionHTMLNetworkTrap: @unchecked Sendable {
     private var failure: Error?
     private var paths: [String] = []
     private var datagrams = 0
+    private var tcpConnections = 0
     private var connections: [UUID: NWConnection] = [:]
     private var closed = false
     var http: String { "http://127.0.0.1:\(tcp.port!.rawValue)" }
     var socket: String { "ws://127.0.0.1:\(tcp.port!.rawValue)" }
     var stun: String { "stun:127.0.0.1:\(udp.port!.rawValue)" }
     var udpPort: NWEndpoint.Port { udp.port! }
-    var snapshot: Snapshot { lock.withLock { .init(paths: paths, datagrams: datagrams) } }
+    var snapshot: Snapshot { lock.withLock { .init(paths: paths, tcpConnections: tcpConnections, datagrams: datagrams) } }
 
     init() throws {
         let stream = NWParameters.tcp
@@ -61,7 +62,9 @@ nonisolated final class CompanionHTMLNetworkTrap: @unchecked Sendable {
     private func accept(_ connection: NWConnection, datagram: Bool) {
         let id = UUID()
         let admitted = lock.withLock {
-            guard !closed, connections.count < 32 else { return false }
+            guard !closed else { return false }
+            if !datagram { tcpConnections += 1 }
+            guard connections.count < 32 else { return false }
             connections[id] = connection; return true
         }
         guard admitted else { connection.cancel(); return }
