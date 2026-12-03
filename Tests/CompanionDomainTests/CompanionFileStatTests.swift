@@ -69,3 +69,19 @@ import Testing
     store.apply(.hosts(hosts))
     #expect(try await store.statFiles(["sample.md"], target: target).isEmpty)
 }
+
+@Test func statCacheBoundsItsConversationMetadataBudget() {
+    var cache = CompanionFileStatCache()
+    let generation = cache.begin()
+    let paths = (0..<CompanionFileStatCache.capacity + 1).map { "sample\($0).md" }
+    var attempted = 0
+    while true {
+        let batch = cache.nextBatch(paths, generation: generation)
+        if batch.isEmpty { break }
+        #expect(batch.count <= 200)
+        attempted += batch.count
+        cache.complete(batch, confirmed: [], generation: generation)
+    }
+    #expect(attempted == CompanionFileStatCache.capacity)
+    #expect(!cache.isConfirmed(paths.last!))
+}

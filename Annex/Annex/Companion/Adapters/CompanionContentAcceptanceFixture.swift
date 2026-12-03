@@ -95,6 +95,7 @@ import UniformTypeIdentifiers
         switch href {
         case "sample.zip", "paths.zip", "limited.zip", "sample.wav", "sample.mp4", "partial.wav", "invalid.wav":
             return .file(path: href, name: href, kind: href.hasSuffix("zip") ? "zip" : href.hasSuffix("mp4") ? "video" : "audio", size: nil)
+        case "sample.md": return .file(path: href, name: href, kind: "text", size: 16)
         case _ where structuredSources[href] != nil:
             return .file(path: href, name: href, kind: "text", size: structuredSources[href]!.utf8.count)
         case markdownPath, "phone-notes.markdown", "phone-notes.mdx":
@@ -134,6 +135,7 @@ import UniformTypeIdentifiers
         case "sample.wav", "partial.wav", "invalid.wav":
             let bytes = path == "invalid.wav" ? Data("not media".utf8) : audioSample
             return .init(kind: "audio", name: name, mimeType: "audio/wav", size: bytes.count, bytes: bytes, truncated: path == "partial.wav")
+        case "sample.md": return .init(kind: "text", name: name, text: "Sample file text")
         case _ where structuredSources[path] != nil:
             return .init(kind: "text", name: name, size: structuredSources[path]!.utf8.count, text: structuredSources[path], truncated: path == "partial.json")
         case markdownPath, "phone-notes.markdown", "phone-notes.mdx":

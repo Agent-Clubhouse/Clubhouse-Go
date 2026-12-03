@@ -50,7 +50,7 @@ private struct CompanionContentPreviews: ViewModifier {
     @State private var detailsEpoch = UUID()
     @State private var fullEvent: CompanionEventReference?
     @State private var fileStats = CompanionFileStatCache()
-    @State private var statScope = ""
+    @State private var statScope: CompanionStatScope?
     @State private var statRevision = UUID()
 
     func body(content: Content) -> some View {
@@ -92,7 +92,7 @@ private struct CompanionContentPreviews: ViewModifier {
                                                              loadImage: { await store.imageData($0, target: target) }))
             .task(id: CompanionStatRequest(target: target, session: archiveSessionID ?? store.conversation(for: target).sessionID,
                                           paths: candidatePaths, revision: statRevision, enabled: store.host(for: target)?.canStatFiles == true && store.richContentAvailable(for: target))) {
-                let scope = "\(target.hostID)/\(target.agentID)/\(archiveSessionID ?? store.conversation(for: target).sessionID ?? "live")"
+                let scope = CompanionStatScope(target: target, session: archiveSessionID ?? store.conversation(for: target).sessionID)
                 if statScope != scope { fileStats = .init(); statScope = scope }
                 let generation = fileStats.begin()
                 defer { fileStats.cancel(generation: generation) }
@@ -150,6 +150,10 @@ private struct CompanionContentPreviews: ViewModifier {
     }
 }
 
+private struct CompanionStatScope: Equatable {
+    var target: CompanionTarget
+    var session: String?
+}
 private struct CompanionStatRequest: Hashable {
     var target: CompanionTarget
     var session: String?
