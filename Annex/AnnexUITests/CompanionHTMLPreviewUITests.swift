@@ -14,6 +14,27 @@ import CryptoKit
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
+    func testFileInputNeverOpensTheNativeFileChooser() {
+        let app = launchGallery(); open("file-input-probe.html", app: app)
+        let file = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Choose file for probe")).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 10)); file.tap()
+        let unavailable = app.staticTexts["companion-html-unavailable"]
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5))
+        XCTAssertTrue(unavailable.label.contains("File selection is unavailable"))
+        app.segmentedControls["companion-html-mode"].buttons["Source"].tap()
+        XCTAssertTrue(app.textViews["companion-file-source"].waitForExistence(timeout: 5))
+        capture(app, name: "Native file chooser denied with Source retained")
+    }
+    func testLinkLongPressOffersNoOpenOrShareMenu() {
+        let app = launchGallery(); open("interaction-probe.html", app: app)
+        let link = app.webViews.links["Blocked preview link"]
+        XCTAssertTrue(link.waitForExistence(timeout: 10)); link.press(forDuration: 1.2)
+        XCTAssertFalse(app.menuItems["Share"].exists); XCTAssertFalse(app.buttons["Share"].exists)
+        XCTAssertFalse(app.menuItems["Open Link"].exists); XCTAssertFalse(app.buttons["Open Link"].exists)
+        XCTAssertFalse(app.buttons["Close"].exists)
+        XCTAssertTrue(app.segmentedControls["companion-html-mode"].exists)
+        capture(app, name: "Native link preview and context menu suppressed")
+    }
     func testExplicitFullViewShowsInlineReportAndReturnsToSource() {
         let app = launchGallery(); open("c-inline-report.html", app: app)
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10))

@@ -10,9 +10,10 @@ import WebKit
     @MainActor private final class NativeOriginProbe: NSObject, WKNavigationDelegate {
         let downstream: CompanionHTMLSandbox.Coordinator
         var origin: WKSecurityOrigin?
+        var frame: WKFrameInfo?
         init(downstream: CompanionHTMLSandbox.Coordinator) { self.downstream = downstream }
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            origin = action.sourceFrame.securityOrigin
+            origin = action.sourceFrame.securityOrigin; frame = action.sourceFrame
             downstream.webView(webView, decidePolicyFor: action, decisionHandler: decisionHandler)
         }
     }
@@ -82,6 +83,11 @@ import WebKit
         XCTAssertFalse(view.configuration.websiteDataStore.isPersistent)
         XCTAssertTrue(view.configuration.defaultWebpagePreferences.allowsContentJavaScript)
         XCTAssertFalse(view.configuration.preferences.javaScriptCanOpenWindowsAutomatically)
+        XCTAssertFalse(view.configuration.preferences.isTextInteractionEnabled)
+        XCTAssertFalse(view.configuration.preferences.isElementFullscreenEnabled)
+        XCTAssertTrue(view.configuration.dataDetectorTypes.isEmpty)
+        XCTAssertFalse(view.configuration.allowsAirPlayForMediaPlayback)
+        XCTAssertFalse(view.configuration.allowsPictureInPictureMediaPlayback)
         XCTAssertEqual(view.configuration.userContentController.userScripts.count, 1)
         XCTAssertFalse(view.configuration.userContentController.userScripts[0].isForMainFrameOnly)
         let ready = await waitUntil { (try? await view.evaluateJavaScript("document.getElementById('result')?.textContent")) as? String == "Inline result: 42" }
@@ -116,6 +122,24 @@ import WebKit
         let nativeOrigin = try XCTUnwrap(probe.origin)
         XCTAssertEqual(nativeOrigin.host, "")
         XCTAssertEqual(nativeOrigin.protocol, "")
+        let frame = try XCTUnwrap(probe.frame)
+        for delegate in [try XCTUnwrap(coordinator) as any WKUIDelegate, CompanionHTMLSandbox.RetiredDelegate.shared as any WKUIDelegate] {
+            var media: WKPermissionDecision?
+            delegate.webView?(view, requestMediaCapturePermissionFor: nativeOrigin, initiatedByFrame: frame, type: .cameraAndMicrophone) { media = $0 }
+            XCTAssertEqual(media, .deny)
+            var motion: WKPermissionDecision?
+            delegate.webView?(view, requestDeviceOrientationAndMotionPermissionFor: nativeOrigin, initiatedByFrame: frame) { motion = $0 }
+            XCTAssertEqual(motion, .deny)
+            var alertCompleted = false
+            delegate.webView?(view, runJavaScriptAlertPanelWithMessage: "Synthetic alert", initiatedByFrame: frame) { alertCompleted = true }
+            XCTAssertTrue(alertCompleted)
+            var confirm: Bool?
+            delegate.webView?(view, runJavaScriptConfirmPanelWithMessage: "Synthetic confirm", initiatedByFrame: frame) { confirm = $0 }
+            XCTAssertEqual(confirm, false)
+            var promptCompleted = false
+            delegate.webView?(view, runJavaScriptTextInputPanelWithPrompt: "Synthetic prompt", defaultText: "", initiatedByFrame: frame) { result in promptCompleted = true; XCTAssertNil(result) }
+            XCTAssertTrue(promptCompleted)
+        }
     }
     func testBusyLoopRetiresFromNativeWatchdogAndReleasesGuest() async {
         for remote in [false, true] {
