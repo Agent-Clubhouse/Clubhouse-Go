@@ -54,3 +54,17 @@ The four contrast/keyboard/Dispatcher-clearance probes passed on source commit `
 Grouping stays local to each SwiftUI bar host. An exploratory container spanning the conversation's native bar hosts hid foreground labels; the rendered contrast probe caught it before final validation. The shared modifier now applies native tinted glass directly to each floating surface, preserving the theme's own color scheme.
 
 The existing `CompanionGlassSchemeUITests` oracles are unchanged; its pixel sampler is shared with the new floating-surface checks. Final three-pass validation is reported in the PR. The unrelated standalone feedback-capture and app-restoration glass effects remain outside this lane.
+
+## Final menu and footer captures
+
+The after images were refreshed from source `2e5eb967d` after fixing the compact menu order and moving the single conversation ground behind both bar hosts. The three originally failing methods passed with their existing layout/pixel/dismissal assertions. The footer focus setup additionally requires an on-screen keyboard; if a cold Simulator leaves its keyboard below the window, a native space/delete edit restores the exact draft before any geometry or pixel proof.
+
+Seven further capture/keyboard methods passed. The default compact menu follows Access → Model → Effort; Context remains the separate #756 addition between Model and Effort. The background is painted once within the conversation and the shared background modifier and sheet styling are unchanged.
+
+| Capture | Light | Dark |
+| --- | --- | --- |
+| Default controls menu | ![Light menu](menu-light-after.jpg) | ![Dark menu](menu-dark-after.jpg) |
+| Footer, keyboard down | ![Light footer down](footer-light-keyboard-down-after.jpg) | ![Dark footer down](footer-dark-keyboard-down-after.jpg) |
+| Footer, keyboard up | ![Light footer up](footer-light-keyboard-up-after.jpg) | ![Dark footer up](footer-dark-keyboard-up-after.jpg) |
+
+The full seven-class, three-pass validation is reported in the PR on the evidence commit; these artifacts add no further source or test changes.
