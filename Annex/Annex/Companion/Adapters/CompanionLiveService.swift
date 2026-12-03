@@ -58,6 +58,15 @@ import ClubhouseTransport
     /// and the desktop ties its receipt to the command as sent, agent reference included.
     private var savedCommands: [CompanionCommandKey: AnnexCommand] = [:]
     private var expiredCommandIDs: Set<CompanionCommandKey> = []
+    private struct PolicyRead {
+        let policy: CompanionExecutionPolicy
+        let sleeping: Bool
+        let transportID: UUID
+        let receivedAt: Date
+    }
+    private struct PolicyReadKey: Hashable { let target: CompanionTarget; let handle: String }
+    private var policyReads: [PolicyReadKey: PolicyRead] = [:]
+    private var policyCommandOwners: [CompanionCommandKey: UUID] = [:]
     /// Value-only v2 receipts and mutation tombstones survive reconnect; never a retry queue.
     private var providerV2CapabilityRevisions: [String: UUID] = [:]
     private var providerV2Attempted: Set<CompanionCommandKey> = []
@@ -119,6 +128,7 @@ import ClubhouseTransport
         }
         guard !Task.isCancelled, registrationIntents[id] == intent else { return }
         invalidateEvents(hostID: id)
+        policyReads = policyReads.filter { $0.key.target.hostID != id }
         transports[id] = registration.transport
         registeredTransportIDs[id] = registration.transportID
         let endpoint = registration.host.endpoint
@@ -655,13 +665,46 @@ import ClubhouseTransport
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         guard capabilities[target.hostID]?.supportsAgentSettings == true else { throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to change agent settings from your phone.") }
-        do { return try CompanionAgentSettings(json: try await transport(for: target.hostID).read(.agentSettings(agentID: target.agentID))) }
+        let owner = registeredTransportIDs[target.hostID]
+        do {
+            var settings = try CompanionAgentSettings(json: try await transport(for: target.hostID).read(.agentSettings(agentID: target.agentID)))
+            if let policy = settings.executionPolicy, let owner, owner == registeredTransportIDs[target.hostID],
+               capabilities[target.hostID]?.supportsCommandReceipts == true,
+               capabilities[target.hostID]?.epoch == policy.epoch {
+                let key = PolicyReadKey(target: target, handle: policy.expectedState)
+                let sameHost = policyReads.filter { $0.key.target.hostID == target.hostID }
+                if sameHost.count >= 16, let oldest = sameHost.min(by: { $0.value.receivedAt < $1.value.receivedAt })?.key {
+                    policyReads[oldest] = nil
+                }
+                policyReads[key] = PolicyRead(policy: policy, sleeping: settings.sleeping, transportID: owner, receivedAt: Date())
+            } else { settings.executionPolicy = nil }
+            return settings
+        }
         catch let error as CompanionServiceError { throw error }
         catch { throw CompanionServiceError.unavailable(Self.agentReadError(error)) }
     }
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
         guard capabilities[target.hostID]?.supportsAgentSettings == true else { throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to change agent settings from your phone.") }
         guard !change.isEmpty else { throw CompanionServiceError.rejected("Nothing to change.") }
+        let policyChange = change.sandbox != nil || change.approvalPolicy != nil
+        if policyChange {
+            let key = CompanionCommandKey(hostID: target.hostID, commandID: clientCommandID)
+            guard savedCommands[key] == nil else {
+                throw CompanionServiceError.uncertain("Check the previous policy request before submitting another edit.")
+            }
+            guard let expected = change.expectedState,
+                  let read = policyReads[PolicyReadKey(target: target, handle: expected)], read.transportID == registeredTransportIDs[target.hostID],
+                  capabilities[target.hostID]?.supportsCommandReceipts == true,
+                  change.expectedState == read.policy.expectedState, change.executionPolicyEpoch == read.policy.epoch,
+                  capabilities[target.hostID]?.epoch == read.policy.epoch,
+                  (change.sandbox == nil || read.policy.sandbox.canEdit(sleeping: read.sleeping)),
+                  (change.approvalPolicy == nil || read.policy.approvalPolicy.canEdit(sleeping: read.sleeping)) else {
+                throw CompanionServiceError.rejected("Read the current desktop settings before changing execution policy.")
+            }
+            // One original read may authorize one submit attempt. Ambiguity is resolved by GET only.
+            policyReads[PolicyReadKey(target: target, handle: read.policy.expectedState)] = nil
+            policyCommandOwners[key] = read.transportID
+        }
         var permittedChange = change
         if let provider = change.orchestrator {
             let current = try await settings(for: target)
@@ -691,11 +734,55 @@ import ClubhouseTransport
         if change.orchestration?.isEmpty == false, capabilities[target.hostID]?.supportsOrchestration != true {
             throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to change orchestration from your phone.")
         }
-        let receipt = try await execute(.update(AnnexAgentUpdate(agentID: target.agentID, change: permittedChange)), id: clientCommandID, hostID: target.hostID)
+        if policyChange {
+            let key = CompanionCommandKey(hostID: target.hostID, commandID: clientCommandID)
+            guard policyCommandOwners[key] == registeredTransportIDs[target.hostID],
+                  capabilities[target.hostID]?.epoch == change.executionPolicyEpoch else {
+                throw CompanionServiceError.rejected("The original desktop changed. Read its settings before editing execution policy.")
+            }
+        }
+        let receipt = try await execute(.update(AnnexAgentUpdate(agentID: target.agentID, change: permittedChange)), id: clientCommandID,
+            hostID: target.hostID, expectedEpoch: policyChange ? change.executionPolicyEpoch : nil)
+        if policyChange {
+            let key = CompanionCommandKey(hostID: target.hostID, commandID: clientCommandID)
+            guard policyCommandOwners[key] == registeredTransportIDs[target.hostID],
+                  capabilities[target.hostID]?.epoch == change.executionPolicyEpoch else {
+                throw CompanionServiceError.uncertain("The original desktop changed before its policy could be confirmed. Check it before editing again.")
+            }
+            return try await confirmedPolicySettings(for: target)
+        }
         // The receipt carries the saved settings, without the option lists; the sheet keeps the ones it shows.
         if let result = receipt.result, let saved = try? CompanionAgentSettings(json: result) { return saved }
         return try await settings(for: target)
     }
+    private func confirmedPolicySettings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
+        do {
+            let current = try await settings(for: target)
+            guard current.executionPolicy != nil else { throw CompanionServiceError.uncertain("Current policy is not reported.") }
+            return current
+        } catch {
+            throw CompanionServiceError.uncertain("The desktop answered the request, but its current policy could not be confirmed. Check the desktop before editing it again.")
+        }
+    }
+
+    func checkExecutionPolicyUpdate(target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
+        let key = CompanionCommandKey(hostID: target.hostID, commandID: clientCommandID)
+        guard let owner = policyCommandOwners[key], owner == registeredTransportIDs[target.hostID],
+              let original = savedCommands[key], original.epoch == capabilities[target.hostID]?.epoch,
+              !expiredCommandIDs.contains(key), case .update(let update) = original.kind,
+              update.agentID == target.agentID, update.sandbox != nil || update.approvalPolicy != nil else {
+            throw CompanionServiceError.rejected("The original desktop or policy request changed. Read its settings and make a fresh explicit edit.")
+        }
+        let receipt: AnnexCommandReceipt
+        do { receipt = try await transport(for: target.hostID).recoverCommandReceipt(original) }
+        catch { throw CompanionServiceError.uncertain("The previous policy request is still unconfirmed. Check its outcome again.") }
+        guard owner == registeredTransportIDs[target.hostID], original.epoch == capabilities[target.hostID]?.epoch else {
+            throw CompanionServiceError.rejected("The original desktop connection changed. Read its settings again.")
+        }
+        if let error = Self.receiptError(receipt) { throw error }
+        return try await confirmedPolicySettings(for: target)
+    }
+
     func answerHelperRequest(_ request: CompanionHelperRequest, approve: Bool, force: Bool, clientCommandID: String) async throws {
         guard capabilities[request.hostID]?.supportsHelperRequests == true else {
             throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to answer helper requests from your phone.")
@@ -953,6 +1040,7 @@ import ClubhouseTransport
     }
     func remove(hostID: String) {
         registrationIntents.removeValue(forKey: hostID)
+        policyReads = policyReads.filter { $0.key.target.hostID != hostID }
         streamDiagnostics.remove(hostID: hostID)
         invalidateEvents(hostID: hostID)
         transports.removeValue(forKey: hostID)
@@ -1000,6 +1088,7 @@ import ClubhouseTransport
         registeredTransportIDs.removeAll()
         capabilities.removeAll()
         savedCommands.removeAll()
+        policyReads.removeAll(); policyCommandOwners.removeAll()
         expiredCommandIDs.removeAll()
         requestedUpdateVersions.removeAll()
         updateEpochChanged.removeAll()
@@ -1163,14 +1252,17 @@ import ClubhouseTransport
         }
     }
 
-    private func execute(_ kind: AnnexCommand.Kind, id: String, hostID: String, validateReceipt: Bool = true) async throws -> AnnexCommandReceipt {
+    private func execute(_ kind: AnnexCommand.Kind, id: String, hostID: String, validateReceipt: Bool = true, expectedEpoch: String? = nil) async throws -> AnnexCommandReceipt {
         try validateDispatcherCommand(kind, hostID: hostID)
         guard let caps = capabilities[hostID] else { throw CompanionServiceError.unavailable("This desktop does not support mobile control. Update Clubhouse on desktop and reconnect.") }
         let key = CompanionCommandKey(hostID: hostID, commandID: id)
         guard !expiredCommandIDs.contains(key) else {
             throw CompanionServiceError.uncertain("The desktop restarted. Refresh the conversation to check the previous command.")
         }
-        let command = savedCommands[key] ?? AnnexCommand(commandID: id, epoch: caps.epoch, kind: kind)
+        if let expectedEpoch, expectedEpoch != caps.epoch {
+            throw CompanionServiceError.rejected("The original desktop epoch changed. Read its settings before editing again.")
+        }
+        let command = savedCommands[key] ?? AnnexCommand(commandID: id, epoch: expectedEpoch ?? caps.epoch, kind: kind)
         guard command.epoch == caps.epoch else { throw CompanionServiceError.uncertain("The desktop restarted. Refresh the conversation to check the previous command.") }
         savedCommands[key] = command
         do {

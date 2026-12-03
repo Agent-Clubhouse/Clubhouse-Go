@@ -335,7 +335,9 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
          orchestrator.isLocked(sleeping: sleeping), model.isLocked(sleeping: sleeping), runtime.isLocked(sleeping: sleeping),
          access.map { CompanionSetting(value: $0.value, editable: $0.editable).isLocked(sleeping: sleeping) }
             ?? freeAgentMode.isLocked(sleeping: sleeping),
-         contextWindow?.isLocked(sleeping: sleeping) ?? false].contains(true)
+         contextWindow?.isLocked(sleeping: sleeping) ?? false,
+         executionPolicy?.sandbox.isLocked(sleeping: sleeping) ?? false,
+         executionPolicy?.approvalPolicy.isLocked(sleeping: sleeping) ?? false].contains(true)
     }
     /// The Settings card's Auto-sleep summary.
     var autoSleepSummary: String { idleSleep.value.summary(appMinutes: appIdleMinutes) }
@@ -429,6 +431,44 @@ nonisolated struct CompanionExecutionPolicy: Sendable, Equatable {
     var approvalPolicy: CompanionSetting<ApprovalPolicy?>
 }
 
+nonisolated struct CompanionExecutionPolicyDrafts: Sendable, Equatable {
+    var sandbox: CompanionSettingsChange.Clearable?
+    var approvalPolicy: CompanionSettingsChange.Clearable?
+    var isEmpty: Bool { sandbox == nil && approvalPolicy == nil }
+    func change(using policy: CompanionExecutionPolicy) -> CompanionSettingsChange {
+        guard !isEmpty else { return .init() }
+        return .init(sandbox: sandbox, approvalPolicy: approvalPolicy, expectedState: policy.expectedState, executionPolicyEpoch: policy.epoch)
+    }
+    func needsConfirmation(using policy: CompanionExecutionPolicy) -> Bool {
+        if case .set("danger-full-access")? = sandbox, policy.sandbox.value != .fullAccess { return true }
+        if case .set("never")? = approvalPolicy, policy.approvalPolicy.value != .never { return true }
+        if case .clear? = sandbox, policy.sandbox.value != nil { return true }
+        if case .clear? = approvalPolicy, policy.approvalPolicy.value != nil { return true }
+        return false
+    }
+    func sandboxValue(current: CompanionExecutionPolicy.Sandbox?) -> CompanionExecutionPolicy.Sandbox? {
+        guard let sandbox else { return current }
+        if case .set(let value) = sandbox { return .init(rawValue: value) }
+        return nil
+    }
+    func approvalValue(current: CompanionExecutionPolicy.ApprovalPolicy?) -> CompanionExecutionPolicy.ApprovalPolicy? {
+        guard let approvalPolicy else { return current }
+        if case .set(let value) = approvalPolicy { return .init(rawValue: value) }
+        return nil
+    }
+}
+
+extension CompanionExecutionPolicy.Sandbox {
+    var label: String {
+        switch self { case .readOnly: "Read only"; case .workspaceWrite: "Workspace write"; case .fullAccess: "Full filesystem access" }
+    }
+}
+extension CompanionExecutionPolicy.ApprovalPolicy {
+    var label: String {
+        switch self { case .untrusted: "Ask before commands"; case .onRequest: "Ask when needed"; case .never: "Never ask" }
+    }
+}
+
 /// The agent's record exists; its worktree is still being made while `isCreating`.
 nonisolated struct CompanionCreateReceipt: Sendable, Equatable {
     var target: CompanionTarget
@@ -501,6 +541,7 @@ enum CompanionAgentCommandError {
         switch code {
         case "agent_running": return detail ?? CompanionAgentSettings.lockedHint
         case "stale_state": return "The agent or its settings changed. Refresh before trying again."
+        case "execution_policy_stale": return "The execution policy or this edit changed. Read the current desktop settings before saving again."
         case "session_capture_failed": return "The desktop could not save the previous session. Check the agent on the desktop before changing providers."
         case "resume_unverified", "resume_failed": return "Resume could not be verified. No fresh session was started."
         case "managed_required": return "Turn on Clubhouse managed to create from a template or Blank."

@@ -74,6 +74,11 @@ import ClubhouseTransport
     private var editedHelperPresets: CompanionHelperRouting?
     /// The hosts last sent, so a Dispatcher settings change can send them again.
     private var sentHosts: [CompanionHost] = []
+    #if DEBUG
+    private var previewExecutionPolicy: CompanionExecutionPolicy?
+    private var previewPolicyReadCount = 0
+    private var previewPolicyUnknown: (commandID: String, change: CompanionSettingsChange)?
+    #endif
     private var dispatcherRecoveryFixture: Bool {
         #if DEBUG
         ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-recovery")
@@ -178,6 +183,9 @@ import ClubhouseTransport
                 hosts[1].projects[0].agents[0].status = .approval
                 hosts[1].projects[0].agents[0].capabilities.insert(.approve)
                 for index in hosts.indices where hosts[index].id == "preview-office" { hosts[index].connection = .offline }
+            }
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-execution-policy") {
+                hosts[0].controlEpoch = "preview-policy-epoch"
             }
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-create") {
                 hosts[0].canCreateManaged = true
@@ -1383,6 +1391,7 @@ import ClubhouseTransport
         var includesAvailableProvider = routed
         #if DEBUG
         includesAvailableProvider = includesAvailableProvider || ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-options")
+            || ProcessInfo.processInfo.arguments.contains("--companion-preview-execution-policy")
         #endif
         if includesAvailableProvider {
             options.orchestrators.append(.init(id: "codex-cli", displayName: "Codex CLI", shortName: "CX", available: true, permissions: true, chat: true,
@@ -1406,6 +1415,22 @@ import ClubhouseTransport
                      workspace: sleeping ? Self.juniperWorkspace : Self.riverWorkspace,
                      orchestration: policy, parentAgentID: (showsHelperIdentity || showsHelperPresets) && sleeping ? Self.target.agentID : nil,
                      routing: showsHelperPresets && sleeping ? .init(mode: "preset", selection: .init(provider: "codex-cli", model: "gpt-6.1-sol", effort: "high", difficulty: "hard"), reason: "preset_on_cli", summary: "gpt-6.1-sol, high effort. From the helper settings for this difficulty.", displayReason: "From the helper settings for this difficulty") : nil)
+        #if DEBUG
+        if sleeping, ProcessInfo.processInfo.arguments.contains("--companion-preview-execution-policy") {
+            previewPolicyReadCount += 1
+            let hex = String(previewPolicyReadCount, radix: 16)
+            let handle = String(repeating: "0", count: max(0, 48 - hex.count)) + hex
+            if previewExecutionPolicy == nil {
+                previewExecutionPolicy = .init(epoch: "preview-policy-epoch", expectedState: handle, provider: "codex-cli", runtime: "terminal",
+                    sandbox: .init(value: .readOnly, editable: .sleeping), approvalPolicy: .init(value: .onRequest, editable: .sleeping))
+            }
+            previewExecutionPolicy?.expectedState = handle
+            result.executionPolicy = previewExecutionPolicy
+            result.orchestrator.value = "codex-cli"; result.resolvedOrchestrator = "codex-cli"
+            result.model.value = "default"; result.resolvedRuntime = "terminal"
+            result.access?.value = .auto; result.access?.startsAt = .auto
+        }
+        #endif
         #if DEBUG && canImport(UIKit)
         if sleeping, providerV2Fixture {
             result.runtime.value = "terminal"; result.resolvedRuntime = "terminal"
@@ -1467,6 +1492,21 @@ import ClubhouseTransport
     /// Juniper works in the project folder, with nothing changed.
     static let juniperWorkspace = CompanionAgentWorkspace(branch: "main", changes: .init(base: "main", ahead: 0, uncommitted: 0))
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
+        #if DEBUG
+        if target == Self.sleepingTarget, ProcessInfo.processInfo.arguments.contains("--companion-preview-execution-policy"),
+           change.sandbox != nil || change.approvalPolicy != nil {
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-execution-policy-stale") {
+                previewExecutionPolicy?.sandbox.value = .workspaceWrite
+                throw CompanionServiceError.rejected(CompanionAgentCommandError.message(code: "execution_policy_stale", message: nil)!)
+            }
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-execution-policy-unknown") {
+                previewPolicyUnknown = (clientCommandID, change)
+                throw CompanionServiceError.uncertain("The previous policy request is unconfirmed.")
+            }
+            applyPreviewPolicy(change)
+            return try await settings(for: target)
+        }
+        #endif
         #if DEBUG && canImport(UIKit)
         if CompanionChatContextFixture.enabled {
             return try CompanionChatContextFixture.update(change, target: target, commandID: clientCommandID,
@@ -1476,6 +1516,26 @@ import ClubhouseTransport
         #endif
         throw previewError
     }
+    #if DEBUG
+    private func applyPreviewPolicy(_ change: CompanionSettingsChange) {
+        if let sandbox = change.sandbox {
+            if case .set(let value) = sandbox { previewExecutionPolicy?.sandbox.value = .init(rawValue: value) }
+            else { previewExecutionPolicy?.sandbox.value = nil }
+        }
+        if let approval = change.approvalPolicy {
+            if case .set(let value) = approval { previewExecutionPolicy?.approvalPolicy.value = .init(rawValue: value) }
+            else { previewExecutionPolicy?.approvalPolicy.value = nil }
+        }
+    }
+    func checkExecutionPolicyUpdate(target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
+        guard target == Self.sleepingTarget, let pending = previewPolicyUnknown, pending.commandID == clientCommandID else {
+            throw CompanionServiceError.uncertain("The original policy request is not confirmed.")
+        }
+        applyPreviewPolicy(pending.change); previewPolicyUnknown = nil
+        return try await settings(for: target)
+    }
+    #endif
+
     private static let agentOptions = CompanionAgentOptions(
         orchestrators: [
             .init(id: "claude-code", displayName: "Claude Code", shortName: "CC", available: true, permissions: true, chat: true,

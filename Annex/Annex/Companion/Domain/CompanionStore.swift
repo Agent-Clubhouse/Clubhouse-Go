@@ -106,6 +106,8 @@ import Observation
     /// The durable agent just created from this phone, so its chat can offer "Wake with a message".
     var justCreated: CompanionTarget?
     var justCreatedContext: CompanionCreatedContext?
+    private struct PendingPolicyUpdate { let commandID: String; let epoch: String }
+    private var pendingPolicyUpdates: [CompanionTarget: PendingPolicyUpdate] = [:]
     /// Quick agents that exited, until dismissed: each project's "Finished, waiting on you".
     private(set) var finishedRuns = CompanionFinishedRuns() {
         didSet { finishedPersistence?.save(finishedRuns) }
@@ -188,6 +190,7 @@ import Observation
         appUpdateAttempts.removeAll()
         appUpdateInFlight.removeAll()
         appUpdateErrors.removeAll()
+        pendingPolicyUpdates.removeAll()
         appUpdateChecksInFlight.removeAll()
         appUpdateCheckErrors.removeAll()
         appUpdateCheckAttempts.removeAll()
@@ -260,7 +263,7 @@ import Observation
 
     func conversation(for target: CompanionTarget) -> CompanionConversation { conversations[target] ?? .init() }
     func canOperate(_ target: CompanionTarget) -> Bool {
-        !dispatcherRecoveryUnknown.contains(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversation(for: target).requiresResync && !conversation(for: target).isLoading
+        !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversation(for: target).requiresResync && !conversation(for: target).isLoading
     }
     func canWake(_ target: CompanionTarget) -> Bool {
         if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return false }
@@ -272,7 +275,7 @@ import Observation
     }
     /// A sleeping durable agent on a connected desktop, which a long-press can offer to wake before its chat is read.
     func mayWake(_ target: CompanionTarget) -> Bool {
-        guard !sleepRequests.contains(target), !hasPendingProviderAction(target) else { return false }
+        guard !sleepRequests.contains(target), !hasPendingProviderAction(target), !hasPendingExecutionPolicyUpdate(target) else { return false }
         if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return false }
         guard let agent = agent(for: target), !agent.isQuick, agent.status == .sleeping || agent.status == .stopped else { return false }
         return host(for: target)?.connection.canOperate == true && !pendingCommands.contains(target)
@@ -1234,7 +1237,7 @@ import Observation
     /// Cross-entry mutation admission, independent of whether chat has loaded.
     /// Reading settings and reviewing held provider evidence keep their own authority.
     private func hasRecoveryOrSettingsMutation(_ target: CompanionTarget) -> Bool {
-        settingsMutationOwners[target] != nil || dispatcherRecoveryUnknown.contains(target) || dispatcherRecoveryPreparing.contains(target)
+        settingsMutationOwners[target] != nil || hasPendingExecutionPolicyUpdate(target) || dispatcherRecoveryUnknown.contains(target) || dispatcherRecoveryPreparing.contains(target)
             || (isDispatcher(target) && (pendingCommands.contains(target) || dispatcherResetting.contains(target.hostID)))
     }
     private static let mutationPending = "The previous action is still pending or its outcome is unknown. Review it on the desktop before making another change."
@@ -1319,6 +1322,23 @@ import Observation
         let reservation = try reserveSettingsMutation(target)
         defer { releaseSettingsMutation(reservation) }
         let generation = accessDefaultReadGeneration(hostID: target.hostID)
+        if change.sandbox != nil || change.approvalPolicy != nil {
+            guard let epoch = change.executionPolicyEpoch, host(for: target)?.controlEpoch == epoch else {
+                throw CompanionServiceError.rejected("Read the original desktop settings before changing execution policy.")
+            }
+            let id = UUID().uuidString
+            pendingPolicyUpdates[target] = PendingPolicyUpdate(commandID: id, epoch: epoch)
+            do {
+                let saved = try await service.updateSettings(change, target: target, clientCommandID: id)
+                if pendingPolicyUpdates[target]?.commandID == id { pendingPolicyUpdates[target] = nil }
+                settingsRevisions[target] = UUID()
+                return saved
+            } catch {
+                if case CompanionServiceError.uncertain = error { /* Retain the original GET-only recovery intent. */ }
+                else if pendingPolicyUpdates[target]?.commandID == id { pendingPolicyUpdates[target] = nil }
+                throw error
+            }
+        }
         let saved: CompanionAgentSettings
         if contextFromChat {
             let current = try await service.settings(for: target)
@@ -1379,6 +1399,36 @@ import Observation
         }
         settingsRevisions[target] = UUID()
         return saved
+    }
+
+    func hasPendingExecutionPolicyUpdate(_ target: CompanionTarget) -> Bool { pendingPolicyUpdates[target] != nil }
+
+    func checkExecutionPolicyUpdate(_ target: CompanionTarget) async throws -> CompanionAgentSettings {
+        guard let pending = pendingPolicyUpdates[target], canEditSettings(target),
+              host(for: target)?.connection.canOperate == true else {
+            throw CompanionServiceError.uncertain("Reconnect to the original desktop to check this policy request.")
+        }
+        guard host(for: target)?.controlEpoch == pending.epoch else {
+            throw CompanionServiceError.rejected("The original desktop restarted. Check its policy there before making a fresh edit.")
+        }
+        let reservation = try reserveSettingsMutation(target)
+        defer { releaseSettingsMutation(reservation) }
+        do {
+            let current = try await service.checkExecutionPolicyUpdate(target: target, clientCommandID: pending.commandID)
+            if pendingPolicyUpdates[target]?.commandID == pending.commandID { pendingPolicyUpdates[target] = nil }
+            settingsRevisions[target] = UUID()
+            return current
+        } catch {
+            if case CompanionServiceError.rejected = error,
+               pendingPolicyUpdates[target]?.commandID == pending.commandID { pendingPolicyUpdates[target] = nil }
+            throw error
+        }
+    }
+
+    /// Explicit human acknowledgement retires uncertainty, never retries the mutation.
+    func acknowledgeExecutionPolicyOutcome(_ target: CompanionTarget) {
+        guard settingsMutationOwners[target] == nil else { return }
+        pendingPolicyUpdates[target] = nil
     }
 
     private func accessDefaultReadGeneration(hostID: String) -> UUID? {

@@ -78,3 +78,20 @@ import Testing
         #expect(await h.transport.executed.count == 1)
     }
 }
+
+extension ExecutionPolicyLiveTests {
+    @Test func anotherSettingsReadDoesNotSilentlyReplaceTheOriginalHandle() async throws {
+        let h = try await harness(); defer { h.stop() }
+        let first = try await h.service.settings(for: h.target)
+        let original = try #require(first.executionPolicy)
+        await h.transport.setRead("agentSettings", try document(handle: "2"))
+        _ = try await h.service.settings(for: h.target)
+        await h.transport.enqueue(.completed(.object([:])))
+        _ = try await h.service.updateSettings(.init(sandbox: .set("workspace-write"), expectedState: original.expectedState,
+            executionPolicyEpoch: original.epoch), target: h.target, clientCommandID: "original-policy-read")
+        let command = try #require(await h.transport.executed.last)
+        let fields = try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())
+        #expect(fields["expectedState"] == .string(original.expectedState))
+        #expect(await h.transport.executed.count == 1)
+    }
+}

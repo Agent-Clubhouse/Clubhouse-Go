@@ -283,6 +283,10 @@ struct CompanionAgentSettingsForm: View {
     @State private var dispatcherLoadError: String?
     @State private var confirmAccess = false
     @State private var pendingAccess: CompanionPermissionLevel?
+    @State private var policyDrafts = CompanionExecutionPolicyDrafts()
+    @State private var pendingPolicy: (drafts: CompanionExecutionPolicyDrafts, policy: CompanionExecutionPolicy)?
+    @State private var confirmPolicy = false
+    @State private var confirmPolicyAcknowledgement = false
 
     private var agent: CompanionAgent? { store.agent(for: target) }
     /// The Dispatcher has only the settings the desktop lets you change: no identity or orchestration.
@@ -311,7 +315,8 @@ struct CompanionAgentSettingsForm: View {
     var body: some View {
         ScrollViewReader { proxy in
             Form {
-                if let settings { form(settings).disabled(store.sleepRequests.contains(target)) }
+                if store.hasPendingExecutionPolicyUpdate(target) { policyRecoverySection }
+                if let settings { form(settings).disabled(store.sleepRequests.contains(target) || store.hasPendingExecutionPolicyUpdate(target)) }
                 else if let loadError {
                     contextSection(nil)
                     ContentUnavailableView {
@@ -358,6 +363,28 @@ struct CompanionAgentSettingsForm: View {
                 }
             } message: {
                 Text(settings?.access?.choices.first { $0.id == pendingAccess }?.description ?? "")
+            }
+            .confirmationDialog("Apply execution policy?", isPresented: $confirmPolicy, titleVisibility: .visible) {
+                Button("Apply policy", role: .destructive) {
+                    if let pendingPolicy { submitPolicy(pendingPolicy.drafts, using: pendingPolicy.policy) }
+                    pendingPolicy = nil
+                }
+                Button("Cancel", role: .cancel) { pendingPolicy = nil }
+            } message: {
+                if let pendingPolicy {
+                    Text(policySummary(pendingPolicy.drafts, using: pendingPolicy.policy)
+                         + "\nDefault removes that saved override and follows the desktop defaults. These policies apply at next start.")
+                }
+            }
+            .confirmationDialog("Finished checking the desktop?", isPresented: $confirmPolicyAcknowledgement, titleVisibility: .visible) {
+                Button("I've checked the desktop") {
+                    store.acknowledgeExecutionPolicyOutcome(target)
+                    policyDrafts = .init(); saveError = nil
+                    Task { await load() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The earlier policy change may have applied. Continue only after checking the agent's current settings on the desktop.")
             }
         }
     }
@@ -526,6 +553,7 @@ struct CompanionAgentSettingsForm: View {
             .accessibilityIdentifier("agent-settings-runtime")
             }
             accessRows(settings)
+            executionPolicyRows(settings)
         } header: { Text("Runtime") } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(settings.runtime.editable == .never ? "Applied on the next wake. Chat isn't available for this CLI." : "Applied on the next wake.")
@@ -769,6 +797,83 @@ struct CompanionAgentSettingsForm: View {
         level.needsConfirmation(from: agent?.access ?? saved.value)
     }
 
+    private func policySummary(_ drafts: CompanionExecutionPolicyDrafts, using policy: CompanionExecutionPolicy) -> String {
+        let sandbox = drafts.sandboxValue(current: policy.sandbox.value)?.label ?? "Default"
+        let approval = drafts.approvalValue(current: policy.approvalPolicy.value)?.label ?? "Default"
+        return "Sandbox: \(sandbox). Approval policy: \(approval)."
+    }
+
+    private func proposePolicy(_ drafts: CompanionExecutionPolicyDrafts, using policy: CompanionExecutionPolicy) {
+        guard !saving, !store.hasPendingExecutionPolicyUpdate(target) else { return }
+        if drafts.needsConfirmation(using: policy) {
+            pendingPolicy = (drafts, policy); confirmPolicy = true
+        } else { submitPolicy(drafts, using: policy) }
+    }
+    private func submitPolicy(_ drafts: CompanionExecutionPolicyDrafts, using policy: CompanionExecutionPolicy) {
+        policyDrafts = drafts
+        save(drafts.change(using: policy), control: .selectBehavior)
+    }
+
+    @ViewBuilder private func executionPolicyRows(_ settings: CompanionAgentSettings) -> some View {
+        if !isDispatcher, let policy = settings.executionPolicy {
+            Picker("Sandbox", selection: Binding(get: { policyDrafts.sandboxValue(current: policy.sandbox.value) }, set: { value in
+                guard value != policyDrafts.sandboxValue(current: policy.sandbox.value) else { return }
+                var next = policyDrafts
+                next.sandbox = value.map { .set($0.rawValue) } ?? .clear
+                proposePolicy(next, using: policy)
+            })) {
+                Text("Default").tag(Optional<CompanionExecutionPolicy.Sandbox>.none)
+                ForEach(CompanionExecutionPolicy.Sandbox.allCases, id: \.rawValue) { Text($0.label).tag(Optional($0)) }
+            }
+            .disabled(saving || !policy.sandbox.canEdit(sleeping: settings.sleeping))
+            .accessibilityIdentifier("agent-settings-sandbox")
+            Picker("Approval policy", selection: Binding(get: { policyDrafts.approvalValue(current: policy.approvalPolicy.value) }, set: { value in
+                guard value != policyDrafts.approvalValue(current: policy.approvalPolicy.value) else { return }
+                var next = policyDrafts
+                next.approvalPolicy = value.map { .set($0.rawValue) } ?? .clear
+                proposePolicy(next, using: policy)
+            })) {
+                Text("Default").tag(Optional<CompanionExecutionPolicy.ApprovalPolicy>.none)
+                ForEach(CompanionExecutionPolicy.ApprovalPolicy.allCases, id: \.rawValue) { Text($0.label).tag(Optional($0)) }
+            }
+            .disabled(saving || !policy.approvalPolicy.canEdit(sleeping: settings.sleeping))
+            .accessibilityIdentifier("agent-settings-approval-policy")
+            if !policyDrafts.isEmpty, saveError != nil {
+                Text("Desktop currently: Sandbox \(policy.sandbox.value?.label ?? "Default"); Approval policy \(policy.approvalPolicy.value?.label ?? "Default").")
+                    .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
+                    .accessibilityIdentifier("agent-settings-policy-current")
+                Button("Save pending policy") { proposePolicy(policyDrafts, using: policy) }.disabled(saving)
+                    .accessibilityIdentifier("agent-settings-policy-save-pending")
+                Button("Use desktop values") { policyDrafts = .init(); saveError = nil }.disabled(saving)
+            }
+            Text("Access, Sandbox and Approval policy are separate settings. Changes apply at the next start.")
+                .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
+        }
+    }
+
+    private var policyRecoverySection: some View {
+        Section {
+            Text("The previous policy request is unconfirmed. Check its outcome before making another change.")
+            if let saveError { Text(saveError).foregroundStyle(Color(palette.error)) }
+            Button("Check previous policy request") {
+                guard !saving else { return }
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do {
+                        let current = try await store.checkExecutionPolicyUpdate(target)
+                        policyDrafts = .init(); saveError = nil
+                        apply(current.keepingOptions(of: settings), preservingDrafts: true)
+                    } catch { saveError = error.localizedDescription; await load() }
+                }
+            }
+            .disabled(saving).accessibilityIdentifier("agent-settings-policy-check")
+            Button("I've checked the desktop") { confirmPolicyAcknowledgement = true }
+                .disabled(saving)
+        }
+        .accessibilityIdentifier("agent-settings-policy-pending")
+    }
+
     private func loadDispatcherSettings() async {
         do {
             let settings = try await store.loadDispatcherSettings(hostID: target.hostID)
@@ -823,12 +928,15 @@ struct CompanionAgentSettingsForm: View {
                 if saved.orchestration == nil, let orchestration = change.orchestration, let current = settings.flatMap(self.orchestration) {
                     saved.orchestration = orchestration.applied(to: current)
                 }
-                apply(saved.keepingOptions(of: settings))
+                let policyChange = change.sandbox != nil || change.approvalPolicy != nil
+                if policyChange { policyDrafts = .init() }
+                apply(saved.keepingOptions(of: settings), preservingDrafts: policyChange)
             }
             catch {
                 saveError = error.localizedDescription
-                // Put the controls back to what the desktop has.
-                if let settings { apply(settings) }
+                // A refused policy keeps the person's draft while a new GET shows current desktop values.
+                let policyChange = change.sandbox != nil || change.approvalPolicy != nil
+                if let settings { apply(settings, preservingDrafts: policyChange) }
                 await load()
             }
         }
