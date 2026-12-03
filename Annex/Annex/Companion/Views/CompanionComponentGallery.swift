@@ -227,7 +227,7 @@ struct CompanionComponentGallery: View {
         case .spawn: CompanionSpawnSheet(store: store, initialProject: CompanionGalleryData.project)
         case .update: NavigationStack { CompanionAppUpdateView(store: store, hostID: target.hostID) }
         case .project: CompanionProjectInfoSheet(store: store, project: CompanionGalleryData.project)
-        case .codeSheet: CompanionMarkdownBlockSheet(preview: .init(.code(language: "swift", code: "let sample = \"Hello\"\nprint(sample)"))) { showSampleSheet = false }
+        case .codeSheet: CompanionMarkdownBlockSheet(preview: CompanionMarkdownBlockPreview(.code(language: "swift", code: "let sample = \"Hello\"\nprint(sample)"))) { showSampleSheet = false }
         case .review: CompanionComposerApprovalReviewSheet(store: store, target: target, selection: $review)
         case .links: CompanionTerminalLinksSheet(links: [CompanionTerminalLink("https://example.com/sample")!]) { _ in }
         default: EmptyView()

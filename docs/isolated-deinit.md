@@ -151,6 +151,8 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionTerminalFocus` | arc_only | Only a WEAK UIKit reference and Bool/Observation registrar. Weak-slot destruction does not release the view. |
 | `CompanionInAppBrowser` | main_actor | NSObject delegate whose completion callback captures the terminal session and SwiftUI State (keyboard restore); it lives only while Safari is up. Preserve isolated teardown; no new ARC-only exemption. |
 | `CompanionTerminalKeyInput` | main_actor | UIView/UIKeyInput subclass, session and UIKit superclass state; preserve isolation. |
+| `CompanionGalleryContrast.Anchor` | main_actor | DEBUG-only UIView owns a Bool plus inherited UIKit view/layer/window state. Window attachment and contrast-trait updates retain UIKit/MainActor teardown; no nonisolated deinit exemption. |
+| `CompanionGalleryService` | arc_only | DEBUG-only sample service owns only the reviewed ARC-only CompanionPreviewService. History uses synthetic value snapshots; no stored callbacks, UI objects, tasks, registry or pairing. The gallery's capture-free Store construction is reviewed with this concrete service only. |
 | `CompanionToolbarIdentityCenter.Anchor` | main_actor | UIView layout state and SwiftUI State callback; queued samples capture weakly, dismantle clears callback. |
 | `CompanionTerminalSession` | main_actor | Injected terminal-channel protocol can own main-only objects; preserve isolation. |
 | `CompanionTerminalUIView` | main_actor | UIView subclass strongly owns key-input view, layers and UI state; preserve isolation. |
