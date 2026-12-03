@@ -1,0 +1,168 @@
+{
+  "head": "079796efcaacfd11860f74ea1ff2bcafe765cc50",
+  "beforeHead": "651d34cae2ff6bdf2b0ad0f4c43c9a9791880174",
+  "beforeBase": "87a0f004b0e68b534f49246385e180e7070ffbcc",
+  "beforeOverlay": "Identical synthetic ZIP/media samples and one capture test; no ZIP/media viewer changes",
+  "package": {
+    "passed": 30,
+    "suites": 5,
+    "logSHA256": "6133253399b7acc1633d78ae07a416188bdc62af6ab1679ca8106a7367b83d09"
+  },
+  "ui": {
+    "devicesAndConfigurations": [
+      {
+        "device": {
+          "architecture": "arm64",
+          "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+          "deviceName": "go-previews-26.5",
+          "modelName": "iPhone 17 Pro",
+          "osBuildNumber": "23F73",
+          "osVersion": "26.5",
+          "platform": "iOS Simulator"
+        },
+        "expectedFailures": 0,
+        "failedTests": 0,
+        "passedTests": 3,
+        "skippedTests": 0,
+        "testPlanConfiguration": {
+          "configurationId": "1",
+          "configurationName": "Test Scheme Action"
+        }
+      }
+    ],
+    "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+    "expectedFailures": 0,
+    "failedTests": 0,
+    "finishTime": 1796337261.988,
+    "passedTests": 3,
+    "result": "Passed",
+    "skippedTests": 0,
+    "startTime": 1796337180.438,
+    "statistics": [],
+    "testFailures": [],
+    "title": "Test - ClubhouseGo",
+    "topInsights": [],
+    "totalTestCount": 3
+  },
+  "beforeUI": {
+    "devicesAndConfigurations": [
+      {
+        "device": {
+          "architecture": "arm64",
+          "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+          "deviceName": "go-previews-26.5",
+          "modelName": "iPhone 17 Pro",
+          "osBuildNumber": "23F73",
+          "osVersion": "26.5",
+          "platform": "iOS Simulator"
+        },
+        "expectedFailures": 0,
+        "failedTests": 0,
+        "passedTests": 1,
+        "skippedTests": 0,
+        "testPlanConfiguration": {
+          "configurationId": "1",
+          "configurationName": "Test Scheme Action"
+        }
+      }
+    ],
+    "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+    "expectedFailures": 0,
+    "failedTests": 0,
+    "finishTime": 1796331382.612,
+    "passedTests": 1,
+    "result": "Passed",
+    "skippedTests": 0,
+    "startTime": 1796331344.299,
+    "statistics": [],
+    "testFailures": [],
+    "title": "Test - ClubhouseGo",
+    "topInsights": [],
+    "totalTestCount": 1
+  },
+  "deinit": {
+    "unitTests": 20,
+    "unitLog": "....................\n----------------------------------------------------------------------\nRan 20 tests in 6.534s\n\nOK\n",
+    "binaryPolicyLog": "Deinit policy: 42 ARC-only protections; 2 deferred main-actor protections; 25 reviewed isolated paths retained. UI affinity is not waived.\n",
+    "debugDylibSHA256": "1451597c84fdd9652ae4b9e0128ac655b74899ce4427c7e422c5dd9c3c233d94"
+  },
+  "appTree": "1f13cc8c89947bbb3170a600157304a74e18df81",
+  "uiTestTree": "372ffa815dcfef36c6c68d2ac70b30cd20b8ff8b",
+  "captures": {
+    "before-mp4.png": {
+      "sha256": "4dc91ffe5470111fa3e1565538369385eeb14d14eb98f68d9a22d62ce62f0acd",
+      "test": "CompanionArchiveMediaBeforeUITests/testMatchingArchiveAndMediaBaseline()",
+      "timestamp": 1796331381.648
+    },
+    "before-wav.png": {
+      "sha256": "9946087722f3686ad023cb6fa853a462c5eb81c344fb6d7e3dae7b7ac19a71d6",
+      "test": "CompanionArchiveMediaBeforeUITests/testMatchingArchiveAndMediaBaseline()",
+      "timestamp": 1796331377.32
+    },
+    "before-limited-zip.png": {
+      "sha256": "2e47d82cc60e51803bbfd0942520e8bf173e31284b71025f1cba41ff4a5f88cd",
+      "test": "CompanionArchiveMediaBeforeUITests/testMatchingArchiveAndMediaBaseline()",
+      "timestamp": 1796331372.863
+    },
+    "before-paths-zip.png": {
+      "sha256": "5f2325d476d5cb383d274d4498f445657b4bd3dab59d278bd9f70b178bcaaff8",
+      "test": "CompanionArchiveMediaBeforeUITests/testMatchingArchiveAndMediaBaseline()",
+      "timestamp": 1796331368.57
+    },
+    "before-sample-zip.png": {
+      "sha256": "2c33ed5deb8e49118c42c2b3df551036c8f09978c6795962cdc982f4acce69cd",
+      "test": "CompanionArchiveMediaBeforeUITests/testMatchingArchiveAndMediaBaseline()",
+      "timestamp": 1796331364.208
+    },
+    "after-wav.png": {
+      "sha256": "74bff769c6a0d9c406279f90a43ce99c49541a982a2143fb4a8218db8e11dc02",
+      "test": "CompanionArchiveMediaUITests/testAudioAndVideoOpenWithoutAutoplayAndCanReopen()",
+      "timestamp": 1796337199.025
+    },
+    "after-mp4.png": {
+      "sha256": "7752353512cb2533042f020cbcde6753f749eb7c64d74d731a30bc50b1724864",
+      "test": "CompanionArchiveMediaUITests/testAudioAndVideoOpenWithoutAutoplayAndCanReopen()",
+      "timestamp": 1796337204.593
+    },
+    "after-invalid-wav.png": {
+      "sha256": "b93998a5892330fca69d742a894e5773859178fb7c5cb4a6b6a43b8d4fec635f",
+      "test": "CompanionArchiveMediaUITests/testPartialAndInvalidAudioDoNotPublishPlayer()",
+      "timestamp": 1796337227.549
+    },
+    "after-partial-wav.png": {
+      "sha256": "569335dd2d30bb0ef1e15a90643164e6215ca4ea8850d2f5d23ff2391e7be433",
+      "test": "CompanionArchiveMediaUITests/testPartialAndInvalidAudioDoNotPublishPlayer()",
+      "timestamp": 1796337223.05
+    },
+    "after-limited-zip-size.png": {
+      "sha256": "69235596d8283d3e61772b965be348cf35055f1ca4e34ca9a36f12987bcfba85",
+      "test": "CompanionArchiveMediaUITests/testZIPNamesStayLiteralAndCannotOpenAndPartialListingIsExplicit()",
+      "timestamp": 1796337261.01
+    },
+    "after-limited-zip.png": {
+      "sha256": "8c3cf992dfc26f36ce203659861c06237cff94bc260c77353479990fb9270696",
+      "test": "CompanionArchiveMediaUITests/testZIPNamesStayLiteralAndCannotOpenAndPartialListingIsExplicit()",
+      "timestamp": 1796337260.493
+    },
+    "after-paths-zip-size.png": {
+      "sha256": "080f16350a5c4142d40b34db419686397694609e2d997ef8a8a043d38a229aaf",
+      "test": "CompanionArchiveMediaUITests/testZIPNamesStayLiteralAndCannotOpenAndPartialListingIsExplicit()",
+      "timestamp": 1796337254.09
+    },
+    "after-paths-zip.png": {
+      "sha256": "ac100f9772b95905910a0be288e69fe96eca45307affb1e4e800bb82c4172254",
+      "test": "CompanionArchiveMediaUITests/testZIPNamesStayLiteralAndCannotOpenAndPartialListingIsExplicit()",
+      "timestamp": 1796337253.612
+    },
+    "after-sample-zip-size.png": {
+      "sha256": "20162c18f0c035bd27499d04ba92637a87267cc4b2206069e1de8d5a1c74821c",
+      "test": "CompanionArchiveMediaUITests/testZIPNamesStayLiteralAndCannotOpenAndPartialListingIsExplicit()",
+      "timestamp": 1796337243.545
+    },
+    "after-sample-zip.png": {
+      "sha256": "e9004e21b6a33d985297289aa9ff3154c5085135d2eeb36f16f96a3150f4e152",
+      "test": "CompanionArchiveMediaUITests/testZIPNamesStayLiteralAndCannotOpenAndPartialListingIsExplicit()",
+      "timestamp": 1796337243.075
+    }
+  }
+}
