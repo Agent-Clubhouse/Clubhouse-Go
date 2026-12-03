@@ -4,6 +4,14 @@ import ClubhouseTransport
 @testable import ClubhouseGo
 
 @MainActor final class CompanionAppUpdateViewTests: XCTestCase {
+    func testDeadlineAcceptsProtocolDatesAndRejectsInvalidValues() {
+        let fractional = CompanionAppUpdateText.deadline("2026-11-27T18:21:43.643Z")
+        XCTAssertNotNil(fractional)
+        XCTAssertNotNil(CompanionAppUpdateText.deadline("2026-11-27T18:21:43Z"))
+        XCTAssertNil(CompanionAppUpdateText.deadline("invalid"))
+        XCTAssertFalse(fractional!.formatted(date: .abbreviated, time: .shortened).contains("T18:"))
+    }
+
     private func fixture(_ name: String) throws -> AnnexJSON {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "json"))
         return try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: url))

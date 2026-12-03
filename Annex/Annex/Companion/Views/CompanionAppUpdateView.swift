@@ -93,8 +93,9 @@ struct CompanionAppUpdateView: View {
                         if let request = update.request {
                             Text(CompanionAppUpdateText.requestState(request))
                                 .accessibilityIdentifier("app-update-request-state")
-                            if let expires = request.expiresAt {
-                                Text("Deadline: \(expires)").font(.caption).foregroundStyle(.secondary)
+                            if let expires = request.expiresAt.flatMap(CompanionAppUpdateText.deadline) {
+                                Text("Deadline: \(expires.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("app-update-deadline")
                             }
 
                             if request.state == .pendingApproval && host.appUpdateApproval == nil {

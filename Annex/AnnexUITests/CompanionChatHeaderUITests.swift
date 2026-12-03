@@ -79,6 +79,18 @@ import XCTest
         XCTAssertTrue(element(app, "companion-context-report").exists, "The explicit settings row retains the reported context details")
     }
 
+    func testOfflineAndReconnectingActivityShowsLastKnownStateWithoutTimer() {
+        for state in ["offline", "synchronizing"] {
+            let app = launchApp(["--companion-preview", "--companion-preview-header-fixture", "--companion-header-" + state], attempts: 1)
+            let activity = app.staticTexts["companion-chat-activity"]
+            XCTAssertTrue(activity.waitForExistence(timeout: 10))
+            XCTAssertEqual(activity.label, "Header worker, Last seen working")
+            RunLoop.current.run(until: Date().addingTimeInterval(2))
+            XCTAssertEqual(activity.label, "Header worker, Last seen working")
+            app.terminate()
+        }
+    }
+
     func testWorkingActivityStillShowsItsLabelInTheFooter() {
         let app = launchApp(["--companion-preview", "--companion-preview-header-fixture"], attempts: 1)
         let identity = app.buttons["companion-chat-header"]

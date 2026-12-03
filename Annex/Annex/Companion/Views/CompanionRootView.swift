@@ -1895,7 +1895,7 @@ struct CompanionGrantRequestActions: View {
                 Text(detail).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("grant-request-detail")
             }
-            if let arguments = request.arguments {
+            if !request.isAppUpdate, let arguments = request.arguments {
                 Text(arguments).font(.caption.monospaced()).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
