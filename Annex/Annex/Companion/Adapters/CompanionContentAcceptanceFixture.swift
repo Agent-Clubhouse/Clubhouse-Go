@@ -1,6 +1,7 @@
 #if DEBUG && canImport(UIKit)
 import UIKit
 import AVFoundation
+import ClubhouseTransport
 import CryptoKit
 import UniformTypeIdentifiers
 
