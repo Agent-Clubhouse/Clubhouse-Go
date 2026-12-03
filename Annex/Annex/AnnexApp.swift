@@ -35,6 +35,8 @@ struct ClubhouseGoApp: App {
                 CompanionFeedbackRenewalFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--framebriar-shake-ui-testing") {
                 FramebriarShakePreview()
+            } else if ProcessInfo.processInfo.arguments.contains("--companion-component-gallery") {
+                CompanionComponentGallery()
             } else if ProcessInfo.processInfo.arguments.contains("--companion-preview") {
                 CompanionPreviewRoot()
             } else {
