@@ -402,6 +402,8 @@ import UIKit
                         self.attachFixtureSnapshot(in: window, framesDelivered: 0, context: "yield interception", observedScroll: scroll, bookmark: bookmark)
                     }
                     print("HISTORY_YIELD_POINT requested=\(requestedPoint ?? -1) native=\(scroll.contentOffset.y + scroll.adjustedContentInset.top) saved=\(bookmark.position.offset) content=\(scroll.contentSize.height)")
+                    XCTAssertEqual(try XCTUnwrap(requestedPoint), scroll.contentOffset.y + scroll.adjustedContentInset.top, accuracy: 1,
+                                   "The fixture's native move and SwiftUI requested position must agree before refresh restoration resumes")
                     XCTAssertGreaterThan(scroll.contentOffset.y + scroll.adjustedContentInset.top, 500)
                     XCTAssertTrue(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) ?? false)
                     XCTAssertTrue(bookmark.viewport.isScrollingToTop)
