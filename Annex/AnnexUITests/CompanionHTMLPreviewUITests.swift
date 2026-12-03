@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 
 @MainActor final class CompanionHTMLPreviewUITests: ReliableUITestCase {
     private func launchGallery() -> XCUIApplication {
@@ -45,7 +46,10 @@ import XCTest
         let app = launchGallery(); open("c-inline-report.html", app: app)
         app.buttons["companion-html-remote"].tap()
         app.segmentedControls["companion-html-mode"].buttons["Source"].tap()
-        XCTAssertTrue((app.textViews["companion-file-source"].value as? String ?? "").contains("<script>"))
+        let source = app.textViews["companion-file-source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        let exactSource = source.value as? String ?? ""
+        XCTAssertEqual(SHA256.hash(data: Data(exactSource.utf8)).map { String(format: "%02x", $0) }.joined(), "c295632f70320b1dd4db54421035a30acbce72aaf692a31f5323e29ffc550795")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         open("c-inline-report.html", app: app)
         XCTAssertEqual(app.buttons["companion-html-remote"].label, "Load remote content")

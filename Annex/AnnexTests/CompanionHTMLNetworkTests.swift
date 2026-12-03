@@ -106,8 +106,14 @@ import Network
                 source = source.replacingOccurrences(of: #"wss://[a-z-]+\.html-preview-test\.invalid"#, with: trap.socket, options: .regularExpression)
                 source = source.replacingOccurrences(of: "stun:webrtc.html-preview-test.invalid:3478", with: trap.stun)
                 source = source.replacingOccurrences(of: "turn:webrtc.html-preview-test.invalid:3478?transport=tcp", with: "turn:127.0.0.1:" + URL(string: trap.http)!.port!.description + "?transport=tcp")
+                // Controlled variants observe HTTP/TCP and UDP at native loopback traps.
+                // Replacing a hostname with a literal IP does not establish DNS-denial proof.
+                for host in ["static-dns-prefetch", "dynamic-dns-prefetch", "preconnect", "prefetch", "speculation"] {
+                    source = source.replacingOccurrences(of: "https://\(host).html-preview-test.invalid", with: trap.http)
+                    source = source.replacingOccurrences(of: "//\(host).html-preview-test.invalid", with: String(trap.http.dropFirst("http:".count)))
+                }
                 if name == "dns-prefetch.html" {
-                    let expression = "'https://'+rel+'.html-preview-test.invalid/probe'"
+                    let expression = "'https://dynamic-'+rel+'.html-preview-test.invalid/probe'"
                     XCTAssertTrue(source.contains(expression))
                     source = source.replacingOccurrences(of: expression, with: "'\(trap.http)/hint-'+rel")
                 }
