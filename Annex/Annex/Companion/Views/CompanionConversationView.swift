@@ -882,6 +882,11 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("companion-transcript")
             #if DEBUG
+            .onAppear {
+                CompanionReadingRestoreProbe.positionController?(target, { offset in
+                    readingScrollPosition.scrollTo(y: offset)
+                })
+            }
             .accessibilityValue("Following: \(followLatest ? 1 : 0); pauses: \(followPauseCount); decelerated: \(followSawDeceleration ? 1 : 0)", isEnabled: tracesFollow)
             #endif
             // Simultaneous recognition leaves links, cards and text selection in charge
@@ -1340,5 +1345,7 @@ private struct CompanionReadingFrames: PreferenceKey {
     static var deliver: ((UUID, Int, Double, @escaping (ScrollPhase) -> Void) -> Bool)?
     /// Opt-in hosted scheduling gate. Nil in normal Debug use; absent from Release.
     static var beforeHistoryResume: ((UUID) async -> Void)?
+    /// Let hosted fixtures pair synthetic UIKit moves with the same SwiftUI command production restoration uses.
+    static var positionController: ((CompanionTarget, @escaping (Double) -> Void) -> Void)?
 }
 #endif

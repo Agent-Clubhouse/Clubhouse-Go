@@ -334,6 +334,11 @@ import UIKit
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene); window.frame = scene.screen.bounds
         let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        var synchronizePosition: ((Double) -> Void)?
+        CompanionReadingRestoreProbe.positionController = { incoming, move in
+            if incoming == target { synchronizePosition = move }
+        }
+        defer { CompanionReadingRestoreProbe.positionController = nil }
         let host = ReadingHost()
         window.rootViewController = host
         func mount() {
@@ -364,6 +369,9 @@ import UIKit
         XCTAssertGreaterThan(openedFrame.upperBound - openedFrame.lowerBound,
                              travel + CompanionReadingPosition.minimumVisibleExtent)
         let openedScroll = try XCTUnwrap(transcript(window))
+        // UIKit assignment alone leaves SwiftUI's old seed command intact. Pair both states at
+        // the source of this synthetic move, as production bookmark restoration does with scrollTo(y:).
+        try XCTUnwrap(synchronizePosition)(openedFrame.lowerBound + travel)
         openedScroll.setContentOffset(CGPoint(x: 0, y: openedFrame.lowerBound + travel - openedScroll.adjustedContentInset.top), animated: false)
         try await waitUntil(in: window) {
             !bookmark.viewport.isRestoring && bookmark.position.entryID == entry
@@ -378,9 +386,15 @@ import UIKit
         var resumeHistory: CheckedContinuation<Void, Never>?
         func releaseResume() { let pending = resumeHistory; resumeHistory = nil; pending?.resume() }
         var requestedPoint: Double?
+        var requestedTop = false, requestedBottom = false, positionedByUser = false
         CompanionReadingOpeningProbe.record = { sample in
             guard sample.target == target else { return }
-            if sample.phase == .historyTask || sample.phase == .geometry { requestedPoint = sample.pointY }
+            if sample.phase == .historyTask || sample.phase == .geometry {
+                requestedPoint = sample.pointY
+                requestedTop = sample.requestedTop
+                requestedBottom = sample.requestedBottom
+                positionedByUser = sample.positionedByUser
+            }
         }
         CompanionReadingRestoreProbe.beforeHistoryResume = { _ in
             for _ in 0..<3 { try? await self.nextDisplayFrame(in: window) }
@@ -427,6 +441,24 @@ import UIKit
         await store.load(target, force: true)
         try await monitor.value
         XCTAssertTrue(interceptedYield)
+        // The real native-top adapter (including its one-shot UIKit repair) must not leave a
+        // non-top SwiftUI command waiting to replay. Cleared/user-owned positions are valid.
+        try await waitUntil(in: window, bookmark: bookmark) {
+            !bookmark.viewport.isScrollingToTop && abs((bookmark.viewport.metrics?.normalizedOffset ?? -1)) <= 1
+        }
+        let repairedScroll = try XCTUnwrap(transcript(window))
+        let nativeTop = repairedScroll.contentOffset.y + repairedScroll.adjustedContentInset.top
+        print("HISTORY_NATIVE_TOP_BINDING requested=\(String(describing: requestedPoint)) top=\(requestedTop) bottom=\(requestedBottom) user=\(positionedByUser) native=\(nativeTop)")
+        if !positionedByUser {
+            if let requestedPoint {
+                XCTAssertEqual(requestedPoint, nativeTop, accuracy: 1, "Native-top repair must not retain a stale non-top SwiftUI target")
+            } else if requestedTop {
+                XCTAssertEqual(nativeTop, 0, accuracy: 1)
+            } else if requestedBottom {
+                XCTAssertEqual(nativeTop, try XCTUnwrap(bookmark.viewport.metrics).maximumOffset, accuracy: 1,
+                               "A non-user-owned bottom target must not remain after native top")
+            }
+        }
     }
 
     func testNewHistoryRestorationCannotReclaimPendingNativeTop() async throws {
