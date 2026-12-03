@@ -394,6 +394,7 @@ import ClubhouseTransport
             let value = try await transport(for: target.hostID).read(route)
             guard let kind = value["kind"]?.string,
                   let name = value["name"]?.string else { throw AnnexTransportError.malformedResponse }
+            guard (value["text"]?.string?.utf8.count ?? 0) <= CompanionContent.maximumTextPreviewBytes else { throw AnnexTransportError.responseTooLarge }
             let encoded = value["base64"]?.string
             guard (encoded?.utf8.count ?? 0) <= 12 * 1024 * 1024 else { throw AnnexTransportError.responseTooLarge }
             let bytes = encoded.flatMap { Data(base64Encoded: $0) }

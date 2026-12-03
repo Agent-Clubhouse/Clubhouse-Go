@@ -208,6 +208,18 @@ import Testing
         try await LiveServiceHarness.start { await $0.setCapability("richContent", .object(["enabled": .bool(true)])) }
     }
 
+    @Test func textPrefixBoundAndMultibyteBoundaryStayExplicit() async throws {
+        let h = try await harness()
+        defer { h.stop() }
+        for text in [String(repeating: "a", count: 512 * 1024), String(repeating: "é", count: 262143) + "�"] {
+            await h.transport.setRead("chatContent", .object(["kind": .string("text"), "name": .string("source.swift"), "text": .string(text), "truncated": .bool(true)]))
+            let content = try await h.service.content(.file("source.swift"), target: h.target)
+            #expect(content.text == text && content.truncated)
+        }
+        await h.transport.setRead("chatContent", .object(["kind": .string("text"), "name": .string("source.swift"), "text": .string(String(repeating: "a", count: 512 * 1024 + 3))]))
+        await #expect(throws: CompanionServiceError.self) { try await h.service.content(.file("source.swift"), target: h.target) }
+    }
+
     @Test func contentSizePreservesOnlyNonnegativeDesktopValues() async throws {
         let h = try await harness()
         defer { h.stop() }

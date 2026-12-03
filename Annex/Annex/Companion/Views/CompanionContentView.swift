@@ -238,10 +238,12 @@ private struct CompanionContentPage: View {
                     } else if content.kind != "pdf", let text = content.text {
                         if CompanionMarkdownFilePreview.isMarkdown(content) {
                             CompanionMarkdownFileView(text: text, line: reference.markdownLineTarget?.line, truncated: content.truncated)
+                        } else if CompanionSyntaxPreview.extensions.contains((content.name as NSString).pathExtension.lowercased()) || (content.name as NSString).pathExtension.lowercased() == "csv" {
+                            CompanionStructuredFileView(content: content)
                         } else {
-                            CompanionMarkdownSourceView(source: text).frame(maxHeight: .infinity)
+                            CompanionSourceReader(source: text)
                             if content.truncated { Text("Preview truncated by desktop.").font(.caption).foregroundStyle(.secondary) }
-                            Button("Copy preview", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+                            Button(content.truncated ? "Copy partial source" : "Copy exact source", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
                         }
                     } else if let player {
                         VideoPlayer(player: player).frame(height: content.kind == "audio" ? 130 : 300)

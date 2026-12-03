@@ -34,7 +34,18 @@ import UniformTypeIdentifiers
     static let codeSpanFolder = "Some Folder/"
     static let markdownText = "# Phone notes\r\n\r\n**Keep** trailing spaces  \r\nCaf\u{00e9} \u{1f680}\r\n\r\n- [x] Native preview\r\n\r\n![Blocked local image](./private.png)\r\n"
     static let markdownPath = "phone-notes.md"
+    static let structuredSources = [
+        "sample.swift": "// Sample only\r\nlet greeting = \"Café 🚀\"\r\n",
+        "sample.json": "{\"name\":\"Café\",\"items\":[1,true,null,{\"nested\":\"value\"}]}",
+        "sample.csv": "name,note\r\nCafé,\"hello, world\"\r\n",
+        "partial.json": "{\"prefix\":true}",
+        "budget.swift": String(String(repeating: "/* ", count: (512 * 1024) / 3 + 1).prefix(512 * 1024))
+    ]
     static var history: CompanionHistory {
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-structured-files") {
+            return .init(items: [.message(.init(id: "structured-file-acceptance", role: .assistant,
+                text: "Sample files: `sample.swift`, `sample.json`, `sample.csv`, `partial.json`, `budget.swift`."))], contentRoots: .init(anyPath: true))
+        }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-artifact-export") {
             return .init(items: [
                 .message(.init(id: "artifact-export-acceptance", role: .assistant,
@@ -61,6 +72,8 @@ import UniformTypeIdentifiers
     /// The desktop's chat-link answers for the links above and the entries of the folders it lists.
     static func resolve(_ href: String) -> CompanionLinkTarget {
         switch href {
+        case _ where structuredSources[href] != nil:
+            return .file(path: href, name: href, kind: "text", size: structuredSources[href]!.utf8.count)
         case markdownPath, "phone-notes.markdown", "phone-notes.mdx":
             return .file(path: href, name: href, kind: "text", size: markdownText.utf8.count)
         case linkHref, linkFile, folderPath + "/latest.md":
@@ -91,6 +104,8 @@ import UniformTypeIdentifiers
     static func content(path: String) throws -> CompanionContent {
         let name = (path as NSString).lastPathComponent
         switch path {
+        case _ where structuredSources[path] != nil:
+            return .init(kind: "text", name: name, size: structuredSources[path]!.utf8.count, text: structuredSources[path], truncated: path == "partial.json")
         case markdownPath, "phone-notes.markdown", "phone-notes.mdx":
             return .init(kind: "text", name: name, text: markdownText, truncated: true)
         case linkFile:
