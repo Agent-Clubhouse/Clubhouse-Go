@@ -1279,11 +1279,16 @@ import Observation
         }
     }
 
-    func spawn(project: CompanionProjectTarget, prompt: String, provider: String?, model: String?) async -> Bool {
+    func spawn(project: CompanionProjectTarget, prompt: String, provider: String?, model: String?, contractVersion: Int? = nil, access: CompanionPermissionLevel? = nil, parentAgentID: String? = nil) async -> Bool {
         guard !spawnInProgress, uncertainSpawnRequest == nil, let host = hosts.first(where: { $0.id == project.hostID }), host.connection.canOperate, host.canSpawn,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if let parentAgentID {
+            guard host.projects.first(where: { $0.id == project.projectID })?.agents.contains(where: {
+                $0.id.agentID == parentAgentID && !$0.isQuick && !$0.isDispatcher
+            }) == true else { return false }
+        }
         return await dispatchSpawn(.init(project: project, prompt: prompt, provider: provider,
-                                         model: model, clientCommandID: UUID().uuidString))
+            model: model, clientCommandID: UUID().uuidString, contractVersion: contractVersion, access: access, parentAgentID: parentAgentID))
     }
 
     /// Explicitly checks/re-dispatches the same idempotent request. The transport

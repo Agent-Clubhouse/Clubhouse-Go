@@ -35,7 +35,7 @@ struct CompanionAgentStatusLine: Equatable {
         task = candidates.compactMap { $0 }.first { value in
             !value.isEmpty && value != state && value != agent.status.label
                 && value != permissionLine && value != questionLine
-        } ?? fallback
+        } ?? fallback ?? (agent.isQuick ? "Started on desktop" : nil)
     }
 }
 
