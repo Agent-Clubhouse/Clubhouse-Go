@@ -22,7 +22,7 @@ struct CompanionSlashMenuView: View {
             }
         }
         .padding(4)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
+        .companionFloatingSurface()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Commands")
         .accessibilityIdentifier("companion-slash-menu")

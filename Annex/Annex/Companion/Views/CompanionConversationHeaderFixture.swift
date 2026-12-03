@@ -21,6 +21,10 @@ struct CompanionConversationHeaderFixture: View {
     private var arguments: [String] { ProcessInfo.processInfo.arguments }
     private var pushed: Bool { arguments.contains("--companion-header-pushed") }
     private var recordsHeaderReflow: Bool { arguments.contains("--companion-header-reflow-recorder") }
+    /// Sample-desktop inputs for material review; never available to a paired desktop.
+    private var glassScenario: String? {
+        arguments.first { $0.hasPrefix("--companion-glass-scenario=") }?.split(separator: "=").last.map(String.init)
+    }
 
     private var theme: CompanionDesktopTheme {
         if arguments.contains("--companion-header-terminal") {
@@ -164,6 +168,18 @@ struct CompanionConversationHeaderFixture: View {
                 // One unbroken word, like the #554 report.
                 : arguments.contains("--companion-header-orchestrator-name") ? "Clubhouse-Orchestrator" : "Header worker"
             agent.status = arguments.contains("--companion-header-idle") ? .idle : .working
+            if let glassScenario {
+                agent.status = glassScenario == "working" || glassScenario == "pending" ? .working : .idle
+                if glassScenario == "sleeping" || glassScenario == "ready" {
+                    agent.status = .sleeping
+                    agent.capabilities.insert(.wake)
+                }
+                if glassScenario == "ready" { agent.hasSession = false }
+                if glassScenario == "terminal" {
+                    agent.executionMode = "pty"
+                    host.terminal = nil // Show the notice for desktops without phone terminal attachment.
+                }
+            }
             if arguments.contains("--companion-header-queue") {
                 agent.capabilities.remove(.steer)
                 agent.capabilities.insert(.queue)
@@ -191,6 +207,13 @@ struct CompanionConversationHeaderFixture: View {
             }
             agent.emoji = nil; agent.icon = nil
             host.projects = [.init(id: target.projectID, name: "Header fixture", agents: [agent])]
+            if glassScenario != nil {
+                var other = agent
+                other.id = .init(hostID: target.hostID, projectID: target.projectID, agentID: "glass-review")
+                other.name = "Review worker"
+                other.status = .failed
+                host.projects[0].agents.append(other)
+            }
             host.dispatcher = nil
             store.apply(.hosts([host]))
             await store.load(target)
@@ -205,7 +228,7 @@ struct CompanionConversationHeaderFixture: View {
                     .message(.init(id: "header-fixture-held-end", role: .user, text: "Held final row."))
                 ]
             }
-            if arguments.contains("--companion-header-activity-transitions") {
+            if arguments.contains("--companion-header-activity-transitions") || glassScenario == "pending" {
                 items += [
                     .tool(.init(id: "activity-tool-0", name: "Read file", summary: "Synthetic activity", state: .running))
                 ]
@@ -216,6 +239,8 @@ struct CompanionConversationHeaderFixture: View {
                 }
             }
             store.apply(.timeline(target, items: items, sequence: 1, reset: true, sessionID: "header-fixture"))
+            if glassScenario == "ready" { store.justCreated = target }
+            if glassScenario == "slash" { store.drafts[target] = "/" }
             if arguments.contains("--companion-header-offline") { host.connection = .offline }
             if arguments.contains("--companion-header-reconnecting") { host.connection = .reconnecting }
             if arguments.contains("--companion-header-synchronizing") { host.connection = .synchronizing }

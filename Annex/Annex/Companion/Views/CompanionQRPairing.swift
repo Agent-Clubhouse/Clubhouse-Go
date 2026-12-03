@@ -10,6 +10,7 @@ struct CompanionQRScannerView: View {
     var onCancel: () -> Void
     @State private var access: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var message: String?
+    @Environment(\.companionPalette) private var palette
 
     var body: some View {
         ZStack {
@@ -32,30 +33,32 @@ struct CompanionQRScannerView: View {
                 }
                 .foregroundStyle(.white)
             }
-            VStack {
-                HStack {
-                    Spacer()
-                    Button("Cancel", systemImage: "xmark") {
-                        CompanionUIActions.record(.cancel, on: .pairing)
-                        onCancel()
+            GlassEffectContainer(spacing: 4) {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button("Cancel", systemImage: "xmark") {
+                            CompanionUIActions.record(.cancel, on: .pairing)
+                            onCancel()
+                        }
+                            .labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44)
+                            .buttonStyle(.glass).buttonBorderShape(.circle)
                     }
-                        .labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44)
-                        .buttonStyle(.glass).buttonBorderShape(.circle)
+                    Spacer()
+                    VStack(spacing: 6) {
+                        Text("Point at the code on your Mac").font(.title3.bold())
+                        Text(message ?? "In Clubhouse, open Settings → Annex.").font(.subheadline)
+                    }
+                    .foregroundStyle(Color(palette.label)).multilineTextAlignment(.center)
+                    .padding(.horizontal, 20).padding(.vertical, 14)
+                    .companionFloatingSurface()
+                    Button("Pair manually") {
+                        CompanionUIActions.record(.enterPairingAddress, on: .pairing)
+                        onCancel()
+                    }.buttonStyle(.glass).controlSize(.large).padding(.top, 12)
                 }
-                Spacer()
-                VStack(spacing: 6) {
-                    Text("Point at the code on your Mac").font(.title3.bold())
-                    Text(message ?? "In Clubhouse, open Settings → Annex.").font(.subheadline)
-                }
-                .foregroundStyle(.white).multilineTextAlignment(.center)
-                .padding(.horizontal, 20).padding(.vertical, 14)
-                .glassEffect(.regular, in: .rect(cornerRadius: 24))
-                Button("Pair manually") {
-                    CompanionUIActions.record(.enterPairingAddress, on: .pairing)
-                    onCancel()
-                }.buttonStyle(.glass).controlSize(.large).padding(.top, 12)
+                .padding(20)
             }
-            .padding(20)
         }
         .task {
             guard access == .notDetermined else { return }

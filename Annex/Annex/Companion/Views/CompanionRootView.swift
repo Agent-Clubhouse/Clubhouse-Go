@@ -1623,15 +1623,17 @@ struct CompanionNeedsYouView: View {
         .navigationSubtitle(subtitle(requestCount: items.count))
         .toolbar { ToolbarItem(placement: .topBarTrailing) { CompanionReviewButton(needsYouOnly: true) } }
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 8) {
-                ForEach(decisions.pending) { pending in
-                    CompanionGlassBanner(systemImage: pending.allows ? "checkmark" : "xmark",
-                                         text: Text("\(pending.allows ? "Allowing" : "Denying") \(CompanionAttentionItem.shortToolName(pending.approval.toolName)) for \(pending.agentName)")) {
-                        Button("Undo") { decisions.undo(pending.id) }.buttonStyle(.glass)
+            GlassEffectContainer(spacing: 4) {
+                VStack(spacing: 8) {
+                    ForEach(decisions.pending) { pending in
+                        CompanionGlassBanner(systemImage: pending.allows ? "checkmark" : "xmark",
+                                             text: Text("\(pending.allows ? "Allowing" : "Denying") \(CompanionAttentionItem.shortToolName(pending.approval.toolName)) for \(pending.agentName)")) {
+                            Button("Undo") { decisions.undo(pending.id) }
+                        }
                     }
                 }
+                .padding(.bottom, 8)
             }
-            .padding(.bottom, 8)
         }
         .task(id: items.map(\.id)) {
             for item in items where !store.conversation(for: item.agent.id).isLoaded { await store.load(item.agent.id) }

@@ -99,12 +99,12 @@ struct CompanionConversationComposer: View {
                                                      : "\(agent.name) is sleeping. Wake it, or send a message to resume.", systemImage: "moon.zzz")
                         .font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { CompanionWakeButtons(store: store, target: target) }
-                        VStack(alignment: .leading, spacing: 8) { CompanionWakeButtons(store: store, target: target) }
+                        HStack(spacing: 8) { CompanionWakeButtons(store: store, target: target, onGlass: true) }
+                        VStack(alignment: .leading, spacing: 8) { CompanionWakeButtons(store: store, target: target, onGlass: true) }
                     }
                 }
                 .padding(12)
-                .background(Color(palette.card), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .companionFloatingSurface()
                 .accessibilityElement(children: .contain)
             }
             CompanionAttachmentStrip(store: store, target: target)
@@ -151,9 +151,7 @@ struct CompanionConversationComposer: View {
                                 Button { confirmCancel = true } label: {
                                     Image(systemName: "stop.fill").font(.system(size: 18, weight: .semibold))
                                 }
-                                .buttonStyle(.glassProminent).buttonBorderShape(.circle).controlSize(.regular)
-                                .tint(Color(palette.warning))
-                                .foregroundStyle(Color(CompanionPalette.glyph(on: palette.warning)))
+                                .buttonStyle(CompanionComposerActionButtonStyle(isInterrupt: true))
                                 .frame(minWidth: 44, maxWidth: dynamicTypeSize.isAccessibilitySize ? 44 : nil, minHeight: 44)
                                 .contentShape(.circle)
                                 .disabled(!store.canOperate(target) || !agent.capabilities.contains(.cancel) || store.pendingCommands.contains(target))
@@ -167,7 +165,7 @@ struct CompanionConversationComposer: View {
                                     .font(.system(size: 20, weight: .bold))
                                     .frame(width: 30, height: 30)
                             }
-                            .buttonStyle(CompanionComposerSendButtonStyle())
+                            .buttonStyle(CompanionComposerActionButtonStyle())
                             // Keep Send's 44pt circle and shared row inset at every text size.
                             .frame(width: 44, height: 44)
                             .contentShape(.circle)
@@ -185,9 +183,9 @@ struct CompanionConversationComposer: View {
                     .padding(.horizontal, 6)
                     .padding(.bottom, actionBottomInset)
                 }
-                // Glass behind the draft over the theme card, as in the header. Wrapping the whole draft and action row
-                // in glass let it adapt to light in dark mode, taking the field and keyboard with it (text at 2:1).
-                .companionChromeGlass(RoundedRectangle(cornerRadius: 24))
+                // One native lens for the draft and actions. Its palette-owned appearance keeps
+                // the field and keyboard dark with a dark theme, without layering glass controls.
+                .companionFloatingSurface()
                 #if DEBUG
                 // The native editor/region AX frames omit padding. Expose the actual glass-card
                 // bounds only to UI tests so edge clearance is measured, not inferred from text.
@@ -210,7 +208,7 @@ struct CompanionConversationComposer: View {
             }
             composerCaption
         }
-        // Large-text glass controls extend beyond the 44pt row; retain their keyboard clearance.
+        // Large-text controls can extend beyond the 44pt row; retain their keyboard clearance.
         .padding(.horizontal, 16).padding(.vertical, composerVerticalPadding)
         .frame(maxWidth: 900)
         .frame(maxWidth: .infinity)
@@ -582,22 +580,25 @@ struct CompanionConversationComposer: View {
     }
 }
 
-private struct CompanionComposerSendButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { SendCircle(configuration: configuration) }
+private struct CompanionComposerActionButtonStyle: ButtonStyle {
+    var isInterrupt = false
+    func makeBody(configuration: Configuration) -> some View { SendCircle(configuration: configuration, isInterrupt: isInterrupt) }
 
     private struct SendCircle: View {
         let configuration: Configuration
+        let isInterrupt: Bool
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.companionPalette) private var palette
 
         var body: some View {
+            let tint = isInterrupt ? palette.warning : palette.tint
             configuration.label
                 .frame(width: 44, height: 44)
                 // label's higher contrast leaves room for rendered sRGB rounding on the neutral disabled card.
-                .foregroundStyle(Color(isEnabled ? palette.onTint : palette.label))
-                .background(Color(isEnabled ? palette.tint : palette.card), in: Circle())
+                .foregroundStyle(Color(isEnabled ? (isInterrupt ? CompanionPalette.glyph(on: tint) : palette.onTint) : palette.label))
+                .background(Color(isEnabled ? tint : palette.card), in: Circle())
                 .overlay {
-                    Circle().strokeBorder(Color(isEnabled ? palette.tint : palette.separator), lineWidth: 1)
+                    Circle().strokeBorder(Color(isEnabled ? tint : palette.separator), lineWidth: 1)
                 }
                 .contentShape(Circle())
                 .scaleEffect(configuration.isPressed ? 0.96 : 1)

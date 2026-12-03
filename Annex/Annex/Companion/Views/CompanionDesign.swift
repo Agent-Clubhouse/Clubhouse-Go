@@ -338,7 +338,7 @@ struct CompanionHostTag: View {
     }
 }
 
-/// A floating glass capsule for transient notices: reconnecting, another agent needs you, undo.
+/// A floating glass card for transient notices: reconnecting, another agent needs you, undo.
 struct CompanionGlassBanner<Trailing: View>: View {
     let systemImage: String?
     let text: Text
@@ -348,10 +348,11 @@ struct CompanionGlassBanner<Trailing: View>: View {
         HStack(spacing: 10) {
             if let systemImage { Image(systemName: systemImage).foregroundStyle(Color(palette.secondaryLabel)) }
             text.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-            trailing
+            trailing.buttonStyle(CompanionBannerActionButtonStyle())
         }
+        .foregroundStyle(Color(palette.label))
         .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
-        .glassEffect(.regular, in: .capsule)
+        .companionFloatingSurface()
         .padding(.horizontal, 16)
     }
 }
@@ -481,5 +482,55 @@ struct CompanionContextRing: View {
         .frame(width: size, height: size)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(percent.map { "Context \($0)% full" } ?? "Context usage unknown")
+    }
+}
+
+
+/// The shared material and corner geometry of cards floating above a conversation.
+/// The native tint and palette-owned appearance keep independently dark themes dark
+/// even over the brightest transcript wash.
+enum CompanionFloatingGlass {
+    static let radius: CGFloat = 24
+    static let scrim = 0.55
+
+    static func recipe(palette: CompanionPalette, interactive: Bool) -> Glass {
+        let glass = Glass.regular.tint(Color(palette.card).opacity(scrim))
+        return interactive ? glass.interactive() : glass
+    }
+}
+
+extension View {
+    func companionFloatingSurface(interactive: Bool = false) -> some View {
+        companionFloatingSurface(RoundedRectangle(cornerRadius: CompanionFloatingGlass.radius, style: .continuous), interactive: interactive)
+    }
+
+    func companionFloatingSurface<S: Shape>(_ shape: S, interactive: Bool = false) -> some View {
+        modifier(CompanionFloatingSurface(shape: shape, interactive: interactive))
+    }
+
+    /// Preserve the native toolbar recipe fixed in #739, including its palette-owned appearance.
+    func companionToolbarCard() -> some View { modifier(CompanionToolbarCard()) }
+}
+
+private struct CompanionToolbarCard: ViewModifier {
+    @Environment(\.companionPalette) private var palette
+    func body(content: Content) -> some View {
+        content
+            .background {
+                Capsule().fill(.clear)
+                    .glassEffect(CompanionFloatingGlass.recipe(palette: palette, interactive: true), in: Capsule())
+            }
+            .environment(\.colorScheme, palette.isDark ? .dark : .light)
+    }
+}
+
+private struct CompanionFloatingSurface<S: Shape>: ViewModifier {
+    let shape: S
+    let interactive: Bool
+    @Environment(\.companionPalette) private var palette
+    func body(content: Content) -> some View {
+        content
+            .glassEffect(CompanionFloatingGlass.recipe(palette: palette, interactive: interactive), in: shape)
+            .environment(\.colorScheme, palette.isDark ? .dark : .light)
     }
 }

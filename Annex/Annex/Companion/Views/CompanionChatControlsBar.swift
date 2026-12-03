@@ -4,10 +4,6 @@ import SwiftUI
 /// Changes show once the session's own event arrives, from the phone or the desktop alike.
 /// Equatable on its inputs, so streamed transcript updates don't rebuild the menus (each rebuild is costly mid-stream).
 struct CompanionChatControlsBar: View, Equatable {
-    // Regular glass adds 14pt to the label. Size the native label itself so its
-    // accessibility target is 44pt; an outer frame alone does not enlarge it.
-    private static let compactLabelSize: CGFloat = 44 - 14
-
     let agentName: String
     let controls: CompanionChatControls
     let enabled: Bool
@@ -52,9 +48,11 @@ struct CompanionChatControlsBar: View, Equatable {
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 20))
-                        .frame(width: Self.compactLabelSize, height: Self.compactLabelSize)
+                        .frame(width: 44, height: 44)
+                        .background(Color(palette.fill), in: Circle())
                 }
-                .buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.regular)
+                // This control lives on the composer lens; a second glass lens doubles its edges.
+                .buttonStyle(.plain)
                 .foregroundStyle(Color(controls.currentLevel >= .auto ? palette.warning : palette.secondaryLabel))
                 .frame(width: 44, height: 44)
                 .contentShape(.circle)
@@ -225,7 +223,7 @@ struct CompanionChatControlsBar: View, Equatable {
         }
         .font(.footnote)
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .glassEffect(.regular, in: .capsule)
+        .companionFloatingSurface(Capsule(), interactive: true)
         .contentShape(.capsule)
     }
 }
