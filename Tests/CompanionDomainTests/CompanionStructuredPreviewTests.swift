@@ -27,9 +27,10 @@ import Testing
         #expect(preview.pretty.contains("\n"))
         #expect(throws: Never.self) { try CompanionJSONPreview(preview.pretty) }
         #expect(try CompanionJSONPreview("true").root.label == "true")
+        #expect(try CompanionJSONPreview("[\",]\",\",}\"]").root.children?.count == 2)
     }
     @Test func testJSONRejectsPartialMalformedDeepAndHugeTrees() {
-        for source in ["{", "[1,]", "NaN", String(repeating: "[", count: 65) + "0" + String(repeating: "]", count: 65),
+        for source in ["{", "[1,]", "[1, \r\n ]", "{\"a\":1,}", "{\"a\":[1,]}", "NaN", String(repeating: "[", count: 65) + "0" + String(repeating: "]", count: 65),
                        "[" + Array(repeating: "0", count: 10_001).joined(separator: ",") + "]"] {
             #expect(throws: (any Error).self) { try CompanionJSONPreview(source) }
         }

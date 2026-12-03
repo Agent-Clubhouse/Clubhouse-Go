@@ -78,6 +78,7 @@ nonisolated struct CompanionJSONPreview: Sendable {
         guard source.utf8.count <= Self.maximumSourceBytes else { throw CompanionStructuredPreviewError.limit }
         // Bound nesting before Foundation allocates a tree. Brackets inside strings are ignored.
         var depth = 0, quoted = false, escaped = false
+        var previous: UInt8?
         for (index, byte) in source.utf8.enumerated() {
             if index % 1024 == 0 { try checkCancellation() }
             if quoted {
@@ -88,7 +89,12 @@ nonisolated struct CompanionJSONPreview: Sendable {
             else if byte == 91 || byte == 123 {
                 depth += 1
                 guard depth <= Self.maximumDepth else { throw CompanionStructuredPreviewError.limit }
-            } else if byte == 93 || byte == 125 { depth -= 1 }
+            } else if byte == 93 || byte == 125 {
+                // Foundation accepts trailing commas; Preview requires a complete strict JSON document.
+                guard previous != 44 else { throw CompanionStructuredPreviewError.malformed("JSON") }
+                depth -= 1
+            }
+            if !quoted, ![9, 10, 13, 32].contains(byte) { previous = byte }
         }
         let value: Any
         do { value = try JSONSerialization.jsonObject(with: Data(source.utf8), options: [.fragmentsAllowed]) }
