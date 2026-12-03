@@ -20,7 +20,7 @@ import CryptoKit
         let notice = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Full view leaves the preview sandbox")).firstMatch
         XCTAssertTrue(notice.exists)
         app.buttons["companion-html-full-view"].tap()
-        let done = app.buttons["Done"].firstMatch
+        let done = app.buttons["Close"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 15))
         let browser = app.webViews.firstMatch
         XCTAssertTrue(browser.staticTexts["Self-contained report"].waitForExistence(timeout: 15))
