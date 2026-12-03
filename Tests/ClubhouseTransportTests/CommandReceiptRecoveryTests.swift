@@ -204,3 +204,20 @@ extension CommandReceiptRecoveryTests {
         #expect(await io.requests.count == count)
     }
 }
+
+extension CommandReceiptRecoveryTests {
+    @Test func pendingRecoveryRemainsUnknownUntilARealFinalReceiptArrives() async throws {
+        let clock = AnnexManualClock()
+        let advancing = AnnexClock(now: { clock.now }, sleep: { duration in try Task.checkCancellation(); clock.advance(by: duration) })
+        let pending = try receiptResponse("pending")
+        let io = ReceiptDesktop(post: .pending, lookups: Array(repeating: pending, count: 5) + [try receiptResponse("completedLookup")])
+        let transport = try await receiptTransport(io, clock: advancing)
+        let command = receiptCommand()
+        await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)) {
+            try await transport.execute(command)
+        }
+        #expect(await io.requests.filter { $0.httpMethod == "POST" }.count == 1)
+        #expect(try await transport.recoverCommandReceipt(command).status == .completed)
+        #expect(await io.requests.filter { $0.httpMethod == "POST" }.count == 1)
+    }
+}
