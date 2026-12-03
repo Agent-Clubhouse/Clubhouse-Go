@@ -53,6 +53,9 @@ struct CompanionChatControlsBar: View, Equatable {
                 }
                 // This control lives on the composer lens; a second glass lens doubles its edges.
                 .buttonStyle(.plain)
+                // Keep choices before explanatory notes in every submenu. Automatic proximity
+                // ordering reverses them at this bottom anchor and hides Low below XXXL's viewport.
+                .menuOrder(.fixed)
                 .foregroundStyle(Color(controls.currentLevel >= .auto ? palette.warning : palette.secondaryLabel))
                 .frame(width: 44, height: 44)
                 .contentShape(.circle)
