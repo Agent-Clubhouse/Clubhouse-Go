@@ -82,7 +82,11 @@ private struct CompanionSheetChrome: ViewModifier {
             .toolbar {
                 if kind != .system {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(role: .close, action: close)
+                        Button(role: .close, action: close) {
+                            Image(systemName: "xmark")
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                            .buttonStyle(.glass)
                             .controlSize(.large)
                             .buttonSizing(.flexible)
                             .frame(minWidth: 44, minHeight: 44)
@@ -91,6 +95,7 @@ private struct CompanionSheetChrome: ViewModifier {
                             .accessibilityIdentifier(dismissIdentifier)
                             .disabled(dismissDisabled)
                     }
+                    .sharedBackgroundVisibility(.hidden)
                     if let confirm {
                         ToolbarItem(placement: .confirmationAction) {
                             Button(role: .confirm, action: confirm.action) {
