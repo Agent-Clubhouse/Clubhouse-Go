@@ -41,7 +41,17 @@ import XCTest
             XCTContext.runActivity(named: "Actual sample destination: " + sample) { _ in
                 let entry = open(sample, in: app)
                 let name = ["newAgent", "arrangeProjects"].contains(sample) ? "Cancel" : "Close"
-                let dismiss = checkDismiss(app, named: name)
+                let dismiss: XCUIElement
+                if sample == "share" {
+                    // UIActivityViewController owns this control, including its compact
+                    // system frame. App-owned Close/Cancel targets use checkDismiss below.
+                    dismiss = app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
+                    XCTAssertTrue(dismiss.waitForExistence(timeout: 10))
+                    XCTAssertEqual(dismiss.label, "Close")
+                    XCTAssertTrue(waitFor(dismiss, NSPredicate { _, _ in dismiss.isHittable }, timeout: 5))
+                } else {
+                    dismiss = checkDismiss(app, named: name)
+                }
                 if sample == "newAgent" || sample == "arrangeProjects" {
                     let confirm = app.buttons[sample == "newAgent" ? "new-agent-create" : "sheet-confirm"]
                     XCTAssertTrue(confirm.exists)
