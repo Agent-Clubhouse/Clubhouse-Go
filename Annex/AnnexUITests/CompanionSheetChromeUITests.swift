@@ -2,8 +2,12 @@ import XCTest
 
 @MainActor final class CompanionSheetChromeUITests: ReliableUITestCase {
     private func launchSheets(_ flags: [String] = []) -> XCUIApplication {
-        launchApp(["--companion-preview", "--companion-preview-sheet-chrome", "--companion-preview-dispatcher"] + flags,
-                  allowance: 900, attempts: 1)
+        let app = launchApp(["--companion-preview", "--companion-preview-sheet-chrome", "--companion-preview-dispatcher"] + flags,
+                            allowance: 900, attempts: 1)
+        let ready = app.buttons["sheet-fixture-agentDetails"]
+        XCTAssertTrue(ready.waitForExistence(timeout: 15))
+        XCTAssertTrue(waitFor(ready, NSPredicate(format: "enabled == true"), timeout: 10))
+        return app
     }
 
     @discardableResult private func checkDismiss(_ app: XCUIApplication, named name: String,
@@ -99,8 +103,10 @@ import XCTest
         checkDismiss(app, named: "Close", within: app.navigationBars["Settings"]).tap()
 
         app = launchApp(["--framebriar-shake-ui-testing"], attempts: 1)
+        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 15))
         app.buttons["Settings"].tap()
         checkDismiss(app, named: "Close", within: app.navigationBars["Fixture settings"]).tap()
+        XCTAssertTrue(app.buttons["Present other screen"].waitForExistence(timeout: 5))
         app.buttons["Present other screen"].tap()
         checkDismiss(app, named: "Close").tap()
 

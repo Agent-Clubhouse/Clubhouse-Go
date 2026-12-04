@@ -51,6 +51,7 @@ private struct CompanionSheetChrome: ViewModifier {
     let confirm: CompanionSheetConfirmation?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.companionPalette) private var palette
+    @Environment(\.companionSheetSurface) private var inheritedSurface
     @State private var detent: PresentationDetent
 
     init(kind: CompanionSheetKind, size: CompanionSheetSize, dismissIdentifier: String,
@@ -72,7 +73,8 @@ private struct CompanionSheetChrome: ViewModifier {
 
     private func chrome(_ content: Content) -> some View {
         content
-            .environment(\.companionSheetSurface, true)
+            // Full-height screens keep their existing grounds; compact sheets reveal system material.
+            .environment(\.companionSheetSurface, size == .compact || (size == .inherited && inheritedSurface))
             .scrollContentBackground(.hidden)
             // Preserve the system sheet material. The theme is a translucent wash, never its ground.
             .background(Color(palette.tint).opacity(kind == .system ? 0 : 0.06))
