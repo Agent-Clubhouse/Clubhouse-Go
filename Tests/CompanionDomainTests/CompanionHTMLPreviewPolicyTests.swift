@@ -4,6 +4,18 @@ import ClubhouseTransport
 @testable import CompanionDomain
 
 @Suite(.serialized) struct CompanionHTMLPreviewPolicyTests {
+    #if !DEBUG
+    @Test func testReleaseEnablesLocalHTMLWithRemoteContentUnconditionallyOff() throws {
+        #expect(CompanionHTMLPreviewPolicy.enabled)
+        #expect(!CompanionHTMLPreviewPolicy.remoteContentEnabled)
+        #expect(!CompanionHTMLPreviewPolicy.csp(remote: true).contains("https:"))
+        #expect(CompanionHTMLPreviewPolicy.csp(remote: true).contains("connect-src 'none'"))
+        let url = URL(string: "clubhouse-html-preview://release-test/document")!
+        let rules = try JSONSerialization.jsonObject(with: Data(CompanionHTMLPreviewPolicy.rules(remote: true, documentURL: url).utf8)) as! [[String: Any]]
+        #expect(rules.count == 4)
+        #expect(!rules.contains { (($0["trigger"] as? [String: Any])?["url-filter"] as? String) == "^https?://" })
+    }
+    #endif
     @Test func testDefaultAndRemoteCSPKeepSandboxAndInteractionGuards() {
         let blocked = CompanionHTMLPreviewPolicy.csp(remote: false)
         #expect(blocked.contains("script-src 'unsafe-inline'"))
