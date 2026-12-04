@@ -34,7 +34,7 @@ import XCTest
     }
 
     func testPreviewSheetDismissRolesAndHitFrames() {
-        let app = launchSheets()
+        let app = launchSheets(["--companion-preview-managed-create"])
         for sample in ["agentDetails", "projectInfo", "messageDispatcher", "newAgent", "arrangeProjects", "machineChooser",
                        "context", "archive", "dispatcherRecovery", "connectionDetails", "file", "code", "links", "fullEvent",
                        "permission", "diagnostics", "share"] {
@@ -56,7 +56,7 @@ import XCTest
                     let confirm = app.buttons[sample == "newAgent" ? "new-agent-create" : "sheet-confirm"]
                     XCTAssertTrue(confirm.exists)
                     XCTAssertEqual(confirm.label, sample == "newAgent" ? "Create" : "Done")
-                    if sample == "newAgent" { XCTAssertFalse(confirm.isEnabled, "A blank name cannot create an agent") }
+                    if sample == "newAgent" { XCTAssertFalse(confirm.isEnabled, "Managed creation needs an explicit template or custom choice") }
                     // The labelled native confirmation is distinct from the 44-point
                     // Close/Cancel hit-frame requirement checked above.
                 }
