@@ -202,7 +202,7 @@ struct CompanionChatControlsBar: View, Equatable {
                 }
             }
         } label: {
-            Label(contextValue.map { "Context: \($0)" } ?? (dynamicTypeSize.isAccessibilitySize ? "Context" : "Context: Not reported"),
+            Label(dynamicTypeSize.isAccessibilitySize ? "Context" : "Context: \(contextValue ?? "Not reported")",
                   systemImage: "square.stack.3d.up")
         }
         .accessibilityLabel(contextAccessibilityValue ?? "Context: Not reported")
@@ -219,7 +219,11 @@ struct CompanionChatControlsBar: View, Equatable {
                 Section("Permissions") { permissionChoices }
             }
         } label: {
-            if usesCompactPermissionHeader {
+            if compact && dynamicTypeSize.isAccessibilitySize {
+                // Four native rows must fit on SE height even at AX XXXL. Current
+                // values remain on the circle and the submenu's checked choices.
+                Label("Access", systemImage: "shield")
+            } else if usesCompactPermissionHeader {
                 // Native nested menus ignore custom AX names, so name the context
                 // directly. A subtitle also consumes the back-header budget at XL.
                 // The circle's AX label and selected choice retain the current level.
@@ -293,7 +297,7 @@ struct CompanionChatControlsBar: View, Equatable {
             }
             note
         } label: {
-            if compact { Label(label, systemImage: "cpu") }
+            if compact { Label(dynamicTypeSize.isAccessibilitySize ? "Model" : label, systemImage: "cpu") }
             else { chip(label, systemImage: "cpu", menu: controls.showsModelMenu) }
         }
         .disabled(!enabled || !controls.showsModelMenu)
@@ -335,6 +339,10 @@ struct CompanionChatControlsBar: View, Equatable {
                         .accessibilityAddTraits(effort == controls.chosenEffort ? .isSelected : [])
                     }
                 }
+            } else {
+                // An empty native submenu is omitted entirely by SwiftUI. Keep its
+                // read-only row while asleep, even without a reported session model.
+                Text(controls.effortReported ? "Last reported reasoning effort: \(effortValue)" : "No live reasoning effort is reported for this agent.")
             }
             note
         } label: {
@@ -342,7 +350,7 @@ struct CompanionChatControlsBar: View, Equatable {
                 // Native menu titles grow with accessibility text. Keep the field name
                 // and value concise so the fourth row remains reachable on SE height.
                 // The circular control always speaks the full "Reasoning effort" value.
-                Label("\(dynamicTypeSize.isAccessibilitySize ? "Effort" : "Reasoning effort"): \(effortValue)",
+                Label(dynamicTypeSize.isAccessibilitySize ? "Effort" : "Reasoning effort: \(effortValue)",
                       systemImage: "gauge.with.dots.needle.50percent")
             }
             else { chip(controls.effortLabel, systemImage: "gauge.with.dots.needle.50percent", menu: controls.showsEffortMenu) }

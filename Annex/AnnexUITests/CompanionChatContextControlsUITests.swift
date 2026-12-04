@@ -22,10 +22,6 @@ import XCTest
         let row = element(app, dispatcher ? "dispatcher-row-preview-studio" : sleeping ? "agent-preview-studio-juniper" : "agent-preview-studio-river")
         if sleeping { expandFold(element(app, "fold-quiet-preview-studio-clubhouse"), revealing: row, in: app) }
         XCTAssertTrue(scrollTo(row, in: app))
-        for _ in 0..<4 {
-            if row.frame.maxY <= rowContentBottom(in: app) { break }
-            app.swipeUp()
-        }
         waitAndTap(row, until: app.buttons["companion-level-menu"])
         let options = app.buttons["companion-level-menu"]
         waitValue(options, contains: "Saved for next start: 500K")

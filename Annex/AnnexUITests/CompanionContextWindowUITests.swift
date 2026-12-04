@@ -24,9 +24,16 @@ import XCTest
             // On SE height the native row can be hittable while its lower edge is
             // behind the tab bar. Bring the whole label into the scroll viewport.
             for _ in 0..<4 {
-                if row.frame.maxY > rowContentBottom(in: app) { app.swipeUp() }
-                else if row.frame.minY < app.navigationBars.firstMatch.frame.maxY + 12 { app.swipeDown() }
-                else { break }
+                let frame = row.frame
+                let top = app.navigationBars.firstMatch.frame.maxY + 12
+                let bottom = rowContentBottom(in: app)
+                let delta = frame.maxY > bottom ? min(120, frame.maxY - bottom + 12)
+                    : frame.minY < top ? -min(120, top - frame.minY + 12) : 0
+                if delta == 0 { break }
+                // A whole-screen swipe can remove the short pinned Dispatcher
+                // section from the lazy list. Move only the measured overflow.
+                let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: (top + bottom) / 2))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -delta)))
             }
             let frame = row.frame
             XCTAssertGreaterThanOrEqual(frame.minY, app.navigationBars.firstMatch.frame.maxY + 12)
@@ -94,13 +101,12 @@ import XCTest
         waitAndTap(ring, until: app.buttons["companion-context-settings-row"])
         waitAndTap(app.buttons["companion-context-settings-row"], until: picker)
         XCTAssertTrue(picker.isHittable, "The ring opens Agent settings at the context row")
+        XCTAssertFalse(picker.isEnabled)
+        XCTAssertFalse(app.buttons["agent-settings-context-window-reset"].isEnabled)
+        screenshot(app, "Context - awake pending choice locked (preview)")
         let report = element(app, "companion-context-report")
         XCTAssertTrue(scrollUntilExists(report, in: app) && scrollTo(report, in: app), "The live report is below the picker on SE")
         XCTAssertTrue(report.label.contains("Effective context:") && report.label.contains("Auto-compaction at:") && report.label.contains("Reserved:"), report.label)
         screenshot(app, "Context - current reported limits in Agent settings (preview)")
-        XCTAssertTrue(scrollUntilExists(picker, in: app, up: false) && scrollTo(picker, in: app))
-        XCTAssertFalse(picker.isEnabled)
-        XCTAssertFalse(app.buttons["agent-settings-context-window-reset"].isEnabled)
-        screenshot(app, "Context - awake pending choice locked (preview)")
     }
 }
