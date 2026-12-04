@@ -110,6 +110,21 @@ import Testing
         #expect(cache.read()[hostID] == nil)
     }
 
+    @Test func unknownLegacyIconMapsPreserveCacheButExplicitEmptyMapsClearIt() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let icons = CompanionIconStore(directory: directory)
+        let key = CompanionIconReference.inline(host: "sample", kind: .agent, id: "agent", data: Data([1]))
+        let previous = CompanionIconCatalog(agents: ["agent": key])
+        for value: AnnexJSON? in [nil, .null, .string("unavailable")] {
+            var fields: [String: AnnexJSON] = [:]; fields["agentIcons"] = value
+            let kept = await previous.applyingSnapshot(.init(type: "snapshot", payload: .object(fields)), usesReferences: false, host: "sample", store: icons)
+            #expect(kept == previous)
+        }
+        let cleared = await previous.applyingSnapshot(.init(type: "snapshot", payload: .object(["agentIcons": .object([:])])), usesReferences: false, host: "sample", store: icons)
+        #expect(cleared.agents.isEmpty)
+    }
+
     @Test func boundsHostsAndDisabledSyntheticServicesDoNotPersist() {
         let cache = CompanionAppearanceCache(defaults: defaults())
         for n in 0..<20 { cache.remember(hostID: "sample-\(n)", theme: .clubhouse, icons: .init()) }
