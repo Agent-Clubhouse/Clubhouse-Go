@@ -19,7 +19,7 @@ private actor BurstDesktop {
         return pair.stream
     }
     func emit(_ event: AnnexTransportEvent) {
-        if case .dropped = continuation?.yield(event) { continuation?.finish(throwing: AnnexTransportError.queueOverflow) }
+        if case .dropped? = continuation?.yield(event) { continuation?.finish(throwing: AnnexTransportError.queueOverflow) }
     }
     func burst(_ events: [AnnexTransportEvent]) { for event in events { emit(event) } }
     func connect() {
@@ -95,7 +95,8 @@ private struct BurstTransport: AnnexTransporting {
             if case .message(let message) = item { return message.text }; return nil
         }
         #expect(text == ["Hello"] + (0..<300).map { "Burst \($0)" })
-        #expect(await desktop.connects == 2 && desktop.disconnects == 1, "One automatic recovery; no human Retry")
+        let connects = await desktop.connects, disconnects = await desktop.disconnects
+        #expect(connects == 2 && disconnects == 1, "One automatic recovery; no human Retry")
         #expect(gate.finished)
         #expect(await reads.executed.isEmpty, "Resync is read-only")
     }
