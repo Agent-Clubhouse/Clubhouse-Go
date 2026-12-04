@@ -5,6 +5,7 @@ import Network
 /// Everything binds to loopback, serves synthetic bytes, and closes within the test lifetime.
 nonisolated final class CompanionHTMLNetworkTrap: @unchecked Sendable {
     struct Snapshot { let paths: [String]; let tcpConnections: Int; let datagrams: Int }
+    private let responseDelay: TimeInterval
     private let tcp: NWListener
     private let udp: NWListener
     private let queue = DispatchQueue(label: "companion-html-test-trap")
@@ -22,7 +23,9 @@ nonisolated final class CompanionHTMLNetworkTrap: @unchecked Sendable {
     var udpPort: NWEndpoint.Port { udp.port! }
     var snapshot: Snapshot { lock.withLock { .init(paths: paths, tcpConnections: tcpConnections, datagrams: datagrams) } }
 
-    init() throws {
+    init(responseDelay: TimeInterval = 0) throws {
+        precondition((0...2).contains(responseDelay))
+        self.responseDelay = responseDelay
         let stream = NWParameters.tcp
         stream.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         tcp = try NWListener(using: stream)
@@ -92,7 +95,16 @@ nonisolated final class CompanionHTMLNetworkTrap: @unchecked Sendable {
             let image = path.contains("image")
             let body = image ? Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")! : Data("synthetic".utf8)
             let header = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nContent-Type: \(image ? "image/png" : "text/plain")\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-            connection.send(content: Data(header.utf8) + body, completion: .contentProcessed { [weak self] _ in self?.finish(id) })
+            let response = Data(header.utf8) + body
+            if self.responseDelay == 0 {
+                connection.send(content: response, completion: .contentProcessed { [weak self] _ in self?.finish(id) })
+            } else {
+                // Test-only calibration keeps sockets observable across the host counter sampling interval.
+                self.queue.asyncAfter(deadline: .now() + self.responseDelay) { [weak self] in
+                    guard let self, self.lock.withLock({ self.connections[id] != nil }) else { return }
+                    connection.send(content: response, completion: .contentProcessed { [weak self] _ in self?.finish(id) })
+                }
+            }
         }
     }
 }
