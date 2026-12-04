@@ -116,7 +116,7 @@ private struct CompanionArchivedSessionView: View {
             }.padding(22).frame(maxWidth: 860).frame(maxWidth: .infinity)
         }
         .defaultScrollAnchor(.bottom)
-        .companionContentPreviews(store: store, target: target, contentRoots: transcript?.contentRoots ?? .init(), sessionID: session.id, statReferences: transcript?.items.flatMap { CompanionContentReference.references(in: $0) } ?? [])
+        .companionContentPreviews(store: store, target: target, contentRoots: transcript?.contentRoots ?? .init(), sessionID: session.id)
         .background(Color(.systemGroupedBackground))
         .environment(\.companionSenderResolver, CompanionSenderResolver(host: store.host(for: target), hosts: store.hosts))
         .navigationTitle(session.title)

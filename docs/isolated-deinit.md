@@ -249,3 +249,10 @@ The HTML sandbox remains a WIP with active production rendering disabled. Its na
 | `CompanionHTMLConsentStore` | main_actor | Observable MainActor consent state owns UserDefaults, identifier-only grant values and synthesized observation storage. Observation can retain UI observation callbacks. Preserve isolated teardown instead of assuming the observation graph is ARC-only. |
 
 | `CompanionHTMLSandbox.RetiredDelegate` | main_actor | Page-independent NSObject/WebKit delegate singleton. Only an integer denial counter is stored; no view, page or injected callback is retained. Keep native delegate affinity. Retired views retain denial and all-frame hardening until deallocation; compiled-list cleanup waits for the configuration-owned scheme handler’s isolated deinit. |
+The stat-before-chip cache keeps at most eight metadata scopes, each bounded to 2,000 paths.
+Store owns value-only target/session/roots/control-epoch/trust scopes, String/Bool answers,
+confirmed String sets, UUID leases and UInt64 counters. CompanionFileStatWork additionally
+owns a Sendable Task<Void, Never> handle. Its worker captures Store weakly before the
+cold debounce and borrows the existing UI-free service for each awaited stat. It captures
+no presenter, view, UI callback or image. Shutdown and scope invalidation cancel work
+explicitly on MainActor; Store's empty ARC-only deinit and concrete constructors are unchanged.

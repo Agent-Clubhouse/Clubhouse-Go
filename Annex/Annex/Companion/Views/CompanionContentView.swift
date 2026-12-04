@@ -10,7 +10,9 @@ struct CompanionContentPresenter {
     /// The displayed conversation's own snapshot hints, including negotiated any-path support.
     var contentRoots = CompanionContentRoots()
     var open: @MainActor (CompanionContentReference) -> Void
-    var fileStats = CompanionFileStatCache()
+    var fileStats = Set<String>()
+    var statScope: CompanionFileStatScope?
+    var requestStats: @MainActor ([String]) async -> Void = { _ in }
     var details: [String: CompanionContentChipDetails] = [:]
     var loadDetails: @MainActor (CompanionContentReference) async -> Void = { _ in }
     /// The bytes for an image in a user message, for its inline thumbnail.
@@ -31,8 +33,8 @@ extension EnvironmentValues {
 extension View {
     /// Presents previews from here, once, rather than from timeline rows. Streaming updates re-create
     /// and fold rows, and a sheet owned by a row closed or got stuck with it (#134).
-    func companionContentPreviews(store: CompanionStore, target: CompanionTarget, contentRoots: CompanionContentRoots? = nil, sessionID: String? = nil, statReferences: [CompanionContentReference]? = nil) -> some View {
-        modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID, archiveStatReferences: statReferences))
+    func companionContentPreviews(store: CompanionStore, target: CompanionTarget, contentRoots: CompanionContentRoots? = nil, sessionID: String? = nil) -> some View {
+        modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID))
     }
 }
 
@@ -42,22 +44,15 @@ private struct CompanionContentPreviews: ViewModifier {
     /// Nil for live content; an archive always supplies a value, even before its first page.
     let archiveRoots: CompanionContentRoots?
     let archiveSessionID: String?
-    let archiveStatReferences: [CompanionContentReference]?
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
     @State private var detailsLoading = false
     @State private var detailsEpoch = UUID()
     @State private var fullEvent: CompanionEventReference?
-    @State private var fileStats = CompanionFileStatCache()
-    @State private var statScope: CompanionStatScope?
-    @State private var statRevision = UUID()
-
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
-        let scope = CompanionStatScope(target: target, session: archiveSessionID ?? store.conversation(for: target).sessionID, roots: roots)
-        let statsEnabled = store.host(for: target)?.canStatFiles == true && store.richContentAvailable(for: target)
-        let candidatePaths = statCandidatePaths(enabled: statsEnabled, roots: roots)
+        let scope = store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID)
         content
             .companionMarkdownBlockPreviews()
             .environment(\.companionFullEventPresenter, .init(open: { fullEvent = $0 },
@@ -75,8 +70,11 @@ private struct CompanionContentPreviews: ViewModifier {
                 return .handled
             })
             .environment(\.companionContentPresenter, .init(richContentAvailable: store.richContentAvailable(for: target),
-                                                             contentRoots: archiveRoots ?? store.contentRoots(for: target), open: { selected = $0 },
-                                                             fileStats: store.host(for: target)?.canStatFiles == true && statScope == scope ? fileStats : .init(), details: details, loadDetails: { reference in
+                                                             contentRoots: roots, open: { selected = $0 },
+                                                             fileStats: store.confirmedFilePaths(in: scope), statScope: scope, requestStats: { paths in
+                    guard let scope else { return }
+                    await store.requestFileStats(paths, in: scope)
+                }, details: details, loadDetails: { reference in
                     guard !detailsLoading else { return }
                     detailsLoading = true
                     let epoch = detailsEpoch
@@ -88,29 +86,6 @@ private struct CompanionContentPreviews: ViewModifier {
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
                                                              loadImage: { await store.imageData($0, target: target) }))
-            .task(id: CompanionStatRequest(target: target, session: archiveSessionID ?? store.conversation(for: target).sessionID,
-                                          paths: candidatePaths, revision: statRevision, enabled: statsEnabled)) {
-                guard statsEnabled else {
-                    clearStatStateIfStarted()
-                    return
-                }
-                if statScope != scope { fileStats = .init(); statScope = scope }
-                let generation = fileStats.begin()
-                defer { fileStats.cancel(generation: generation) }
-                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-                while !Task.isCancelled {
-                    let batch = fileStats.nextBatch(candidatePaths, generation: generation)
-                    guard !batch.isEmpty else { return }
-                    do {
-                        let confirmed = try await store.statFiles(batch, target: target)
-                        try Task.checkCancellation()
-                        fileStats.complete(batch, confirmed: confirmed, generation: generation)
-                    } catch {
-                        guard !Task.isCancelled else { return }
-                        fileStats.complete(batch, confirmed: [], generation: generation)
-                    }
-                }
-            }
             #if DEBUG
             .overlay(alignment: .topTrailing) {
                 if CompanionContentAcceptanceFixture.enabled && ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
@@ -120,13 +95,9 @@ private struct CompanionContentPreviews: ViewModifier {
             }
             #endif
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
-            .onChange(of: roots) { _, _ in
-                invalidateDetails()
-                if statsEnabled {
-                    fileStats = .init(); statScope = nil; statRevision = UUID()
-                } else {
-                    clearStatStateIfStarted()
-                }
+            .onChange(of: roots) { _, _ in invalidateDetails() }
+            .onChange(of: scope) { previous, _ in
+                if let previous { store.retireFileStatScope(previous) }
             }
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
@@ -141,20 +112,6 @@ private struct CompanionContentPreviews: ViewModifier {
                     .presentationDetents([.large])
                     .interactiveDismissDisabled(false)
             }
-    }
-    private func statCandidatePaths(enabled: Bool, roots: CompanionContentRoots) -> [String] {
-        guard enabled else { return [] }
-        let references = archiveStatReferences ?? store.timelineRows(for: target).flatMap { CompanionContentReference.references(in: $0) }
-        let offered = CompanionContentReference.offered(references, richContentAvailable: true, roots: roots)
-        var seen = Set<String>()
-        return Array(offered.flatMap { $0.statPaths(windows: roots.windows) }
-            .filter { seen.insert($0).inserted }.prefix(CompanionFileStatCache.capacity))
-    }
-    private func clearStatStateIfStarted() {
-        // No initial/unchanged unsupported-mount invalidation. Withdrawal clears an old scope once.
-        guard statScope != nil else { return }
-        statScope = nil
-        fileStats = .init()
     }
     private func invalidateDetails() {
         detailsEpoch = UUID()
@@ -172,17 +129,9 @@ private struct CompanionContentPreviews: ViewModifier {
     }
 }
 
-private struct CompanionStatScope: Equatable {
-    var target: CompanionTarget
-    var session: String?
-    var roots: CompanionContentRoots
-}
 private struct CompanionStatRequest: Hashable {
-    var target: CompanionTarget
-    var session: String?
+    var scope: CompanionFileStatScope?
     var paths: [String]
-    var revision: UUID
-    var enabled: Bool
 }
 /// Explicit taps only: no remote URL fetches, filesystem probing or media prefetch.
 /// Nothing shows when the desktop can't serve content; the conversation shows one hint instead.
@@ -194,12 +143,17 @@ struct CompanionContentLinks: View {
             let offered = CompanionContentReference.offered(references, richContentAvailable: presenter.richContentAvailable,
                                                                           roots: presenter.contentRoots)
             let confirmed = offered.filter { $0.statConfirmed(in: presenter.fileStats, windows: presenter.contentRoots.windows) }
-            if !confirmed.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(confirmed) { reference in
-                        CompanionContentChip(reference: reference, presenter: presenter)
-                    }
+            let paths = offered.flatMap { $0.statPaths(windows: presenter.contentRoots.windows) }
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(confirmed) { reference in
+                    CompanionContentChip(reference: reference, presenter: presenter)
                 }
+            }
+            // Only materialized timeline rows request metadata. Pending paths add no AX nodes.
+            .accessibilityHidden(confirmed.isEmpty)
+            .task(id: CompanionStatRequest(scope: presenter.statScope, paths: paths)) {
+                guard presenter.statScope != nil, !paths.isEmpty else { return }
+                await presenter.requestStats(paths)
             }
         }
     }

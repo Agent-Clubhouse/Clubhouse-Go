@@ -8,7 +8,7 @@ import Observation
     // Concrete service/persistence ownership is reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     var hosts: [CompanionHost] = [] {
-        didSet { rebuildProjectCatalog() }
+        didSet { reconcileFileStatHosts(previous: oldValue); rebuildProjectCatalog() }
     }
     /// Initial empty storage is unknown; an actual empty report is authoritative.
     private(set) var hasReceivedHostReport = false
@@ -36,7 +36,9 @@ import Observation
     }
     /// Images picked for each agent's next message. Kept for this session only, not across launches.
     var attachmentDrafts: [CompanionTarget: [CompanionImageAttachment]] = [:]
-    private(set) var conversations: [CompanionTarget: CompanionConversation] = [:]
+    private(set) var conversations: [CompanionTarget: CompanionConversation] = [:] {
+        didSet { refreshFileStatContexts() }
+    }
     /// Home needs only decision values, not transcript text/sequence revisions. Update this
     /// projection at decision replacement/upsert/removal boundaries, never for stream chunks.
     private(set) var homeDecisionItems: [CompanionTarget: [CompanionTimelineItem]] = [:]
@@ -149,7 +151,15 @@ import Observation
     /// Sessions that refused images (`images_not_supported`), by agent. A new session may take them.
     private var imagesRefused: [CompanionTarget: String] = [:]
     /// Each agent's current conversation content hints, from its latest chat snapshot. Archives own theirs.
-    private var contentRoots: [CompanionTarget: CompanionContentRoots] = [:]
+    private var contentRoots: [CompanionTarget: CompanionContentRoots] = [:] {
+        didSet { refreshFileStatContexts() }
+    }
+    /// Stable metadata projection: streaming text never republishes the preview environment.
+    private(set) var fileStatContexts: [CompanionTarget: CompanionFileStatContext] = [:]
+    private var confirmedFileStats: [CompanionFileStatScope: Set<String>] = [:]
+    private var fileStatTrust: UUID = UUID()
+    @ObservationIgnored private var fileStatWork: [CompanionFileStatScope: CompanionFileStatWork] = [:]
+    @ObservationIgnored private var fileStatClock: UInt64 = 0
     @ObservationIgnored private let clock: AnnexClock
     @ObservationIgnored private var remoteImages: [String: CompanionImageBytes] = [:]
     @ObservationIgnored private var remoteImageOrder: [String] = []
@@ -179,6 +189,7 @@ import Observation
 
     func shutdown() {
         isShutDown = true
+        clearFileStatWork()
         stop()
         projectAccessDefaults.removeAll()
         agentAccessDefaults.removeAll()
@@ -295,6 +306,115 @@ import Observation
         guard host(for: target)?.canStatFiles == true, richContentAvailable(for: target) else { return [] }
         return try await service.statFiles(paths, target: target)
     }
+    private func refreshFileStatContexts() {
+        let next = conversations.mapValues { CompanionFileStatContext(sessionID: $0.sessionID, loaded: $0.isLoaded) }
+        var contexts = next
+        for target in contexts.keys where contexts[target]?.loaded == true {
+            contexts[target]?.roots = contentRoots[target] ?? .init()
+        }
+        guard contexts != fileStatContexts else { return }
+        let changed = Set(fileStatContexts.keys).union(contexts.keys).filter { fileStatContexts[$0] != contexts[$0] }
+        for scope in Array(fileStatWork.keys) where changed.contains(scope.target) { retireFileStatScope(scope) }
+        fileStatContexts = contexts
+    }
+    private func reconcileFileStatHosts(previous: [CompanionHost]) {
+        // A reconnect in the same control epoch keeps metadata; authority changes never do.
+        let changed = previous.contains { old in
+            guard let new = hosts.first(where: { $0.id == old.id }) else { return true }
+            return old.controlEpoch != new.controlEpoch || (old.canStatFiles && !new.canStatFiles)
+                || (old.richContentAvailable == true && new.richContentAvailable != true)
+        }
+        if changed { clearFileStatWork() }
+    }
+    func invalidateFileStatsForPairing(hostID: String) {
+        // Pairing is a new authority even if the desktop reuses its host ID and control epoch.
+        clearFileStatWork()
+    }
+    private func clearFileStatWork() {
+        for work in fileStatWork.values { work.worker?.cancel() }
+        fileStatWork.removeAll()
+        if !confirmedFileStats.isEmpty { confirmedFileStats.removeAll() }
+        fileStatTrust = UUID()
+    }
+    func fileStatScope(for target: CompanionTarget, roots: CompanionContentRoots? = nil, sessionID: String? = nil) -> CompanionFileStatScope? {
+        guard !isShutDown, let host = host(for: target), host.canStatFiles, host.richContentAvailable == true else { return nil }
+        let context = fileStatContexts[target] ?? .init()
+        return .init(target: target, sessionID: sessionID ?? context.sessionID, roots: roots ?? context.roots,
+                     epoch: host.controlEpoch, trust: fileStatTrust, context: context)
+    }
+    private func validFileStatScope(_ scope: CompanionFileStatScope) -> Bool {
+        guard let current = fileStatScope(for: scope.target, roots: scope.roots, sessionID: scope.sessionID) else { return false }
+        return current == scope
+    }
+    func confirmedFilePaths(in scope: CompanionFileStatScope?) -> Set<String> {
+        guard let scope, validFileStatScope(scope) else { return [] }
+        return confirmedFileStats[scope] ?? []
+    }
+    func retireFileStatScope(_ scope: CompanionFileStatScope) {
+        fileStatWork.removeValue(forKey: scope)?.worker?.cancel()
+        if confirmedFileStats[scope] != nil { confirmedFileStats[scope] = nil }
+    }
+    /// Visible-row leases share one bounded worker. Cached returns have no debounce or writes.
+    func requestFileStats(_ paths: [String], in scope: CompanionFileStatScope) async {
+        guard !Task.isCancelled, validFileStatScope(scope), !paths.isEmpty else { return }
+        var seen = Set<String>()
+        let paths = Array(paths.filter { seen.insert($0).inserted }.prefix(CompanionFileStatCache.capacity))
+        if let work = fileStatWork[scope], paths.allSatisfy({ work.cache.hasAnswer($0) }) { return }
+        if fileStatWork[scope] == nil {
+            // Bound all sessions/archives together, not just each individual conversation.
+            if fileStatWork.count >= 8, let oldest = fileStatWork.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key {
+                retireFileStatScope(oldest)
+            }
+            fileStatWork[scope] = .init()
+        }
+        fileStatClock &+= 1
+        let lease = UUID()
+        fileStatWork[scope]?.lastUsed = fileStatClock
+        fileStatWork[scope]?.requests[lease] = paths
+        if fileStatWork[scope]?.worker == nil {
+            let generation = fileStatWork[scope]!.generation
+            fileStatWork[scope]?.worker = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                await self?.performFileStats(in: scope, generation: generation)
+            }
+        }
+        let worker = fileStatWork[scope]?.worker
+        await withTaskCancellationHandler {
+            await worker?.value
+        } onCancel: { [weak self] in
+            Task { @MainActor in self?.releaseFileStatLease(lease, in: scope) }
+        }
+        releaseFileStatLease(lease, in: scope)
+    }
+    private func releaseFileStatLease(_ lease: UUID, in scope: CompanionFileStatScope) {
+        guard fileStatWork[scope]?.requests.removeValue(forKey: lease) != nil else { return }
+        if fileStatWork[scope]?.requests.isEmpty == true {
+            fileStatWork[scope]?.worker?.cancel()
+            fileStatWork[scope]?.worker = nil
+            if var work = fileStatWork[scope] {
+                work.cache.cancel(generation: work.generation)
+                work.generation = work.cache.begin()
+                fileStatWork[scope] = work
+            }
+        }
+    }
+    private func performFileStats(in scope: CompanionFileStatScope, generation: UUID) async {
+        defer {
+            if fileStatWork[scope]?.generation == generation { fileStatWork[scope]?.worker = nil }
+        }
+        while !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation {
+            let paths = fileStatWork[scope]?.requests.values.flatMap { $0 } ?? []
+            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation) ?? []
+            guard !batch.isEmpty else { return }
+            let confirmed: Set<String>
+            do { confirmed = try await service.statFiles(batch, target: scope.target) }
+            catch { confirmed = [] } // unavailable remains plain text, without retry storms
+            guard !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation else { return }
+            fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation)
+            let next = fileStatWork[scope]?.cache.confirmedPaths ?? []
+            if (confirmedFileStats[scope] ?? []) != next { confirmedFileStats[scope] = next }
+        }
+    }
     func content(_ reference: CompanionContentReference, target: CompanionTarget, contentRoots archiveRoots: CompanionContentRoots? = nil) async throws -> CompanionContent {
         if case .localImage(let id) = reference {
             // The phone's own copy of an image it sent: no desktop setting or connection needed.
@@ -336,9 +456,7 @@ import Observation
         return CompanionContentReference.richContentUnavailableMessage(hostName: host?.name ?? "your desktop", enabled: host?.richContentAvailable)
     }
     func contentRoots(for target: CompanionTarget) -> CompanionContentRoots {
-        // A removed conversation cannot leave its old hints active when the host or agent returns.
-        guard conversations[target]?.isLoaded == true else { return .init() }
-        return contentRoots[target] ?? .init()
+        fileStatContexts[target]?.roots ?? .init()
     }
     func canSend(_ target: CompanionTarget) -> Bool {
         if isDispatcher(target), let off = host(for: target)?.dispatcher?.mcpOff, !off.allows("chat.send") { return false }

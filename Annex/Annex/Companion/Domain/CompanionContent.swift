@@ -214,7 +214,7 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
 
 /// One chat snapshot's content eligibility hints, for either a current or archived conversation.
 /// The desktop still resolves and authorizes every path, symlinks included, and may refuse it.
-struct CompanionContentRoots: Equatable, Sendable {
+struct CompanionContentRoots: Hashable, Sendable {
     var paths: [String] = []
     /// A Windows desktop (`ptyHost.platform == "win32"`): `/` and `\` are both separators and case doesn't matter.
     var windows = false

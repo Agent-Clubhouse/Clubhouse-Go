@@ -4,7 +4,7 @@ import ClubhouseTransport
 #endif
 
 /// Conversation-owned metadata only. Pending, missing and unavailable paths never authorize chips.
-struct CompanionFileStatCache {
+struct CompanionFileStatCache: Sendable {
     static let batchLimit = 200
     static let capacity = 2_000
     private var answers: [String: Bool] = [:]
@@ -17,6 +17,8 @@ struct CompanionFileStatCache {
         guard generation == token else { return }
         pending.removeAll(); generation = UUID()
     }
+    var confirmedPaths: Set<String> { Set(answers.compactMap { $0.value ? $0.key : nil }) }
+    func hasAnswer(_ path: String) -> Bool { answers[path] != nil }
     func isConfirmed(_ path: String) -> Bool { answers[path] == true }
     mutating func nextBatch(_ paths: [String], generation token: UUID) -> [String] {
         guard token == generation else { return [] }
@@ -60,5 +62,36 @@ enum CompanionFileStatResponse {
             guard let path = row["path"]?.string, requested.contains(path), row["exists"] == .bool(true) else { return nil }
             return path
         })
+    }
+}
+
+/// Metadata authority is explicit even for archived conversations. No credentials or file bytes.
+struct CompanionFileStatScope: Hashable, Sendable {
+    var target: CompanionTarget
+    var sessionID: String?
+    var roots: CompanionContentRoots
+    var epoch: String?
+    var trust: UUID
+    var context: CompanionFileStatContext
+}
+struct CompanionFileStatContext: Hashable, Sendable {
+    var sessionID: String?
+    var roots = CompanionContentRoots()
+    var loaded = false
+}
+struct CompanionFileStatWork {
+    var cache = CompanionFileStatCache()
+    var generation: UUID
+    var requests: [UUID: [String]] = [:]
+    var worker: Task<Void, Never>?
+    var lastUsed: UInt64 = 0
+    init() { generation = cache.begin() }
+}
+extension CompanionContentReference {
+    func statConfirmed(in paths: Set<String>, windows: Bool = false) -> Bool {
+        switch self {
+        case .image, .localImage: return true
+        case .file, .link: return statPaths(windows: windows).contains { paths.contains($0) }
+        }
     }
 }
