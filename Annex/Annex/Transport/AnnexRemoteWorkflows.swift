@@ -122,3 +122,32 @@ nonisolated public enum AnnexHandoffIntent: Sendable, Equatable {
         return (49...56).contains(bytes[14]) && [56, 57, 97, 98].contains(bytes[19])
     }
 }
+
+nonisolated public struct AnnexGroupRoleChange: Sendable, Equatable {
+    public enum Role: String, Sendable, CaseIterable { case lead, admin }
+    public enum Mode: String, Sendable, CaseIterable { case allow, ask, off }
+    public let operation: String
+    public let groupID: String
+    public let agentID: String
+    public let role: Role
+    public let mode: Mode
+    public let revision: String
+    public init(operation: String, groupID: String, agentID: String, role: Role, mode: Mode, revision: String) {
+        self.operation = operation; self.groupID = groupID; self.agentID = agentID
+        self.role = role; self.mode = mode; self.revision = revision
+    }
+    public var json: AnnexJSON {
+        get throws {
+            guard operation.utf8.count == 36, operation == operation.lowercased(), UUID(uuidString: operation) != nil,
+                  Self.validText(groupID), Self.validText(agentID), AnnexFullEvent.isDigest(revision) else {
+                throw AnnexTransportError.malformedResponse
+            }
+            return .object(["version": .integer(1), "operation": .string(operation), "groupProjectId": .string(groupID),
+                "agentId": .string(agentID), "role": .string(role.rawValue), "mode": .string(mode.rawValue), "revision": .string(revision)])
+        }
+    }
+    private static func validText(_ value: String) -> Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && value.utf16.count <= 256 &&
+        value.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value != 127 }
+    }
+}
