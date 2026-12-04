@@ -809,6 +809,25 @@ import ClubhouseTransport
 }
 
 extension CompanionStoreTests {
+    @Test func restoringSavedDraftsDoesNotWriteOrScheduleACompaction() async {
+        let persistence = TestDraftPersistence()
+        persistence.values[target] = "A"
+        persistence.values[.init(hostID: "host", projectID: "project", agentID: "other")] = "e\u{301}"
+        let clock = AnnexManualClock()
+        let store = CompanionStore(service: TestCompanionService(), draftPersistence: persistence, clock: clock.clock)
+        defer { store.stop() }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(persistence.recordCount == 0 && persistence.saveCount == 0)
+        #expect(clock.sleeperCount == 0, "Restoration must not schedule a timer")
+        store.setDraft("AB", for: target)
+        #expect(persistence.recordCount == 1)
+        let restored = CompanionStore(service: TestCompanionService(), draftPersistence: persistence, clock: clock.clock)
+        defer { restored.stop() }
+        #expect(restored.drafts[target] == "AB")
+        #expect(persistence.recordCount == 1, "A second reader must not rewrite either saved target")
+        #expect(persistence.saveCount == 0)
+    }
+
     @Test func fiftyKeystrokesSaveOnceAfterTheLastPause() async {
         let persistence = TestDraftPersistence()
         let clock = AnnexManualClock()

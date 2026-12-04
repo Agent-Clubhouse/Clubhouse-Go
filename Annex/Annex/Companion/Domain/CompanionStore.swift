@@ -137,6 +137,7 @@ import Observation
     @ObservationIgnored private var draftSaveGeneration: UInt64 = 0
     @ObservationIgnored private var draftsNeedSaving = false
     @ObservationIgnored private var draftEditTarget: CompanionTarget?
+    @ObservationIgnored private var didRestoreDrafts = false
     @ObservationIgnored private let finishedPersistence: (any CompanionFinishedPersistence)?
     @ObservationIgnored private var listeningTask: Task<Void, Never>?
     private var isShutDown = false
@@ -180,6 +181,7 @@ import Observation
         self.finishedPersistence = finishedPersistence
         self.drafts = draftPersistence?.load() ?? [:]
         self.finishedRuns = finishedPersistence?.load() ?? .init()
+        self.didRestoreDrafts = true
     }
 
     func start() {
@@ -202,7 +204,9 @@ import Observation
     }
 
     private func persistDraftChanges(from previous: [CompanionTarget: String]) {
-        guard let draftPersistence else { return }
+        // @Observable routes the initializer's assignment through the property observer too.
+        // Restoring a snapshot is a read, not a new edit to journal or debounce.
+        guard didRestoreDrafts, let draftPersistence else { return }
         var changed = false
         if let target = draftEditTarget {
             if let before = previous[target], let after = drafts[target], before.utf8.elementsEqual(after.utf8) { return }
@@ -229,7 +233,10 @@ import Observation
         let generation = draftSaveGeneration
         let clock = clock
         draftSaveTask = Task { [weak self] in
-            do { try await clock.sleep(.milliseconds(500)) } catch { return }
+            do {
+                try Task.checkCancellation()
+                try await clock.sleep(.milliseconds(500))
+            } catch { return }
             guard !Task.isCancelled, let self, self.draftSaveGeneration == generation else { return }
             self.flushDrafts()
         }

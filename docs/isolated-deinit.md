@@ -21,6 +21,8 @@ Lazy queue ownership removes repeated allocation/discard on SwiftUI root initial
 Draft-save debounce (#832) adds a Sendable task handle, UInt64 generation and Bool dirty flag
 to Store, plus an optional value target identifying the native edit. Each edit immediately
 writes one recoverable per-target record; only whole-dictionary compaction is debounced.
+One additional Bool fences the initializer's observed assignment: replaying saved drafts
+performs no new recovery write and starts no timer. It has no owner or teardown effect.
 The sleeping task captures a weak Store and its existing Sendable clock, never a
 UI value or a strong Store across the wait. MainActor checkpoints cancel/flush explicitly;
 the empty deinit performs no persistence or cancellation. Constructor captures are unchanged.

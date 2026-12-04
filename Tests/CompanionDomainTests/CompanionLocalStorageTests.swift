@@ -97,6 +97,7 @@ import ClubhouseTransport
         let clock = AnnexManualClock()
         let store = CompanionStore(service: CompanionPreviewService(), draftPersistence: after, clock: clock.clock)
         defer { store.stop() }
+        #expect(newDefaults.measurement.writes == 0, "Loading eight saved drafts must perform zero recovery writes")
         for index in 1...50 { store.setDraft("A" + String(repeating: "B", count: index), for: first) }
         let typing = newDefaults.measurement
         #expect(typing.writes == 50)
