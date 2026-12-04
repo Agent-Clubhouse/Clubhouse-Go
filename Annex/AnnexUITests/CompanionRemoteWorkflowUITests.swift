@@ -79,6 +79,10 @@ import XCTest
         waitAndTap(app.buttons["remote-handoff-offer"], until: element(app, "remote-handoff-task"))
         app.textFields["remote-handoff-task"].tap(); app.textFields["remote-handoff-task"].typeText("Continue task")
         app.textViews["remote-handoff-brief"].tap(); app.textViews["remote-handoff-brief"].typeText("Remaining work and checks.")
+        let mode = element(app, "remote-handoff-mode")
+        XCTAssertTrue(scrollTo(mode, in: app, maxSwipes: 8)); mode.tap(); app.buttons["Branch"].tap()
+        XCTAssertEqual(app.textFields["remote-handoff-task"].value as? String, "Continue task")
+        XCTAssertEqual(app.textViews["remote-handoff-brief"].value as? String, "Remaining work and checks.")
         let save = app.buttons["remote-handoff-save"]
         XCTAssertTrue(scrollTo(save, in: app, maxSwipes: 8)); save.tap()
         XCTAssertTrue(app.staticTexts["Waiting for the human to approve this exact handoff."].waitForExistence(timeout: 10))

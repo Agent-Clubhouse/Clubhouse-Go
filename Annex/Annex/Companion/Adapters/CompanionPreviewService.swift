@@ -9,6 +9,12 @@ import ClubhouseTransport
 @MainActor final class CompanionPreviewService: CompanionService {
     #if DEBUG
     #if canImport(UIKit)
+    // Explicit sample-desktop launch fixture only; all state is in memory and contacts no host.
+    private var previewGroupCreates: [String: AnnexGroupCreate] = [:]
+    private var previewRoleChanges: [String: AnnexGroupRoleChange] = [:]
+    private var previewSavedRoles: [String: AnnexGroupRoleChange.Mode] = [:]
+    private var previewHandoffResults: [String: CompanionHandoffToolResult] = [:]
+    private var remoteWorkflowFixture: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-remote-workflows") }
     private var providerV2FixtureSaved = false
     private var providerV2FixtureUnknown = false
     private var providerV2FixtureApplied: CompanionProviderV2Applied?
@@ -407,6 +413,14 @@ import ClubhouseTransport
                 hosts[0].dispatcher?.agent?.status = .working
                 hosts[0].dispatcher?.agent?.isSleepingOnDesktop = false
                 print("DISPATCHER_RECOVERY_FIXTURE ready host=\(Self.dispatcherTarget.hostID) chat=\(Self.dispatcherTarget.agentID)")
+            }
+            #endif
+            #if DEBUG && canImport(UIKit)
+            if self.remoteWorkflowFixture {
+                hosts[0].controlEpoch = "preview-workflows-epoch"
+                hosts[0].canReadHandoffs = true; hosts[0].canCreateGroups = true; hosts[0].canManageGroupRoles = true
+                hosts[0].groupProjects = [try! CompanionGroupProject(json: .object(["id": .string("preview-group"), "name": .string("Planning group"),
+                    "host": .object(["machine": .null]), "scope": .object(["level": .string("app"), "reach": .string("local")])]), hostID: hosts[0].id)]
             }
             #endif
             self.sentHosts = hosts
@@ -1752,3 +1766,106 @@ extension CompanionPreviewService {
         return prompt.reset == .clearChat ? .chatCleared(now: settings.clearChat.applies == "now") : .forgot(removed: 3, heldNews: 0)
     }
 }
+
+#if DEBUG && canImport(UIKit)
+/// Sample desktop acceptance data. This extension is not selected by pairing and owns no network transport.
+extension CompanionPreviewService {
+    private func requireRemoteFixture(_ hostID: String) throws {
+        guard remoteWorkflowFixture, hostID == Self.sleepingTarget.hostID else { throw previewError }
+    }
+    private func remoteWitness(revision: String) -> CompanionRemoteReadWitness {
+        .init(id: UUID(), epoch: "preview-workflows-epoch", transportID: UUID(uuidString: "00000000-0000-4000-8000-000000000001")!, revision: revision)
+    }
+    private func remoteGroupResult(_ request: AnnexGroupCreate, id: String) throws -> CompanionGroupCreateResult {
+        var scope: [String: AnnexJSON] = ["level": .string(request.projectID == nil ? "app" : "project"), "reach": .string(request.reach.rawValue)]
+        if let project = request.projectID { scope["projectId"] = .string(project) }
+        return try .init(json: .object(["version": .integer(1), "groupProjectId": .string("preview-created-\(id)"),
+            "name": .string(request.name.trimmingCharacters(in: .whitespacesAndNewlines)), "scope": .object(scope)]), original: request)
+    }
+    func createGroup(_ request: AnnexGroupCreate, hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult {
+        try requireRemoteFixture(hostID)
+        guard previewGroupCreates[clientCommandID] == nil else { return try await checkGroupCreate(hostID: hostID, clientCommandID: clientCommandID) }
+        let result = try remoteGroupResult(request, id: clientCommandID)
+        previewGroupCreates[clientCommandID] = request
+        var scope: [String: AnnexJSON] = ["level": .string(request.projectID == nil ? "app" : "project"), "reach": .string(request.reach.rawValue)]
+        if let project = request.projectID { scope["projectId"] = .string(project) }
+        let row = try CompanionGroupProject(json: .object(["id": .string(result.groupID), "name": .string(result.name), "scope": .object(scope), "host": .object(["machine": .null])]), hostID: hostID)
+        if let index = sentHosts.firstIndex(where: { $0.id == hostID }) { sentHosts[index].groupProjects?.append(row) }
+        continuation?.yield(.hosts(sentHosts))
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-remote-lost-reply") { throw CompanionServiceError.uncertain("The sample desktop reply was lost. Check the original creation request.") }
+        return result
+    }
+    func checkGroupCreate(hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult {
+        try requireRemoteFixture(hostID)
+        guard let request = previewGroupCreates[clientCommandID] else { throw CompanionServiceError.uncertain("The original sample creation is unavailable.") }
+        return try remoteGroupResult(request, id: clientCommandID)
+    }
+    func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead {
+        try requireRemoteFixture(target.hostID)
+        let revision = String(repeating: previewRoleChanges.isEmpty ? "a" : "b", count: 64)
+        let lead = previewSavedRoles["\(target.groupID):lead"] ?? .ask
+        let admin = previewSavedRoles["\(target.groupID):admin"] ?? .off
+        let view = try CompanionGroupRolesView(json: .object(["version": .integer(1), "capability": .string("human-group-roles-v1"),
+            "groupProjectId": .string(target.groupID), "revision": .string(revision), "own": .object(["deliver": .string("allow"), "wake": .string("off"), "actions": .string("off")]),
+            "holders": .array([.object(["agentId": .string(Self.sleepingTarget.agentID), "lead": .string(lead.rawValue), "admin": .string(admin.rawValue)])])]), groupID: target.groupID)
+        return .init(target: target, view: view, witness: remoteWitness(revision: revision))
+    }
+    func changeGroupRole(_ change: AnnexGroupRoleChange, using read: CompanionGroupRoleRead) async throws -> CompanionGroupRoleResult {
+        try requireRemoteFixture(read.target.hostID)
+        previewRoleChanges[change.operation] = change
+        previewSavedRoles["\(change.groupID):\(change.role.rawValue)"] = change.mode
+        return try await checkGroupRole(read.target, operation: change.operation)
+    }
+    func checkGroupRole(_ target: CompanionGroupTarget, operation: String) async throws -> CompanionGroupRoleResult {
+        try requireRemoteFixture(target.hostID)
+        guard let change = previewRoleChanges[operation], change.groupID == target.groupID else { throw CompanionServiceError.uncertain("The original sample role change is unavailable.") }
+        let current = try await groupRoles(for: target)
+        let outcome = try CompanionGroupRoleOutcome(json: .object(["version": .integer(1), "operation": .string(operation), "change": try change.json,
+            "state": .string("settled"), "applied": .bool(true), "observed": .object([
+                "lead": .string((previewSavedRoles["\(change.groupID):lead"] ?? .ask).rawValue), "admin": .string((previewSavedRoles["\(change.groupID):admin"] ?? .off).rawValue),
+                "revision": .string(current.view.revision)])]), original: change)
+        return .init(outcome: outcome, current: current)
+    }
+    func handoffs(for target: CompanionTarget, cursor: String?) async throws -> CompanionHandoffListRead {
+        try requireRemoteFixture(target.hostID)
+        let machine = Array(repeating: "ab", count: 16).joined(separator: ":")
+        let other = Array(repeating: "cd", count: 16).joined(separator: ":")
+        let local: AnnexJSON = .object(["machine": .string(machine), "agentId": .string(target.agentID)])
+        let remote: AnnexJSON = .object(["machine": .string(other), "agentId": .string("receiver")])
+        func row(id: String, incoming: Bool, pending: Bool) -> AnnexJSON {
+            .object(["id": .string(id), "direction": .string(incoming ? "incoming" : "outgoing"), "from": incoming ? remote : local,
+                "to": incoming ? local : remote, "counterpart": remote, "task": .object(["title": .string(incoming ? "Review incoming task" : "Continue task"), "brief": .string("Remaining work and verification.")]),
+                "mode": .string("worktree"), "state": .string("offered"), "cancellation_pending": .bool(pending), "blockers": .array([]),
+                "createdAt": .integer(1_800_000_000_000), "updatedAt": .integer(1_800_000_000_000)])
+        }
+        let page = try CompanionHandoffPage(json: .object(["version": .integer(1), "epoch": .string("preview-workflows-epoch"), "agentId": .string(target.agentID),
+            "revision": .string(String(repeating: "a", count: 64)), "handoffs": .array([
+                row(id: "00000000-0000-4000-8000-000000000016", incoming: false, pending: true), row(id: "00000000-0000-4000-8000-900000000001", incoming: true, pending: false)]),
+            "review": .object(["limits": .object(["maxFiles": .integer(10000), "totalBytes": .integer(1_073_741_824), "perFileBytes": .integer(268_435_456)]),
+                "secretExceptions": .object(["count": .integer(1), "reviewOnDesktop": .bool(true)])])]), agentID: target.agentID, epoch: "preview-workflows-epoch")
+        return .init(target: target, page: page, witness: remoteWitness(revision: page.revision), restarted: false)
+    }
+    func handoffTargets(for target: CompanionTarget, responseID: String?) async throws -> CompanionHandoffChoicesRead {
+        try requireRemoteFixture(target.hostID)
+        var fields: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("preview-workflows-epoch"), "agentId": .string(target.agentID),
+            "revision": .string(String(repeating: "b", count: 64)), "offers": .array([.object(["value": .string("receiver"), "label": .string("Receiver"), "available": .bool(true), "requiresApproval": .bool(true)])])]
+        if let id = responseID {
+            fields["response"] = .object(["id": .string(id), "agents": .array([.object(["value": .string(target.agentID), "label": .string("Juniper"), "available": .bool(true), "requiresApproval": .bool(false)])]), "projects": .array([])])
+        }
+        let choices = try CompanionHandoffTargets(json: .object(fields), agentID: target.agentID, epoch: "preview-workflows-epoch", responseID: responseID)
+        return .init(target: target, responseID: responseID, choices: choices, witness: remoteWitness(revision: choices.revision))
+    }
+    func performHandoff(_ intent: AnnexHandoffIntent, target: CompanionTarget, list: CompanionHandoffListRead?, choices: CompanionHandoffChoicesRead?, clientCommandID: String) async throws -> CompanionHandoffToolResult {
+        try requireRemoteFixture(target.hostID)
+        let result = try CompanionHandoffToolResult(json: .object(["isError": .bool(true), "content": .array([.object([
+            "type": .string("text"), "text": .string("Waiting for the human to approve this exact handoff.")])])]))
+        previewHandoffResults[clientCommandID] = result
+        return result
+    }
+    func checkHandoff(_ target: CompanionTarget, clientCommandID: String) async throws -> CompanionHandoffToolResult {
+        try requireRemoteFixture(target.hostID)
+        guard let result = previewHandoffResults[clientCommandID] else { throw CompanionServiceError.uncertain("The original sample handoff is unavailable.") }
+        return result
+    }
+}
+#endif

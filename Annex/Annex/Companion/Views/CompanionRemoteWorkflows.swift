@@ -121,6 +121,7 @@ private struct CompanionGroupCreateForm: View {
                 if let error { Text(error).foregroundStyle(.red) }
             } footer: { Text("Creates on this paired desktop. Membership and desktop grants are checked there.") }
         }
+        .pickerStyle(.menu)
         .navigationTitle("Create group project").navigationBarTitleDisplayMode(.inline)
     }
     private func check() async {
@@ -193,6 +194,7 @@ private struct CompanionGroupRolesForm: View {
                 if let error { Text(error).foregroundStyle(.red) }
             }
         }
+        .pickerStyle(.menu)
         .navigationTitle(host?.groupProjects?.first(where: { $0.id == target.groupID })?.name ?? "Group roles")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
@@ -204,7 +206,9 @@ private struct CompanionGroupRolesForm: View {
         read = nil
         do {
             read = try await store.groupRoles(for: target)
-            if !agents.contains(where: { $0.id == agentID }) { agentID = agents.first?.id ?? "" }
+            if !agents.contains(where: { $0.id == agentID }) {
+                agentID = read?.view.holders.first(where: { holder in agents.contains(where: { $0.id == holder.agentID }) })?.agentID ?? agents.first?.id ?? ""
+            }
             mode = originalMode; error = nil
         } catch { self.error = error.localizedDescription }
     }
@@ -229,6 +233,7 @@ struct CompanionHandoffsPage: View {
     @State private var error: String?
     @State private var loading = false
     @State private var checked: CompanionHandoffToolResult?
+    @State private var visible = false
     private var scope: CompanionRemoteWorkflow { .handoff(target) }
     var body: some View {
         List {
@@ -276,11 +281,13 @@ struct CompanionHandoffsPage: View {
             }
         }
         .navigationTitle("Handoffs").navigationBarTitleDisplayMode(.inline)
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
         .task {
             await load()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(15)) } catch { break }
-                await load()
+                if visible { await load() }
             }
         }
     }
@@ -315,6 +322,7 @@ private struct CompanionHandoffOfferForm: View {
     @State private var mode = AnnexHandoffIntent.Mode.worktree
     @State private var result: CompanionHandoffToolResult?
     @State private var error: String?
+    @State private var initialized = false
     private var scope: CompanionRemoteWorkflow { .handoff(target) }
     var body: some View {
         Form {
@@ -331,7 +339,7 @@ private struct CompanionHandoffOfferForm: View {
                 Picker("Code", selection: $mode) {
                     Text("Worktree").tag(AnnexHandoffIntent.Mode.worktree)
                     Text("Branch").tag(AnnexHandoffIntent.Mode.branch)
-                }
+                }.accessibilityIdentifier("remote-handoff-mode")
             }.disabled(store.hasPendingRemoteWorkflow(scope))
             if let choices, choices.choices.offers.contains(where: { !$0.available }) {
                 Section("Unavailable destinations") {
@@ -352,17 +360,30 @@ private struct CompanionHandoffOfferForm: View {
                 .disabled(destination.isEmpty || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.hasPendingRemoteWorkflow(scope) || choices == nil)
                 .accessibilityIdentifier("remote-handoff-save")
                 if let error { Text(error).foregroundStyle(.red) }
+                Button("Reload destinations", systemImage: "arrow.clockwise") { Task { await loadChoices() } }
+                    .disabled(store.hasPendingRemoteWorkflow(scope))
             } footer: { Text("Destinations are advisory. Saving asks the desktop to check the saved agent's grants, connection, secrets and transfer limits. Ask is answered only by a human.") }
             if let result { CompanionHandoffResultSection(result: result) }
         }
+        .pickerStyle(.menu)
         .navigationTitle("Offer handoff").navigationBarTitleDisplayMode(.inline)
         .task {
+            guard !initialized else { return }
+            initialized = true
             task = initialTask; brief = initialBrief; mode = initialMode
-            do {
-                choices = try await store.handoffTargets(for: target)
-                destination = choices?.choices.offers.first(where: \.available)?.value ?? ""
-            } catch { self.error = error.localizedDescription }
+            await loadChoices()
         }
+    }
+    private func loadChoices() async {
+        choices = nil
+        do {
+            let fresh = try await store.handoffTargets(for: target)
+            choices = fresh
+            if !fresh.choices.offers.contains(where: { $0.value == destination && $0.available }) {
+                destination = fresh.choices.offers.first(where: \.available)?.value ?? ""
+            }
+            error = nil
+        } catch { self.error = error.localizedDescription }
     }
 }
 
@@ -429,6 +450,7 @@ private struct CompanionHandoffDetail: View {
             if let result { CompanionHandoffResultSection(result: result) }
             if let error { Section { Text(error).foregroundStyle(.red) } }
         }
+        .pickerStyle(.menu)
         .navigationTitle("Handoff").navigationBarTitleDisplayMode(.inline)
         .task {
             guard row.direction == .incoming, active else { return }
