@@ -96,3 +96,60 @@ import Testing
         }
     }
 }
+
+
+extension RemoteWorkflowContractTests {
+    @Test func groupCreationRequiresTheOriginalGetEvenIfPostClaimsCompletion() async throws {
+        let fixture = try AnnexContract.json("group-create-v1.json")
+        let get = try #require(fixture["recovery"]?["response"])
+        var premature = try #require(get["body"])
+        if case .object(var fields) = premature {
+            fields["result"] = .object(["groupProjectId": .string("unverified-post-result")]); premature = .object(fields)
+        }
+        let io = AnnexContractIO([
+            try AnnexContract.response(try AnnexContract.json("capabilities.json")["response"]),
+            .init(status: 200, data: try AnnexContract.encode(premature)), try AnnexContract.response(get)
+        ])
+        let transport = try await annexContractTransport(io)
+        _ = try await transport.read(.capabilities)
+        let expected = try #require(fixture["submit"]?["body"])
+        let command = AnnexCommand(commandID: "phone-group-create", epoch: try #require(expected["epoch"]?.string),
+            kind: .groupCreate(.init(name: "Phone planning", projectID: "proj_app")))
+        #expect(try await transport.execute(command).result == get["body"]?["result"])
+        let steps = await io.requests.map { "\($0.httpMethod ?? "GET") \($0.url?.path ?? "")\($0.url?.query.map { "?" + $0 } ?? "")" }
+        #expect(steps == ["GET /api/v1/mobile/capabilities", "POST /api/v1/mobile/commands?receiptVersion=1",
+            "GET /api/v1/mobile/command-receipt?epoch=\(command.epoch)&commandId=phone-group-create"])
+    }
+
+    @Test func groupCreateCannotPostWithoutTheDeclaredReceiptProtocol() async throws {
+        guard case .object(var fields)? = try AnnexContract.json("capabilities.json")["response"]?["body"] else {
+            throw AnnexTransportError.malformedResponse
+        }
+        fields["commandReceipts"] = nil
+        let io = AnnexContractIO([.init(status: 200, data: try AnnexContract.encode(.object(fields)))])
+        let transport = try await annexContractTransport(io)
+        let caps = try await transport.read(.capabilities)
+        let command = AnnexCommand(epoch: try #require(caps["epoch"]?.string), kind: .groupCreate(.init(name: "Project group")))
+        await #expect(throws: AnnexTransportError.unsupportedCapability("groupCreate")) { try await transport.execute(command) }
+        #expect(await io.requests.count == 1)
+    }
+
+    @Test func handoffReadAuthorityDoesNotDependOnRichChat() throws {
+        guard case .object(var fields)? = try AnnexContract.json("capabilities.json")["response"]?["body"] else {
+            throw AnnexTransportError.malformedResponse
+        }
+        fields["richContent"] = .object(["enabled": .bool(false), "version": .integer(1)])
+        #expect(try AnnexJSON.object(fields).decode(AnnexCapabilities.self).supportsHandoffs)
+    }
+
+    @Test func groupNamesAndScopeIDsCannotContainControlCharactersOrExceedDesktopLimits() throws {
+        for input in [AnnexGroupCreate(name: " "), .init(name: String(repeating: "a", count: 101)),
+                      .init(name: "Group\nname"), .init(name: "Group", projectID: "invalid\0id")] {
+            #expect(throws: AnnexTransportError.self) { try AnnexCommand(epoch: "e", kind: .groupCreate(input)).encoded() }
+        }
+        let app = AnnexCommand(epoch: "e", kind: .groupCreate(.init(name: "App group", reach: .network)))
+        let body = try JSONDecoder().decode(AnnexJSON.self, from: app.encoded())
+        #expect(body["scope"] == .object(["level": .string("app"), "reach": .string("network")]))
+        #expect(body["scope"]?["projectId"] == nil)
+    }
+}

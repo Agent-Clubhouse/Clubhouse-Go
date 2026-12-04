@@ -353,6 +353,10 @@ public actor AnnexTransport: AnnexTransporting {
                 throw AnnexTransportError.unsupportedCapability(command.type)
             }
             switch command.kind {
+            case .groupCreate:
+                guard capabilities.supportsGroupCreate else { throw AnnexTransportError.unsupportedCapability("groupCreate") }
+            case .handoff:
+                guard capabilities.supportsHandoffs else { throw AnnexTransportError.unsupportedCapability("handoffs") }
             case .providerPreviewV2, .providerChangeV2:
                 guard capabilities.supportsProviderApplyV2 else { throw AnnexTransportError.unsupportedCapability("providerControlV2") }
             case .providerStartV2:
@@ -445,6 +449,7 @@ public actor AnnexTransport: AnnexTransporting {
 
     private func definitiveReceipt(_ response: AnnexHTTPResponse, command: AnnexCommand, lookup: Bool) -> AnnexCommandReceipt? {
         guard let receipt = try? JSONDecoder().decode(AnnexCommandReceipt.self, from: response.data), receipt.version == 1 else { return nil }
+        if !lookup, case .groupCreate = command.kind, receipt.status != .rejected { return nil }
         if lookup {
             guard response.status == 200, receipt.commandId == command.commandID, receipt.epoch == command.epoch else { return nil }
             return receipt

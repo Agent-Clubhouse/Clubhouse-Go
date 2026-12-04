@@ -532,6 +532,7 @@ nonisolated extension AnnexCommand {
         case .question: .question
         case .spawn: .spawn
         case .create: .createAgent
+        case .groupCreate, .handoff: .command
         case .update: .updateAgent
         case .setModel, .setLevel, .setDispatcherEnabled, .updateHelperRouting, .providerPreview, .providerChange, .providerPreviewV2, .providerChangeV2,
              .updateDispatcher, .setDispatcherModels, .clearDispatcherChat, .forgetDispatcherEverything: .command
