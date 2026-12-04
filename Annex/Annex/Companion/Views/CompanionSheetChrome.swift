@@ -103,25 +103,18 @@ private struct CompanionSheetChrome: ViewModifier {
                     .sharedBackgroundVisibility(.hidden)
                     if let confirm {
                         ToolbarItem(placement: .confirmationAction) {
-                            HStack(spacing: 0) {
-                                Button(role: .confirm, action: confirm.action) {
-                                    HStack {
-                                        if confirm.busy { ProgressView() }
-                                        Text(confirm.title)
-                                    }
-                                    .companionProminentLabel()
+                            Button(role: .confirm, action: confirm.action) {
+                                HStack {
+                                    if confirm.busy { ProgressView() }
+                                    Text(confirm.title)
                                 }
-                                .buttonStyle(.glassProminent)
-                                .controlSize(.extraLarge)
-                                .buttonSizing(.flexible)
-                                .frame(minWidth: 48, minHeight: 48)
-                                .disabled(!confirm.enabled)
-                                .accessibilityIdentifier(confirm.identifier)
-                                .accessibilityHint(confirm.hint)
-                                .keyboardShortcut(confirm.commandReturn ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                                .companionProminentLabel()
                             }
+                            .disabled(!confirm.enabled)
+                            .accessibilityIdentifier(confirm.identifier)
+                            .accessibilityHint(confirm.hint)
+                            .keyboardShortcut(confirm.commandReturn ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         }
-                        .sharedBackgroundVisibility(.hidden)
                     }
                 }
             }
