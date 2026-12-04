@@ -143,6 +143,7 @@ private struct CompanionGroupRolesForm: View {
     private var host: CompanionHost? { store.hosts.first { $0.id == target.hostID } }
     private var scope: CompanionRemoteWorkflow { .groupRole(target) }
     private var pending: Bool { store.hasPendingRemoteWorkflow(scope) }
+    private var writable: Bool { host?.canManageGroupRoles == true && host?.groupProjects?.contains(where: { $0.id == target.groupID && $0.isNativeHost }) == true }
     private var agents: [(id: String, name: String)] {
         var values: [String: String] = [:]
         for agent in host?.allAgents ?? [] where !agent.isQuick { values[agent.id.agentID] = agent.name }
@@ -185,7 +186,8 @@ private struct CompanionGroupRolesForm: View {
                 } header: { Text("Human role change") } footer: {
                     Text("The desktop checks group membership and current grants when you Save. Ask saves an Ask mode and answers no approval. A departed holder can only have a role removed.")
                 }
-                .disabled(pending)
+                .disabled(pending || !writable)
+                if !writable { Section { Text("Role changes must be made on this group's native desktop.").foregroundStyle(.secondary) } }
             }
             Section {
                 if loading { ProgressView("Loading roles…") }
@@ -357,7 +359,7 @@ private struct CompanionHandoffOfferForm: View {
                         } catch { self.error = error.localizedDescription }
                     }
                 }
-                .disabled(destination.isEmpty || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.hasPendingRemoteWorkflow(scope) || choices == nil)
+                .disabled(store.host(for: target)?.canReadHandoffs != true || store.host(for: target)?.connection.canOperate != true || destination.isEmpty || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.hasPendingRemoteWorkflow(scope) || choices == nil)
                 .accessibilityIdentifier("remote-handoff-save")
                 if let error { Text(error).foregroundStyle(.red) }
                 Button("Reload destinations", systemImage: "arrow.clockwise") { Task { await loadChoices() } }
@@ -419,7 +421,7 @@ private struct CompanionHandoffDetail: View {
                     }
                 }
             }
-            if active, !row.cancellationPending {
+            if active, !row.cancellationPending, row.direction == .outgoing || row.state == .offered {
                 Section(row.direction == .incoming ? "Response" : "Request cancellation") {
                     if row.direction == .incoming {
                         Picker("Decision", selection: $accept) { Text("Accept").tag(true); Text("Decline").tag(false) }
@@ -444,7 +446,7 @@ private struct CompanionHandoffDetail: View {
                             catch { self.error = error.localizedDescription }
                         }
                     }
-                    .disabled(store.hasPendingRemoteWorkflow(scope) || (row.direction == .incoming && accept && (agentID.isEmpty || agentID == "new_helper" && projectID.isEmpty)))
+                    .disabled(store.host(for: target)?.canReadHandoffs != true || store.host(for: target)?.connection.canOperate != true || store.hasPendingRemoteWorkflow(scope) || (row.direction == .incoming && accept && (agentID.isEmpty || agentID == "new_helper" && projectID.isEmpty)))
                 }.disabled(store.hasPendingRemoteWorkflow(scope))
             }
             if let result { CompanionHandoffResultSection(result: result) }

@@ -2535,7 +2535,9 @@ import ClubhouseTransport
             return choices.choices
         }
         func row(_ id: String, direction: CompanionHandoffPage.Row.Direction) throws -> CompanionHandoffPage.Row {
-            guard let list, list.target == target, handoffLists[target]?.witness == list.witness,
+            // The contract keeps participant IDs usable across reads; its revision is a change detector, not authority.
+            // The original authenticated host/epoch and native participant/current-state checks still bind this Save.
+            guard let list, list.target == target,
                   list.witness.epoch == caps.epoch, list.witness.transportID == owner,
                   let row = list.page.rows.first(where: { $0.id == id && $0.direction == direction }) else {
                 throw CompanionServiceError.rejected("Reload and select the original handoff before saving.")
