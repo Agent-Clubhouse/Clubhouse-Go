@@ -2336,6 +2336,12 @@ import ClubhouseTransport
         await refresh(hostID: target.hostID)
     }
     func sleepAndWait(_ target: CompanionTarget, clientCommandID: String) async throws {
+        let key = CompanionCommandKey(hostID: target.hostID, commandID: clientCommandID)
+        if expiredCommandIDs.contains(key) { throw CompanionSleepConfirmationExpired() }
+        if let original = savedCommands[key], let caps = capabilities[target.hostID],
+           original.epoch != caps.epoch || Date().timeIntervalSince(original.createdAt) * 1000 >= Double(caps.idempotency.ttlMs) {
+            throw CompanionSleepConfirmationExpired()
+        }
         let result = try await providerResult(.stop(agentID: target.agentID, waitForStopped: true), target: target, id: clientCommandID)
         let stopped = try decodeProvider(AnnexStoppedAcknowledgment.self, result: result)
         guard stopped.agentId == target.agentID, stopped.confirmsSleep else {
