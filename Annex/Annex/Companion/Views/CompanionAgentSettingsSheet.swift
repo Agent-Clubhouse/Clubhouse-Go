@@ -376,6 +376,7 @@ struct CompanionAgentSettingsForm: View {
                     pendingPolicy = nil
                 }
                 Button("Cancel", role: .cancel) { pendingPolicy = nil }
+                    .keyboardShortcut(.cancelAction)
             } message: {
                 if let pendingPolicy {
                     Text(policySummary(pendingPolicy.drafts, using: pendingPolicy.policy)
