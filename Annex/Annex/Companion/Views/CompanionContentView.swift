@@ -56,11 +56,8 @@ private struct CompanionContentPreviews: ViewModifier {
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
         let scope = CompanionStatScope(target: target, session: archiveSessionID ?? store.conversation(for: target).sessionID, roots: roots)
-        let references = archiveStatReferences ?? store.timelineRows(for: target).flatMap { CompanionContentReference.references(in: $0) }
-        let offered = CompanionContentReference.offered(references, richContentAvailable: store.richContentAvailable(for: target), roots: roots)
-        var seen = Set<String>()
-        let candidatePaths = Array(offered.flatMap { $0.statPaths(windows: roots.windows) }
-            .filter { seen.insert($0).inserted }.prefix(CompanionFileStatCache.capacity))
+        let statsEnabled = store.host(for: target)?.canStatFiles == true && store.richContentAvailable(for: target)
+        let candidatePaths = statCandidatePaths(enabled: statsEnabled, roots: roots)
         content
             .companionMarkdownBlockPreviews()
             .environment(\.companionFullEventPresenter, .init(open: { fullEvent = $0 },
@@ -92,11 +89,14 @@ private struct CompanionContentPreviews: ViewModifier {
                 },
                                                              loadImage: { await store.imageData($0, target: target) }))
             .task(id: CompanionStatRequest(target: target, session: archiveSessionID ?? store.conversation(for: target).sessionID,
-                                          paths: candidatePaths, revision: statRevision, enabled: store.host(for: target)?.canStatFiles == true && store.richContentAvailable(for: target))) {
+                                          paths: candidatePaths, revision: statRevision, enabled: statsEnabled)) {
+                guard statsEnabled else {
+                    clearStatStateIfStarted()
+                    return
+                }
                 if statScope != scope { fileStats = .init(); statScope = scope }
                 let generation = fileStats.begin()
                 defer { fileStats.cancel(generation: generation) }
-                guard store.host(for: target)?.canStatFiles == true, store.richContentAvailable(for: target) else { fileStats = .init(); return }
                 do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
                 while !Task.isCancelled {
                     let batch = fileStats.nextBatch(candidatePaths, generation: generation)
@@ -120,7 +120,14 @@ private struct CompanionContentPreviews: ViewModifier {
             }
             #endif
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
-            .onChange(of: roots) { _, _ in invalidateDetails(); fileStats = .init(); statRevision = UUID() }
+            .onChange(of: roots) { _, _ in
+                invalidateDetails()
+                if statsEnabled {
+                    fileStats = .init(); statScope = nil; statRevision = UUID()
+                } else {
+                    clearStatStateIfStarted()
+                }
+            }
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -134,6 +141,20 @@ private struct CompanionContentPreviews: ViewModifier {
                     .presentationDetents([.large])
                     .interactiveDismissDisabled(false)
             }
+    }
+    private func statCandidatePaths(enabled: Bool, roots: CompanionContentRoots) -> [String] {
+        guard enabled else { return [] }
+        let references = archiveStatReferences ?? store.timelineRows(for: target).flatMap { CompanionContentReference.references(in: $0) }
+        let offered = CompanionContentReference.offered(references, richContentAvailable: true, roots: roots)
+        var seen = Set<String>()
+        return Array(offered.flatMap { $0.statPaths(windows: roots.windows) }
+            .filter { seen.insert($0).inserted }.prefix(CompanionFileStatCache.capacity))
+    }
+    private func clearStatStateIfStarted() {
+        // No initial/unchanged unsupported-mount invalidation. Withdrawal clears an old scope once.
+        guard statScope != nil else { return }
+        statScope = nil
+        fileStats = .init()
     }
     private func invalidateDetails() {
         detailsEpoch = UUID()
