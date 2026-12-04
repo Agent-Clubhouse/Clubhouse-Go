@@ -49,6 +49,11 @@ struct CompanionGroupProjectsPage: View {
                 } else {
                     Section { Text(host.groupProjectsError ?? "Waiting for this desktop's group catalog.").foregroundStyle(.secondary) }
                 }
+                Section {
+                    Button("Refresh desktop catalog", systemImage: "arrow.clockwise") { Task { await store.reconnect(hostID: hostID) } }
+                        .disabled(store.pendingRemoteWorkflowScopes(hostID: hostID).contains(where: { store.isRemoteWorkflowBusy($0) }))
+                        .accessibilityIdentifier("remote-group-refresh")
+                } footer: { Text("Reconnects to read the desktop's current catalog. It creates no group and changes no role.") }
                 if !store.pendingRemoteWorkflowScopes(hostID: hostID).isEmpty {
                     Section("Unconfirmed requests") {
                         ForEach(store.pendingRemoteWorkflowScopes(hostID: hostID), id: \.self) { scope in
