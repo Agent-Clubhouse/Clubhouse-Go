@@ -5,8 +5,6 @@ import Testing
 @Suite struct AnnexContractFixtureUsageTests {
     // Intentionally lack dedicated contract assertions; keep these gaps visible rather than counting the decode-all smoke test.
     private static let intentionallyUnused: [String: String] = [
-        "chat-file-detection.json": "Desktop file candidates are not consumed by the phone; outside chat controls (#756).",
-        "chat-stat.json": "Desktop file stat is not implemented by the phone; outside chat controls (#756).",
         "commands/agent.deleteWithPatch.json": "Dark desktop deletion contract; not advertised for phones (#743).",
         "commands/agent.restart.json": "Agent restart is not implemented by the phone (#743).",
         "commands/dispatcher.restart.json": "Dispatcher restart is not implemented by the phone (#743).",
