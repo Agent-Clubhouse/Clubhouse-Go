@@ -8,6 +8,8 @@ import Testing
     var checked: [String] = []
     var rejectSubmit = false
     var checkIsUncertain = false
+    var rejectCheck = false
+    var completeSubmit = false
     let saved: CompanionAgentSettings
     init() throws {
         guard case .object(var raw)? = try ContractFixtures.json("execution-policy-v1.json")["view"]?["response"]?["body"] else { throw AnnexTransportError.malformedResponse }
@@ -25,11 +27,13 @@ import Testing
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
         submitted.append((change, clientCommandID))
         if rejectSubmit { throw CompanionServiceError.rejected("Read the current policy again.") }
+        if completeSubmit { return saved }
         throw CompanionServiceError.uncertain("The reply was lost.")
     }
     func checkExecutionPolicyUpdate(target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
         checked.append(clientCommandID)
         if checkIsUncertain { throw CompanionServiceError.uncertain("Still pending") }
+        if rejectCheck { throw CompanionServiceError.rejected("The original edit was refused.") }
         return saved
     }
 }
@@ -84,5 +88,45 @@ import Testing
         let (store, service) = try setup(); service.rejectSubmit = true
         await #expect(throws: CompanionServiceError.self) { try await store.updateSettings(change, target: target) }
         #expect(!store.hasPendingExecutionPolicyUpdate(target))
+    }
+}
+
+extension ExecutionPolicyPendingTests {
+    @Test func aCompletedPolicySubmissionClearsItsPendingRecord() async throws {
+        let (store, service) = try setup(); service.completeSubmit = true
+        let saved = try await store.updateSettings(change, target: target)
+        #expect(saved.executionPolicy?.epoch == "original-epoch")
+        #expect(!store.hasPendingExecutionPolicyUpdate(target))
+        #expect(service.submitted.count == 1 && service.checked.isEmpty)
+    }
+    @Test func aRefusedRecoveryClearsThePendingRecordWithoutAnotherSubmission() async throws {
+        let (store, service) = try setup()
+        await #expect(throws: CompanionServiceError.self) { try await store.updateSettings(change, target: target) }
+        service.rejectCheck = true
+        await #expect(throws: CompanionServiceError.self) { try await store.checkExecutionPolicyUpdate(target) }
+        #expect(!store.hasPendingExecutionPolicyUpdate(target))
+        #expect(service.submitted.count == 1 && service.checked == [service.submitted[0].1])
+    }
+    @Test func aReplacementEpochCannotLookUpTheOldPolicyReceipt() async throws {
+        let (store, service) = try setup()
+        await #expect(throws: CompanionServiceError.self) { try await store.updateSettings(change, target: target) }
+        var desktop = try #require(store.host(for: target)); desktop.controlEpoch = "replacement"
+        store.apply(.hosts([desktop]))
+        await #expect(throws: CompanionServiceError.self) { try await store.checkExecutionPolicyUpdate(target) }
+        #expect(service.checked.isEmpty && service.submitted.count == 1)
+        #expect(store.hasPendingExecutionPolicyUpdate(target), "An epoch change does not prove the old command failed")
+    }
+    @Test func explicitDesktopReviewRetiresUncertaintyWithoutSendingOrLookingUp() async throws {
+        let (store, service) = try setup()
+        await #expect(throws: CompanionServiceError.self) { try await store.updateSettings(change, target: target) }
+        store.acknowledgeExecutionPolicyOutcome(target)
+        #expect(!store.hasPendingExecutionPolicyUpdate(target))
+        #expect(service.checked.isEmpty && service.submitted.count == 1)
+    }
+    @Test func anEditFromAnotherEpochIsRejectedBeforeServiceSubmission() async throws {
+        let (store, service) = try setup()
+        var stale = change; stale.executionPolicyEpoch = "another-epoch"
+        await #expect(throws: CompanionServiceError.self) { try await store.updateSettings(stale, target: target) }
+        #expect(service.submitted.isEmpty && !store.hasPendingExecutionPolicyUpdate(target))
     }
 }

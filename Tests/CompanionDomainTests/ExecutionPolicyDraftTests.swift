@@ -40,3 +40,22 @@ import Testing
         #expect(!CompanionExecutionPolicyDrafts(approvalPolicy: .set("on-request")).needsConfirmation(using: policy))
     }
 }
+
+extension ExecutionPolicyDraftTests {
+    @Test func selectorsKeepTheUneditedAxisAndSeparateClearedDefaultsFromSavedValues() {
+        let draft = CompanionExecutionPolicyDrafts(sandbox: .clear, approvalPolicy: .set("on-request"))
+        #expect(draft.sandboxValue(current: .readOnly) == nil)
+        #expect(draft.approvalValue(current: .untrusted) == .onRequest)
+        let explicit = CompanionExecutionPolicyDrafts(sandbox: .set("workspace-write"), approvalPolicy: .clear)
+        #expect(explicit.sandboxValue(current: .readOnly) == .workspaceWrite)
+        #expect(explicit.approvalValue(current: .never) == nil)
+        #expect(CompanionExecutionPolicyDrafts().sandboxValue(current: .workspaceWrite) == .workspaceWrite)
+        #expect(CompanionExecutionPolicyDrafts().approvalValue(current: .onRequest) == .onRequest)
+        var alreadyElevated = policy
+        alreadyElevated.sandbox.value = .fullAccess; alreadyElevated.approvalPolicy.value = .never
+        #expect(!CompanionExecutionPolicyDrafts(sandbox: .set("danger-full-access"), approvalPolicy: .set("never")).needsConfirmation(using: alreadyElevated))
+        var defaults = policy; defaults.sandbox.value = nil; defaults.approvalPolicy.value = nil
+        #expect(!CompanionExecutionPolicyDrafts(sandbox: .clear, approvalPolicy: .clear).needsConfirmation(using: defaults))
+        #expect(CompanionExecutionPolicyDrafts(approvalPolicy: .clear).resetWarning(using: policy) != nil)
+    }
+}
