@@ -9,7 +9,9 @@ enum CompanionSheetKind: Equatable {
 }
 
 enum CompanionSheetSize: Equatable {
-    case compact, large, inherited
+    case compact, large
+    /// A pushed page keeps its presenting sheet’s selected detent.
+    case inherited
     var initial: PresentationDetent { self == .compact ? .medium : .large }
     var detents: Set<PresentationDetent> { self == .compact ? [.medium, .large] : [.large] }
 }
@@ -79,11 +81,11 @@ private struct CompanionSheetChrome: ViewModifier {
                 if kind != .system {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(role: .close, action: close)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                        .accessibilityLabel(kind == .editing ? "Cancel" : "Close")
-                        .accessibilityIdentifier(dismissIdentifier)
-                        .disabled(dismissDisabled)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                            .accessibilityLabel(kind == .editing ? "Cancel" : "Close")
+                            .accessibilityIdentifier(dismissIdentifier)
+                            .disabled(dismissDisabled)
                     }
                     if let confirm {
                         ToolbarItem(placement: .confirmationAction) {

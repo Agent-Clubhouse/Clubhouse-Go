@@ -853,16 +853,16 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             XCTAssertTrue(expected.waitForExistence(timeout: 5), "The streaming card's log must open after one real tap")
         }
 
-        // Done: wait through several updates, including a fold, before closing.
+        // Close: wait through several updates, including a fold, before closing.
         revealActivityContent(link, in: app)
         XCTAssertTrue(link.waitForExistence(timeout: 15), "The streaming tool card must offer its log")
         openVisibleLog(until: done)
         XCTAssertTrue(title.waitForExistence(timeout: 10), "The sample file must load")
         RunLoop.current.run(until: Date().addingTimeInterval(5))
-        XCTAssertTrue(done.isHittable, "Done must stay reachable while updates stream")
-        waitAndTap(done, untilGone: done, "Done must close the preview while updates stream")
+        XCTAssertTrue(done.isHittable, "Close must stay reachable while updates stream")
+        waitAndTap(done, untilGone: done, "Close must close the preview while updates stream")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "After closing preview with Done"
+        screenshot.name = "After closing preview with Close"
         add(screenshot)
 
         // Open another visible log while updates continue, then swipe down to dismiss.
