@@ -85,10 +85,10 @@ import ClubhouseTransport
 
     /// The feedback model with enrollment-gated telemetry. If telemetry can't be configured, feedback still works without it.
     static func compose(client: Client, source: AnnexTelemetry = .shared, telemetryTransport: any HTTPTransport = URLSessionTransport(),
-                        observeAppLifecycle: Bool = true) -> (model: FeedbackModel, telemetry: CompanionTelemetry?) {
+                        observeAppLifecycle: Bool = true, metricKitEnabled: Bool = true) -> (model: FeedbackModel, telemetry: CompanionTelemetry?) {
         adoptSession(of: source)
         let telemetry = try? CompanionTelemetry(client: client, configuration: client.configuration, source: source,
-                                                transport: telemetryTransport, observeAppLifecycle: observeAppLifecycle)
+                                                transport: telemetryTransport, observeAppLifecycle: observeAppLifecycle, metricKitEnabled: metricKitEnabled)
         let model = FeedbackModel(client: client, telemetry: telemetry?.telemetry, incidentProvider: {
             // Freeze the current performance interval at capture, without refreshing a reviewed draft.
             telemetry?.checkpointCapture()
