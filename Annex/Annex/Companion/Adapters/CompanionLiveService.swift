@@ -2657,7 +2657,7 @@ import ClubhouseTransport
 
     private func finishWorkflow(_ receipt: AnnexCommandReceipt, key: CompanionCommandKey, original: AnnexCommand, owner: UUID) throws -> AnnexCommandReceipt {
         guard registeredTransportIDs[key.hostID] == owner, capabilities[key.hostID]?.epoch == original.epoch,
-              workflowOperations[key]?.command == original, receipt.epoch == original.epoch, receipt.commandId == original.commandID else {
+              workflowOperations[key]?.command == original, receipt.version == 1, receipt.epoch == original.epoch, receipt.commandId == original.commandID else {
             throw CompanionServiceError.uncertain("The original desktop connection or request changed. Check the desktop before saving again.")
         }
         if receipt.status == .rejected { workflowOperations[key]?.unresolved = false }
