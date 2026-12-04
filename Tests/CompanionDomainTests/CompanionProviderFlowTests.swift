@@ -312,3 +312,27 @@ extension CompanionProviderFlowTests {
         #expect(await h.transport.executed.count == 1, "An expired stop is not submitted again")
     }
 }
+
+extension CompanionProviderFlowTests {
+    @Test(arguments: [false, true])
+    func aRetiredSleepConfirmationAndAwakeCatalogReleaseTheLock(expired: Bool) async throws {
+        let h = try await harness(status: "running"); defer { h.stop() }
+        await h.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "lost-sleep")))
+        await h.store.sleepAgent(h.target)
+        #expect(h.store.sleepRequests.contains(h.target))
+        if expired {
+            await h.transport.setCapability("idempotency", .object([
+                "scope": .string("client"), "maxEntries": .integer(256), "ttlMs": .integer(0)
+            ]))
+        } else { await h.transport.setEpoch("replacement-epoch") }
+        try await h.refreshCatalog()
+        if expired { await h.store.refreshSleepState(h.target) }
+        #expect(h.host?.connection == .connected)
+        #expect(h.store.agent(for: h.target)?.isSleepingOnDesktop == false)
+        #expect(!h.store.sleepRequests.contains(h.target))
+        #expect(h.store.canOperate(h.target))
+        #expect(h.store.operationErrors[h.target] == "Sleep didn't complete; check the desktop.")
+        await h.store.refreshSleepState(h.target)
+        #expect(await h.transport.executed.count == 1, "A catalog check never retries the retired stop")
+    }
+}
