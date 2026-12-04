@@ -1,0 +1,11 @@
+# Current authenticated registration scope regression
+
+Final test-only fix head **3290958a9296223497ed0b8c81db17ff4072c69f**. Original exact head `87e8717507c82d7877e610cd53da604ecf7cbe3b` reproduced the hosted CI failure **10/10** times. Fixed head passes **10/10** repeats, **336 passed, three skipped and zero failed in the entire hosted AnnexTests target**, **13/13 package tests in four suites**, **20/20 deinit-tool tests** and the rebuilt Debug binary ownership gate (43 ARC-only, two deferred MainActor, 31 retained isolated paths). [Machine-readable results](proof.json).
+
+The failing test retained the value snapshot returned by pairing. Membership reconciliation updates the authenticated content-permission scope while keeping the replacement transport identity. The original assertion compared against that stale scope. The corrected assertion requires both the same replacement transport ID and a binding that matches the current registry snapshot, with strict scope equality unchanged.
+
+Two deterministic package regressions verify that current registry projection matches the saved authenticated network state without replacing the transport, and a held stale admission cannot overwrite a newer scope on the same transport. Nil and stale scope mismatches remain rejected. These establish current-scope matching and late-admission preemption; they do not assert atomic snapshots across separate actors.
+
+Only three test files changed. App and UI-test source trees are byte-identical to the prior validated head; all eight reviewed security blobs, including registry/live-service implementations, remain unchanged. Prior HTML UI/sandbox screenshots remain applicable. Full local hosted proof now covers every class in the AnnexTests target, including network lifecycle and the HTML suites, without class selection or source exclusions. All Go builds/tests and simulator use passed through the shared slot; build before boot, test without building, shutdown afterward.
+
+CI original failure: [hosted job 144723113843](https://github.com/Agent-Clubhouse/Clubhouse-Go/actions/runs/47237915264/job/144723113843). No same-head rerun was used for this regression and no gate, timeout, transport implementation or quarantine policy changed.

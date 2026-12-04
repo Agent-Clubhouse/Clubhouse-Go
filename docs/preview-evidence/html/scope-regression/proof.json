@@ -1,0 +1,873 @@
+{
+  "head": "3290958a9296223497ed0b8c81db17ff4072c69f",
+  "beforeHead": "87e8717507c82d7877e610cd53da604ecf7cbe3b",
+  "before": [
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 1,
+          "passedTests": 0,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 1,
+      "finishTime": 1796347339.339,
+      "passedTests": 0,
+      "result": "Failed",
+      "skippedTests": 0,
+      "startTime": 1796347320.315,
+      "statistics": [],
+      "testFailures": [
+        {
+          "failureText": "Expectation failed: await eventually { runtime.service.hasRegistration(replacement) }",
+          "targetName": "ClubhouseGoTests",
+          "testIdentifier": 1,
+          "testIdentifierString": "CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testIdentifierURL": "test://com.apple.xcode/Annex/ClubhouseGoTests/CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testName": "qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()"
+        }
+      ],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 1,
+          "passedTests": 0,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 1,
+      "finishTime": 1796347358.483,
+      "passedTests": 0,
+      "result": "Failed",
+      "skippedTests": 0,
+      "startTime": 1796347342.636,
+      "statistics": [],
+      "testFailures": [
+        {
+          "failureText": "Expectation failed: await eventually { runtime.service.hasRegistration(replacement) }",
+          "targetName": "ClubhouseGoTests",
+          "testIdentifier": 1,
+          "testIdentifierString": "CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testIdentifierURL": "test://com.apple.xcode/Annex/ClubhouseGoTests/CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testName": "qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()"
+        }
+      ],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 1,
+          "passedTests": 0,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 1,
+      "finishTime": 1796347379.664,
+      "passedTests": 0,
+      "result": "Failed",
+      "skippedTests": 0,
+      "startTime": 1796347361.775,
+      "statistics": [],
+      "testFailures": [
+        {
+          "failureText": "Expectation failed: await eventually { runtime.service.hasRegistration(replacement) }",
+          "targetName": "ClubhouseGoTests",
+          "testIdentifier": 1,
+          "testIdentifierString": "CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testIdentifierURL": "test://com.apple.xcode/Annex/ClubhouseGoTests/CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testName": "qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()"
+        }
+      ],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 1,
+          "passedTests": 0,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 1,
+      "finishTime": 1796347397.782,
+      "passedTests": 0,
+      "result": "Failed",
+      "skippedTests": 0,
+      "startTime": 1796347383.261,
+      "statistics": [],
+      "testFailures": [
+        {
+          "failureText": "Expectation failed: await eventually { runtime.service.hasRegistration(replacement) }",
+          "targetName": "ClubhouseGoTests",
+          "testIdentifier": 1,
+          "testIdentifierString": "CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testIdentifierURL": "test://com.apple.xcode/Annex/ClubhouseGoTests/CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testName": "qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()"
+        }
+      ],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 1,
+          "passedTests": 0,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 1,
+      "finishTime": 1796347414.949,
+      "passedTests": 0,
+      "result": "Failed",
+      "skippedTests": 0,
+      "startTime": 1796347401.373,
+      "statistics": [],
+      "testFailures": [
+        {
+          "failureText": "Expectation failed: await eventually { runtime.service.hasRegistration(replacement) }",
+          "targetName": "ClubhouseGoTests",
+          "testIdentifier": 1,
+          "testIdentifierString": "CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testIdentifierURL": "test://com.apple.xcode/Annex/ClubhouseGoTests/CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testName": "qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()"
+        }
+      ],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 1,
+          "passedTests": 0,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 1,
+      "finishTime": 1796347432.676,
+      "passedTests": 0,
+      "result": "Failed",
+      "skippedTests": 0,
+      "startTime": 1796347418.38,
+      "statistics": [],
+      "testFailures": [
+        {
+          "failureText": "Expectation failed: await eventually { runtime.service.hasRegistration(replacement) }",
+          "targetName": "ClubhouseGoTests",
+          "testIdentifier": 1,
+          "testIdentifierString": "CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testIdentifierURL": "test://com.apple.xcode/Annex/ClubhouseGoTests/CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testName": "qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()"
+        }
+      ],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 1,
+          "passedTests": 0,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 1,
+      "finishTime": 1796347450.456,
+      "passedTests": 0,
+      "result": "Failed",
+      "skippedTests": 0,
+      "startTime": 1796347436.117,
+      "statistics": [],
+      "testFailures": [
+        {
+          "failureText": "Expectation failed: await eventually { runtime.service.hasRegistration(replacement) }",
+          "targetName": "ClubhouseGoTests",
+          "testIdentifier": 1,
+          "testIdentifierString": "CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testIdentifierURL": "test://com.apple.xcode/Annex/ClubhouseGoTests/CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testName": "qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()"
+        }
+      ],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 1,
+          "passedTests": 0,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 1,
+      "finishTime": 1796347470.349,
+      "passedTests": 0,
+      "result": "Failed",
+      "skippedTests": 0,
+      "startTime": 1796347454.297,
+      "statistics": [],
+      "testFailures": [
+        {
+          "failureText": "Expectation failed: await eventually { runtime.service.hasRegistration(replacement) }",
+          "targetName": "ClubhouseGoTests",
+          "testIdentifier": 1,
+          "testIdentifierString": "CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testIdentifierURL": "test://com.apple.xcode/Annex/ClubhouseGoTests/CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testName": "qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()"
+        }
+      ],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 1,
+          "passedTests": 0,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 1,
+      "finishTime": 1796347488.83,
+      "passedTests": 0,
+      "result": "Failed",
+      "skippedTests": 0,
+      "startTime": 1796347473.979,
+      "statistics": [],
+      "testFailures": [
+        {
+          "failureText": "Expectation failed: await eventually { runtime.service.hasRegistration(replacement) }",
+          "targetName": "ClubhouseGoTests",
+          "testIdentifier": 1,
+          "testIdentifierString": "CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testIdentifierURL": "test://com.apple.xcode/Annex/ClubhouseGoTests/CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testName": "qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()"
+        }
+      ],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 1,
+          "passedTests": 0,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 1,
+      "finishTime": 1796347506.613,
+      "passedTests": 0,
+      "result": "Failed",
+      "skippedTests": 0,
+      "startTime": 1796347492.007,
+      "statistics": [],
+      "testFailures": [
+        {
+          "failureText": "Expectation failed: await eventually { runtime.service.hasRegistration(replacement) }",
+          "targetName": "ClubhouseGoTests",
+          "testIdentifier": 1,
+          "testIdentifierString": "CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testIdentifierURL": "test://com.apple.xcode/Annex/ClubhouseGoTests/CompanionNetworkTests/qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()",
+          "testName": "qa341RuntimeKeepsALaterPairingAndRebindsAReplacementTransport()"
+        }
+      ],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    }
+  ],
+  "after": [
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 1,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796348561.672,
+      "passedTests": 1,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796348557.087,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 1,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796348566.749,
+      "passedTests": 1,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796348563.715,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 1,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796348571.704,
+      "passedTests": 1,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796348568.639,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 1,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796348576.587,
+      "passedTests": 1,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796348573.605,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 1,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796348581.354,
+      "passedTests": 1,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796348578.325,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 1,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796348586.249,
+      "passedTests": 1,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796348583.195,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 1,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796348591.096,
+      "passedTests": 1,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796348588.136,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 1,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796348595.828,
+      "passedTests": 1,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796348592.847,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 1,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796348600.613,
+      "passedTests": 1,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796348597.646,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    },
+    {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 1,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796348605.408,
+      "passedTests": 1,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796348602.378,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    }
+  ],
+  "entireHostedAnnexTests": {
+    "devicesAndConfigurations": [
+      {
+        "device": {
+          "architecture": "arm64",
+          "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+          "deviceName": "go-previews-26.5",
+          "modelName": "iPhone 17 Pro",
+          "osBuildNumber": "23F73",
+          "osVersion": "26.5",
+          "platform": "iOS Simulator"
+        },
+        "expectedFailures": 0,
+        "failedTests": 0,
+        "passedTests": 341,
+        "skippedTests": 3,
+        "testPlanConfiguration": {
+          "configurationId": "1",
+          "configurationName": "Test Scheme Action"
+        }
+      }
+    ],
+    "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+    "expectedFailures": 0,
+    "failedTests": 0,
+    "finishTime": 1796349138.619,
+    "passedTests": 336,
+    "result": "Passed",
+    "skippedTests": 3,
+    "startTime": 1796348607.258,
+    "statistics": [
+      {
+        "subtitle": "8 test runs",
+        "title": "3 tests ran with dynamic parameters"
+      }
+    ],
+    "testFailures": [],
+    "title": "Test - ClubhouseGo",
+    "topInsights": [
+      {
+        "category": "Longest Test Runs",
+        "impact": "30% of duration",
+        "text": "6 longest test runs with outlier durations exceeding 14.63s (three standard deviations)"
+      }
+    ],
+    "totalTestCount": 339
+  },
+  "package": {
+    "passed": 13,
+    "suites": 4
+  },
+  "appSourceTreeUnchanged": "1506aa54599a046d4cd74320a8f2c7ac59cffefc",
+  "uiTestTreeUnchanged": "0422b8b642f33addc95d79fe96db5911ea30d650",
+  "deinitToolTests": 20,
+  "binaryGate": "Deinit policy: 43 ARC-only protections; 2 deferred main-actor protections; 31 reviewed isolated paths retained. UI affinity is not waived.\n"
+}
