@@ -638,7 +638,7 @@ struct CompanionAgentSettingsForm: View {
     private func contextWindow(_ context: CompanionContextWindow, sleeping: Bool) -> some View {
         let canEdit = context.canEdit(sleeping: sleeping) && store.canEditSettings(target)
             && store.host(for: target)?.canSetContextWindow == true && !saving
-        let canReset = context.canReset(sleeping: sleeping, isDispatcher: isDispatcher) && store.canEditSettings(target)
+        let canReset = context.canReset(sleeping: sleeping) && store.canEditSettings(target)
             && store.host(for: target)?.canSetContextWindow == true && !saving
         return VStack(alignment: .leading, spacing: 6) {
             Picker(selection: Binding<String?>(get: { context.value }, set: {

@@ -1373,7 +1373,7 @@ import ClubhouseTransport
             var settings = Self.dispatcherSettings
             if showsContextWindow { settings.contextWindow = Self.previewContext(editable: .always) }
             #if DEBUG && canImport(UIKit)
-            if CompanionChatContextFixture.enabled { return CompanionChatContextFixture.applying(to: settings, target: target) }
+            if CompanionChatContextFixture.enabled { return try CompanionChatContextFixture.read(settings, target: target) }
             #endif
             return settings
         }
@@ -1440,7 +1440,7 @@ import ClubhouseTransport
         }
         #endif
         #if DEBUG && canImport(UIKit)
-        if CompanionChatContextFixture.enabled { return CompanionChatContextFixture.applying(to: result, target: target) }
+        if CompanionChatContextFixture.enabled { return try CompanionChatContextFixture.read(result, target: target) }
         #endif
         return result
     }

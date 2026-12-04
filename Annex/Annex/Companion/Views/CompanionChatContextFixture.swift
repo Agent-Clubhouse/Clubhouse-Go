@@ -12,6 +12,15 @@ import ClubhouseTransport
     private static var choices: [CompanionTarget: CompanionSettingsChange.Clearable] = [:]
     private(set) static var commandCount = 0
     private(set) static var commandJSON = "No context updates"
+    private(set) static var failedRefreshReads = 0
+
+    static func read(_ settings: CompanionAgentSettings, target: CompanionTarget) throws -> CompanionAgentSettings {
+        if commandCount > 0 && ProcessInfo.processInfo.arguments.contains("--companion-chat-context-refresh-fails") {
+            failedRefreshReads += 1
+            throw CompanionServiceError.unavailable("Sample post-save refresh failed.")
+        }
+        return applying(to: settings, target: target)
+    }
 
     static func applying(to settings: CompanionAgentSettings, target: CompanionTarget) -> CompanionAgentSettings {
         var settings = settings
@@ -38,7 +47,9 @@ import ClubhouseTransport
                                    kind: .update(.init(agentID: target.agentID, change: change)))
         commandJSON = String(decoding: try command.encoded(), as: UTF8.self)
         commandCount += 1
-        choices[target] = choice
+        // A desktop may normalize a requested choice. Never substitute the tap for
+        // this authoritative receipt in the composer, including when refresh fails.
+        choices[target] = ProcessInfo.processInfo.arguments.contains("--companion-chat-context-receipt-default") ? .clear : choice
         return applying(to: settings, target: target)
     }
 }

@@ -123,8 +123,11 @@ nonisolated struct CompanionContextWindow: Sendable, Equatable, Hashable {
     func isLocked(sleeping: Bool) -> Bool {
         configurable && state == nil && CompanionSetting(value: value, editable: editable).isLocked(sleeping: sleeping)
     }
-    /// Clearing needs no catalog confirmation, but ordinary agents must still be asleep.
-    func canReset(sleeping: Bool, isDispatcher: Bool) -> Bool { value != nil && (sleeping || isDispatcher) }
+    /// An unavailable saved choice can still be cleared while asleep, without a
+    /// catalog. Awake clearing requires explicit desktop permission, never identity.
+    func canReset(sleeping: Bool) -> Bool {
+        value != nil && (sleeping || editable == .always)
+    }
     /// Only server choices and reset can be submitted; a saved unavailable value is display-only.
     func change(to selection: String?) -> CompanionSettingsChange? {
         guard selection != value else { return nil }

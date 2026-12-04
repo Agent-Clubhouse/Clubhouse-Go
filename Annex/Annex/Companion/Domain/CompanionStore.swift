@@ -1337,7 +1337,7 @@ import Observation
                 throw CompanionServiceError.rejected(Self.contextNeedsSleep)
             }
             guard context.canEdit(sleeping: current.sleeping)
-                    || (selection == nil && context.canReset(sleeping: current.sleeping, isDispatcher: isDispatcher(target))) else {
+                    || (selection == nil && context.canReset(sleeping: current.sleeping)) else {
                 throw CompanionServiceError.rejected(context.availabilityReason ?? "This context setting cannot be changed now.")
             }
             if selection == context.value { saved = current }

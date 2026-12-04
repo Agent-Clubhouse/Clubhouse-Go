@@ -99,6 +99,37 @@ import XCTest
         waitValue(app.buttons["companion-level-menu"], contains: "Saved for next start: 300K")
     }
 
+    private func receiptSurvivesRefreshFailure(defaultReceipt: Bool) {
+        let app = openChat(sleeping: true, arguments: ["--companion-chat-context-refresh-fails"]
+                           + (defaultReceipt ? ["--companion-chat-context-receipt-default"] : []))
+        openMenu(app)
+        waitAndTap(element(app, "companion-context-menu"), until: element(app, "companion-context-choice-300000"))
+        element(app, "companion-context-choice-300000").tap()
+        let command = element(app, "companion-chat-context-command")
+        waitValue(command, contains: "\"contextWindow\":\"300000\"")
+        let refreshed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let value = command.value as? String,
+                  let count = value.components(separatedBy: "refresh failures: ").last.flatMap(Int.init) else { return false }
+            return count > 0
+        }, object: command)
+        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 10), .completed, "A post-write read must actually fail in this proof")
+        // The command asks for 300K. The first case receives Default instead: the
+        // visible value must come from that receipt, never the tap or a failed GET.
+        waitValue(app.buttons["companion-level-menu"], contains: "Saved for next start: \(defaultReceipt ? "Auto" : "300K")")
+        openMenu(app)
+        waitAndTap(element(app, "companion-context-menu"), until: element(app, "companion-context-default"))
+        XCTAssertFalse(app.staticTexts["Sample post-save refresh failed."].exists,
+                       "Refresh failure must not replace the confirmed saved context with an error")
+    }
+
+    func testAuthoritativeReceiptCanDifferFromRequestedContext() {
+        receiptSurvivesRefreshFailure(defaultReceipt: true)
+    }
+
+    func testSavedReceiptRemainsVisibleWhenPostWriteReadFails() {
+        receiptSurvivesRefreshFailure(defaultReceipt: false)
+    }
+
     private func summaryFits(arguments: [String], name: String) {
         let app = openChat(arguments: ["--companion-preview-assistive-keyboard"] + arguments)
         let composer = element(app, "companion-composer")
