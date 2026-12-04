@@ -37,7 +37,13 @@ public actor AnnexTransport: AnnexTransporting {
     private var initialReplayDeadline: Task<Void, Never>?
     private var terminalInputBatches: [String: UUID] = [:]
     private var commandBusy = false
-    private struct CommandRecord { let digest: String; let expiresAt: Date; var receipt: AnnexCommandReceipt? }
+    private struct CommandRecord {
+        let digest: String
+        let expiresAt: Date
+        var receipt: AnnexCommandReceipt?
+        /// A reply from another epoch retires this command's recovery lifetime too.
+        var recoveryAllowed = true
+    }
     private struct CommandKey: Hashable { let epoch: String; let id: String }
     private var commands: [CommandKey: CommandRecord] = [:]
 
@@ -331,7 +337,11 @@ public actor AnnexTransport: AnnexTransporting {
             if let recorded = commands[key] {
                 guard recorded.digest == digest else { throw AnnexTransportError.duplicateCommandConflict }
                 if let receipt = recorded.receipt { return receipt }
-                throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
+                guard recorded.recoveryAllowed else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+                guard !commandBusy else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+                commandBusy = true
+                defer { commandBusy = false }
+                return try await lookupCommandReceipt(command)
             }
             guard !commandBusy else { throw AnnexTransportError.commandInFlight }
             guard commands.count < commandCapacity else { throw AnnexTransportError.queueOverflow }
@@ -343,6 +353,8 @@ public actor AnnexTransport: AnnexTransporting {
                 guard capabilities.supportsProviderApplyV2 else { throw AnnexTransportError.unsupportedCapability("providerControlV2") }
             case .providerStartV2:
                 guard capabilities.supportsProviderStartV2 else { throw AnnexTransportError.unsupportedCapability("providerStartV2") }
+            case .update(let update) where update.sandbox != nil || update.approvalPolicy != nil:
+                guard capabilities.supportsCommandReceipts else { throw AnnexTransportError.unsupportedCapability("commandReceipts") }
             default: break
             }
             if case .create(let create) = command.kind, create.isManaged, !capabilities.supportsManagedCreate {
@@ -358,7 +370,9 @@ public actor AnnexTransport: AnnexTransporting {
             let requestedGeneration = generation
             commandBusy = true
             defer { commandBusy = false }
-            var request = try await authorizedRequest(path: ["api", "v1", "mobile", "commands"])
+            let receiptProtocol = capabilities.supportsCommandReceipts
+            var request = try await authorizedRequest(path: ["api", "v1", "mobile", "commands"],
+                query: receiptProtocol ? [.init(name: "receiptVersion", value: "1")] : [])
             guard generation == requestedGeneration, self.capabilities?.epoch == command.epoch,
                   self.capabilities?.controlAvailable == true else { throw AnnexTransportError.disconnected }
             try Task.checkCancellation()
@@ -369,21 +383,12 @@ public actor AnnexTransport: AnnexTransporting {
             do {
                 let response = try await io.perform(request)
                 // A valid receipt wins even if cancellation races after dispatch.
-                guard let receipt = try? JSONDecoder().decode(AnnexCommandReceipt.self, from: response.data),
-                      receipt.version == 1 else {
-                    throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
-                }
-                // AnnexIO is the pinned mTLS exchange. This refusal happens before parsing the body,
-                // so it cannot echo a command ID or the request's epoch. No other shape gets this exception.
-                let unparsedSizeRefusal = response.status == 413 && receipt.status == .rejected
-                    && receipt.error?.code == "too_large" && receipt.commandId == nil
-                guard (receipt.commandId == command.commandID || (receipt.commandId == nil && receipt.status == .rejected)),
-                      (receipt.epoch == command.epoch || (receipt.status == .rejected && receipt.error?.code == "epoch_mismatch") || unparsedSizeRefusal),
-                      // `failed` comes as 500 command_failed, or 409 for a refused helper start, a failed dispose or a
-                      // cancelled start: all definitive answers that may have had partial effects.
-                      ((receipt.status == .completed && (200...299).contains(response.status))
-                       || (receipt.status == .rejected && (400...499).contains(response.status))
-                       || (receipt.status == .failed && (400...599).contains(response.status))) else {
+                guard let receipt = definitiveReceipt(response, command: command, lookup: false) else {
+                    if let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+                       let observedEpoch = body["epoch"]?.string, observedEpoch != command.epoch {
+                        // Never query the old command after the POST reveals a replacement host epoch.
+                        commands[key]?.recoveryAllowed = false
+                    }
                     throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
                 }
                 if receipt.status != .completed { AnnexTelemetry.current?.fail(receipt.status == .failed ? .server : .rejected) }
@@ -391,10 +396,96 @@ public actor AnnexTransport: AnnexTransporting {
                 return receipt
             } catch {
                 // Cancellation after dispatch cannot prove the server did not execute.
-                throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
+                guard receiptProtocol, !Task.isCancelled, commands[key]?.recoveryAllowed == true else {
+                    throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
+                }
+                return try await lookupCommandReceipt(command)
             }
 
         }
+    }
+
+    /// Queries only the original command. A missing local record can never turn this into a POST.
+    public func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
+        let data = try command.encoded()
+        guard data.count <= 1_048_576, let capabilities, capabilities.supportsCommandReceipts,
+              capabilities.controlAvailable == true, capabilities.epoch == command.epoch else {
+            throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
+        }
+        let ttl = min(3600, max(1, Double(capabilities.idempotency.ttlMs) / 1000))
+        guard clock.now().timeIntervalSince(command.createdAt) < ttl else {
+            throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
+        }
+        let key = CommandKey(epoch: command.epoch, id: command.commandID)
+        let digest = AnnexCertificatePin.digest(data)
+        if let recorded = commands[key] {
+            guard recorded.digest == digest else { throw AnnexTransportError.duplicateCommandConflict }
+            if let receipt = recorded.receipt { return receipt }
+            guard recorded.recoveryAllowed else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+        } else {
+            guard commands.count < commandCapacity else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+            commands[key] = CommandRecord(digest: digest, expiresAt: command.createdAt.addingTimeInterval(ttl), receipt: nil)
+        }
+        guard !commandBusy else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+        commandBusy = true
+        defer { commandBusy = false }
+        return try await lookupCommandReceipt(command)
+    }
+
+    private func definitiveReceipt(_ response: AnnexHTTPResponse, command: AnnexCommand, lookup: Bool) -> AnnexCommandReceipt? {
+        guard let receipt = try? JSONDecoder().decode(AnnexCommandReceipt.self, from: response.data), receipt.version == 1 else { return nil }
+        if lookup {
+            guard response.status == 200, receipt.commandId == command.commandID, receipt.epoch == command.epoch else { return nil }
+            return receipt
+        }
+        // Keep the direct POST's existing, narrow pre-parse size refusal and epoch-mismatch rules.
+        let unparsedSizeRefusal = response.status == 413 && receipt.status == .rejected
+            && receipt.error?.code == "too_large" && receipt.commandId == nil
+        guard (receipt.commandId == command.commandID || (receipt.commandId == nil && receipt.status == .rejected)),
+              (receipt.epoch == command.epoch || (receipt.status == .rejected && receipt.error?.code == "epoch_mismatch") || unparsedSizeRefusal),
+              ((receipt.status == .completed && (200...299).contains(response.status))
+               || (receipt.status == .rejected && (400...499).contains(response.status))
+               || (receipt.status == .failed && (400...599).contains(response.status))) else { return nil }
+        return receipt
+    }
+
+    private func lookupCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
+        let key = CommandKey(epoch: command.epoch, id: command.commandID)
+        do {
+            // Bound automatic waiting; an explicit later check uses this GET-only path again.
+            for attempt in 0..<5 {
+                try Task.checkCancellation()
+                guard commands[key]?.recoveryAllowed != false,
+                      let capabilities, capabilities.supportsCommandReceipts, capabilities.controlAvailable == true,
+                      capabilities.epoch == command.epoch else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+                let ttl = min(3600, max(1, Double(capabilities.idempotency.ttlMs) / 1000))
+                guard clock.now().timeIntervalSince(command.createdAt) < ttl else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+                var request = try await authorizedRequest(path: ["api", "v1", "mobile", "command-receipt"], query: [
+                    .init(name: "epoch", value: command.epoch), .init(name: "commandId", value: command.commandID)
+                ])
+                request.httpMethod = "GET"
+                guard self.capabilities?.epoch == command.epoch, self.capabilities?.controlAvailable == true else {
+                    throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
+                }
+                let response = try await io.perform(request)
+                guard self.capabilities?.epoch == command.epoch else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+                if let receipt = definitiveReceipt(response, command: command, lookup: true) {
+                    if receipt.status != .completed { AnnexTelemetry.current?.fail(receipt.status == .failed ? .server : .rejected) }
+                    commands[key]?.receipt = receipt
+                    return receipt
+                }
+                guard response.status == 202,
+                      let pending = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+                      pending["version"] == .integer(1), pending["status"] == .string("pending"),
+                      pending["commandId"] == .string(command.commandID), pending["epoch"] == .string(command.epoch) else {
+                    throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
+                }
+                if attempt < 4 { try await clock.sleep(.seconds(1)) }
+            }
+        } catch {
+            throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
+        }
+        throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
     }
 
     /// Raw bytes over the pinned client certificate, like commands. Never retried here: an upload whose reply

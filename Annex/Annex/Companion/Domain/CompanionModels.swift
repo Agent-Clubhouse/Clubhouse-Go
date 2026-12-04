@@ -1022,6 +1022,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String, clientCommandID: String) async throws -> CompanionHelperRouting
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings
+    func checkExecutionPolicyUpdate(target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings
     /// `chat.setModel`. A nil effort leaves it to the desktop: a chosen effort the new model offers is kept.
     func setModel(_ model: String, effort: CompanionEffortChoice?, target: CompanionTarget, clientCommandID: String) async throws
     func setLevel(_ level: CompanionPermissionLevel, target: CompanionTarget, clientCommandID: String) async throws
@@ -1149,6 +1150,9 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to change agent settings from your phone.")
+    }
+    func checkExecutionPolicyUpdate(target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
+        throw CompanionServiceError.uncertain("The policy request is not confirmed. Check the desktop before editing it again.")
     }
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
         throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to change agent settings from your phone.")

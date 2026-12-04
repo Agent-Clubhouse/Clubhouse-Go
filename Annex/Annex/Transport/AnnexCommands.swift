@@ -186,6 +186,16 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
             if !create.isManaged, let access = create.access, !Self.permissionLevels.contains(access) { throw AnnexTransportError.malformedResponse }
             v.merge(create.fields) { _, new in new }
         case .update(let update):
+            if update.sandbox != nil || update.approvalPolicy != nil {
+                guard let state = update.expectedState, state.utf8.count == 48,
+                      state.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                    throw AnnexTransportError.malformedResponse
+                }
+                if case .set(let value)? = update.sandbox,
+                   !["read-only", "workspace-write", "danger-full-access"].contains(value) { throw AnnexTransportError.malformedResponse }
+                if case .set(let value)? = update.approvalPolicy,
+                   !["untrusted", "on-request", "never"].contains(value) { throw AnnexTransportError.malformedResponse }
+            } else if update.expectedState != nil { throw AnnexTransportError.malformedResponse }
             // The desktop refuses an update that changes nothing.
             guard !update.isEmpty else { throw AnnexTransportError.malformedResponse }
             if let access = update.access, !Self.permissionLevels.contains(access) { throw AnnexTransportError.malformedResponse }
@@ -379,6 +389,9 @@ nonisolated public struct AnnexAgentUpdate: Sendable, Equatable {
         }
     }
     public var agentID: String
+    public var sandbox: Clearable?
+    public var approvalPolicy: Clearable?
+    public var expectedState: String?
     public var name: String?
     public var color: String?
     public var emoji: Clearable?
@@ -397,11 +410,13 @@ nonisolated public struct AnnexAgentUpdate: Sendable, Equatable {
     public var orchestration: AnnexOrchestrationPatch?
     public init(agentID: String, name: String? = nil, color: String? = nil, emoji: Clearable? = nil, orchestrator: String? = nil, model: String? = nil, contextWindow: Clearable? = nil,
                 runtime: Runtime? = nil, freeAgentMode: Bool? = nil, idleSleep: IdleSleep? = nil,
-                orchestration: AnnexOrchestrationPatch? = nil, access: String? = nil) {
+                orchestration: AnnexOrchestrationPatch? = nil, access: String? = nil,
+                sandbox: Clearable? = nil, approvalPolicy: Clearable? = nil, expectedState: String? = nil) {
         self.agentID = agentID; self.name = name; self.color = color; self.emoji = emoji; self.orchestrator = orchestrator
         self.model = model; self.contextWindow = contextWindow; self.runtime = runtime
         self.freeAgentMode = freeAgentMode; self.idleSleep = idleSleep; self.orchestration = orchestration
         self.access = access
+        self.sandbox = sandbox; self.approvalPolicy = approvalPolicy; self.expectedState = expectedState
     }
     /// True when it changes nothing; the desktop needs at least one setting.
     public var isEmpty: Bool { fields.count == 1 }
@@ -413,6 +428,9 @@ nonisolated public struct AnnexAgentUpdate: Sendable, Equatable {
         if let orchestrator { v["orchestrator"] = .string(orchestrator) }
         if let model { v["model"] = .string(model) }
         if let contextWindow { v["contextWindow"] = contextWindow.json }
+        if let sandbox { v["sandbox"] = sandbox.json }
+        if let approvalPolicy { v["approvalPolicy"] = approvalPolicy.json }
+        if let expectedState { v["expectedState"] = .string(expectedState) }
         if let runtime { v["runtime"] = .string(runtime.rawValue) }
         if let freeAgentMode { v["freeAgentMode"] = .bool(freeAgentMode) }
         if let access { v["access"] = .string(access) }
@@ -573,6 +591,19 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         }
         private enum CodingKeys: String, CodingKey { case version, persistentApprovals, freeAgentMode }
     }
+    public struct CommandReceipts: Decodable, Sendable {
+        public let version: Int
+        public let path: String
+        public let submitPath: String
+        public let pendingStatus: Int
+        public var isSupported: Bool {
+            version == 1 && pendingStatus == 202
+                && path == "/api/v1/mobile/command-receipt?epoch={epoch}&commandId={commandId}"
+                && submitPath == "/api/v1/mobile/commands?receiptVersion=1"
+        }
+    }
+    public let commandReceipts: CommandReceipts?
+    public var supportsCommandReceipts: Bool { commandReceipts?.isSupported == true }
     public struct IconRefs: Decodable, Sendable { public let version: Int }
     public let iconRefs: IconRefs?
     public struct SnapshotTruncation: Decodable, Sendable {
@@ -750,6 +781,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         chatLinks = optional(.chatLinks)
         richContent = optional(.richContent)
         iconRefs = optional(.iconRefs)
+        commandReceipts = optional(.commandReceipts)
         snapshotTruncation = optional(.snapshotTruncation)
         permissions = optional(.permissions)
         orchestration = optional(.orchestration)
@@ -765,7 +797,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     }
     private enum CodingKeys: String, CodingKey {
         case version, epoch, controlAuth, controlAvailable, commands, events, fullEvents, pairing, network, agentAddress, idempotency, routes, createOptions, agentSettings, agentState, providerControl, providerControlV2, providerStartV2
-        case iconRefs, projectState, finishedQuickAgents, chatControls, access, chatLinks, slashCommands, permissions, helperRequests, attachments, terminal, orchestration, contextWindow, dispatcher, helperRouting, shellReattach
+        case commandReceipts, iconRefs, projectState, finishedQuickAgents, chatControls, access, chatLinks, slashCommands, permissions, helperRequests, attachments, terminal, orchestration, contextWindow, dispatcher, helperRouting, shellReattach
         case richContent, client, grantRequests, appUpdate, snapshotTruncation, projectLinks, managedCreate, linkedProjectState
     }
 }

@@ -305,6 +305,7 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
     /// Absent unless the desktop supplies a usable context setting for this provider/model.
     var contextWindow: CompanionContextWindow?
     var contextWindowReset: CompanionContextWindowReset?
+    var executionPolicy: CompanionExecutionPolicy? = nil
     /// `default`, `chat` or `terminal`; `resolvedRuntime` is `chat` or `terminal`.
     var runtime: CompanionSetting<String>
     var resolvedRuntime: String
@@ -334,7 +335,9 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
          orchestrator.isLocked(sleeping: sleeping), model.isLocked(sleeping: sleeping), runtime.isLocked(sleeping: sleeping),
          access.map { CompanionSetting(value: $0.value, editable: $0.editable).isLocked(sleeping: sleeping) }
             ?? freeAgentMode.isLocked(sleeping: sleeping),
-         contextWindow?.isLocked(sleeping: sleeping) ?? false].contains(true)
+         contextWindow?.isLocked(sleeping: sleeping) ?? false,
+         executionPolicy?.sandbox.isLocked(sleeping: sleeping) ?? false,
+         executionPolicy?.approvalPolicy.isLocked(sleeping: sleeping) ?? false].contains(true)
     }
     /// The Settings card's Auto-sleep summary.
     var autoSleepSummary: String { idleSleep.value.summary(appMinutes: appIdleMinutes) }
@@ -383,6 +386,10 @@ nonisolated struct CompanionSettingsChange: Sendable, Equatable {
     var idleSleep: CompanionIdleSleep?
     /// Only to desktops that take it (`orchestration` v1).
     var orchestration: CompanionOrchestrationChange?
+    var sandbox: Clearable?
+    var approvalPolicy: Clearable?
+    var expectedState: String?
+    var executionPolicyEpoch: String?
     var isEmpty: Bool { self == .init() || self == .init(orchestration: .init()) }
 }
 
@@ -405,6 +412,69 @@ nonisolated struct CompanionCreateRequest: Sendable, Equatable {
     /// Local display metadata; never sent to the desktop. Match it against the saved result.
     var contextWindowChoice: CompanionContextWindow.Choice? = nil
     var clientCommandID: String
+}
+
+/// The desktop's independently issued settings-read evidence for Codex execution policies.
+nonisolated struct CompanionExecutionPolicy: Sendable, Equatable {
+    enum Sandbox: String, CaseIterable, Sendable {
+        case readOnly = "read-only", workspaceWrite = "workspace-write", fullAccess = "danger-full-access"
+    }
+    enum ApprovalPolicy: String, CaseIterable, Sendable {
+        case untrusted, onRequest = "on-request", never
+    }
+    var epoch: String
+    var expectedState: String
+    var provider: String
+    var runtime: String
+    var cliVersion: String?
+    var sandbox: CompanionSetting<Sandbox?>
+    var approvalPolicy: CompanionSetting<ApprovalPolicy?>
+}
+
+nonisolated struct CompanionExecutionPolicyDrafts: Sendable, Equatable {
+    var sandbox: CompanionSettingsChange.Clearable?
+    var approvalPolicy: CompanionSettingsChange.Clearable?
+    /// A refused submission may stay visible, but another edit must not silently resend it.
+    var requiresReview = false
+    var isEmpty: Bool { sandbox == nil && approvalPolicy == nil }
+    func change(using policy: CompanionExecutionPolicy) -> CompanionSettingsChange {
+        guard !isEmpty else { return .init() }
+        return .init(sandbox: sandbox, approvalPolicy: approvalPolicy, expectedState: policy.expectedState, executionPolicyEpoch: policy.epoch)
+    }
+    func needsConfirmation(using policy: CompanionExecutionPolicy) -> Bool {
+        if requiresReview && !isEmpty { return true }
+        if case .set("danger-full-access")? = sandbox, policy.sandbox.value != .fullAccess { return true }
+        if case .set("never")? = approvalPolicy, policy.approvalPolicy.value != .never { return true }
+        if case .clear? = sandbox, policy.sandbox.value != nil { return true }
+        if case .clear? = approvalPolicy, policy.approvalPolicy.value != nil { return true }
+        return false
+    }
+    func resetWarning(using policy: CompanionExecutionPolicy) -> String? {
+        guard (sandbox == .clear && policy.sandbox.value != nil) ||
+              (approvalPolicy == .clear && policy.approvalPolicy.value != nil) else { return nil }
+        return "Default removes the saved override and follows desktop defaults, which may be broader than the current value, up to full access."
+    }
+    func sandboxValue(current: CompanionExecutionPolicy.Sandbox?) -> CompanionExecutionPolicy.Sandbox? {
+        guard let sandbox else { return current }
+        if case .set(let value) = sandbox { return .init(rawValue: value) }
+        return nil
+    }
+    func approvalValue(current: CompanionExecutionPolicy.ApprovalPolicy?) -> CompanionExecutionPolicy.ApprovalPolicy? {
+        guard let approvalPolicy else { return current }
+        if case .set(let value) = approvalPolicy { return .init(rawValue: value) }
+        return nil
+    }
+}
+
+extension CompanionExecutionPolicy.Sandbox {
+    var label: String {
+        switch self { case .readOnly: "Read only"; case .workspaceWrite: "Workspace write"; case .fullAccess: "Full filesystem access" }
+    }
+}
+extension CompanionExecutionPolicy.ApprovalPolicy {
+    var label: String {
+        switch self { case .untrusted: "Ask before commands"; case .onRequest: "Ask when needed"; case .never: "Never ask" }
+    }
 }
 
 /// The agent's record exists; its worktree is still being made while `isCreating`.
@@ -479,6 +549,7 @@ enum CompanionAgentCommandError {
         switch code {
         case "agent_running": return detail ?? CompanionAgentSettings.lockedHint
         case "stale_state": return "The agent or its settings changed. Refresh before trying again."
+        case "execution_policy_stale": return "The execution policy or this edit changed. Read the current desktop settings before saving again."
         case "session_capture_failed": return "The desktop could not save the previous session. Check the agent on the desktop before changing providers."
         case "resume_unverified", "resume_failed": return "Resume could not be verified. No fresh session was started."
         case "managed_required": return "Turn on Clubhouse managed to create from a template or Blank."
