@@ -89,9 +89,9 @@ private struct CompanionSheetChrome: ViewModifier {
                                 .frame(minWidth: 48, minHeight: 48)
                         }
                             .buttonStyle(.glass)
-                            .controlSize(.large)
+                            .controlSize(.extraLarge)
                             .buttonSizing(.flexible)
-                            .frame(minWidth: 44, minHeight: 44)
+                            .frame(minWidth: 48, minHeight: 48)
                             .contentShape(Rectangle())
                             .accessibilityLabel(kind == .editing ? "Cancel" : "Close")
                             .accessibilityIdentifier(dismissIdentifier)
@@ -107,11 +107,16 @@ private struct CompanionSheetChrome: ViewModifier {
                                 }
                                 .frame(minWidth: 48, minHeight: 48)
                             }
+                            .buttonStyle(.glassProminent)
+                            .controlSize(.extraLarge)
+                            .buttonSizing(.flexible)
+                            .frame(minWidth: 48, minHeight: 48)
                             .disabled(!confirm.enabled)
                             .accessibilityIdentifier(confirm.identifier)
                             .accessibilityHint(confirm.hint)
                             .keyboardShortcut(confirm.commandReturn ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         }
+                        .sharedBackgroundVisibility(.hidden)
                     }
                 }
             }
