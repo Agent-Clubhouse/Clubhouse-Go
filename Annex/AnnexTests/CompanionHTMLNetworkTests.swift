@@ -30,7 +30,7 @@ import Network
     }
     /// Isolates the host content rules from CSP. The permissive response policy exists ONLY in this test target.
     /// The positive control uses the same WebKit engine, opaque document and synthetic probes without rules.
-    private func ruleProbe(_ source: String, rules remote: Bool?) async throws {
+    private func ruleProbe(_ source: String, rules remote: Bool?, servingTimeout: TimeInterval = 3) async throws {
         coordinator?.retire()
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
@@ -42,13 +42,19 @@ import Network
             let rules = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: CompanionHTMLPreviewPolicy.rules(remote: remote, documentURL: url))
             view.configuration.userContentController.add(try XCTUnwrap(rules))
         }
+        try await loadRuleProbe(source, url: url, view: view, coordinator: coordinator, servingTimeout: servingTimeout)
+    }
+    private func loadRuleProbe(_ source: String, url: URL, view: WKWebView, coordinator: CompanionHTMLSandbox.Coordinator,
+                               servingTimeout: TimeInterval) async throws {
+        coordinator.document.served = false
         coordinator.document.url = url
         coordinator.document.data = Data(source.utf8)
         coordinator.document.csp = "default-src 'none'; script-src 'unsafe-inline'; img-src http:; font-src http:; connect-src http: ws:; sandbox allow-scripts"
         coordinator.allowedInitial = url
         view.load(URLRequest(url: url))
-        let served = await eventually { coordinator.document.served }
+        let served = await eventually({ coordinator.document.served }, timeout: servingTimeout)
         XCTAssertTrue(served, "The admitted document must actually reach WebKit")
+        guard served else { throw URLError(.timedOut) }
     }
     func testNativeTrapPositiveControlsObserveHTTPAndUDP() async throws {
         let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
@@ -62,12 +68,28 @@ import Network
     }
     func testContentRuleListsBlockRequestsWithoutRelyingOnCSP() async throws {
         let control = try CompanionHTMLNetworkTrap(); try await control.start(); defer { control.close() }
-        try await ruleProbe(probes(control), rules: nil)
-        let reached = await eventually {
-            Set(control.snapshot.paths).isSuperset(of: ["/fetch", "/xhr", "/image", "/font", "/socket"])
+        // The CI failure followed the bounded memory fixture, while WebKit was starting new processes.
+        // Listener readiness and a served document do not prove that WebContent and Networking can issue requests.
+        // Warm this SAME guest with a native-observed loopback fetch before starting the five-route control.
+        let positiveBudget: TimeInterval = 15
+        let warmupStart = Date()
+        try await ruleProbe("<script>fetch('\(control.http)/warmup').catch(()=>{});</script>", rules: nil, servingTimeout: positiveBudget)
+        let warmed = await eventually({ control.snapshot.paths.contains("/warmup") }, timeout: positiveBudget)
+        recordPositiveControl(control, phase: "warmup", elapsed: Date().timeIntervalSince(warmupStart))
+        guard warmed else {
+            XCTFail("WebKit native warm-up is inconclusive; observed paths: \(control.snapshot.paths.sorted()). No denial claim is allowed.")
+            return
         }
-        XCTAssertTrue(reached, "WebKit positive control did not reach every native trap; blocking proof is inconclusive")
-        coordinator?.retire(); coordinator = nil; view = nil
+        let positiveStart = Date()
+        let positiveView = try XCTUnwrap(self.view), positiveCoordinator = try XCTUnwrap(self.coordinator)
+        let url = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
+        try await loadRuleProbe(probes(control), url: url, view: positiveView, coordinator: positiveCoordinator, servingTimeout: positiveBudget)
+        let expected = Set(["/fetch", "/xhr", "/image", "/font", "/socket"])
+        let reached = await eventually({ Set(control.snapshot.paths).isSuperset(of: expected) }, timeout: positiveBudget)
+        recordPositiveControl(control, phase: "five-route control", elapsed: Date().timeIntervalSince(positiveStart))
+        XCTAssertTrue(reached, "WebKit positive control did not reach every native trap; blocking proof is inconclusive. Missing: \(expected.subtracting(control.snapshot.paths).sorted()); observed: \(control.snapshot.paths.sorted())")
+        guard reached else { return }
+        positiveCoordinator.retire(); self.coordinator = nil; self.view = nil
         for remote in [false, true] {
             let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
             try await ruleProbe(probes(trap), rules: remote)
@@ -77,6 +99,12 @@ import Network
             XCTAssertEqual(trap.snapshot.datagrams, 0, "Realtime hardening leaked a datagram")
             coordinator?.retire(); coordinator = nil; view = nil
         }
+    }
+    private func recordPositiveControl(_ trap: CompanionHTMLNetworkTrap, phase: String, elapsed: TimeInterval) {
+        let snapshot = trap.snapshot
+        let receipt = XCTAttachment(string: "phase=\(phase); seconds=\(elapsed); nativePaths=\(snapshot.paths.sorted()); TCP=\(snapshot.tcpConnections); UDP=\(snapshot.datagrams); documentServed=\(coordinator?.document.served == true); retired=\(coordinator?.retired == true)")
+        receipt.name = "Native positive-control readiness: " + phase
+        receipt.lifetime = .keepAlways; add(receipt)
     }
     func testProductionPolicyMakesNoHTTPWebSocketOrSTUNRequestsInEitherMode() async throws {
         for remote in [false, true] {
