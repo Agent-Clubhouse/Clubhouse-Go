@@ -392,7 +392,9 @@ extension CompanionAgentSheetsTests {
         composer.typeText(text)
         screenshot(app, "First message — \(choice)")
         app.buttons["Send message"].tap()
-        let refusal = app.staticTexts["Preview only. This action does not contact a desktop."].firstMatch
+        // A first message uses send(request), carrying wakeChoice to the live adapter.
+        // The synthetic send adapter refuses with its message-specific copy.
+        let refusal = app.staticTexts["Preview only. Pair a desktop to send messages."].firstMatch
         XCTAssertTrue(refusal.waitForExistence(timeout: 10))
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", text), timeout: 5))
         XCTAssertTrue(picker.buttons[choice].isSelected)
