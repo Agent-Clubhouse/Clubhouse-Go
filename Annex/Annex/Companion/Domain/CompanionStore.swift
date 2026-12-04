@@ -2142,6 +2142,7 @@ import Observation
         let removedHosts = Set(hosts.map(\.id)).subtracting(byID.keys)
         var gone: Set<CompanionTarget> = []
         if !removedHosts.isEmpty {
+            pendingPolicyUpdates = pendingPolicyUpdates.filter { !removedHosts.contains($0.key.hostID) }
             gone.formUnion(conversations.keys.filter { removedHosts.contains($0.hostID) })
             gone.formUnion(pendingCommands.filter { removedHosts.contains($0.hostID) })
             gone.formUnion(settingsRevisions.keys.filter { removedHosts.contains($0.hostID) })

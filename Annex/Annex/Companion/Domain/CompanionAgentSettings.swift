@@ -431,17 +431,25 @@ nonisolated struct CompanionExecutionPolicy: Sendable, Equatable {
 nonisolated struct CompanionExecutionPolicyDrafts: Sendable, Equatable {
     var sandbox: CompanionSettingsChange.Clearable?
     var approvalPolicy: CompanionSettingsChange.Clearable?
+    /// A refused submission may stay visible, but another edit must not silently resend it.
+    var requiresReview = false
     var isEmpty: Bool { sandbox == nil && approvalPolicy == nil }
     func change(using policy: CompanionExecutionPolicy) -> CompanionSettingsChange {
         guard !isEmpty else { return .init() }
         return .init(sandbox: sandbox, approvalPolicy: approvalPolicy, expectedState: policy.expectedState, executionPolicyEpoch: policy.epoch)
     }
     func needsConfirmation(using policy: CompanionExecutionPolicy) -> Bool {
+        if requiresReview && !isEmpty { return true }
         if case .set("danger-full-access")? = sandbox, policy.sandbox.value != .fullAccess { return true }
         if case .set("never")? = approvalPolicy, policy.approvalPolicy.value != .never { return true }
         if case .clear? = sandbox, policy.sandbox.value != nil { return true }
         if case .clear? = approvalPolicy, policy.approvalPolicy.value != nil { return true }
         return false
+    }
+    func resetWarning(using policy: CompanionExecutionPolicy) -> String? {
+        guard (sandbox == .clear && policy.sandbox.value != nil) ||
+              (approvalPolicy == .clear && policy.approvalPolicy.value != nil) else { return nil }
+        return "Default removes the saved override and follows desktop defaults, which may be broader than the current value, up to full access."
     }
     func sandboxValue(current: CompanionExecutionPolicy.Sandbox?) -> CompanionExecutionPolicy.Sandbox? {
         guard let sandbox else { return current }

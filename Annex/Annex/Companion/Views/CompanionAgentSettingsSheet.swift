@@ -378,8 +378,9 @@ struct CompanionAgentSettingsForm: View {
                 Button("Cancel", role: .cancel) { pendingPolicy = nil }
             } message: {
                 if let pendingPolicy {
-                    Text(policySummary(pendingPolicy.drafts, using: pendingPolicy.policy)
-                         + "\nDefault removes that saved override and follows the desktop defaults. These policies apply at next start.")
+                    Text([policySummary(pendingPolicy.drafts, using: pendingPolicy.policy),
+                          pendingPolicy.drafts.resetWarning(using: pendingPolicy.policy),
+                          "These policies apply at next start."].compactMap { $0 }.joined(separator: "\n"))
                 }
             }
             .confirmationDialog("Finished checking the desktop?", isPresented: $confirmPolicyAcknowledgement, titleVisibility: .visible) {
@@ -951,6 +952,7 @@ struct CompanionAgentSettingsForm: View {
                 saveError = error.localizedDescription
                 // A refused policy keeps the person's draft while a new GET shows current desktop values.
                 let policyChange = change.sandbox != nil || change.approvalPolicy != nil
+                if policyChange { policyDrafts.requiresReview = true }
                 if let settings { apply(settings, preservingDrafts: policyChange) }
                 await load()
             }
