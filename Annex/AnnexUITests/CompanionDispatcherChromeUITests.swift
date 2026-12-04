@@ -41,6 +41,12 @@ import XCTest
         defer { app.terminate() }
         let identity = app.buttons["companion-chat-header"]
         XCTAssertTrue(identity.waitForExistence(timeout: 10))
+        // Named Dispatchers sort by name, so Echo is initially selected. Navi's
+        // Studio desktop is the one advertising the sample controls and images.
+        let studio = app.buttons["dispatcher-desktop-preview-studio"]
+        XCTAssertTrue(studio.exists && studio.isHittable)
+        studio.tap()
+        XCTAssertTrue(waitFor(identity, NSPredicate(format: "label BEGINSWITH %@", "Navi,"), timeout: 5))
         checkChrome(app, name: name + " keyboard down")
         app.buttons["dispatcher-desktop-preview-laptop"].tap()
         XCTAssertTrue(waitFor(identity, NSPredicate(format: "label BEGINSWITH %@", "Echo,"), timeout: 5))
