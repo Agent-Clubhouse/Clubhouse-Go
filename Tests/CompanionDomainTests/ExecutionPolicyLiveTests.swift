@@ -218,3 +218,22 @@ extension ExecutionPolicyLiveTests {
         #expect(await h.transport.executed.count == 1)
     }
 }
+
+extension ExecutionPolicyLiveTests {
+    @Test func aReplacementOwnerAfterPostCannotConfirmTheOldPolicy() async throws {
+        let h = try await harness(); defer { h.stop() }
+        let policy = try #require(try await h.service.settings(for: h.target).executionPolicy)
+        await h.transport.enqueue(.heldCompleted(.object([:])))
+        let submit = Task {
+            try await h.service.updateSettings(.init(sandbox: .set("workspace-write"), expectedState: policy.expectedState,
+                executionPolicyEpoch: policy.epoch), target: h.target, clientCommandID: "held-policy")
+        }
+        try await h.waitUntil { await h.transport.isCommandHeld("held-policy") }
+        await h.service.register(.init(host: try LiveServiceHarness.trustedHost(), alias: "Replacement", transport: h.transport))
+        await h.transport.releaseCommand()
+        do { _ = try await submit.value; Issue.record("A reply from the old owner cannot confirm the current desktop policy") }
+        catch CompanionServiceError.uncertain { }
+        let posts = await h.transport.executed, lookups = await h.transport.recovered
+        #expect(posts.count == 1 && lookups.isEmpty)
+    }
+}
