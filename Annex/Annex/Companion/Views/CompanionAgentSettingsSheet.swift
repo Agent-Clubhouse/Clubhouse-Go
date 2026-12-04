@@ -286,6 +286,12 @@ struct CompanionAgentSettingsForm: View {
     @State private var policyDrafts = CompanionExecutionPolicyDrafts()
     @State private var pendingPolicy: (drafts: CompanionExecutionPolicyDrafts, policy: CompanionExecutionPolicy)?
     @State private var confirmPolicy = false
+    #if DEBUG
+    @State private var policyProofApplyCount = 0
+    private var policyCancellationProof: Bool {
+        ProcessInfo.processInfo.arguments.contains("--companion-preview-policy-cancel-proof")
+    }
+    #endif
     @State private var confirmPolicyAcknowledgement = false
 
     private var agent: CompanionAgent? { store.agent(for: target) }
@@ -810,12 +816,21 @@ struct CompanionAgentSettingsForm: View {
         } else { submitPolicy(drafts, using: policy) }
     }
     private func submitPolicy(_ drafts: CompanionExecutionPolicyDrafts, using policy: CompanionExecutionPolicy) {
+        #if DEBUG
+        if policyCancellationProof { policyProofApplyCount += 1 }
+        #endif
         policyDrafts = drafts
         save(drafts.change(using: policy), control: .selectBehavior)
     }
 
     @ViewBuilder private func executionPolicyRows(_ settings: CompanionAgentSettings) -> some View {
         if !isDispatcher, let policy = settings.executionPolicy {
+            #if DEBUG
+            if policyCancellationProof {
+                Text("Policy apply count: \(policyProofApplyCount)").font(.caption)
+                    .accessibilityIdentifier("agent-settings-policy-apply-count")
+            }
+            #endif
             Picker("Sandbox", selection: Binding(get: { policyDrafts.sandboxValue(current: policy.sandbox.value) }, set: { value in
                 guard value != policyDrafts.sandboxValue(current: policy.sandbox.value) else { return }
                 var next = policyDrafts
