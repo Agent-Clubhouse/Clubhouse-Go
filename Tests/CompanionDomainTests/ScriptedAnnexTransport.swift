@@ -48,6 +48,8 @@ actor ScriptedAnnexTransport: AnnexTransporting {
 
     // Other reads, keyed by route name (see `key(_:)`).
     private var reads: [String: Result<AnnexJSON, AnnexTransportError>] = [:]
+    private var nextReadErrors: [String: AnnexTransportError] = [:]
+    func failNextRead(_ route: String, _ error: AnnexTransportError) { nextReadErrors[route] = error }
     private var pauseNext: Set<String> = []
     private var paused: [String: CheckedContinuation<Void, Never>] = [:]
     func pauseNextRead(_ route: String) { pauseNext.insert(route) }
@@ -186,6 +188,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
             return projectAgents[id] ?? agents
         }
         let name = Self.key(route)
+        if let error = nextReadErrors.removeValue(forKey: name) { throw error }
         if pauseNext.remove(name) != nil {
             await withCheckedContinuation { paused[name] = $0 }
             if let held = heldValues.removeValue(forKey: name) { return held }
@@ -254,9 +257,12 @@ struct AnnexReadRouteRecord: Sendable, Equatable {
     var projectID: String?
     var agentID: String?
     var limit: Int?
+    var cursor: String?
     init(_ route: AnnexReadRoute) {
         name = ScriptedAnnexTransport.key(route)
         switch route {
+        case .handoffs(let agent, let cursor, _): agentID = agent; self.cursor = cursor
+        case .handoffTargets(let agent, _, _): agentID = agent
         case .chatContent(_, let ref, let path): mediaRef = ref; filePath = path
         case .chatLink(_, let link): href = link
         case .chatHistory(_, let session, _, let limit): sessionID = session; self.limit = limit
