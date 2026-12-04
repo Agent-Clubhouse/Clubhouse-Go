@@ -125,6 +125,57 @@ import Testing
         #expect(cleared.agents.isEmpty)
     }
 
+    @Test func unchangedAppearanceDoesNotRewriteDataAndPruningKeepsOtherHosts() {
+        let defaults = self.defaults(), cache = CompanionAppearanceCache(defaults: self.defaults())
+        let ownCache = CompanionAppearanceCache(defaults: defaults)
+        ownCache.remember(hostID: "a", theme: .clubhouse, icons: .init())
+        let before = defaults.data(forKey: CompanionAppearanceCache.key)
+        ownCache.remember(hostID: "a", theme: .clubhouse, icons: .init())
+        #expect(defaults.data(forKey: CompanionAppearanceCache.key) == before)
+        ownCache.remove(hostID: "missing")
+        ownCache.retain(hostIDs: ["a"])
+        #expect(defaults.data(forKey: CompanionAppearanceCache.key) == before)
+        cache.remember(hostID: "a", theme: .clubhouse, icons: .init())
+        cache.remember(hostID: "b", theme: .clubhouse, icons: .init())
+        cache.retain(hostIDs: ["b"])
+        #expect(Set(cache.read().keys) == ["b"])
+    }
+
+    @Test func oversizedOrInvalidCachedPayloadsAreIgnored() throws {
+        let defaults = self.defaults(), cache = CompanionAppearanceCache(defaults: self.defaults())
+        let ownCache = CompanionAppearanceCache(defaults: defaults)
+        defaults.set(Data(repeating: 0, count: CompanionAppearanceCache.byteLimit + 1), forKey: CompanionAppearanceCache.key)
+        #expect(ownCache.storedData == nil && ownCache.read().isEmpty)
+        let entry = CompanionHostAppearance(theme: .clubhouse, icons: .init(), updatedAt: .now)
+        defaults.set(try JSONEncoder().encode(Dictionary(uniqueKeysWithValues: (0..<17).map { ("host-\($0)", entry) })), forKey: CompanionAppearanceCache.key)
+        #expect(ownCache.read().isEmpty)
+        for invalid in ["", String(repeating: "a", count: 257)] { cache.remember(hostID: invalid, theme: .clubhouse, icons: .init()) }
+        var theme = CompanionDesktopTheme.clubhouse
+        theme.gradient = Array(repeating: .white, count: 17)
+        cache.remember(hostID: "gradient", theme: theme, icons: .init())
+        theme = .clubhouse; theme.name = String(repeating: "x", count: 1025)
+        cache.remember(hostID: "name", theme: theme, icons: .init())
+        theme = .clubhouse; theme.base.red = .infinity
+        cache.remember(hostID: "nonfinite", theme: theme, icons: .init())
+        #expect(cache.read().isEmpty)
+    }
+
+    @Test func iconBudgetAndMetadataValidationStayBounded() throws {
+        let cache = CompanionAppearanceCache(defaults: defaults())
+        let agents = Dictionary(uniqueKeysWithValues: (0..<300).map { n in
+            let id = "agent-\(n)"
+            return (id, CompanionIconReference.inline(host: "sample", kind: .agent, id: id, data: Data([1])))
+        })
+        cache.remember(hostID: "sample", theme: .clubhouse, icons: .init(agents: agents))
+        #expect(cache.read()["sample"]?.icons.agents.count == 256)
+        let invalid = try JSONDecoder().decode(CompanionIconMetadata.self, from: Data(#"{"type":"image/png","bytes":0,"width":1,"height":1}"#.utf8))
+        let key = CompanionIconReference(host: "sample", kind: .agent, id: "a", version: String(repeating: "a", count: 64), metadata: invalid)
+        for catalog in [CompanionIconCatalog(agents: ["a": key]), .init(projects: ["a": key]), .init(agents: ["wrong": key])] {
+            cache.remember(hostID: "sample", theme: .clubhouse, icons: catalog)
+            #expect(cache.read()["sample"]?.icons.agents.count == 256)
+        }
+    }
+
     @Test func boundsHostsAndDisabledSyntheticServicesDoNotPersist() {
         let cache = CompanionAppearanceCache(defaults: defaults())
         for n in 0..<20 { cache.remember(hostID: "sample-\(n)", theme: .clubhouse, icons: .init()) }
