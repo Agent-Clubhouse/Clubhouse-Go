@@ -177,6 +177,60 @@ import Testing
         }
     }
 
+    @Test func rePairClearsOnlyThatDesktopsAppearanceAndPreservesNavigationIdentity() throws {
+        let defaults = self.defaults()
+        let cache = CompanionAppearanceCache(defaults: defaults)
+        var first = CompanionPreviewService.hosts(now: .now, dispatcher: true)[0]
+        let target = try #require(first.dispatcherAgent?.id)
+        let icon = CompanionIconReference.inline(host: first.id, kind: .agent, id: target.agentID, data: Data([1]))
+        first.dispatcher?.agent?.icon = icon
+        first.dispatcher?.agent?.color = "#224488"
+        first.dispatcher?.agent?.emoji = "🌱"
+        var other = first; other.id = "sample-other"
+        let otherTarget = CompanionTarget(hostID: other.id, projectID: target.projectID, agentID: target.agentID)
+        let otherIcon = CompanionIconReference.inline(host: other.id, kind: .agent, id: target.agentID, data: Data([2]))
+        other.dispatcher?.agent?.id = otherTarget; other.dispatcher?.agent?.icon = otherIcon
+        cache.remember(hostID: first.id, theme: .clubhouse, icons: .init(agents: [target.agentID: icon]))
+        cache.remember(hostID: other.id, theme: .clubhouse, icons: .init(agents: [target.agentID: otherIcon]))
+        let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        let firstDesktop = try #require(CompanionDispatcherDesktop(host: first))
+        let otherDesktop = try #require(CompanionDispatcherDesktop(host: other))
+        preferences.dispatcherDesktops = [firstDesktop, otherDesktop]
+        let beforeOther = preferences.cachedAppearances[other.id]
+        preferences.clearAppearance(hostID: first.id)
+        let cleared = try #require(preferences.dispatcherDesktops?.first)
+        #expect(cleared.icon == nil && cleared.color == nil && cleared.emoji == nil)
+        #expect(cleared.target == firstDesktop.target && cleared.displayName == firstDesktop.displayName)
+        #expect(preferences.cachedAppearances[first.id] == nil)
+        #expect(preferences.cachedAppearances[other.id] == beforeOther)
+        #expect(preferences.dispatcherDesktops?.last == otherDesktop)
+        let relaunched = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        #expect(relaunched.dispatcherDesktops?.first == cleared)
+        #expect(relaunched.dispatcherDesktops?.last == otherDesktop)
+        #expect(relaunched.cachedAppearances[first.id] == nil)
+        let empty = CompanionPreferences(defaults: self.defaults(), systemDeviceName: "Sample phone")
+        empty.clearAppearance(hostID: "unknown")
+        #expect(empty.dispatcherDesktops == nil && empty.cachedAppearances.isEmpty)
+    }
+
+    @Test func cachedDispatcherIdentityRejectsForeignIconsAndReadsLegacyPreferences() throws {
+        var host = CompanionPreviewService.hosts(now: .now, dispatcher: true)[0]
+        let target = try #require(host.dispatcherAgent?.id)
+        host.dispatcher?.agent?.icon = .inline(host: host.id, kind: .agent, id: target.agentID, data: Data([1]))
+        host.dispatcher?.agent?.color = "#224488"; host.dispatcher?.agent?.emoji = "🌱"
+        let expected = try #require(CompanionDispatcherDesktop(host: host))
+        let roundTrip = try JSONDecoder().decode(CompanionDispatcherDesktop.self, from: JSONEncoder().encode(expected))
+        #expect(roundTrip == expected)
+        var foreign = expected
+        foreign.icon = .inline(host: "different-host", kind: .agent, id: target.agentID, data: Data([1]))
+        let rejected = try JSONDecoder().decode(CompanionDispatcherDesktop.self, from: JSONEncoder().encode(foreign))
+        #expect(rejected.icon == nil && rejected.target == target)
+        let legacy = try JSONDecoder().decode(CompanionDispatcherDesktop.self,
+            from: Data(#"{"id":"legacy-host","name":"Sample desktop","displayName":"Sample Dispatcher"}"#.utf8))
+        #expect(legacy.displayName == "Sample Dispatcher")
+        #expect(legacy.icon == nil && legacy.color == nil && legacy.emoji == nil && legacy.target == nil)
+    }
+
     @Test func boundsHostsAndDisabledSyntheticServicesDoNotPersist() {
         let cache = CompanionAppearanceCache(defaults: defaults())
         for n in 0..<20 { cache.remember(hostID: "sample-\(n)", theme: .clubhouse, icons: .init()) }
