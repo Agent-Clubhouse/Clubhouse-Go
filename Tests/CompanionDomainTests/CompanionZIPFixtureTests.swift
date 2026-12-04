@@ -12,7 +12,7 @@ import ClubhouseTransport
     @Test func publishedFixtureProvenanceAndCapabilityArePinned() throws {
         let source = try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: directory.appendingPathComponent("received-artifact-previews-v1.SOURCE.json")))
         let data = try Data(contentsOf: directory.appendingPathComponent("received-artifact-previews-v1.json"))
-        #expect(source["commit"]?.string == "aa56c49f48bcf8321e873942e1a5b5ea697bdee6")
+        #expect(source["commit"]?.string == "4e9e665d6e5550f30dabc2684e761ebb1732e637")
         #expect(source["path"]?.string == "test/fixtures/annex-mobile/received-artifact-previews-v1.json")
         #expect(source["sha256"]?.string == SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
         let fixture = try fixture()
