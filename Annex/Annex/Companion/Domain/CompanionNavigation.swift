@@ -30,6 +30,12 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
         emoji = host.dispatcherAgent?.emoji
     }
 
+    var clearingAppearance: Self {
+        var next = self
+        next.icon = nil; next.color = nil; next.emoji = nil
+        return next
+    }
+
     private enum CodingKeys: String, CodingKey { case id, name, displayName, target, icon, color, emoji }
 
     init(from decoder: any Decoder) throws {
@@ -121,6 +127,10 @@ struct CompanionNavigation {
             if tab == .dispatcher { tab = .home }
         }
         for key in paths.keys { paths[key]?.removeAll { !ids.contains($0.hostID) } }
+    }
+
+    mutating func clearAppearance(on hostIDs: Set<String>) {
+        dispatcherDesktops = dispatcherDesktops.map { hostIDs.contains($0.id) ? $0.clearingAppearance : $0 }
     }
 
     mutating func update(hosts: [CompanionHost]) {

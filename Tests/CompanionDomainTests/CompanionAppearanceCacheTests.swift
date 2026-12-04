@@ -125,8 +125,15 @@ import Testing
         cache.remember(hostID: hostID, theme: theme, icons: .init(agents: [target.agentID: icon]))
         let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
         let desktop = try #require(CompanionDispatcherDesktop(host: seed))
-        preferences.dispatcherDesktops = [desktop]
-        var navigation = CompanionNavigation(lastTab: .dispatcher, cached: [desktop], lastHostID: hostID, lastDispatcherHostID: hostID)
+        var otherSeed = seed; otherSeed.id = "other-desktop"
+        otherSeed.dispatcher?.agent?.id = .init(hostID: otherSeed.id, projectID: target.projectID, agentID: target.agentID)
+        otherSeed.dispatcher?.agent?.icon = nil
+        let other = try #require(CompanionDispatcherDesktop(host: otherSeed))
+        cache.remember(hostID: other.id, theme: .clubhouse, icons: .init())
+        preferences.refreshAppearanceCache()
+        let otherAppearance = preferences.cachedAppearances[other.id]
+        preferences.dispatcherDesktops = [desktop, other]
+        var navigation = CompanionNavigation(lastTab: .dispatcher, cached: [desktop, other], lastHostID: hostID, lastDispatcherHostID: hostID)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = await ScriptedAnnexTransport()
@@ -139,21 +146,35 @@ import Testing
         await service.register(registration)
         try await harness.waitUntil { harness.host?.connection == .offline }
         #expect(harness.host?.theme?.id == "discarded-theme")
+        service.clearAppearance(hostID: hostID)
         preferences.clearAppearance(hostID: hostID)
+        // Even a stale write arriving before Root's observer cannot resurrect chrome on disk.
+        preferences.dispatcherDesktops = navigation.dispatcherDesktops
+        #expect(preferences.dispatcherDesktops?.first?.icon == nil)
+        navigation.clearAppearance(on: preferences.clearedAppearanceHostIDs)
         await service.register(registration)
         try await harness.waitUntil { harness.host?.connection == .offline }
         navigation.update(hosts: store.hosts)
         preferences.dispatcherDesktops = navigation.dispatcherDesktops
-        let current = try #require(navigation.dispatcherDesktops.first)
+        let current = try #require(navigation.dispatcherDesktops.first { $0.id == hostID })
         #expect(current.target == desktop.target && current.displayName == desktop.displayName)
         #expect(current.icon == nil && current.color == nil && current.emoji == nil)
         #expect(harness.host?.theme == nil)
         let fresh = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
         #expect(fresh.cachedAppearances[hostID] == nil)
-        let reloaded = try #require(fresh.dispatcherDesktops?.first)
+        let reloaded = try #require(fresh.dispatcherDesktops?.first { $0.id == hostID })
         #expect(reloaded.target == desktop.target && reloaded.displayName == desktop.displayName)
         #expect(reloaded.icon == nil && reloaded.color == nil && reloaded.emoji == nil)
         #expect(await transport.connectCount == 0, "The replacement snapshot stays held")
+        #expect(navigation.dispatcherDesktops.first { $0.id == other.id } == other)
+        #expect(fresh.dispatcherDesktops?.first { $0.id == other.id } == other)
+        #expect(fresh.cachedAppearances[other.id] == otherAppearance)
+        // An authoritative report re-enables appearance persistence for this host only.
+        cache.remember(hostID: hostID, theme: .clubhouse, icons: .init(agents: [icon.id: icon]))
+        preferences.refreshAppearanceCache()
+        #expect(!preferences.clearedAppearanceHostIDs.contains(hostID))
+        preferences.dispatcherDesktops = [desktop, other]
+        #expect(CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone").dispatcherDesktops?.first?.icon == icon)
     }
 
     @Test func unknownReferenceIconMapsPreserveCacheButExplicitEmptyMapsClearIt() async {

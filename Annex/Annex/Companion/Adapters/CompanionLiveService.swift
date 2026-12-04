@@ -142,8 +142,8 @@ import ClubhouseTransport
         let appearance = appearanceCache.read()[id]
         if hosts[id] == nil, let appearance {
             iconCatalog[id] = appearance.icons
-            await iconStore.setReferences(appearance.icons.references, for: id)
         }
+        await iconStore.setReferences(iconCatalog[id]?.references ?? [], for: id)
         guard !Task.isCancelled, registrationIntents[id] == intent else { return }
         invalidateEvents(hostID: id)
         policyReads = policyReads.filter { $0.key.target.hostID != id }
@@ -1111,6 +1111,28 @@ import ClubhouseTransport
             hosts[hostID]?.connection = .failed(Self.readableError(error)); emitHosts()
         }
     }
+    /// Re-pairing keeps navigation identities but cannot retain the previous pairing's chrome.
+    /// Invalidate the old subscription before an awaited replacement registration can yield.
+    func clearAppearance(hostID: String) {
+        invalidateEvents(hostID: hostID)
+        appearanceCache.remove(hostID: hostID)
+        iconCatalog.removeValue(forKey: hostID)
+        guard var host = hosts[hostID] else { return }
+        host.theme = nil
+        for project in host.projects.indices {
+            host.projects[project].icon = nil
+            host.projects[project].color = nil; host.projects[project].emoji = nil
+            for agent in host.projects[project].agents.indices {
+                host.projects[project].agents[agent].icon = nil
+                host.projects[project].agents[agent].color = nil; host.projects[project].agents[agent].emoji = nil
+            }
+        }
+        host.dispatcher?.agent?.icon = nil
+        host.dispatcher?.agent?.color = nil; host.dispatcher?.agent?.emoji = nil
+        hosts[hostID] = host
+        emitHosts()
+    }
+
     func remove(hostID: String) {
         registrationIntents.removeValue(forKey: hostID)
         policyReads = policyReads.filter { $0.key.target.hostID != hostID }

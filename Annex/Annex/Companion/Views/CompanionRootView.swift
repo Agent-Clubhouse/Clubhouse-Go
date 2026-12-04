@@ -48,6 +48,7 @@ struct CompanionRootView: View {
         var navigation = CompanionNavigation(lastTab: preferences.lastTab, cached: preferences.dispatcherDesktops,
                                              lastHostID: preferences.lastHostID, lastDispatcherHostID: preferences.lastDispatcherHostID)
         navigation.update(hosts: store.hosts)
+        navigation.clearAppearance(on: preferences.clearedAppearanceHostIDs)
         if let target = store.selection { navigation.open(target, hosts: store.hosts) }
         _navigation = State(initialValue: navigation)
         _decisionsLifetime = State(initialValue: CompanionStateLifetime { [store] in
@@ -146,6 +147,9 @@ struct CompanionRootView: View {
             preferences.pruneAgentCollapse(hosts: hosts)
             preferences.pruneRecentAgents(hosts: hosts)
         }
+        .onChange(of: preferences.clearedAppearanceHostIDs, initial: true) { _, ids in
+            navigation.clearAppearance(on: ids)
+        }
         .onChange(of: store.selection) { _, target in
             AnnexTelemetry.shared.record(.navigation)
             // A selection made elsewhere (a newly started agent) opens in the current tab.
@@ -163,6 +167,7 @@ struct CompanionRootView: View {
         }
         .onChange(of: store.hosts) { previous, hosts in
             navigation.update(hosts: hosts)
+            navigation.clearAppearance(on: preferences.clearedAppearanceHostIDs)
             let removedHost = !Set(previous.map(\.id)).isSubset(of: Set(hosts.map(\.id)))
             if removedHost || hosts.contains(where: { $0.dispatcher != nil || $0.connection.canOperate }) {
                 preferences.dispatcherDesktops = navigation.dispatcherDesktops

@@ -216,6 +216,7 @@ import ClubhouseTransport
                                                    persistence: remember ? .persistent : .sessionOnly)
         store.invalidateFileStatsForPairing(hostID: host.hostID, inProgress: true)
         defer { store.invalidateFileStatsForPairing(hostID: host.hostID) }
+        service.clearAppearance(hostID: host.hostID)
         preferences.clearAppearance(hostID: host.hostID)
         preferences.saveDeviceName()
         if remember { sessionHosts.remove(host.hostID) }

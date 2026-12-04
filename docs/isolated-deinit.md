@@ -271,3 +271,5 @@ Their existing empty ARC-only deinits gain no cleanup work.
 | Class | Policy | Reviewed ownership |
 | --- | --- | --- |
 | `CompanionColdAppearanceService` | arc_only | DEBUG-only cache value (optional thread-safe UserDefaults), optional Sendable icon reference, Bool and AsyncStream continuation of value-only events. The stream builder is synchronous and installs no termination callback; no UIKit owner, image, client or registry is retained. Its empty nonisolated deinit does no work. Fixture Store owns only this synthetic service. |
+
+The #644 re-pair appearance invalidation in `CompanionPreferences` retains only a `Set<String>` of host identifiers until a fresh authoritative appearance report; it adds no callback, UI owner or teardown resource.

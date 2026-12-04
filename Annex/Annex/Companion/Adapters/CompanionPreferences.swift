@@ -27,6 +27,7 @@ import UIKit
         static let expandedFolds = "companion.expandedFolds"
     }
     @ObservationIgnored let appearanceCache: CompanionAppearanceCache
+    private(set) var clearedAppearanceHostIDs: Set<String> = []
     private(set) var cachedAppearances: [String: CompanionHostAppearance]
     @ObservationIgnored private var appearanceData: Data?
     @ObservationIgnored private let defaults: UserDefaults
@@ -54,7 +55,11 @@ import UIKit
         if retained != recentAgents { recentAgents = retained }
     }
     var dispatcherDesktops: [CompanionDispatcherDesktop]? {
-        didSet { defaults.set(try? JSONEncoder().encode(dispatcherDesktops), forKey: Key.dispatcherDesktops) }
+        didSet {
+            // A retained navigation value may write back before its invalidation observer runs.
+            dispatcherDesktops = dispatcherDesktops?.map { clearedAppearanceHostIDs.contains($0.id) ? $0.clearingAppearance : $0 }
+            defaults.set(try? JSONEncoder().encode(dispatcherDesktops), forKey: Key.dispatcherDesktops)
+        }
     }
     var projectSort: CompanionProjectSort { didSet { defaults.set(projectSort.rawValue, forKey: Key.projectSort) } }
     var projectOrder: [String] { didSet { defaults.set(projectOrder, forKey: Key.projectOrder) } }
@@ -179,18 +184,22 @@ import UIKit
         appearanceData = data
         let next = appearanceCache.read()
         if next != cachedAppearances { cachedAppearances = next }
+        // Only a fresh service report can repopulate a removed cache entry.
+        clearedAppearanceHostIDs.subtract(next.keys)
     }
     func retainAppearance(on hostIDs: Set<String>) {
         appearanceCache.retain(hostIDs: hostIDs)
+        clearedAppearanceHostIDs.formIntersection(hostIDs)
         refreshAppearanceCache()
     }
     func clearAppearance(hostID: String) {
+        clearedAppearanceHostIDs.insert(hostID)
         appearanceCache.remove(hostID: hostID)
         refreshAppearanceCache()
         if let desktops = dispatcherDesktops {
             dispatcherDesktops = desktops.map { desktop in
                 guard desktop.id == hostID else { return desktop }
-                var next = desktop; next.icon = nil; next.color = nil; next.emoji = nil; return next
+                return desktop.clearingAppearance
             }
         }
     }
