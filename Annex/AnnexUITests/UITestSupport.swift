@@ -71,6 +71,28 @@ class ReliableUITestCase: XCTestCase {
         return app
     }
 
+    /// A cold or sheet-restored Simulator keyboard can exist below the window. Require
+    /// the actual editing viewport before taking keyboard-sensitive geometry or pixel proof.
+    func requireVisibleKeyboard(_ app: XCUIApplication, for composer: XCUIElement,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(composer.debugDescription.contains("Keyboard Focused"),
+                      "The native editor owns focus before keyboard proof", file: file, line: line)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), file: file, line: line)
+        let visible = NSPredicate { _, _ in
+            keyboard.exists && app.frame.contains(keyboard.frame)
+        }
+        if !waitFor(keyboard, visible, timeout: 2) {
+            let original = composer.value as? String
+            composer.typeText(" ")
+            composer.typeText(XCUIKeyboardKey.delete.rawValue)
+            XCTAssertEqual(composer.value as? String, original,
+                           "Keyboard setup preserves the exact draft", file: file, line: line)
+        }
+        XCTAssertTrue(waitFor(keyboard, visible, timeout: 5),
+                      "The keyboard is actually on screen before proof", file: file, line: line)
+    }
+
     /// Fails the test, rather than letting the allowance kill it, once it is close to running out of time.
     func checkTimeLeft(_ step: @autoclosure () -> String, file: StaticString = #filePath, line: UInt = #line) {
         guard Date() > deadline else { return }

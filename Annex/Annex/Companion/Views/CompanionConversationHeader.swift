@@ -174,58 +174,6 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
     }
 }
 
-extension View {
-    /// Glass behind the content, over the theme's opaque card. Bare glass took on the brightness of the transcript
-    /// scrolled beneath it (the dark theme's label fell to 1.5:1), and content inside a glass effect is restyled,
-    /// which dimmed avatars and status colours. Here the content is untouched, and the palette keeps its label and
-    /// secondary label at 4.5:1 or better against the card.
-    func companionCardGlass<S: Shape>(_ shape: S, interactive: Bool = false) -> some View {
-        background { CompanionCardGlass(shape: shape, interactive: interactive, scrim: 1) }
-    }
-
-    /// The chat chrome's glass (#642): the system glass over a see-through scrim of the theme's card, so the surface
-    /// reads as glass while the card colour under the label keeps it at the palette's 7:1 label contrast (#534/#633).
-    /// The glass is drawn behind the content, in the palette's own colour scheme, so it never takes the system
-    /// appearance's light glass under a dark theme.
-    func companionChromeGlass<S: Shape>(_ shape: S, interactive: Bool = false) -> some View {
-        background { CompanionCardGlass(shape: shape, interactive: interactive, scrim: CompanionChromeGlass.scrim) }
-    }
-
-    /// System interactive glass tinted by the active palette, matching the native toolbar controls.
-    /// Keep labels outside the effect so their semantic theme colours retain their contrast.
-    func companionToolbarCard() -> some View { modifier(CompanionToolbarCard()) }
-}
-
-enum CompanionChromeGlass {
-    /// How much of the theme's card colour sits under chrome glass. Enough that the label's 7:1 against the card
-    /// holds above 4.5:1 over the brightest transcript content the glass can pick up, measured in CompanionGlassSchemeUITests.
-    static let scrim = 0.55
-}
-
-private struct CompanionToolbarCard: ViewModifier {
-    @Environment(\.companionPalette) private var palette
-    func body(content: Content) -> some View {
-        content
-            .background {
-                Capsule().fill(.clear)
-                    .glassEffect(.regular.tint(Color(palette.card).opacity(CompanionChromeGlass.scrim)).interactive(), in: Capsule())
-            }
-            .environment(\.colorScheme, palette.isDark ? .dark : .light)
-    }
-}
-
-private struct CompanionCardGlass<S: Shape>: View {
-    let shape: S
-    let interactive: Bool
-    let scrim: Double
-    @Environment(\.companionPalette) private var palette
-    var body: some View {
-        let glass = shape.fill(Color(palette.card).opacity(scrim))
-            .glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
-        if scrim < 1 { glass.environment(\.colorScheme, palette.isDark ? .dark : .light) } else { glass }
-    }
-}
-
 /// Stacks the details disclosure above the other-agent banner. The banner keeps its natural height; the
 /// disclosure takes a bounded share of what's left above the composer and scrolls within that.
 /// Nothing measured is stored in State or fed back into the disclosure's own reservation.
@@ -325,7 +273,7 @@ struct CompanionConversationDetailsCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .companionCardGlass(RoundedRectangle(cornerRadius: 20))
+        .companionFloatingSurface()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("companion-chat-details")
     }

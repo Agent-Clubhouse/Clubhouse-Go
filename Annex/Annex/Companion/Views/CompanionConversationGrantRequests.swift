@@ -240,7 +240,7 @@ struct CompanionConversationGrantRequests: View {
             .accessibilityIdentifier("companion-grant-review")
         }
         .padding(.horizontal, 12).padding(.vertical, 4)
-        .companionCardGlass(RoundedRectangle(cornerRadius: 20))
+        .companionFloatingSurface()
         .padding(.horizontal, 16).padding(.vertical, 6)
     }
 
@@ -256,7 +256,7 @@ struct CompanionConversationGrantRequests: View {
                     CompanionGrantRequestActions(request: request, store: store, showsOpenChat: false)
                 }
                 .padding(12)
-                .companionCardGlass(RoundedRectangle(cornerRadius: 20))
+                .companionFloatingSurface()
                 .accessibilityElement(children: .contain)
             }
         }

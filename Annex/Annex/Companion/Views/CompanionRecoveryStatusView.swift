@@ -121,7 +121,7 @@ struct CompanionCompactConnectionBanner<Actions: View>: View {
         .font(.subheadline)
         .foregroundStyle(Color(palette.label))
         .padding(.horizontal, 12)
-        .companionCardGlass(RoundedRectangle(cornerRadius: 20))
+        .companionFloatingSurface()
     }
 
     private func headline(wrapping: Bool) -> some View {

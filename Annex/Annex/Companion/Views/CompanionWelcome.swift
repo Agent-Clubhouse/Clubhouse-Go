@@ -77,23 +77,25 @@ struct CompanionDemoView: View {
     var body: some View {
         CompanionRootView(store: store, preferences: preferences, onPair: onPair, onSettings: {})
             .overlay(alignment: .bottom) {
-                // Floats above the tab bar so it never collides with a screen's own toolbar.
-                HStack(spacing: 10) {
-                    Label("Sample desktop", systemImage: "sparkles").font(.subheadline.weight(.semibold))
-                        .padding(.leading, 6)
-                    Spacer(minLength: 8)
-                    Button("Pair your Mac") {
-                        CompanionUIActions.record(.connectDesktop, on: .demo)
-                        onPair()
-                    }.buttonStyle(.glassProminent).companionProminentLabel()
-                    Button("Close demo", systemImage: "xmark") {
-                        CompanionUIActions.record(.close, on: .demo)
-                        onClose()
-                    }.labelStyle(.iconOnly).buttonStyle(.glass)
+                GlassEffectContainer(spacing: 4) {
+                    // Floats above the tab bar so it never collides with a screen's own toolbar.
+                    HStack(spacing: 10) {
+                        Label("Sample desktop", systemImage: "sparkles").font(.subheadline.weight(.semibold))
+                            .padding(.leading, 6)
+                        Spacer(minLength: 8)
+                        Button("Pair your Mac") {
+                            CompanionUIActions.record(.connectDesktop, on: .demo)
+                            onPair()
+                        }.buttonStyle(.borderedProminent).companionProminentLabel().buttonBorderShape(.capsule)
+                        Button("Close demo", systemImage: "xmark") {
+                            CompanionUIActions.record(.close, on: .demo)
+                            onClose()
+                        }.labelStyle(.iconOnly).buttonStyle(.bordered).buttonBorderShape(.circle)
+                    }
+                    .padding(8)
+                    .companionFloatingSurface()
+                    .padding(.horizontal, 16).padding(.bottom, 92)
                 }
-                .padding(8)
-                .glassEffect(.regular, in: .capsule)
-                .padding(.horizontal, 16).padding(.bottom, 92)
             }
     }
 }

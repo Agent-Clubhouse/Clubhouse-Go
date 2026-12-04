@@ -175,8 +175,9 @@ import Vision
     }
 
     private func focus(_ app: XCUIApplication) {
-        element(app, "companion-composer").tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let composer = element(app, "companion-composer")
+        composer.tap()
+        requireVisibleKeyboard(app, for: composer)
     }
 
     /// AX exposes the transcript's full frame under the header, footer and keyboard.

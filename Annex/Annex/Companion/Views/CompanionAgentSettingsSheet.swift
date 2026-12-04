@@ -160,6 +160,7 @@ struct CompanionAgentContextMenu: View {
 struct CompanionWakeButtons: View {
     @Bindable var store: CompanionStore
     let target: CompanionTarget
+    var onGlass = false
     @Environment(\.companionTelemetryScreen) private var screen
     var body: some View {
         let choices = store.wakeChoices(for: target)
@@ -170,7 +171,10 @@ struct CompanionWakeButtons: View {
             }
                 .disabled(!store.canWake(target))
                 .accessibilityIdentifier(index == 0 ? "companion-wake" : "companion-wake-\(choice.rawValue)")
-            if index == 0 { button.buttonStyle(.glassProminent).companionProminentLabel() } else { button.buttonStyle(.bordered).buttonBorderShape(.capsule) }
+            if index == 0 {
+                if onGlass { button.buttonStyle(.borderedProminent).companionProminentLabel().buttonBorderShape(.capsule) }
+                else { button.buttonStyle(.glassProminent).companionProminentLabel() }
+            } else { button.buttonStyle(.bordered).buttonBorderShape(.capsule) }
         }
     }
 }
@@ -942,7 +946,7 @@ struct CompanionCreatedAgentNotice: View {
                         CompanionUIActions.record(.wakeAgent, on: screen)
                         onWakeWithMessage()
                     }
-                        .buttonStyle(.glassProminent).companionProminentLabel()
+                        .buttonStyle(.borderedProminent).companionProminentLabel().buttonBorderShape(.capsule)
                         .accessibilityIdentifier("companion-wake-with-message")
                     // Or wake it without one. A new agent has no session yet, so this is Start New Session.
                     ForEach(store.wakeChoices(for: agent.id)) { choice in
@@ -950,7 +954,7 @@ struct CompanionCreatedAgentNotice: View {
                             CompanionUIActions.wake(choice, on: screen)
                             Task { await store.wake(agent.id, choice) }
                         }
-                            .buttonStyle(.glass).disabled(!store.mayWake(agent.id))
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule).disabled(!store.mayWake(agent.id))
                             .accessibilityIdentifier("companion-created-wake-\(choice.rawValue)")
                     }
                 }
@@ -963,7 +967,7 @@ struct CompanionCreatedAgentNotice: View {
                 .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(Color(palette.secondaryLabel))
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .companionFloatingSurface()
         .padding(.horizontal, 16).padding(.bottom, 8)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("companion-created-agent")

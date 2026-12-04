@@ -56,7 +56,7 @@ struct CompanionConversationPendingDecisions: View {
                 .accessibilityAction(named: "Next request") { select(1, queue: queue, index: index) }
                 .disabled(review != nil)
                 .padding(.horizontal, 12).padding(.vertical, usesTightAccessibilityRows ? 1 : 4)
-                .companionCardGlass(RoundedRectangle(cornerRadius: 20))
+                .companionFloatingSurface()
                 #if DEBUG
                 // Inside the card's own bounds, so the exported metrics never widen the tray's frame.
                 .overlay(alignment: .center) { fitMetrics }
