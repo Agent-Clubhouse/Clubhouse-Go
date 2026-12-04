@@ -103,6 +103,7 @@ extension QuickSpawnV2LiveTests {
     }
     @Test func anUnreadableOptionsViewCannotAuthorizeV2Creation() async throws {
         let h = try await harness(declared: true); defer { h.stop() }
+        _ = try await h.service.createOptions(for: h.project)
         await h.transport.setRead("createOptions", .object([:]))
         await #expect(throws: CompanionServiceError.self) { try await h.service.createOptions(for: h.project) }
         await #expect(throws: CompanionServiceError.self) {
@@ -131,5 +132,60 @@ extension QuickSpawnV2LiveTests {
         #expect(posts.count == 1 && fields["contractVersion"] == .integer(2))
         #expect(fields["parentAgentId"] == .string("agent") && fields["access"] == .string("auto"))
         #expect(fields["orchestrator"] == nil, "An inherited parent provider is not replaced with a guessed explicit override")
+    }
+}
+
+
+extension QuickSpawnV2LiveTests {
+    @Test func aReloadInFlightRetiresThePreviousQuickStartAuthority() async throws {
+        let h = try await harness(declared: true); defer { h.stop() }
+        _ = try await h.service.createOptions(for: h.project)
+        await h.transport.holdNextRead("createOptions", returning: try ContractFixtures.body("create-options.json"))
+        let read = Task { try await h.service.createOptions(for: h.project) }
+        try await h.waitUntil { await h.transport.isReadPaused("createOptions") }
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.spawn(.init(project: h.project, prompt: "Wait for options", provider: "claude-code", model: nil,
+                clientCommandID: "in-flight-options", contractVersion: 2, access: .auto))
+        }
+        #expect(await h.transport.executed.isEmpty)
+        await h.transport.resumeRead("createOptions")
+        _ = try await read.value
+        await h.transport.enqueue(.completed(.object(["id": .string("quick-current")])))
+        _ = try await h.service.spawn(.init(project: h.project, prompt: "Current options", provider: "claude-code", model: nil,
+            clientCommandID: "current-options", contractVersion: 2, access: .auto))
+        #expect(await h.transport.executed.count == 1)
+    }
+
+    @Test func aLateOlderReadCannotRestoreAuthorityAfterANewerFailedRead() async throws {
+        let h = try await harness(declared: true); defer { h.stop() }
+        _ = try await h.service.createOptions(for: h.project)
+        await h.transport.holdNextRead("createOptions", returning: try ContractFixtures.body("create-options.json"))
+        let old = Task { try await h.service.createOptions(for: h.project) }
+        try await h.waitUntil { await h.transport.isReadPaused("createOptions") }
+        await h.transport.setRead("createOptions", .object([:]))
+        await #expect(throws: CompanionServiceError.self) { try await h.service.createOptions(for: h.project) }
+        await h.transport.resumeRead("createOptions")
+        await #expect(throws: CompanionServiceError.self) { try await old.value }
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.spawn(.init(project: h.project, prompt: "Old options", provider: "claude-code", model: nil,
+                clientCommandID: "superseded-options", contractVersion: 2, access: .auto))
+        }
+        #expect(await h.transport.executed.isEmpty)
+    }
+
+    @Test func aFailedReloadDoesNotReplaceTheOriginalCommandsReceiptRecovery() async throws {
+        let h = try await harness(declared: true); defer { h.stop() }
+        _ = try await h.service.createOptions(for: h.project)
+        let request = CompanionSpawnRequest(project: h.project, prompt: "Original request", provider: "claude-code", model: nil,
+            clientCommandID: "retain-original", contractVersion: 2, access: .auto)
+        await h.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: request.clientCommandID)))
+        await #expect(throws: CompanionServiceError.self) { try await h.service.spawn(request) }
+        await h.transport.setRead("createOptions", .object([:]))
+        await #expect(throws: CompanionServiceError.self) { try await h.service.createOptions(for: h.project) }
+        await h.transport.enqueue(.completed(.object(["id": .string("original-created")])))
+        _ = try await h.service.spawn(request)
+        let commands = await h.transport.executed
+        #expect(commands.count == 2 && commands[0].commandID == commands[1].commandID)
+        #expect(try commands[0].encoded() == commands[1].encoded(), "Recovery passes the original command to GET-only transport recovery")
     }
 }
