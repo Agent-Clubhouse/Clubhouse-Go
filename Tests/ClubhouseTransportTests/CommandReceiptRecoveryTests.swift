@@ -298,7 +298,7 @@ extension CommandReceiptRecoveryTests {
             _ = try await transport.execute(command)
             Issue.record("The pre-connection failure must be surfaced")
         } catch {
-            #expect(error as? AnnexTransportError != .commandOutcomeUnknown(commandID: command.commandID),
+            #expect(error as? AnnexTransportError == .commandNotSent,
                 "A failure before connecting proves the command was not sent")
         }
         #expect(await io.requests.map { $0.httpMethod ?? "GET" } == ["GET", "POST"],

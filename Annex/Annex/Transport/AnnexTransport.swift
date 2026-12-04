@@ -395,6 +395,13 @@ public actor AnnexTransport: AnnexTransporting {
                 commands[key]?.receipt = receipt
                 return receipt
             } catch {
+                if let failure = error as? URLError,
+                   [.cannotFindHost, .cannotConnectToHost, .notConnectedToInternet].contains(failure.code) {
+                    // No connection was established. Retire the reservation so a person's
+                    // next attempt may send the identical command instead of querying a receipt.
+                    commands.removeValue(forKey: key)
+                    throw AnnexTransportError.commandNotSent
+                }
                 // Cancellation after dispatch cannot prove the server did not execute.
                 guard receiptProtocol, !Task.isCancelled, commands[key]?.recoveryAllowed == true else {
                     throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
