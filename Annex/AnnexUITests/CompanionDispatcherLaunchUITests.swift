@@ -150,7 +150,7 @@ import XCTest
         XCTAssertTrue(element(app, "terminal-output").waitForNonExistence(timeout: 10), "The terminal went with the browser")
         XCTAssertFalse(app.buttons["Close"].exists, "The in-app browser is gone")
         screenshot(app, "after the outside clear")
-        app.buttons["Cancel"].tap()
+        app.buttons["Close"].tap()
         XCTAssertTrue(app.navigationBars["Message Dispatcher"].waitForNonExistence(timeout: 10))
 
         // The stale-browser oracle: Open presents Safari again, though the old page never reported back.

@@ -1150,7 +1150,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         scrollDetailsRow(openSettings, in: sheet, app: app)
         waitAndTap(openSettings, until: element("agent-settings-summary"), timeout: 10, "Details links to the agent's settings")
         waitAndTap(sheet.navigationBars.buttons.element(boundBy: 0), until: openSettings, timeout: 5)
-        waitAndTap(sheet.buttons["Done"], untilGone: openSettings)
+        waitAndTap(sheet.buttons["Close"], untilGone: openSettings)
     }
 
     func testAgentDetailsSheetForAnAgentWithoutSession() {
@@ -1472,7 +1472,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             if name.hasSuffix(".png") { XCTAssertTrue(app.buttons["Copy image"].exists) }
             contentAcceptanceCapture(app, name: "Cancelled native Share returned to original preview \(name)")
             let done = app.buttons["companion-preview-done"]
-            XCTAssertEqual(done.label, "Done")
+            XCTAssertEqual(done.label, "Close")
             XCTAssertTrue(done.isHittable && app.frame.contains(done.frame))
             done.tap()
             XCTAssertTrue(app.buttons["companion-preview-done"].waitForNonExistence(timeout: 5))

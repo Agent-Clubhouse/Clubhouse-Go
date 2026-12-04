@@ -173,7 +173,7 @@ struct CompanionContentHint: View {
     }
 }
 
-private struct CompanionContentView: View {
+struct CompanionContentView: View {
     let reference: CompanionContentReference
     let store: CompanionStore
     let target: CompanionTarget
