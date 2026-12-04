@@ -5,18 +5,7 @@ import CryptoKit
 /// Exercises the real Release welcome-demo chat route, with no Debug launch arguments or app-side test switch.
 @MainActor final class CompanionHTMLReleaseUITests: XCTestCase {
     func testReleaseChatRendersInlinePagesWithoutPreviewFlagsAndKeepsRemoteOff() {
-        continueAfterFailure = false
-        executionTimeAllowance = 240
-        XCUIDevice.shared.orientation = .portrait
-        let app = XCUIApplication()
-        app.launchArguments = []
-        app.launch()
-        let demo = app.buttons["Look around first"]
-        XCTAssertTrue(demo.waitForExistence(timeout: 20)); demo.tap()
-        let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
-        reveal(river, app: app, direction: .up)
-        XCTAssertTrue(river.isHittable); river.tap()
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch.waitForExistence(timeout: 10))
+        let app = openDemoAgent()
         let cases = [
             ("a-cdn-chart.html", "Quarterly chart", "0f03634ced5874587f1ed6ccb9a03d261677a400d610b4231e071c6a9b5311a6"),
             ("b-web-font-image.html", "A page with a web font and an image", "55c2acf93ad3e276dbfa3bb86efb20a9c0546c6c2700b35290339fc4dc43925b"),
@@ -51,6 +40,40 @@ import CryptoKit
             XCTAssertEqual(SHA256.hash(data: Data((source.value as? String ?? "").utf8)).map { String(format: "%02x", $0) }.joined(), digest)
             app.buttons["companion-preview-done"].tap()
         }
+    }
+    func testReleaseBrowserFallbackLeavesSandboxAndReturnsToExactSource() {
+        let app = openDemoAgent()
+        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", "c-inline-report.html")).firstMatch
+        reveal(chip, app: app, direction: .down)
+        XCTAssertTrue(chip.isHittable); chip.tap()
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10))
+        app.buttons["Open in browser (leaves the sandbox)"].tap()
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        let browser = app.webViews.firstMatch
+        XCTAssertTrue(browser.staticTexts["Total: 80"].waitForExistence(timeout: 15))
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Release explicit Safari outside sandbox"; capture.lifetime = .keepAlways; add(capture)
+        close.tap()
+        XCTAssertTrue(browser.waitForNonExistence(timeout: 5))
+        let source = app.textViews["companion-file-source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        XCTAssertEqual(SHA256.hash(data: Data((source.value as? String ?? "").utf8)).map { String(format: "%02x", $0) }.joined(), "c295632f70320b1dd4db54421035a30acbce72aaf692a31f5323e29ffc550795")
+    }
+    private func openDemoAgent() -> XCUIApplication {
+        continueAfterFailure = false
+        executionTimeAllowance = 240
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = []
+        app.launch()
+        let demo = app.buttons["Look around first"]
+        XCTAssertTrue(demo.waitForExistence(timeout: 20)); demo.tap()
+        let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
+        reveal(river, app: app, direction: .up)
+        XCTAssertTrue(river.isHittable); river.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch.waitForExistence(timeout: 10))
+        return app
     }
     private enum Direction: Equatable { case up, down }
     private func reveal(_ element: XCUIElement, app: XCUIApplication, direction: Direction) {
