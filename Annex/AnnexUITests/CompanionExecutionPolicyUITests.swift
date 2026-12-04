@@ -49,10 +49,22 @@ import XCTest
         app.typeKey(.escape, modifierFlags: [])
         let dismissed = apply.waitForNonExistence(timeout: 5)
         recordCancellation(app, method: "Hardware Escape", dismissed: dismissed, policy: sandbox.exists ? sandbox.label : "not currently exposed")
-        XCTAssertTrue(dismissed)
+        // Strict expected failure: a fixed popover must report unexpected success.
+        let expected = XCTExpectedFailure.Options()
+        expected.isStrict = true
+        do {
+            let previous = continueAfterFailure
+            continueAfterFailure = true
+            defer { continueAfterFailure = previous }
+            XCTExpectFailure("Native iOS policy popover ignores hardware Escape; https://github.com/Agent-Clubhouse/Clubhouse-Go/issues/789", options: expected) {
+                XCTAssertTrue(dismissed)
+            }
+        }
+        // Clean up through the offered cancellation path; these safety checks stay required.
+        if !dismissed { cancelPolicyConfirmation(app) }
         XCTAssertEqual(sandbox.label, original)
         assertApplyCount(0, in: app)
-        capture(app, "Execution policy — hardware Escape applies nothing")
+        capture(app, "Execution policy — hardware Escape gap retains policy")
     }
     func testOfferedCancelPathDismissesWithoutApplyingOrChangingPolicy() {
         let app = open()
