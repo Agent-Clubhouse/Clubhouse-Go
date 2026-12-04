@@ -26,6 +26,9 @@ import UIKit
         static let collapsedAgents = "companion.collapsedAgents"
         static let expandedFolds = "companion.expandedFolds"
     }
+    @ObservationIgnored let appearanceCache: CompanionAppearanceCache
+    private(set) var cachedAppearances: [String: CompanionHostAppearance]
+    @ObservationIgnored private var appearanceData: Data?
     @ObservationIgnored private let defaults: UserDefaults
     /// The system's name for this phone (overridable in tests). Without the user-assigned-device-name entitlement iOS reports only "iPhone".
     let systemDeviceName: String
@@ -103,6 +106,9 @@ import UIKit
 
     init(defaults: UserDefaults = .standard, systemDeviceName: String? = nil) {
         self.defaults = defaults
+        appearanceCache = CompanionAppearanceCache(defaults: defaults)
+        appearanceData = appearanceCache.storedData
+        cachedAppearances = appearanceCache.read()
         self.systemDeviceName = systemDeviceName ?? Self.currentDeviceName()
         lastTab = (defaults.string(forKey: Key.lastTab).flatMap(CompanionTab.init(rawValue:)) ?? .home).destination
         recentAgents = Array((defaults.data(forKey: Key.recentAgents).flatMap { try? JSONDecoder().decode([CompanionTarget].self, from: $0) } ?? []).prefix(3))
@@ -167,14 +173,39 @@ import UIKit
         projectActivity[key] = date
     }
 
+    func refreshAppearanceCache() {
+        let data = appearanceCache.storedData
+        guard data != appearanceData else { return }
+        appearanceData = data
+        let next = appearanceCache.read()
+        if next != cachedAppearances { cachedAppearances = next }
+    }
+    func retainAppearance(on hostIDs: Set<String>) {
+        appearanceCache.retain(hostIDs: hostIDs)
+        refreshAppearanceCache()
+    }
+    func clearAppearance(hostID: String) {
+        appearanceCache.remove(hostID: hostID)
+        refreshAppearanceCache()
+        if let desktops = dispatcherDesktops {
+            dispatcherDesktops = desktops.map { desktop in
+                guard desktop.id == hostID else { return desktop }
+                var next = desktop; next.icon = nil; next.color = nil; next.emoji = nil; return next
+            }
+        }
+    }
+
     /// The colors a desktop sent, or the Clubhouse default until it has.
     func theme(forHost hostID: String?, hosts: [CompanionHost]) -> CompanionDesktopTheme {
-        hosts.first { $0.id == hostID }?.theme ?? .clubhouse
+        if let hostID, let cached = cachedAppearances[hostID],
+           !hosts.contains(where: { $0.id == hostID && $0.connection == .connected }) { return cached.theme }
+        return hosts.first { $0.id == hostID }?.theme ?? hostID.flatMap { cachedAppearances[$0]?.theme } ?? .clubhouse
     }
 
     /// The theme for screens that cover every desktop.
     func sharedTheme(hosts: [CompanionHost]) -> CompanionDesktopTheme {
-        let host = hosts.first { $0.id == lastHostID }?.id ?? hosts.first?.id
+        let preferred = lastTab == .dispatcher ? (lastDispatcherHostID ?? lastHostID) : lastHostID
+        let host = preferred.flatMap { id in hosts.contains(where: { $0.id == id }) || cachedAppearances[id] != nil ? id : nil } ?? hosts.first?.id
         return theme(forHost: host, hosts: hosts)
     }
 }

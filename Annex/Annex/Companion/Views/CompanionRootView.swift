@@ -142,6 +142,7 @@ struct CompanionRootView: View {
         .onChange(of: navigation.tab) { _, _ in mirrorSelection() }
         .onChange(of: navigation.visibleAgent) { _, _ in mirrorSelection() }
         .onChange(of: store.hosts, initial: true) { _, hosts in
+            preferences.refreshAppearanceCache()
             preferences.pruneAgentCollapse(hosts: hosts)
             preferences.pruneRecentAgents(hosts: hosts)
         }
@@ -155,6 +156,7 @@ struct CompanionRootView: View {
             guard let ids else { return }
             navigation.retainPairedDesktops(ids)
             preferences.retainRecentAgents(on: ids)
+            preferences.retainAppearance(on: ids)
             handleDispatcherLaunch()
             if preferences.dispatcherDesktops != nil { preferences.dispatcherDesktops = navigation.dispatcherDesktops }
             mirrorSelection()
@@ -302,8 +304,16 @@ struct CompanionRootView: View {
                     } else if store.hosts.contains(where: { $0.id == desktop.id && $0.dispatcher?.mcpOff != nil }) {
                         CompanionDispatcherUnavailableView(store: store, hostID: desktop.id)
                     } else {
-                        ProgressView("Loading the Dispatcher…")
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        VStack(spacing: 20) {
+                            CompanionIdentityFace(name: desktop.displayName, color: desktop.color,
+                                                  emoji: desktop.emoji, icon: desktop.icon, size: 72, cachedOnly: true)
+                            Text(desktop.displayName).font(.headline)
+                            ProgressView("Loading the Dispatcher…")
+                            Text("Waiting for \(desktop.name)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .companionBackground()
+                        .accessibilityIdentifier("dispatcher-cached-loading")
                     }
                 }
                 .opacity(navigation.dispatcherHostID == desktop.id ? 1 : 0)
@@ -329,6 +339,7 @@ struct CompanionRootView: View {
             conversations
         }
         return switcher
+        .companionTheme(preferences.theme(forHost: navigation.dispatcherHostID, hosts: store.hosts))
         .navigationTitle(navigation.dispatcherTitle(hosts: store.hosts))
         .navigationBarTitleDisplayMode(.inline)
         .companionTelemetryScreen(.dispatcher)

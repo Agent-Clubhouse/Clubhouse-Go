@@ -13,6 +13,9 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
     var name: String
     var displayName: String
     var target: CompanionTarget?
+    var icon: CompanionIconReference?
+    var color: String?
+    var emoji: String?
 
     var accessibilityLabel: String { "\(displayName) on \(name)" }
 
@@ -22,9 +25,12 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
         name = host.name
         displayName = host.dispatcherDisplayName
         target = dispatcher.liveAgent?.id
+        icon = host.dispatcherAgent?.icon
+        color = host.dispatcherAgent?.color
+        emoji = host.dispatcherAgent?.emoji
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, displayName, target }
+    private enum CodingKeys: String, CodingKey { case id, name, displayName, target, icon, color, emoji }
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -33,6 +39,10 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
         // Older preferences cached only the machine name.
         displayName = CompanionDispatcher.chatDisplayName(try container.decodeIfPresent(String.self, forKey: .displayName))
         target = try container.decodeIfPresent(CompanionTarget.self, forKey: .target)
+        let savedIcon = try container.decodeIfPresent(CompanionIconReference.self, forKey: .icon)
+        icon = savedIcon.flatMap { $0.host == id && CompanionIconMetadata.validVersion($0.version) ? $0 : nil }
+        color = try container.decodeIfPresent(String.self, forKey: .color)
+        emoji = try container.decodeIfPresent(String.self, forKey: .emoji)
     }
 }
 
