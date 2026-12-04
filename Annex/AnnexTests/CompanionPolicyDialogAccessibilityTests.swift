@@ -1,5 +1,6 @@
 #if DEBUG
 import SwiftUI
+import Combine
 import XCTest
 
 /// Exercises the native confirmationDialog presentation used by policy controls.
