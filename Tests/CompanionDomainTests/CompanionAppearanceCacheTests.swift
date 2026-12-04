@@ -77,6 +77,39 @@ import Testing
         #expect(await relaunched.image(for: key, points: 32) == nil, "Normal metadata authorization remains gated on current references")
     }
 
+    @Test func liveServiceHydratesOnlyChromeThenAuthoritativeSnapshotRefreshesAndClears() async throws {
+        let cache = CompanionAppearanceCache(defaults: defaults())
+        let hostID = LiveServiceHarness.hostID
+        var theme = CompanionDesktopTheme.clubhouse; theme.id = "sample-last-theme"
+        let key = CompanionIconReference.inline(host: hostID, kind: .agent, id: "agent", data: Data([1]))
+        cache.remember(hostID: hostID, theme: theme, icons: .init(agents: ["agent": key]))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = await ScriptedAnnexTransport()
+        let service = CompanionLiveService(iconStore: CompanionIconStore(directory: directory), appearanceCache: cache)
+        let store = CompanionStore(service: service)
+        let h = LiveServiceHarness(transport: transport, service: service, store: store)
+        defer { h.stop() }
+        store.start()
+        await service.suspend()
+        await service.register(.init(host: try LiveServiceHarness.trustedHost(), alias: "Sample desktop", transport: transport))
+        try await h.waitUntil { h.host?.connection == .offline }
+        #expect(h.host?.theme.id == "sample-last-theme")
+        #expect(h.host?.projects.isEmpty == true, "Appearance cache must never fabricate an agent/catalog")
+        #expect(await transport.connectCount == 0)
+        await service.resume()
+        try await h.waitUntil { h.host?.connection == .connected }
+        #expect(store.agent(for: h.target)?.icon == key, "First live catalog reuses the restored icon associations")
+        await transport.emit(h.snapshotEvent([
+            "theme": .object(["base": .string("#172020"), "text": .string("#ffffff"), "accent": .string("#008855")]),
+            "iconRefs": .object(["agents": .object([:]), "projects": .object([:])])
+        ]))
+        try await h.waitUntil { cache.read()[hostID]?.theme.accent == CompanionRGB(hex: "#008855") && cache.read()[hostID]?.icons.agents.isEmpty == true }
+        #expect(store.agent(for: h.target)?.icon == nil)
+        service.remove(hostID: hostID)
+        #expect(cache.read()[hostID] == nil)
+    }
+
     @Test func boundsHostsAndDisabledSyntheticServicesDoNotPersist() {
         let cache = CompanionAppearanceCache(defaults: defaults())
         for n in 0..<20 { cache.remember(hostID: "sample-\(n)", theme: .clubhouse, icons: .init()) }
