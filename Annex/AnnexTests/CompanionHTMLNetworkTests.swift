@@ -78,7 +78,7 @@ import Network
         let positiveBudget: TimeInterval = 15
         let warmupStart = Date()
         try await ruleProbe("<script>fetch('\(control.http)/warmup').catch(()=>{});</script>", rules: nil, servingTimeout: positiveBudget)
-        let warmed = await eventually({ control.snapshot.paths.contains("/warmup") }, timeout: positiveBudget)
+        let warmed = await eventually({ control.snapshot.paths.contains("/warmup") && self.view?.isLoading == false }, timeout: positiveBudget)
         recordPositiveControl(control, phase: "warmup", elapsed: Date().timeIntervalSince(warmupStart))
         guard warmed else {
             XCTFail("WebKit native warm-up is inconclusive; observed paths: \(control.snapshot.paths.sorted()). No denial claim is allowed.")
@@ -106,7 +106,7 @@ import Network
     }
     private func recordPositiveControl(_ trap: CompanionHTMLNetworkTrap, phase: String, elapsed: TimeInterval) {
         let snapshot = trap.snapshot
-        let receipt = XCTAttachment(string: "phase=\(phase); seconds=\(elapsed); nativePaths=\(snapshot.paths.sorted()); TCP=\(snapshot.tcpConnections); UDP=\(snapshot.datagrams); documentServed=\(coordinator?.document.served == true); retired=\(coordinator?.retired == true)")
+        let receipt = XCTAttachment(string: "phase=\(phase); seconds=\(elapsed); nativePaths=\(snapshot.paths.sorted()); TCP=\(snapshot.tcpConnections); UDP=\(snapshot.datagrams); documentServed=\(coordinator?.document.served == true); loading=\(String(describing: view?.isLoading)); retired=\(coordinator?.retired == true)")
         receipt.name = "Native positive-control readiness: " + phase
         receipt.lifetime = .keepAlways; add(receipt)
     }
