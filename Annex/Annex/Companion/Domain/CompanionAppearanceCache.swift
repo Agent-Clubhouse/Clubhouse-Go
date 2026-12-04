@@ -29,8 +29,8 @@ struct CompanionAppearanceCache {
     func remember(hostID: String, theme: CompanionDesktopTheme, icons: CompanionIconCatalog) {
         guard defaults != nil else { return }
         let bounded = CompanionIconCatalog(
-            projects: Dictionary(uniqueKeysWithValues: icons.projects.sorted { $0.key < $1.key }.prefix(256)),
-            agents: Dictionary(uniqueKeysWithValues: icons.agents.sorted { $0.key < $1.key }.prefix(256)))
+            projects: Dictionary(uniqueKeysWithValues: icons.projects.sorted { $0.key < $1.key }.prefix(256).map { ($0.key, $0.value) }),
+            agents: Dictionary(uniqueKeysWithValues: icons.agents.sorted { $0.key < $1.key }.prefix(256).map { ($0.key, $0.value) }))
         let next = CompanionHostAppearance(theme: theme, icons: bounded, updatedAt: .now)
         guard valid(next, hostID: hostID) else { return }
         var entries = read()
