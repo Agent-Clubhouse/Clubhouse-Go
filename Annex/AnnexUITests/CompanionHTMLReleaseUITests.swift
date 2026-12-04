@@ -77,6 +77,21 @@ import CryptoKit
     }
     private enum Direction: Equatable { case up, down }
     private func reveal(_ element: XCUIElement, app: XCUIApplication, direction: Direction) {
+        let transcript = app.otherElements["companion-transcript"].firstMatch
+        if element.identifier == "companion-content-link", transcript.exists {
+            // AX can report rows behind the floating approval/composer footer as hittable.
+            // Use the native transcript's clipped viewport and keep the WHOLE chip inside it.
+            for _ in 0..<16 {
+                let viewport = transcript.frame.insetBy(dx: 0, dy: 10)
+                if element.exists && element.isHittable && viewport.contains(element.frame) { return }
+                let distance = min(180, viewport.height * 0.35)
+                let dy = element.exists && element.frame.midY < viewport.midY ? distance : -distance
+                let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: viewport.midX, dy: viewport.midY))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)))
+            }
+            XCTFail("The entire file chip must be clear of native chrome before tapping")
+            return
+        }
         for search in [direction, direction == .up ? .down : .up] {
             for _ in 0..<8 {
                 if element.exists && element.isHittable { return }
