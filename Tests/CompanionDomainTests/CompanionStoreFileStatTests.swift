@@ -43,6 +43,9 @@ import Testing
         let old = try #require(store.fileStatScope(for: target))
         await store.requestFileStats(["sample.md"], in: old)
         #expect(store.confirmedFilePaths(in: old) == ["sample.md"])
+        service.suspended = true
+        let pending = Task { await store.requestFileStats(["late.md"], in: old) }
+        while service.reply == nil { await Task.yield() }
         switch change {
         case "removal":
             let hosts = store.hosts
@@ -54,6 +57,9 @@ import Testing
         case "roots": service.roots = .init(paths: ["/different"]); await store.load(target, force: true)
         default: service.sessionID = "different-session"; await store.load(target, force: true)
         }
+        service.reply?.resume(returning: ["late.md"]); service.reply = nil
+        await pending.value
+        service.suspended = false
         #expect(store.confirmedFilePaths(in: old).isEmpty)
         let count = service.requests.count
         await store.requestFileStats(["sample.md"], in: old)
@@ -78,6 +84,36 @@ import Testing
             await store.requestFileStats(["sample.md"], in: scope)
         }
         #expect(store.confirmedFilePaths(in: first).isEmpty) // global scope budget is eight
+        store.shutdown()
+    }
+
+    @Test func simultaneousRowsShareABatchAndOneCancellationKeepsTheOtherLease() async throws {
+        let (store, service, target) = await fixture()
+        service.suspended = true
+        let scope = try #require(store.fileStatScope(for: target))
+        let first = Task { await store.requestFileStats(["aa.md", "bb.md"], in: scope) }
+        let second = Task { await store.requestFileStats(["bb.md", "cc.md"], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        #expect(service.requests.count == 1)
+        #expect(Set(service.requests[0]) == ["aa.md", "bb.md", "cc.md"])
+        first.cancel()
+        service.reply?.resume(returning: ["aa.md", "bb.md", "cc.md"]); service.reply = nil
+        await first.value; await second.value
+        #expect(store.confirmedFilePaths(in: scope).isSuperset(of: ["bb.md", "cc.md"]))
+        store.shutdown()
+    }
+
+    @Test func hostAndAgentBoundariesCannotReuseConfirmation() async throws {
+        let (store, _, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        await store.requestFileStats(["sample.md"], in: scope)
+        var host = store.hosts[0]; host.id = "other-host"
+        store.apply(.hosts(store.hosts + [host]))
+        for other in [CompanionTarget(hostID: target.hostID, projectID: target.projectID, agentID: "other-agent"),
+                      CompanionTarget(hostID: host.id, projectID: target.projectID, agentID: target.agentID)] {
+            let otherScope = try #require(store.fileStatScope(for: other))
+            #expect(store.confirmedFilePaths(in: otherScope).isEmpty)
+        }
         store.shutdown()
     }
 

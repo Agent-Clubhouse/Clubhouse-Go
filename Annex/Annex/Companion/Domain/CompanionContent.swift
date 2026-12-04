@@ -15,10 +15,14 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
         return parts.count == 2 && parts[0].count == 64 && parts[0].allSatisfy { $0.isASCII && ($0.isNumber || ("a"..."f").contains(String($0))) }
             && ["png", "jpg", "gif", "webp", "svg"].contains(String(parts[1]))
     }
+    private static let filePattern = try? NSRegularExpression(pattern: #"`([^`\n]{1,1024})`|\]\(([^)\n]{1,1024})\)|([^\s\"'`<>()\[\]{}|,;]+)"#)
+    private static let locationPattern = try? NSRegularExpression(pattern: #"^(.+?)(?::[0-9]{1,7}(?:(?::|-)[0-9]{1,7})?|#L[0-9]{1,7}(?:-L?[0-9]{1,7})?)$"#)
     /// Bounded path candidates in prose, code spans and Markdown links. The desktop must confirm
     /// metadata before a candidate becomes a chip; preview bytes still require an explicit tap.
     static func files(in text: String) -> [Self] {
-        guard let regex = try? NSRegularExpression(pattern: #"`([^`\n]{1,1024})`|\]\(([^)\n]{1,1024})\)|([^\s\"'`<>()\[\]{}|,;]+)"#) else { return [] }
+        // Most transcript prose contains no path candidate. Avoid per-word regex/URL work there.
+        guard text.contains(".") || text.contains("/") || text.contains("\\") || text.contains("`") || text.contains("]("),
+              let regex = filePattern else { return [] }
         let bounded = String(text.prefix(64 * 1024)) as NSString
         var seen = Set<String>(); var result: [Self] = []
         for match in regex.matches(in: bounded as String, range: NSRange(location: 0, length: bounded.length)).prefix(4096) {
@@ -26,8 +30,8 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
             let index = isLink ? 2 : (match.range(at: 1).location != NSNotFound ? 1 : 3)
             var value = bounded.substring(with: match.range(at: index))
             if index == 3 {
-                value = value.replacingOccurrences(of: #"^\*+"#, with: "", options: .regularExpression)
-                    .replacingOccurrences(of: #"[.,:;!?*]+$"#, with: "", options: .regularExpression)
+                while value.first == "*" { value.removeFirst() }
+                while let last = value.last, ".,:;!?*".contains(last) { value.removeLast() }
             }
             let reference: Self
             if isLink {
@@ -49,6 +53,7 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
     /// Version numbers and tags (`v0.43.0-beta.10`, `1.2.3`), numeric suffixes (`notes.10`), issue refs and
     /// commit hashes stay plain text instead of becoming chips that resolve to nothing on the desktop.
     static func looksLikeFileName(_ name: String) -> Bool {
+        guard name.contains(".") else { return false }
         let ext = URL(fileURLWithPath: name).pathExtension
         guard let first = ext.first, first.isASCII, first.isLetter, ext.count >= 2, ext.count <= 10,
               ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else { return false }
@@ -58,7 +63,7 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
             && name.range(of: #"^[A-Za-z_][\w.-]*[^\/.]\.[A-Za-z][A-Za-z0-9]{1,9}$"#, options: .regularExpression) != nil
     }
     static func pathWithoutLocation(_ value: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: #"^(.+?)(?::[0-9]{1,7}(?:(?::|-)[0-9]{1,7})?|#L[0-9]{1,7}(?:-L?[0-9]{1,7})?)$"#),
+        guard value.contains(":") || value.contains("#L"), let regex = locationPattern,
               let match = regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
               let range = Range(match.range(at: 1), in: value) else { return value }
         let path = String(value[range])

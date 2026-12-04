@@ -88,7 +88,7 @@ struct CompanionFileStatWork {
     init() { generation = cache.begin() }
 }
 extension CompanionContentReference {
-    func statConfirmed(in paths: Set<String>, windows: Bool = false) -> Bool {
+    func statConfirmed(confirmedPaths paths: Set<String>, windows: Bool = false) -> Bool {
         switch self {
         case .image, .localImage: return true
         case .file, .link: return statPaths(windows: windows).contains { paths.contains($0) }

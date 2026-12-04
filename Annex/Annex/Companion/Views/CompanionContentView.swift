@@ -142,18 +142,20 @@ struct CompanionContentLinks: View {
         if let presenter {
             let offered = CompanionContentReference.offered(references, richContentAvailable: presenter.richContentAvailable,
                                                                           roots: presenter.contentRoots)
-            let confirmed = offered.filter { $0.statConfirmed(in: presenter.fileStats, windows: presenter.contentRoots.windows) }
-            let paths = offered.flatMap { $0.statPaths(windows: presenter.contentRoots.windows) }
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(confirmed) { reference in
-                    CompanionContentChip(reference: reference, presenter: presenter)
+            let confirmed = offered.filter { $0.statConfirmed(confirmedPaths: presenter.fileStats, windows: presenter.contentRoots.windows) }
+            if !offered.isEmpty {
+                let paths = offered.flatMap { $0.statPaths(windows: presenter.contentRoots.windows) }
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(confirmed) { reference in
+                        CompanionContentChip(reference: reference, presenter: presenter)
+                    }
                 }
-            }
-            // Only materialized timeline rows request metadata. Pending paths add no AX nodes.
-            .accessibilityHidden(confirmed.isEmpty)
-            .task(id: CompanionStatRequest(scope: presenter.statScope, paths: paths)) {
-                guard presenter.statScope != nil, !paths.isEmpty else { return }
-                await presenter.requestStats(paths)
+                // Only materialized timeline rows request metadata. Pending paths add no AX nodes.
+                .accessibilityHidden(confirmed.isEmpty)
+                .task(id: CompanionStatRequest(scope: presenter.statScope, paths: paths)) {
+                    guard presenter.statScope != nil, !paths.isEmpty else { return }
+                    await presenter.requestStats(paths)
+                }
             }
         }
     }
