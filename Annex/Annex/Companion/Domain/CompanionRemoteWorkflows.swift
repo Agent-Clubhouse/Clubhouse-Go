@@ -238,3 +238,41 @@ struct CompanionGroupRoleOutcome: Sendable, Equatable {
         }
     }
 }
+
+struct CompanionGroupTarget: Sendable, Equatable, Hashable { let hostID: String; let groupID: String }
+struct CompanionGroupProject: Identifiable, Sendable, Equatable {
+    let id: String
+    let name: String
+    let projectID: String?
+    let reach: AnnexGroupCreate.Reach?
+    let isNativeHost: Bool
+    init(json: AnnexJSON, hostID: String) throws {
+        let fields = try RemoteWorkflowJSON.object(json)
+        id = try RemoteWorkflowJSON.text(fields["id"])
+        name = try RemoteWorkflowJSON.text(fields["name"], max: 4096)
+        let scope = fields["scope"]
+        let level = scope?["level"]?.string
+        projectID = scope?["projectId"]?.string
+        reach = scope?["reach"]?.string.flatMap(AnnexGroupCreate.Reach.init(rawValue:))
+        let knownScope = reach != nil && (level == "app" && projectID == nil || level == "project" && projectID?.isEmpty == false)
+        let nativeHost = fields["host"]?["machine"] == .null || fields["host"]?["machine"]?.string?.lowercased() == hostID.lowercased()
+        let network = fields["network"]
+        let nativeNetwork = network == nil || (network?["role"] == .string("host") && network?["state"] == .string("online"))
+        isNativeHost = knownScope && nativeHost && nativeNetwork
+    }
+}
+struct CompanionRemoteReadWitness: Sendable, Equatable {
+    let id: UUID
+    let epoch: String
+    let transportID: UUID
+    let revision: String
+}
+struct CompanionGroupRoleRead: Sendable, Equatable {
+    let target: CompanionGroupTarget
+    let view: CompanionGroupRolesView
+    let witness: CompanionRemoteReadWitness
+}
+struct CompanionGroupRoleResult: Sendable, Equatable {
+    let outcome: CompanionGroupRoleOutcome
+    let current: CompanionGroupRoleRead?
+}

@@ -67,6 +67,21 @@ import ClubhouseTransport
     private struct PolicyReadKey: Hashable { let target: CompanionTarget; let handle: String }
     private var policyReads: [PolicyReadKey: PolicyRead] = [:]
     private var policyCommandOwners: [CompanionCommandKey: UUID] = [:]
+    private struct RoleReadProof {
+        let witness: CompanionRemoteReadWitness
+        let holderIDs: Set<String>
+    }
+    private struct RoleOperation {
+        let target: CompanionGroupTarget
+        let change: AnnexGroupRoleChange
+        let epoch: String
+        let transportID: UUID
+        var outcome: CompanionGroupRoleOutcome?
+        var checkGeneration: UUID?
+    }
+    private var roleReadProofs: [CompanionGroupTarget: RoleReadProof] = [:]
+    private var roleReadGenerations: [CompanionGroupTarget: UUID] = [:]
+    private var roleOperations: [CompanionCommandKey: RoleOperation] = [:]
     /// Value-only v2 receipts and mutation tombstones survive reconnect; never a retry queue.
     private var providerV2CapabilityRevisions: [String: UUID] = [:]
     private var providerV2Attempted: Set<CompanionCommandKey> = []
@@ -1056,6 +1071,7 @@ import ClubhouseTransport
     }
     func remove(hostID: String) {
         registrationIntents.removeValue(forKey: hostID)
+        roleOperations = roleOperations.filter { $0.key.hostID != hostID }
         policyReads = policyReads.filter { $0.key.target.hostID != hostID }
         streamDiagnostics.remove(hostID: hostID)
         invalidateEvents(hostID: hostID)
@@ -1105,6 +1121,7 @@ import ClubhouseTransport
         capabilities.removeAll()
         savedCommands.removeAll()
         policyReads.removeAll(); policyCommandOwners.removeAll()
+        roleReadProofs.removeAll(); roleReadGenerations.removeAll(); roleOperations.removeAll()
         expiredCommandIDs.removeAll()
         requestedUpdateVersions.removeAll()
         updateEpochChanged.removeAll()
@@ -1140,6 +1157,7 @@ import ClubhouseTransport
         reviewGenerations[hostID] = UUID()
     }
     private func invalidateEvents(hostID: String) {
+        retireRemoteReads(hostID: hostID)
         clearFullReviews(hostID: hostID)
         streamDiagnostics.disconnect(hostID: hostID)
         eventGenerations.removeValue(forKey: hostID)
@@ -1441,6 +1459,7 @@ import ClubhouseTransport
             default: break
             }
         case .resyncRequired:
+            retireRemoteReads(hostID: hostID)
             clearFullReviews(hostID: hostID)
             // The next snapshot is whole; events missed since may have reopened a request.
             beginSynchronizing(hostID: hostID)
@@ -1456,6 +1475,7 @@ import ClubhouseTransport
                     await onNetwork?(hostID, snapshot)
                 }
             case "snapshot":
+                applyGroupProjects(payload["groupProjects"], hostID: hostID)
                 applyProjectLinks(payload, hostID: hostID)
                 applyDispatcherPresence(payload["dispatcherPresence"], hostID: hostID)
                 if let quick = payload["quickAgents"] { quickCatalog[hostID] = quick }
@@ -1565,6 +1585,9 @@ import ClubhouseTransport
             // reload its history now, under this connection's capabilities, instead of after every project's agents.
             if rawCaps != nil {
                 knownCapabilities.insert(hostID)
+                if capabilities[hostID]?.epoch != newCapabilities?.epoch || capabilities[hostID]?.supportsGroupRoles != newCapabilities?.supportsGroupRoles {
+                    retireRemoteReads(hostID: hostID)
+                }
                 if capabilities[hostID]?.epoch != newCapabilities?.epoch {
                     clearFullReviews(hostID: hostID)
                     if let nextEpoch = newCapabilities?.epoch, let previousEpoch = hosts[hostID]?.controlEpoch, previousEpoch != nextEpoch {
@@ -1604,6 +1627,9 @@ import ClubhouseTransport
                 hosts[hostID]?.canEditSettings = newCapabilities?.supportsAgentSettings == true
                 hosts[hostID]?.canStopAgents = newCapabilities?.commands.contains("agent.stop") == true
                 hosts[hostID]?.canControlProvider = newCapabilities?.supportsProviderControl == true
+                hosts[hostID]?.canReadHandoffs = newCapabilities?.supportsHandoffs == true
+                hosts[hostID]?.canCreateGroups = newCapabilities?.supportsGroupCreate == true
+                hosts[hostID]?.canManageGroupRoles = newCapabilities?.supportsGroupRoles == true
                 hosts[hostID]?.providerV2Advertised = newCapabilities?.providerControlV2Advertised == true
                 hosts[hostID]?.providerApplyV2 = newCapabilities?.supportsProviderApplyV2 == true ? newCapabilities?.providerControlV2 : nil
                 hosts[hostID]?.providerStartV2 = newCapabilities?.supportsProviderStartV2 == true ? newCapabilities?.providerStartV2 : nil
@@ -2392,6 +2418,124 @@ import ClubhouseTransport
         applyDispatcherChange(enabled: result?["enabled"]?.boolOrNil ?? enabled, flagOn: result?["flagOn"]?.boolOrNil ?? dispatcherFlags[hostID]?.flagOn ?? true,
                               agentID: result?["agentId"]?.string, mcpOff: CompanionDispatcherMCPOff(json: result), hostID: hostID)
     }
+    private func retireRemoteReads(hostID: String) {
+        roleReadProofs = roleReadProofs.filter { $0.key.hostID != hostID }
+        roleReadGenerations = roleReadGenerations.filter { $0.key.hostID != hostID }
+    }
+
+    private func applyGroupProjects(_ value: AnnexJSON?, hostID: String) {
+        let previous = hosts[hostID]?.groupProjects
+        do {
+            guard case .array(let rows)? = value, rows.count <= 1000 else { throw AnnexTransportError.malformedResponse }
+            let groups = try rows.map { try CompanionGroupProject(json: $0, hostID: hostID) }
+            guard Set(groups.map(\.id)).count == groups.count else { throw AnnexTransportError.malformedResponse }
+            hosts[hostID]?.groupProjects = groups; hosts[hostID]?.groupProjectsError = nil
+            for target in roleReadGenerations.keys where target.hostID == hostID &&
+                previous?.first(where: { $0.id == target.groupID }) != groups.first(where: { $0.id == target.groupID }) {
+                roleReadGenerations[target] = nil; roleReadProofs[target] = nil
+            }
+        } catch {
+            hosts[hostID]?.groupProjects = nil
+            hosts[hostID]?.groupProjectsError = "Group projects could not be read from this desktop."
+            retireRemoteReads(hostID: hostID)
+        }
+    }
+
+    private func requireGroupRoles(_ target: CompanionGroupTarget) throws -> (AnnexCapabilities, UUID, any AnnexTransporting) {
+        guard !isSuspended, hosts[target.hostID]?.connection.canOperate == true,
+              let caps = capabilities[target.hostID], caps.supportsGroupRoles,
+              let owner = registeredTransportIDs[target.hostID],
+              hosts[target.hostID]?.groupProjects?.contains(where: { $0.id == target.groupID && $0.isNativeHost }) == true else {
+            throw CompanionServiceError.unavailable("Choose a group hosted on this paired desktop and reload its roles.")
+        }
+        return (caps, owner, try transport(for: target.hostID))
+    }
+
+    func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead {
+        let generation = UUID()
+        roleReadGenerations[target] = generation; roleReadProofs[target] = nil
+        let (caps, owner, transport) = try requireGroupRoles(target)
+        do {
+            let raw = try await transport.read(.groupRoles(groupID: target.groupID, epoch: caps.epoch))
+            guard roleReadGenerations[target] == generation, registeredTransportIDs[target.hostID] == owner,
+                  capabilities[target.hostID]?.epoch == caps.epoch else { throw CompanionServiceError.unavailable("The desktop connection changed. Reload group roles.") }
+            let view = try CompanionGroupRolesView(json: raw, groupID: target.groupID)
+            let witness = CompanionRemoteReadWitness(id: generation, epoch: caps.epoch, transportID: owner, revision: view.revision)
+            roleReadProofs[target] = RoleReadProof(witness: witness, holderIDs: Set(view.holders.map(\.agentID)))
+            return .init(target: target, view: view, witness: witness)
+        } catch let error as CompanionServiceError { throw error }
+        catch { throw CompanionServiceError.unavailable("Group roles could not be read. Reload them before editing.") }
+    }
+
+    func changeGroupRole(_ change: AnnexGroupRoleChange, using read: CompanionGroupRoleRead) async throws -> CompanionGroupRoleResult {
+        let key = CompanionCommandKey(hostID: read.target.hostID, commandID: change.operation)
+        if let original = roleOperations[key] {
+            guard original.change == change, original.target == read.target else { throw CompanionServiceError.rejected("This role operation already belongs to a different change.") }
+            return try await checkGroupRole(original.target, operation: change.operation)
+        }
+        let (caps, owner, transport) = try requireGroupRoles(read.target)
+        guard change.groupID == read.target.groupID, let proof = roleReadProofs[read.target], proof.witness == read.witness,
+              change.revision == proof.witness.revision, read.view.revision == proof.witness.revision,
+              proof.witness.epoch == caps.epoch, proof.witness.transportID == owner else {
+            throw CompanionServiceError.rejected("Reload the current group roles before saving a change.")
+        }
+        guard !roleOperations.values.contains(where: { $0.target == read.target && ($0.outcome?.state != .settled || $0.outcome?.applied == nil) }) else {
+            throw CompanionServiceError.uncertain("Check the original role change before saving another one.")
+        }
+        let knownAgent = hosts[read.target.hostID]?.allAgents.contains { $0.id.agentID == change.agentID } == true
+        guard knownAgent || change.mode == .off && proof.holderIDs.contains(change.agentID) else {
+            throw CompanionServiceError.rejected("Choose an agent reported by this desktop. Only an existing holder's role can be removed after it leaves.")
+        }
+        _ = try change.json
+        if roleOperations.count >= 64 {
+            guard let resolved = roleOperations.first(where: { $0.value.outcome?.state == .settled && $0.value.outcome?.applied != nil }) else {
+                throw CompanionServiceError.unavailable("Finish checking earlier role changes before saving another one.")
+            }
+            roleOperations[resolved.key] = nil
+        }
+        roleReadProofs[read.target] = nil
+        roleOperations[key] = RoleOperation(target: read.target, change: change, epoch: caps.epoch, transportID: owner)
+        do { try await transport.submitGroupRole(change, epoch: caps.epoch) }
+        catch AnnexTransportError.unsupportedCapability, AnnexTransportError.credentialMissing, AnnexTransportError.commandTooLarge, AnnexTransportError.invalidEndpoint {
+            roleOperations[key] = nil
+            throw CompanionServiceError.rejected("The role change was not sent. Reload this desktop's roles before trying again.")
+        }
+        catch AnnexTransportError.rateLimited("group_roles_busy"?, _) {
+            roleOperations[key] = nil
+            throw CompanionServiceError.rejected("The desktop has too many recent role changes. Try again later.")
+        }
+        catch { /* A lost or malformed acknowledgement is recovered only through this original GET. */ }
+        return try await checkGroupRole(read.target, operation: change.operation)
+    }
+
+    func checkGroupRole(_ target: CompanionGroupTarget, operation: String) async throws -> CompanionGroupRoleResult {
+        let key = CompanionCommandKey(hostID: target.hostID, commandID: operation)
+        guard !isSuspended, hosts[target.hostID]?.connection.canOperate == true,
+              let original = roleOperations[key], original.target == target,
+              registeredTransportIDs[target.hostID] == original.transportID,
+              capabilities[target.hostID]?.epoch == original.epoch, capabilities[target.hostID]?.supportsGroupRoles == true else {
+            throw CompanionServiceError.uncertain("The original role change belongs to another desktop connection. Check its result on the desktop.")
+        }
+        let checkGeneration = UUID()
+        roleOperations[key]?.checkGeneration = checkGeneration
+        do {
+            let raw = try await transport(for: target.hostID).read(.groupRoleOutcome(groupID: target.groupID, operation: operation, epoch: original.epoch))
+            guard registeredTransportIDs[target.hostID] == original.transportID, capabilities[target.hostID]?.epoch == original.epoch,
+                  roleOperations[key]?.change == original.change, roleOperations[key]?.checkGeneration == checkGeneration else { throw CompanionServiceError.uncertain("The desktop connection changed while checking the original role result.") }
+            let outcome = try CompanionGroupRoleOutcome(json: raw, original: original.change)
+            roleOperations[key]?.outcome = outcome
+            let current: CompanionGroupRoleRead?
+            if outcome.state == .settled, outcome.applied != nil { current = try? await groupRoles(for: target) }
+            else { current = nil }
+            guard registeredTransportIDs[target.hostID] == original.transportID, capabilities[target.hostID]?.epoch == original.epoch,
+                  roleOperations[key]?.checkGeneration == checkGeneration else {
+                throw CompanionServiceError.uncertain("The desktop connection changed while checking the original role result.")
+            }
+            return .init(outcome: outcome, current: current)
+        } catch let error as CompanionServiceError { throw error }
+        catch { throw CompanionServiceError.uncertain("The original role change is still unconfirmed. Check its result again.") }
+    }
+
     // MARK: Settings > Dispatcher
 
     func dispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {

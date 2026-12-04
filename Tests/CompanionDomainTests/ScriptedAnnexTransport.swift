@@ -22,6 +22,13 @@ actor ScriptedAnnexTransport: AnnexTransporting {
     private(set) var connectCount = 0
     private(set) var disconnectCount = 0
     private var connectErrors: [AnnexTransportError] = []
+    private var nextGroupRolePostError: AnnexTransportError?
+    private(set) var groupRolePosts: [(change: AnnexGroupRoleChange, epoch: String)] = []
+    func failNextGroupRolePost(_ error: AnnexTransportError) { nextGroupRolePostError = error }
+    func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws {
+        groupRolePosts.append((change, epoch))
+        if let error = nextGroupRolePostError { nextGroupRolePostError = nil; throw error }
+    }
 
     // An async actor initializer avoids the coverage compiler rejecting a synchronous
     // initializer as implicitly nonisolated when used by the resume-preemption fixtures.

@@ -156,6 +156,11 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// The desktop says what a chat link names and lists folders (`chatLinks` v1).
     var canResolveLinks = false
     var canStatFiles = false
+    var groupProjects: [CompanionGroupProject]?
+    var groupProjectsError: String?
+    var canReadHandoffs = false
+    var canCreateGroups = false
+    var canManageGroupRoles = false
     var canSpawn = false
     /// The desktop creates durable agents (`agent.create` and create options v1). Older ones offer quick agents only.
     var canCreateDurable = false
@@ -1023,6 +1028,9 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func answer(_ questionID: String, answers: [String: CompanionAnswer], target: CompanionTarget, clientCommandID: String) async throws
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt
     func reconnect(hostID: String) async
+    func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead
+    func changeGroupRole(_ change: AnnexGroupRoleChange, using read: CompanionGroupRoleRead) async throws -> CompanionGroupRoleResult
+    func checkGroupRole(_ target: CompanionGroupTarget, operation: String) async throws -> CompanionGroupRoleResult
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions
     func create(_ request: CompanionCreateRequest) async throws -> CompanionCreateReceipt
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting
@@ -1075,6 +1083,9 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
 }
 
 @MainActor extension CompanionService {
+    func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead { throw CompanionServiceError.unavailable("Group roles are not available on this desktop.") }
+    func changeGroupRole(_ change: AnnexGroupRoleChange, using read: CompanionGroupRoleRead) async throws -> CompanionGroupRoleResult { throw CompanionServiceError.unavailable("Group roles are not available on this desktop.") }
+    func checkGroupRole(_ target: CompanionGroupTarget, operation: String) async throws -> CompanionGroupRoleResult { throw CompanionServiceError.uncertain("The original role result is unavailable. Check the desktop.") }
     func fullEvent(_ reference: CompanionEventReference, target: CompanionTarget) async throws -> AnnexFullEvent {
         throw CompanionServiceError.unavailable("Reconnect to the latest desktop to review this event in full.")
     }
