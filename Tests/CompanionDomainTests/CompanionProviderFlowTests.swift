@@ -244,3 +244,53 @@ import Testing
     }
 
 }
+
+extension CompanionProviderFlowTests {
+    @Test func aNewEpochAndSleepingCatalogUnlockAnUncertainSleep() async throws {
+        let h = try await harness(status: "running"); defer { h.stop() }
+        await h.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "lost-sleep")))
+        await h.store.sleepAgent(h.target)
+        #expect(h.store.sleepRequests.contains(h.target) && !h.store.mayWake(h.target))
+        let original = try #require(await h.transport.executed.first)
+        await h.transport.setEpoch("replacement-epoch")
+        await h.transport.setAgents(Self.catalog("sleeping"))
+        try await h.refreshCatalog()
+        #expect(h.host?.controlEpoch == "replacement-epoch")
+        #expect(!h.store.sleepRequests.contains(h.target))
+        #expect(h.store.mayWake(h.target), "A fresh sleeping catalog in the new epoch permits a human Wake")
+        await h.store.refreshSleepState(h.target)
+        #expect(await h.transport.executed.map(\.commandID) == [original.commandID], "Do not replay the retired epoch's stop")
+    }
+
+    @Test(arguments: [false, true])
+    func aDefiniteRefusalWhileCheckingSleepClearsTheLock(unavailable: Bool) async throws {
+        let h = try await harness(status: "running"); defer { h.stop() }
+        await h.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "lost-sleep")))
+        await h.store.sleepAgent(h.target)
+        #expect(h.store.sleepRequests.contains(h.target))
+        if unavailable {
+            await h.transport.setFeature("providerControl", .object(["version": .integer(0)]))
+            try await h.refreshCatalog()
+        } else {
+            await h.transport.enqueue(.rejected(code: "stale_state", message: "Refused"))
+        }
+        await h.store.refreshSleepState(h.target)
+        #expect(!h.store.sleepRequests.contains(h.target))
+        #expect(h.store.canOperate(h.target), "A definite refusal cannot retain the uncertain Sleep lock")
+        #expect(h.store.operationErrors[h.target] != nil, "Keep the refusal visible")
+    }
+
+    @Test func aLostSleepReplyStaysLockedWithinTheSameEpochEvenIfTheCatalogSleeps() async throws {
+        let h = try await harness(status: "running"); defer { h.stop() }
+        await h.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "lost-sleep")))
+        await h.store.sleepAgent(h.target)
+        await h.transport.setAgents(Self.catalog("sleeping"))
+        try await h.refreshCatalog()
+        #expect(h.store.sleepRequests.contains(h.target) && !h.store.mayWake(h.target))
+        await h.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "still-lost")))
+        await h.store.refreshSleepState(h.target)
+        #expect(h.store.sleepRequests.contains(h.target) && !h.store.canOperate(h.target))
+        let stops = await h.transport.executed
+        #expect(stops.count == 2 && stops[0].commandID == stops[1].commandID)
+    }
+}
