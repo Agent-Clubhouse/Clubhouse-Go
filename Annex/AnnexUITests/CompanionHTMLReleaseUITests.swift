@@ -1,9 +1,15 @@
-#if !DEBUG
 import XCTest
 import CryptoKit
 
 /// Exercises the real Release welcome-demo chat route, with no Debug launch arguments or app-side test switch.
 @MainActor final class CompanionHTMLReleaseUITests: XCTestCase {
+    override func setUpWithError() throws {
+        #if DEBUG
+        // Normal hosted CI builds Debug; these acceptance cases require the actual Release gate.
+        // Keep them discoverable, with an explicit skip rather than a selected class with no results.
+        throw XCTSkip("Requires the actual Release configuration; exercised by the exact-head Release proof.")
+        #endif
+    }
     func testReleaseChatRendersInlinePagesWithoutPreviewFlagsAndKeepsRemoteOff() {
         let app = openDemoAgent()
         let cases = [
@@ -109,4 +115,3 @@ import CryptoKit
         }
     }
 }
-#endif
