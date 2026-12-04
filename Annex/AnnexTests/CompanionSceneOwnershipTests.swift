@@ -425,6 +425,12 @@ import Darwin
             runtimes.append(WeakSceneObject(runtime))
             presenters.append(WeakSceneObject(runtime.feedbackPresenter))
             clients.append(WeakSceneObject(try XCTUnwrap(runtime.feedback?.client)))
+            if ProcessInfo.processInfo.environment["SCENE_CAPTURE_BASELINE"] == "1", feedbackReleases.count == 1 {
+                let address = Unmanaged.passUnretained(try XCTUnwrap(runtime.feedback?.client)).toOpaque()
+                print("SCENE_BASELINE pid=\(getpid()) clients=\(address)")
+                // Opt-in allocation capture only, before any old owner is expected to release.
+                try await Task.sleep(for: .seconds(2))
+            }
             bridges.append(WeakSceneObject(try XCTUnwrap(runtime.appTelemetry)))
             window.rootViewController = UIHostingController(rootView: CompanionAppRoot(runtimeLifetime: lifetime).environment(\.scenePhase, .active))
             window.makeKeyAndVisible()
