@@ -2,7 +2,7 @@ import XCTest
 
 @MainActor final class CompanionExecutionPolicyUITests: ReliableUITestCase {
     private func open(_ flags: [String] = [], offered: Bool = true) -> XCUIApplication {
-        let arguments = ["--companion-preview", "--companion-preview-light"] + (offered ? ["--companion-preview-execution-policy"] : []) + flags
+        let arguments = ["--companion-preview", "--companion-preview-light", "--companion-preview-policy-cancel-proof"] + (offered ? ["--companion-preview-execution-policy"] : []) + flags
         let app = launchApp(arguments, attempts: 1)
         let row = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-juniper").firstMatch
         let fold = app.descendants(matching: .any).matching(identifier: "fold-quiet-preview-studio-clubhouse").firstMatch
@@ -28,6 +28,54 @@ import XCTest
         }
         XCTAssertTrue(app.buttons["Apply policy"].waitForNonExistence(timeout: 5))
     }
+    private func assertApplyCount(_ count: Int, in app: XCUIApplication) {
+        let value = app.staticTexts["Policy apply count: \(count)"]
+        XCTAssertTrue(scrollTo(value, in: app, up: false, maxSwipes: 8), app.debugDescription)
+        XCTAssertTrue(value.exists, app.debugDescription)
+    }
+    private func recordCancellation(_ app: XCUIApplication, method: String, dismissed: Bool, policy: String) {
+        let count = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Policy apply count:")).firstMatch
+        let evidence = XCTAttachment(string: "\(method): dialog dismissed=\(dismissed); \(count.exists ? count.label : "apply counter not visible"); policy=\(policy).")
+        evidence.name = "Policy cancellation actual outcome"; evidence.lifetime = .keepAlways; add(evidence)
+    }
+    func testHardwareEscapeDismissesWithoutApplyingOrChangingPolicy() {
+        let app = open()
+        let sandbox = app.buttons["agent-settings-sandbox"]
+        let original = sandbox.label
+        assertApplyCount(0, in: app)
+        sandbox.tap(); app.buttons["Full filesystem access"].tap()
+        let apply = app.buttons["Apply policy"]
+        XCTAssertTrue(apply.waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+        let dismissed = apply.waitForNonExistence(timeout: 5)
+        recordCancellation(app, method: "Hardware Escape", dismissed: dismissed, policy: sandbox.exists ? sandbox.label : "not currently exposed")
+        XCTAssertTrue(dismissed)
+        XCTAssertEqual(sandbox.label, original)
+        assertApplyCount(0, in: app)
+        capture(app, "Execution policy — hardware Escape applies nothing")
+    }
+    func testOfferedCancelPathDismissesWithoutApplyingOrChangingPolicy() {
+        let app = open()
+        let sandbox = app.buttons["agent-settings-sandbox"]
+        let original = sandbox.label
+        assertApplyCount(0, in: app)
+        sandbox.tap(); app.buttons["Full filesystem access"].tap()
+        let apply = app.buttons["Apply policy"]
+        XCTAssertTrue(apply.waitForExistence(timeout: 5))
+        let cancel = app.buttons["Cancel"]
+        let method: String
+        if cancel.exists {
+            cancel.tap(); method = "Visible Cancel button"
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.90)).tap(); method = "Outside popover tap"
+        }
+        let dismissed = apply.waitForNonExistence(timeout: 5)
+        recordCancellation(app, method: method, dismissed: dismissed, policy: sandbox.exists ? sandbox.label : "not currently exposed")
+        XCTAssertTrue(dismissed)
+        XCTAssertEqual(sandbox.label, original)
+        assertApplyCount(0, in: app)
+        capture(app, "Execution policy — offered cancellation applies nothing")
+    }
     func testMissingPolicyReadHidesBothControls() {
         let app = open(offered: false)
         XCTAssertFalse(app.buttons["agent-settings-sandbox"].exists)
@@ -46,10 +94,12 @@ import XCTest
         capture(app, "Execution policy — filesystem confirmation")
         cancelPolicyConfirmation(app)
         XCTAssertTrue(sandbox.label.contains("Read only"))
+        assertApplyCount(0, in: app)
         approval.tap(); app.buttons["Never ask"].tap()
         XCTAssertTrue(app.buttons["Apply policy"].waitForExistence(timeout: 5))
         cancelPolicyConfirmation(app)
         XCTAssertTrue(approval.label.contains("Ask when needed"))
+        assertApplyCount(0, in: app)
     }
     func testStaleRefusalKeepsDesiredPolicyAndShowsTheCurrentDesktopValue() {
         let app = open(["--companion-preview-execution-policy-stale"])
@@ -59,6 +109,7 @@ import XCTest
         XCTAssertTrue(scrollTo(current, in: app, maxSwipes: 5))
         XCTAssertTrue(current.label.contains("Workspace write"))
         XCTAssertTrue(sandbox.label.contains("Full filesystem access"))
+        assertApplyCount(1, in: app)
         capture(app, "Execution policy — stale draft and current values")
     }
     func testLostReplyChecksTheOriginalRequestBeforeAnotherEdit() {
