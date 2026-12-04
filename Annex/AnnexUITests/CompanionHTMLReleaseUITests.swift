@@ -66,14 +66,43 @@ import CryptoKit
         let fallbackCloseTime = Date().timeIntervalSince1970
         close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(browser.waitForNonExistence(timeout: 5))
+        assertExactSourceAndObserveCleanup(app, requestedAt: fallbackCloseTime, action: "Close")
+    }
+    func testReleaseBrowserSwipeDismissAndReopenKeepExactSource() {
+        let app = openDemoAgent()
+        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", "c-inline-report.html")).firstMatch
+        reveal(chip, app: app, direction: .down)
+        XCTAssertTrue(chip.isHittable); chip.tap()
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10))
+        app.buttons["Open in browser (leaves the sandbox)"].tap()
+        let close = app.buttons.matching(NSPredicate(format: "label == %@", "Close")).firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 15))
+        let swipeTime = Date().timeIntervalSince1970
+        let header = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: close.frame.midY))
+        header.press(forDuration: 0.05, thenDragTo: header.withOffset(CGVector(dx: 0, dy: app.frame.height * 0.65)))
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10), "The native page sheet must support its offered swipe dismissal")
+        assertExactSourceAndObserveCleanup(app, requestedAt: swipeTime, action: "Swipe")
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Release exact Source after native Safari swipe dismissal"; capture.lifetime = .keepAlways; add(capture)
+        // A completed presentation must release its state so the same file can open a fresh owned session.
+        app.buttons["Open in browser (leaves the sandbox)"].tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 15))
+        let reopenCloseTime = Date().timeIntervalSince1970
+        close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        assertExactSourceAndObserveCleanup(app, requestedAt: reopenCloseTime, action: "Reopen then Close")
+    }
+    private func assertExactSourceAndObserveCleanup(_ app: XCUIApplication, requestedAt: TimeInterval, action: String) {
         let source = app.textViews["companion-file-source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         XCTAssertEqual(SHA256.hash(data: Data((source.value as? String ?? "").utf8)).map { String(format: "%02x", $0) }.joined(), "c295632f70320b1dd4db54421035a30acbce72aaf692a31f5323e29ffc550795")
         // Keep the live app available for the host's native listener/owned-copy cleanup observer.
         let nativeCleanupWindow = XCTNSPredicateExpectation(predicate: NSPredicate(value: false), object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [nativeCleanupWindow], timeout: 2), .timedOut)
-        let receipt = XCTAttachment(string: "Safari close requested: \(fallbackCloseTime); exact Source retained: \(Date().timeIntervalSince1970)")
-        receipt.name = "Release Safari return native observation window"; receipt.lifetime = .keepAlways; add(receipt)
+        let receipt = XCTAttachment(string: "Safari \(action) requested: \(requestedAt); exact Source retained: \(Date().timeIntervalSince1970)")
+        receipt.name = "Release Safari \(action) return native observation window"; receipt.lifetime = .keepAlways; add(receipt)
     }
     private func openDemoAgent() -> XCUIApplication {
         continueAfterFailure = false
