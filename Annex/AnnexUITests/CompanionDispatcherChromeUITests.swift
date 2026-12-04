@@ -34,7 +34,8 @@ import XCTest
     }
 
     private func check(_ flags: [String], name: String) {
-        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch",
+        let app = launchApp(["--companion-preview", "--companion-preview-context-window", "--companion-preview-dispatcher-chrome",
+                             "--companion-preview-dispatcher", "--companion-preview-start-dispatch",
                              "--companion-preview-multiple-dispatchers", "--companion-preview-named-dispatchers"] + flags,
                             attempts: 1)
         defer { app.terminate() }
