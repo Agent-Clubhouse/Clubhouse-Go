@@ -75,3 +75,61 @@ extension QuickSpawnV2LiveTests {
         #expect(agent.subtitle == "Started on desktop")
     }
 }
+
+extension QuickSpawnV2LiveTests {
+    @Test func aReplacedConnectionCannotAdoptAnInFlightOptionsRead() async throws {
+        let h = try await harness(declared: true); defer { h.stop() }
+        _ = try await h.service.createOptions(for: h.project)
+        await h.transport.holdNextRead("createOptions", returning: try ContractFixtures.body("create-options.json"))
+        let read = Task { try await h.service.createOptions(for: h.project) }
+        try await h.waitUntil { await h.transport.isReadPaused("createOptions") }
+        await h.service.register(.init(host: try LiveServiceHarness.trustedHost(), alias: "Replacement", transport: h.transport))
+        await h.transport.resumeRead("createOptions")
+        await #expect(throws: CompanionServiceError.self) { try await read.value }
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.spawn(.init(project: h.project, prompt: "Test", provider: "claude-code", model: nil,
+                clientCommandID: "old-options", contractVersion: 2, access: .auto))
+        }
+        #expect(await h.transport.executed.isEmpty, "Neither the cached nor the late old-owner read authorizes a create")
+    }
+    @Test func anAccessChoiceTheSelectedProviderDoesNotOfferNeverPosts() async throws {
+        let h = try await harness(declared: true); defer { h.stop() }
+        _ = try await h.service.createOptions(for: h.project)
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.spawn(.init(project: h.project, prompt: "Test", provider: "not-offered", model: nil,
+                clientCommandID: "unavailable-access", contractVersion: 2, access: .auto))
+        }
+        #expect(await h.transport.executed.isEmpty)
+    }
+    @Test func anUnreadableOptionsViewCannotAuthorizeV2Creation() async throws {
+        let h = try await harness(declared: true); defer { h.stop() }
+        await h.transport.setRead("createOptions", .object([:]))
+        await #expect(throws: CompanionServiceError.self) { try await h.service.createOptions(for: h.project) }
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.spawn(.init(project: h.project, prompt: "Test", provider: "claude-code", model: nil,
+                clientCommandID: "unreadable-options", contractVersion: 2, access: .auto))
+        }
+        #expect(await h.transport.executed.isEmpty)
+    }
+    @Test func aValidLocalParentSuppliesTheProviderForItsOfferedAccess() async throws {
+        let options = try ContractFixtures.body("create-options.json")
+        let h = try await LiveServiceHarness.start { transport in
+            await transport.addCommands(["agent.spawn", "agent.create"])
+            await transport.setFeature("createOptions", .object(["version": .integer(1)]))
+            await transport.setRead("createOptions", options)
+            await transport.setAgents(.array([.object(["id": .string("agent"), "name": .string("Parent"),
+                "status": .string("sleeping"), "orchestrator": .string("claude-code")])]))
+        }
+        defer { h.stop() }
+        _ = try await h.service.createOptions(for: h.project)
+        await h.transport.enqueue(.completed(.object(["id": .string("quick-child")])))
+        _ = try await h.service.spawn(.init(project: h.project, prompt: "Test parent", provider: nil, model: nil,
+            clientCommandID: "valid-parent", contractVersion: 2, access: .auto, parentAgentID: "agent"))
+        let posts = await h.transport.executed
+        let command = try #require(posts.first)
+        let fields = try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())
+        #expect(posts.count == 1 && fields["contractVersion"] == .integer(2))
+        #expect(fields["parentAgentId"] == .string("agent") && fields["access"] == .string("auto"))
+        #expect(fields["orchestrator"] == nil, "An inherited parent provider is not replaced with a guessed explicit override")
+    }
+}
