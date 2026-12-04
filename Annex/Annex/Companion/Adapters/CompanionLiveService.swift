@@ -2459,7 +2459,8 @@ import ClubhouseTransport
         } catch {
             hosts[hostID]?.groupProjects = nil
             hosts[hostID]?.groupProjectsError = "Group projects could not be read from this desktop."
-            retireRemoteReads(hostID: hostID)
+            roleReadProofs = roleReadProofs.filter { $0.key.hostID != hostID }
+            roleReadGenerations = roleReadGenerations.filter { $0.key.hostID != hostID }
         }
     }
 
