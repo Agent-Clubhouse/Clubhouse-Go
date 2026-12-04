@@ -82,40 +82,44 @@ private struct CompanionSheetChrome: ViewModifier {
             .toolbar {
                 if kind != .system {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(role: .close, action: close) {
-                            Image(systemName: "xmark")
-                                // Partial sheets scale their content into the inset card. Keep the
-                                // rendered target above 44 points after that system transform.
-                                .frame(minWidth: 48, minHeight: 48)
-                        }
+                        // A container keeps SwiftUI's sizing instead of the native toolbar's
+                        // compact bar-button replacement (which ignores the minimum frame).
+                        HStack(spacing: 0) {
+                            Button(role: .close, action: close) {
+                                Image(systemName: "xmark")
+                            }
                             .buttonStyle(.glass)
                             .controlSize(.extraLarge)
                             .buttonSizing(.flexible)
+                            // Partial sheets scale their content into an inset card. Leave room
+                            // for that system transform while retaining a 44-point rendered target.
                             .frame(minWidth: 48, minHeight: 48)
                             .contentShape(Rectangle())
                             .accessibilityLabel(kind == .editing ? "Cancel" : "Close")
                             .accessibilityIdentifier(dismissIdentifier)
                             .disabled(dismissDisabled)
+                        }
                     }
                     .sharedBackgroundVisibility(.hidden)
                     if let confirm {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button(role: .confirm, action: confirm.action) {
-                                HStack {
-                                    if confirm.busy { ProgressView() }
-                                    Text(confirm.title)
+                            HStack(spacing: 0) {
+                                Button(role: .confirm, action: confirm.action) {
+                                    HStack {
+                                        if confirm.busy { ProgressView() }
+                                        Text(confirm.title)
+                                    }
+                                    .companionProminentLabel()
                                 }
-                                .companionProminentLabel()
+                                .buttonStyle(.glassProminent)
+                                .controlSize(.extraLarge)
+                                .buttonSizing(.flexible)
                                 .frame(minWidth: 48, minHeight: 48)
+                                .disabled(!confirm.enabled)
+                                .accessibilityIdentifier(confirm.identifier)
+                                .accessibilityHint(confirm.hint)
+                                .keyboardShortcut(confirm.commandReturn ? KeyboardShortcut(.return, modifiers: .command) : nil)
                             }
-                            .buttonStyle(.glassProminent)
-                            .controlSize(.extraLarge)
-                            .buttonSizing(.flexible)
-                            .frame(minWidth: 48, minHeight: 48)
-                            .disabled(!confirm.enabled)
-                            .accessibilityIdentifier(confirm.identifier)
-                            .accessibilityHint(confirm.hint)
-                            .keyboardShortcut(confirm.commandReturn ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         }
                         .sharedBackgroundVisibility(.hidden)
                     }
