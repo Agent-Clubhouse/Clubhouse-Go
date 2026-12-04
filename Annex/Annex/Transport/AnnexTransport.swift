@@ -274,6 +274,27 @@ public actor AnnexTransport: AnnexTransporting {
                 if let project { query.append(.init(name: "projectId", value: project)) }
                 if let agent { query.append(.init(name: "agentId", value: agent)) }
             case .dispatcherSettings: path = ["api", "v1", "mobile", "dispatcher", "settings"]
+            case .handoffs(let agent, let cursor, let epoch):
+                guard capabilities?.supportsHandoffs == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }
+                path = ["api", "v1", "mobile", "agents", agent, "handoffs"]
+                if let cursor {
+                    guard !cursor.isEmpty, cursor.utf16.count <= 4096 else { throw AnnexTransportError.invalidEndpoint }
+                    query = [.init(name: "cursor", value: cursor)]
+                }
+            case .handoffTargets(let agent, let id, let epoch):
+                guard capabilities?.supportsHandoffs == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }
+                path = ["api", "v1", "mobile", "agents", agent, "handoff-targets"]
+                if let id {
+                    guard AnnexHandoffIntent.validID(id) else { throw AnnexTransportError.invalidEndpoint }
+                    query = [.init(name: "id", value: id)]
+                }
+            case .groupRoles(let group, let epoch):
+                guard capabilities?.supportsGroupRoles == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+                path = ["api", "v1", "group-projects", group, "roles"]
+            case .groupRoleOutcome(let group, let operation, let epoch):
+                guard capabilities?.supportsGroupRoles == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+                guard AnnexGroupRoleChange.validOperationID(operation) else { throw AnnexTransportError.invalidEndpoint }
+                path = ["api", "v1", "group-projects", group, "roles", "operations", operation]
             case .gitStatus(let project): path = ["api", "v1", "projects", project, "git", "info"]
             case .gitDiff(let project, let file, let staged):
                 path = ["api", "v1", "projects", project, "git", "diff"]
@@ -282,8 +303,14 @@ public actor AnnexTransport: AnnexTransporting {
             let request = try await authorizedRequest(path: path, query: query, encodedQuery: encodedQuery)
             guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
             try Task.checkCancellation()
+            if let epoch = route.workflowEpoch, capabilities?.epoch != epoch { throw AnnexTransportError.disconnected }
             let response = try await io.perform(request)
             guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
+            if let epoch = route.workflowEpoch, capabilities?.epoch != epoch { throw AnnexTransportError.disconnected }
+            if let limit = route.workflowResponseLimit {
+                guard response.data.count <= limit else { throw AnnexTransportError.responseTooLarge }
+                guard response.status == 200 else { throw AnnexHTTPValidation.error(response) }
+            }
             try Task.checkCancellation()
             if let client = response.serverClient { serverClient = client }
             if case .capabilities = route {
@@ -319,6 +346,28 @@ public actor AnnexTransport: AnnexTransporting {
             throw AnnexTransportError.unsupportedCapability("mobile-control-v1")
         }
         return (value, decoded)
+    }
+
+    public func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws {
+        try await telemetry.measure(.command) {
+            let requestedGeneration = generation
+            guard capabilities?.supportsGroupRoles == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+            let data = try JSONEncoder().encode(change.json)
+            guard data.count <= 4096 else { throw AnnexTransportError.commandTooLarge }
+            var request = try await authorizedRequest(path: ["api", "v1", "group-projects", change.groupID, "roles"])
+            guard generation == requestedGeneration, capabilities?.epoch == epoch, capabilities?.supportsGroupRoles == true else { throw AnnexTransportError.disconnected }
+            try Task.checkCancellation()
+            request.httpMethod = "POST"; request.httpBody = data
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let response = try await io.perform(request)
+            guard generation == requestedGeneration, capabilities?.epoch == epoch else { throw AnnexTransportError.disconnected }
+            guard response.status == 202 else { throw AnnexHTTPValidation.error(response) }
+            guard response.data.count <= 262_144, let ack = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+                  case .object(let fields) = ack, Set(fields.keys) == ["version", "operation", "state"],
+                  ack["version"] == .integer(1), ack["operation"] == .string(change.operation), ack["state"] == .string("submitted") else {
+                throw AnnexTransportError.malformedResponse
+            }
+        }
     }
 
     public func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
