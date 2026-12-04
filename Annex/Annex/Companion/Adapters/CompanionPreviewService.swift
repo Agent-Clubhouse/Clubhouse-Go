@@ -1521,7 +1521,9 @@ import ClubhouseTransport
         guard case .object(var event) = reference.event else { throw AnnexTransportError.malformedResponse }
         event["data"] = .object([
             "requestId": .string("sample-full-review"), "toolName": .string("Write"),
-            "rawInput": .object(["content": .string((1...120).map { "Sample permission line \($0). Review content only; no command is sent." }.joined(separator: "\n"))])
+            // One short line per item keeps the sample well beyond one screen
+            // without turning bounded SE swipes into a wrapped-text marathon.
+            "rawInput": .object(["content": .string((1...120).map { "Sample review line \($0)." }.joined(separator: "\n"))])
         ])
         let body: AnnexJSON = .object(["version": .integer(1), "agentId": .string(target.agentID),
             "sessionId": .string(reference.sessionID), "seq": .integer(reference.sequence),

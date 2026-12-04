@@ -44,16 +44,20 @@ import XCTest
         XCTAssertFalse(notice.exists)
     }
 
-    func testNeedsYouSwipeUndoRemainsAvailable() {
+    func testNeedsYouSwipeActionUndoRemainsAvailable() {
         let app = launchApp(["--companion-preview"], attempts: 1)
         waitAndTap(app.tabBars.buttons["Needs you"], until: app.staticTexts["Run xcodebuild"], timeout: 15, attempts: 1)
         let action = app.staticTexts["attention-action-agent:preview-studio:clubhouse:river"]
         XCTAssertTrue(action.exists)
-        // A full trailing swipe schedules the existing three-second undo window;
-        // the visible Deny button intentionally sends directly and is not used.
+        // Reveal and activate the native trailing action. XCTest's standard
+        // swipe reveals it without necessarily crossing the full-swipe threshold.
+        // The card's own Deny button sends directly and must not be used here.
         let row = app.cells.containing(.staticText, identifier: action.identifier).firstMatch
         XCTAssertTrue(row.exists)
         row.swipeLeft(velocity: .slow)
+        let swipeDeny = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier == %@", "Deny", "xmark")).firstMatch
+        XCTAssertTrue(swipeDeny.exists && swipeDeny.isHittable)
+        swipeDeny.tap()
         let undo = app.buttons["Undo"]
         XCTAssertTrue(undo.waitForExistence(timeout: 2))
         undo.tap()
