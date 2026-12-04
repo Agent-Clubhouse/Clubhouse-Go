@@ -1287,9 +1287,6 @@ import Observation
         guard host(for: target)?.canSetContextWindow == true else {
             throw CompanionServiceError.unavailable("This desktop does not offer context setting changes from the phone.")
         }
-        guard isDispatcher(target) || agent(for: target)?.isSleepingOnDesktop == true else {
-            throw CompanionServiceError.rejected(Self.contextNeedsSleep)
-        }
         return try await updateSettings(.init(contextWindow: selection.map(CompanionSettingsChange.Clearable.set) ?? .clear),
                                         target: target, contextFromChat: true)
     }
@@ -1320,9 +1317,8 @@ import Observation
             guard settingsMutationOwners[target] == reservation.id else {
                 throw CompanionServiceError.rejected(Self.mutationPending)
             }
-            guard host(for: target)?.connection.canOperate == true,
-                  isDispatcher(target) || (current.sleeping && agent(for: target)?.isSleepingOnDesktop == true) else {
-                throw CompanionServiceError.rejected(Self.contextNeedsSleep)
+            guard host(for: target)?.connection.canOperate == true, agent(for: target) != nil else {
+                throw CompanionServiceError.unavailable("Reconnect to the desktop to change context.")
             }
             let selection: String?
             switch change.contextWindow {
@@ -1330,10 +1326,19 @@ import Observation
             case .some(.clear): selection = nil
             case .none: throw CompanionServiceError.rejected("No context choice was supplied.")
             }
-            guard let context = current.contextWindow,
-                  context.canEdit(sleeping: current.sleeping)
+            guard let context = current.contextWindow else {
+                throw CompanionServiceError.rejected("This desktop does not report a saved context setting.")
+            }
+            // The desktop owns editability per target. Dispatcher advertises always;
+            // regular agents advertise sleeping. Recheck the live catalog as well as
+            // the read receipt when a sleep-only choice could have raced a wake.
+            if context.editable == .sleeping,
+               !current.sleeping || agent(for: target)?.isSleepingOnDesktop != true {
+                throw CompanionServiceError.rejected(Self.contextNeedsSleep)
+            }
+            guard context.canEdit(sleeping: current.sleeping)
                     || (selection == nil && context.canReset(sleeping: current.sleeping, isDispatcher: isDispatcher(target))) else {
-                throw CompanionServiceError.rejected(current.contextWindow?.availabilityReason ?? "This context setting cannot be changed now.")
+                throw CompanionServiceError.rejected(context.availabilityReason ?? "This context setting cannot be changed now.")
             }
             if selection == context.value { saved = current }
             else {

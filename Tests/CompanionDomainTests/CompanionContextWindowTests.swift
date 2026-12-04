@@ -12,14 +12,15 @@ private func contextFields(kind: String = "context_window", value: AnnexJSON = .
      "defaultTokens": .integer(200_000), "maxTokens": .integer(1_000_000), "applies": .array([.string("launch"), .string("resume")])]
 }
 
-private func settingsBody(context: AnnexJSON?, model: String = "model-a", provider: String = "provider-a", dispatcher: Bool = false) -> AnnexJSON {
+private func settingsBody(context: AnnexJSON?, model: String = "model-a", provider: String = "provider-a", dispatcher: Bool = false,
+                          sleeping: Bool? = nil) -> AnnexJSON {
     var settings: [String: AnnexJSON] = [
         "name": .object(["value": .string(dispatcher ? "Dispatcher" : "Agent")]),
         "model": .object(["value": .string(model), "editable": .string(dispatcher ? "always" : "sleeping")]),
         "orchestrator": .object(["value": .string(provider)])
     ]
     settings["contextWindow"] = context
-    return .object(["settings": .object(settings), "sleeping": .bool(!dispatcher), "isDispatcher": .bool(dispatcher)])
+    return .object(["settings": .object(settings), "sleeping": .bool(sleeping ?? !dispatcher), "isDispatcher": .bool(dispatcher)])
 }
 
 @Suite struct CompanionContextWindowTests {
@@ -305,11 +306,24 @@ private func settingsBody(context: AnnexJSON?, model: String = "model-a", provid
     @Test func awakeComposerContextSendsNothingEvenWhenCalledDirectly() async throws {
         let h = try await start(); defer { h.stop() }
         try setSleeping(false, in: h)
+        await h.transport.setRead("agentSettings", settingsBody(context: .object(contextFields()), sleeping: false))
         do {
             _ = try await h.store.setChatContextWindow("large", target: h.target)
             Issue.record("Awake context must wait for sleep")
         } catch { #expect(error.localizedDescription.contains("Sleep")) }
         #expect(await h.transport.executed.isEmpty)
+    }
+
+    @Test func alwaysEditableMetadataIsAuthoritativeWithoutAHardcodedTargetException() async throws {
+        let h = try await start(); defer { h.stop() }
+        try setSleeping(false, in: h)
+        var fields = contextFields(); fields["editable"] = .string("always")
+        await h.transport.setRead("agentSettings", settingsBody(context: .object(fields), sleeping: false))
+        fields["value"] = .string("large")
+        await h.transport.enqueue(.completed(settingsBody(context: .object(fields), sleeping: false)))
+        let result = try await h.store.setChatContextWindow("large", target: h.target)
+        #expect(result.contextWindow?.value == "large")
+        #expect(await h.transport.executed.count == 1)
     }
 
     @Test func wakeDuringContextReadAndACompetingWriterCannotSendAnUpdate() async throws {

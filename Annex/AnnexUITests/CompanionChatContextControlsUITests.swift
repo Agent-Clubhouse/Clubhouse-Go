@@ -14,12 +14,18 @@ import XCTest
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, "Expected \(value), got \(element.value ?? "nil")", file: file, line: line)
     }
 
-    private func openChat(sleeping: Bool = false, arguments: [String] = []) -> XCUIApplication {
+    private func openChat(sleeping: Bool = false, dispatcher: Bool = false, arguments: [String] = []) -> XCUIApplication {
         let app = launchApp(["--companion-preview", "--companion-preview-context-window", "--companion-preview-chat-context",
-                             "--companion-chat-controls-se-width"] + arguments)
-        let row = element(app, sleeping ? "agent-preview-studio-juniper" : "agent-preview-studio-river")
+                             "--companion-chat-controls-se-width"] + (dispatcher ? ["--companion-preview-dispatcher"] : []) + arguments)
+        let home = app.buttons.matching(NSPredicate(format: "label == %@", "Home")).firstMatch
+        if home.exists && !home.isSelected { home.tap() }
+        let row = element(app, dispatcher ? "dispatcher-row-preview-studio" : sleeping ? "agent-preview-studio-juniper" : "agent-preview-studio-river")
         if sleeping { expandFold(element(app, "fold-quiet-preview-studio-clubhouse"), revealing: row, in: app) }
         XCTAssertTrue(scrollTo(row, in: app))
+        for _ in 0..<4 {
+            if row.frame.maxY <= rowContentBottom(in: app) { break }
+            app.swipeUp()
+        }
         waitAndTap(row, until: app.buttons["companion-level-menu"])
         let options = app.buttons["companion-level-menu"]
         waitValue(options, contains: "Saved for next start: 500K")
@@ -72,6 +78,19 @@ import XCTest
         waitValue(command, contains: "\"contextWindow\":\"300000\"")
         XCTAssertTrue((command.value as? String ?? "").contains("1: "))
         XCTAssertTrue((command.value as? String ?? "").contains("\"type\":\"agent.update\""))
+        waitValue(app.buttons["companion-level-menu"], contains: "Saved for next start: 300K")
+    }
+
+    func testAwakeDispatcherHonorsAlwaysEditableContextMetadata() {
+        let app = openChat(dispatcher: true)
+        openMenu(app)
+        waitAndTap(element(app, "companion-context-menu"), until: element(app, "companion-context-choice-300000"))
+        let choice = element(app, "companion-context-choice-300000")
+        XCTAssertTrue(choice.isEnabled, "The desktop permits Dispatcher next-start settings while awake")
+        choice.tap()
+        let command = element(app, "companion-chat-context-command")
+        waitValue(command, contains: "\"contextWindow\":\"300000\"")
+        XCTAssertTrue((command.value as? String ?? "").contains("\"agentId\":\"durable_dispatcher\""))
         waitValue(app.buttons["companion-level-menu"], contains: "Saved for next start: 300K")
     }
 
