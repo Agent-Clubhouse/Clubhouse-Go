@@ -46,6 +46,10 @@ import Network
     }
     private func loadRuleProbe(_ source: String, url: URL, view: WKWebView, coordinator: CompanionHTMLSandbox.Coordinator,
                                servingTimeout: TimeInterval) async throws {
+        // Match update()'s navigation generation when reusing the fixed positive-control guest.
+        // A pending heartbeat from the warm-up document must not retire its replacement document.
+        coordinator.generation = UUID()
+        coordinator.watchdog?.cancel(); coordinator.heartbeat?.cancel()
         coordinator.document.served = false
         coordinator.document.url = url
         coordinator.document.data = Data(source.utf8)
