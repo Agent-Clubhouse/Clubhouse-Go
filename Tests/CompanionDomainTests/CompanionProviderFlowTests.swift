@@ -294,3 +294,21 @@ extension CompanionProviderFlowTests {
         #expect(stops.count == 2 && stops[0].commandID == stops[1].commandID)
     }
 }
+
+extension CompanionProviderFlowTests {
+    @Test func anExpiredSleepReceiptFallsBackToFreshCatalogConfirmation() async throws {
+        let h = try await harness(status: "running"); defer { h.stop() }
+        await h.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "lost-sleep")))
+        await h.store.sleepAgent(h.target)
+        await h.transport.setAgents(Self.catalog("sleeping"))
+        await h.transport.setCapability("idempotency", .object([
+            "scope": .string("client"), "maxEntries": .integer(256), "ttlMs": .integer(0)
+        ]))
+        try await h.refreshCatalog()
+        #expect(h.store.sleepRequests.contains(h.target), "Catalog alone cannot complete a still-retained strict stop")
+        await h.store.refreshSleepState(h.target)
+        try await h.waitUntil { !h.store.sleepRequests.contains(h.target) }
+        #expect(h.store.mayWake(h.target))
+        #expect(await h.transport.executed.count == 1, "An expired stop is not submitted again")
+    }
+}
