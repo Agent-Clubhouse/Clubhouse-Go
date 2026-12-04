@@ -1,0 +1,238 @@
+{
+  "head": "87e8717507c82d7877e610cd53da604ecf7cbe3b",
+  "mainBase": "5f459828cd48ff9e373047a68336f7a00681b8ba",
+  "reviewedHead": "f620b9fbdaa7131c7e3779c25ab80e33216d94bd",
+  "reviewScope": "Independent PASS for DEBUG active HTML with remote hard OFF. Release active HTML is disabled; Release enablement is not covered.",
+  "unchangedSecurityBlobs": {
+    "Annex/Annex/Companion/Adapters/CompanionHTMLFixtureSample.swift": "7069e869ce7414c360e9d871904608e2e18af361",
+    "Annex/Annex/Companion/Domain/CompanionHTMLPreviewPolicy.swift": "a7e78de168c1b2aec6e5d420dfc85b3fb0db1798",
+    "Annex/Annex/Companion/Domain/CompanionHTMLTemporaryCopy.swift": "739e7c72d07ed45638b682494756b535f756fcd3",
+    "Annex/Annex/Companion/Views/CompanionHTMLFileView.swift": "6326b2ea7453ba92f4f00d2fa13fc715ece0528b",
+    "Annex/Annex/Companion/Views/CompanionHTMLFixtureGallery.swift": "56cd44e8f22ef2890e1592dfe21b829b33dcc858",
+    "Annex/Annex/Companion/Views/CompanionHTMLFullView.swift": "525bf34ffaf94a01ed78c423c30be2b54ae6d156",
+    "Annex/Annex/Companion/Views/CompanionHTMLSandboxView.swift": "bcad15b7aa1af7e3aa483cc03591c7700e58c936",
+    "Annex/Annex/Transport/AnnexTransportRegistry.swift": "2e311baaab1010172d2e3cf15aa8494ef7325173"
+  },
+  "desktopPolicyAndFixtures": "b515840c2690c2ab655f6e391ae2834b1d9582a9",
+  "package": {
+    "passed": 11,
+    "suites": 3,
+    "htmlCases": 9,
+    "identityCases": 2,
+    "htmlLogSHA256": "b6bf7211320e9dab5101c83bcc978f0b8eff0ed65fd2d6db161fcfbeeaecbef3",
+    "identityLogSHA256": "9fc1aca353a7da9f56a62b55185bcd352c956d38a9d37e542f81f8953a9fec0a"
+  },
+  "summaries": {
+    "native": {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 12,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796344432.901,
+      "passedTests": 12,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796344371.575,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 12
+    },
+    "ui": {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 6,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796344545.7,
+      "passedTests": 6,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796344434.49,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 6
+    },
+    "memory": {
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "architecture": "arm64",
+            "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+            "deviceName": "go-previews-26.5",
+            "modelName": "iPhone 17 Pro",
+            "osBuildNumber": "23F73",
+            "osVersion": "26.5",
+            "platform": "iOS Simulator"
+          },
+          "expectedFailures": 0,
+          "failedTests": 0,
+          "passedTests": 1,
+          "skippedTests": 0,
+          "testPlanConfiguration": {
+            "configurationId": "1",
+            "configurationName": "Test Scheme Action"
+          }
+        }
+      ],
+      "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+      "expectedFailures": 0,
+      "failedTests": 0,
+      "finishTime": 1796344568.552,
+      "passedTests": 1,
+      "result": "Passed",
+      "skippedTests": 0,
+      "startTime": 1796344547.663,
+      "statistics": [],
+      "testFailures": [],
+      "title": "Test - ClubhouseGo",
+      "topInsights": [],
+      "totalTestCount": 1
+    }
+  },
+  "metrics": {
+    "samples": 156,
+    "memoryPeakWebContentMiB": 527.40625,
+    "memoryPeakAppMiB": 283.9375,
+    "observations": [
+      "Accepted iOS mapping; requestedRemote=true; effectiveRemote=false\nWKWebView was attached to the visible native test window (avoid background timer throttling).\nNative main-actor heartbeats: 89\nLongest native gap: 0.10683425 seconds\nNative retirement: none within the fixture safety window; manually retired afterward\nSource bytes retained: 1684\nDesktop configured-RSS retirement is NOT established by this test.\nA responsive page can allocate without triggering the iOS hang watchdog.\nNative process/RSS measurements and the independent iOS security review remain required acceptance evidence.",
+      "Accepted iOS mapping; requestedRemote=false; effectiveRemote=false\nWKWebView was attached to the visible native test window (avoid background timer throttling).\nNative main-actor heartbeats: 88\nLongest native gap: 0.106977208 seconds\nNative retirement: none within the fixture safety window; manually retired afterward\nSource bytes retained: 1684\nDesktop configured-RSS retirement is NOT established by this test.\nA responsive page can allocate without triggering the iOS hang watchdog.\nNative process/RSS measurements and the independent iOS security review remain required acceptance evidence."
+    ],
+    "automaticMemoryRetirement": false,
+    "limits": "Simulator host RSS only; not device physical footprint, JS heap, a CPU/RSS quota or desktop memory retirement. Positive loopback traps do not prove zero DNS or every alternate transport."
+  },
+  "fullViewCleanup": {
+    "rootExists": true,
+    "ownedSnapshotFilesRemaining": 0,
+    "passed": true
+  },
+  "deinit": {
+    "unitTests": 20,
+    "binaryPolicyLog": "Deinit policy: 43 ARC-only protections; 2 deferred main-actor protections; 31 reviewed isolated paths retained. UI affinity is not waived.\n",
+    "debugDylibSHA256": "def63fd95f8787d06f2ba7120fc6575ba31f6f22502d2c3a500b7f33842ecbaa"
+  },
+  "captures": {
+    "explicit-safari.png": {
+      "test": "CompanionHTMLPreviewUITests/testExplicitFullViewShowsInlineReportAndReturnsToSource()",
+      "timestamp": 1796344448.372,
+      "sha256": "81a9fd273e3284601d6d2339c9c8f01f816f5d36ff19741d3060fac632350423"
+    },
+    "file-chooser-denied.png": {
+      "test": "CompanionHTMLPreviewUITests/testFileInputNeverOpensTheNativeFileChooser()",
+      "timestamp": 1796344460.981,
+      "sha256": "a9055372694f5608419d681919f778de121a2d7e29e0fe97ce0ff89113b66810"
+    },
+    "context-menu-suppressed.png": {
+      "test": "CompanionHTMLPreviewUITests/testLinkLongPressOffersNoOpenOrShareMenu()",
+      "timestamp": 1796344469.819,
+      "sha256": "314660d35be3925c8036c005c3c24fb0380f9e0a26a9911017aecd5f5c248083"
+    },
+    "d-agent-dashboard-chat.png": {
+      "test": "CompanionHTMLPreviewUITests/testMatchingHTMLChatPreviewsAndExactSources()",
+      "timestamp": 1796344499.396,
+      "sha256": "28fbacd9f52355fbf20d6efdabfa75f42734ef156b93dd15263c4b67c4762b62"
+    },
+    "c-inline-report-chat.png": {
+      "test": "CompanionHTMLPreviewUITests/testMatchingHTMLChatPreviewsAndExactSources()",
+      "timestamp": 1796344493.395,
+      "sha256": "aad93a775fb4456b884308b9b796cd99691a3dc86d93a2346617f0b934fbbc1d"
+    },
+    "b-web-font-image-chat.png": {
+      "test": "CompanionHTMLPreviewUITests/testMatchingHTMLChatPreviewsAndExactSources()",
+      "timestamp": 1796344487.378,
+      "sha256": "c290e02404fbe83f0415194a80d58fb5c117ba58d29218eb8169f48cd8575405"
+    },
+    "a-cdn-chart-chat.png": {
+      "test": "CompanionHTMLPreviewUITests/testMatchingHTMLChatPreviewsAndExactSources()",
+      "timestamp": 1796344481.356,
+      "sha256": "1b936fb23d7101765ae0cebafc8a717ce90a749c4cba1a6a0826fe80c67ac81b"
+    },
+    "watchdog-source.png": {
+      "test": "CompanionHTMLPreviewUITests/testRemoteStaysUnavailableSourceIsExactAndBusyLoopKeepsNativeControlsResponsive()",
+      "timestamp": 1796344520.186,
+      "sha256": "1e055dce473b613dca9b51e66eabef77c51d40e9a72df4cbd0e1f7bf7762322e"
+    },
+    "d-agent-dashboard-remote-unavailable.png": {
+      "test": "CompanionHTMLPreviewUITests/testSharedAcceptancePagesWithRemoteLoadingUnavailable()",
+      "timestamp": 1796344544.774,
+      "sha256": "99c95abd87233fa9cfe78d1cb4fef4d7df4b1030efec15f03ebc37540a300be6"
+    },
+    "d-agent-dashboard-default.png": {
+      "test": "CompanionHTMLPreviewUITests/testSharedAcceptancePagesWithRemoteLoadingUnavailable()",
+      "timestamp": 1796344544.563,
+      "sha256": "99c95abd87233fa9cfe78d1cb4fef4d7df4b1030efec15f03ebc37540a300be6"
+    },
+    "c-inline-report-remote-unavailable.png": {
+      "test": "CompanionHTMLPreviewUITests/testSharedAcceptancePagesWithRemoteLoadingUnavailable()",
+      "timestamp": 1796344538.063,
+      "sha256": "9771350a307c7069716553afe72c880b73b215d1f91cac2f2c0ff3f39cc63146"
+    },
+    "c-inline-report-default.png": {
+      "test": "CompanionHTMLPreviewUITests/testSharedAcceptancePagesWithRemoteLoadingUnavailable()",
+      "timestamp": 1796344537.841,
+      "sha256": "9771350a307c7069716553afe72c880b73b215d1f91cac2f2c0ff3f39cc63146"
+    },
+    "b-web-font-image-remote-unavailable.png": {
+      "test": "CompanionHTMLPreviewUITests/testSharedAcceptancePagesWithRemoteLoadingUnavailable()",
+      "timestamp": 1796344532.749,
+      "sha256": "9c519a9e0804966169452acf608a512aebbb8e7dbbaa4b8a13f7fa0ac0c931f2"
+    },
+    "b-web-font-image-default.png": {
+      "test": "CompanionHTMLPreviewUITests/testSharedAcceptancePagesWithRemoteLoadingUnavailable()",
+      "timestamp": 1796344532.56,
+      "sha256": "9c519a9e0804966169452acf608a512aebbb8e7dbbaa4b8a13f7fa0ac0c931f2"
+    },
+    "a-cdn-chart-remote-unavailable.png": {
+      "test": "CompanionHTMLPreviewUITests/testSharedAcceptancePagesWithRemoteLoadingUnavailable()",
+      "timestamp": 1796344527.486,
+      "sha256": "b3aa324d00b31f21f45e10f95217a483227e45808c2b9244d33e575ff2504c29"
+    },
+    "a-cdn-chart-default.png": {
+      "test": "CompanionHTMLPreviewUITests/testSharedAcceptancePagesWithRemoteLoadingUnavailable()",
+      "timestamp": 1796344527.295,
+      "sha256": "b3aa324d00b31f21f45e10f95217a483227e45808c2b9244d33e575ff2504c29"
+    }
+  }
+}
