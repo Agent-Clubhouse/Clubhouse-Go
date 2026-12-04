@@ -389,8 +389,9 @@ import Observation
         let worker = fileStatWork[scope]?.worker
         await withTaskCancellationHandler {
             await worker?.value
-        } onCancel: { [weak self] in
-            Task { @MainActor in self?.releaseFileStatLease(lease, in: scope) }
+        } onCancel: { [self] in
+            // Capture the Sendable actor reference, not a shared mutable weak-capture slot.
+            Task { @MainActor [weak self] in self?.releaseFileStatLease(lease, in: scope) }
         }
         releaseFileStatLease(lease, in: scope)
     }

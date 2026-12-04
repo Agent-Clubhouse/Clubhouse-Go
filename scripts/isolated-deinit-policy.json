@@ -124,12 +124,12 @@
           "justCreatedContext": "CompanionCreatedContext ?",
           "wakeMessageChoices": "[ CompanionTarget : CompanionWakeChoice ]",
           "pendingPolicyUpdates": "[ CompanionTarget : PendingPolicyUpdate ]",
-          "fileStatWork": "[ CompanionFileStatScope : CompanionFileStatWork ]",
-          "fileStatClock": "UInt64",
           "confirmedFileStats": "[ CompanionFileStatScope : Set < String > ]",
+          "fileStatClock": "UInt64",
           "fileStatContexts": "[ CompanionTarget : CompanionFileStatContext ]",
+          "fileStatPairingsInFlight": "Set < String >",
           "fileStatTrust": "[ String : UUID ]",
-          "fileStatPairingsInFlight": "Set < String >"
+          "fileStatWork": "[ CompanionFileStatScope : CompanionFileStatWork ]"
         },
         "storageMacros": [
           "@ Observable"
