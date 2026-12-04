@@ -701,16 +701,14 @@ private actor LiveTestTransport: AnnexTransporting {
         #expect(store.host(for: target)?.connection == .connected)
     }
 
-    @Test func reconnectResubscribesAfterBoundedStreamOverflows() async throws {
+    @Test func anOverflowAutomaticallyResubscribesAndKeepsChatLive() async throws {
         let transport = LiveTestTransport()
         let (service, store) = try await setup(transport)
         defer { store.stop(); service.remove(hostID: target.hostID) }
         try await waitUntil { store.host(for: target)?.connection == .connected }
         await transport.overflow()
-        try await waitUntil { if case .failed = store.host(for: target)?.connection { return true }; return false }
-        await service.reconnect(hostID: target.hostID)
-        try await waitUntil { store.host(for: target)?.connection == .connected }
-        #expect(await transport.subscriptionCount == 2)
+        try await waitUntil { await transport.subscriptionCount == 2 && store.host(for: target)?.connection == .connected }
+        #expect(await transport.connectCount == 2, "No human reconnect is needed")
         await transport.emit(chat(event("session", sequence: 2, text: "After reconnect")))
         try await waitUntil { store.conversation(for: target).items.contains { $0.id == "message:After reconnect" } }
     }

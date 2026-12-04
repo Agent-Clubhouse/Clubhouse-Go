@@ -18,6 +18,8 @@ nonisolated public enum AnnexTransportError: Error, Sendable, Equatable {
     case responseTooLarge
     /// The encoded mobile command exceeded the local body limit; nothing was sent.
     case commandTooLarge
+    /// DNS/offline/connect failures prove that this POST never reached the desktop.
+    case commandNotSent
     case queueOverflow
     case disconnected
     case commandOutcomeUnknown(commandID: String)

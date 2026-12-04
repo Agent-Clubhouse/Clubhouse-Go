@@ -350,3 +350,21 @@ import Testing
         }
     }
 }
+
+
+extension CompanionLiveServiceFailureTests {
+    @Test func aStopThatNeverConnectedReportsNotSentAndDoesNotLockTheAgent() async throws {
+        let h = try await LiveServiceHarness.start { transport in
+            await transport.setAgents(CompanionProviderFlowTests.catalog("running"))
+            await transport.addCommands(["agent.stop", "agent.providerPreview", "agent.providerChange"])
+            await transport.setFeature("providerControl", CompanionProviderFlowTests.capability)
+        }
+        defer { h.stop() }
+        await h.transport.enqueue(.thrown(.commandNotSent))
+        await h.store.sleepAgent(h.target)
+        #expect(!h.store.sleepRequests.contains(h.target) && h.store.canOperate(h.target))
+        #expect(h.store.operationErrors[h.target]?.contains("Nothing was sent") == true)
+        #expect(await h.transport.executed.count == 1, "A known not-sent result never retries automatically")
+        #expect(AnnexDiagnosticFailure.classify(AnnexTransportError.commandNotSent) == .connection)
+    }
+}

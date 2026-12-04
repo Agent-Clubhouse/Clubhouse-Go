@@ -78,6 +78,7 @@ import ClubhouseTransport
     private var appUpdateCheckRevisions: [CompanionCommandKey: UUID] = [:]
     private var pendingEvents: [String: [AnnexTransportEvent]] = [:]
     private var eventDrainTasks: [String: Task<Void, Never>] = [:]
+    private var overflowRecoveryTasks: [String: Task<Void, Never>] = [:]
     private let streamDiagnostics = CompanionStreamDiagnostics()
     private var isSuspended = false
     private var lifecycleGeneration = UUID()
@@ -1144,6 +1145,7 @@ import ClubhouseTransport
         eventGenerations.removeValue(forKey: hostID)
         eventTasks.removeValue(forKey: hostID)?.cancel()
         eventDrainTasks.removeValue(forKey: hostID)?.cancel()
+        overflowRecoveryTasks.removeValue(forKey: hostID)?.cancel()
         pendingEvents.removeValue(forKey: hostID)
         cancelRefresh(hostID: hostID)
         cancelHelperLabels(hostID: hostID)
@@ -1194,6 +1196,7 @@ import ClubhouseTransport
     }
 
     private func enqueue(_ event: AnnexTransportEvent, hostID: String, generation: UUID) {
+        guard overflowRecoveryTasks[hostID] == nil else { return }
         switch event {
         case .connection(.disconnected), .connection(.suspended), .resyncRequired:
             resolvedGrantRequests[hostID] = nil
@@ -1246,10 +1249,39 @@ import ClubhouseTransport
     }
 
     private func subscriptionEnded(hostID: String, error: Error) {
+        if error as? AnnexTransportError == .queueOverflow {
+            recoverOverflow(hostID: hostID)
+            return
+        }
         invalidateEvents(hostID: hostID)
         hosts[hostID]?.connection = .failed(Self.readableError(error))
         emit(.resyncRequired(hostID: hostID))
         emitHosts()
+    }
+
+    /// An incomplete bounded stream needs a fresh snapshot and history, not a permanent failed subscription.
+    private func recoverOverflow(hostID: String) {
+        guard !isSuspended, let generation = eventGenerations[hostID],
+              transports[hostID] != nil, overflowRecoveryTasks[hostID] == nil else { return }
+        let drain = eventDrainTasks[hostID]
+        let refresh = refreshTasks[hostID]
+        eventTasks[hostID]?.cancel()
+        pendingEvents.removeValue(forKey: hostID)
+        cancelRefresh(hostID: hostID)
+        clearFullReviews(hostID: hostID)
+        streamDiagnostics.disconnect(hostID: hostID)
+        beginSynchronizing(hostID: hostID)
+        needsCatchUp.insert(hostID)
+        emitHosts()
+        emit(.resyncRequired(hostID: hostID))
+        overflowRecoveryTasks[hostID] = Task { [weak self] in
+            // Preserve ordering of in-flight membership/refusal callbacks before the new connection's reads.
+            await drain?.value
+            await refresh?.value
+            guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
+            self?.overflowRecoveryTasks.removeValue(forKey: hostID)
+            await self?.reconnect(hostID: hostID)
+        }
     }
 
     // Catalog reads must not stall consumption of the bounded transport stream.
@@ -2291,6 +2323,7 @@ import ClubhouseTransport
             throw CompanionServiceError.unavailable("The desktop refused access to this provider action. Check the connection and desktop permissions.")
         }
         catch let error as CompanionServiceError { throw error }
+        catch AnnexTransportError.commandNotSent { throw CompanionServiceError.rejected(Self.readableError(AnnexTransportError.commandNotSent)) }
         catch { throw CompanionServiceError.uncertain("The reply was lost. Check the previous result before another provider action.") }
         if let error = wrongMachineError(receipt, command: command, hostID: target.hostID) { throw error }
         switch receipt.status {
@@ -2631,6 +2664,7 @@ import ClubhouseTransport
         case .disconnected: return "The desktop is offline. Reconnect to continue."
         case .responseTooLarge: return "The desktop sent more data than your phone can accept."
         case .commandTooLarge: return "This command is too large to send. Nothing was sent."
+        case .commandNotSent: return "The desktop could not be reached. Nothing was sent. Reconnect and try again."
         case .unsupportedCapability: return "This action is not supported by the connected desktop."
         case .commandOutcomeUnknown: return "Delivery is unknown. Refresh the conversation to check the result."
         case .pairingRevocationOutcomeUnknown: return "The desktop may have ended this pairing, but its reply was lost. Access is kept here so you can check desktop settings before forgetting this device."

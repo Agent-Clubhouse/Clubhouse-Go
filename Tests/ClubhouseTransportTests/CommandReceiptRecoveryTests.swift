@@ -3,11 +3,12 @@ import Testing
 @testable import ClubhouseTransport
 
 private actor ReceiptDesktop {
-    enum Post: Sendable { case timeout, pending, completed, cancelled, cancelledCompleted, crossEpochMalformed }
+    enum Post: Sendable { case timeout, pending, completed, cancelled, cancelledCompleted, crossEpochMalformed, firstPostFailure(URLError.Code) }
     var epoch = "fixture-epoch"
     let post: Post
     var receiptCapability: AnnexJSON? = nil
     var omitReceiptCapability = false
+    private var postCount = 0
     private var lookups: [AnnexHTTPResponse]
     private(set) var requests: [URLRequest] = []
     init(post: Post, lookups: [AnnexHTTPResponse]) { self.post = post; self.lookups = lookups }
@@ -25,7 +26,11 @@ private actor ReceiptDesktop {
             return .init(status: 200, data: try AnnexContract.encode(.object(caps)))
         }
         if request.httpMethod == "POST" {
+            postCount += 1
             switch post {
+            case .firstPostFailure(let code):
+                if postCount == 1 { throw URLError(code) }
+                return try receiptResponse("completedLookup")
             case .timeout: throw URLError(.timedOut)
             case .pending: return try receiptResponse("pending")
             case .completed: return try receiptResponse("completedLookup")
@@ -257,5 +262,64 @@ extension CommandReceiptRecoveryTests {
         #expect(requests.filter { $0.httpMethod == "POST" }.count == 1)
         let receiptReads = requests.filter { $0.url?.path == "/api/v1/mobile/command-receipt" }
         #expect(receiptReads.isEmpty)
+    }
+}
+
+
+extension CommandReceiptRecoveryTests {
+    @Test func aSecondExecuteRecoversALostReplyUsingTheOriginalGetOnly() async throws {
+        let io = ReceiptDesktop(post: .timeout, lookups: [
+            .init(status: 503, data: Data()), try receiptResponse("completedLookup")
+        ])
+        let transport = try await receiptTransport(io)
+        let command = receiptCommand()
+        await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)) {
+            try await transport.execute(command)
+        }
+        await #expect(throws: AnnexTransportError.duplicateCommandConflict) {
+            try await transport.execute(receiptCommand(kind: .start(agentID: "fixture-agent")))
+        }
+        #expect(try await transport.execute(command).status == .completed)
+        let requests = await io.requests
+        #expect(requests.map { "\($0.httpMethod ?? "GET") \($0.url?.path ?? "")\($0.url?.query.map { "?" + $0 } ?? "")" } == [
+            "GET /api/v1/mobile/capabilities",
+            "POST /api/v1/mobile/commands?receiptVersion=1",
+            "GET /api/v1/mobile/command-receipt?epoch=fixture-epoch&commandId=fixture-command",
+            "GET /api/v1/mobile/command-receipt?epoch=fixture-epoch&commandId=fixture-command"
+        ])
+    }
+
+    @Test(arguments: [URLError.Code.cannotFindHost, .cannotConnectToHost, .notConnectedToInternet])
+    func aPreConnectionFailureIsNotSentAndCanRetryWithoutALedgerTombstone(code: URLError.Code) async throws {
+        let io = ReceiptDesktop(post: .firstPostFailure(code), lookups: [])
+        let transport = try await receiptTransport(io)
+        let command = receiptCommand()
+        do {
+            _ = try await transport.execute(command)
+            Issue.record("The pre-connection failure must be surfaced")
+        } catch {
+            #expect(error as? AnnexTransportError == .commandNotSent,
+                "A failure before connecting proves the command was not sent")
+        }
+        #expect(await io.requests.map { $0.httpMethod ?? "GET" } == ["GET", "POST"],
+            "Do not query a receipt for a command that was not sent")
+        #expect(try await transport.execute(command).status == .completed)
+        let requests = await io.requests
+        #expect(requests.map { $0.httpMethod ?? "GET" } == ["GET", "POST", "POST"])
+        #expect(requests.filter { $0.httpMethod == "POST" }.map(\.httpBody) == [try command.encoded(), try command.encoded()])
+    }
+
+    @Test(arguments: [URLError.Code.timedOut, .networkConnectionLost, .cancelled, .secureConnectionFailed])
+    func ambiguousNetworkFailuresKeepTheOriginalLedgerAndNeverPostAgain(code: URLError.Code) async throws {
+        let io = ReceiptDesktop(post: .firstPostFailure(code), lookups: [
+            .init(status: 503, data: Data()), try receiptResponse("completedLookup")
+        ])
+        let transport = try await receiptTransport(io)
+        let command = receiptCommand()
+        await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)) {
+            try await transport.execute(command)
+        }
+        #expect(try await transport.execute(command).status == .completed)
+        #expect(await io.requests.filter { $0.httpMethod == "POST" }.count == 1)
     }
 }
