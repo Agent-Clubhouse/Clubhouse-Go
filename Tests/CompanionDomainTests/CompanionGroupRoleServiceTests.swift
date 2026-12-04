@@ -173,4 +173,17 @@ import Testing
         #expect(await h.transport.groupRolePosts.count == 1)
     }
 
+    @Test func aReplacementTransportNeedsANewGroupSnapshotBeforeRoleReads() async throws {
+        let h = try await harness(); defer { h.stop() }
+        _ = try await h.service.groupRoles(for: group)
+        let replacement = await ScriptedAnnexTransport()
+        let caps = try ContractFixtures.body("capabilities.json")
+        await replacement.setCapability("groupRoles", caps["groupRoles"] ?? .null)
+        await replacement.setRead("groupRoles", try view())
+        await h.service.register(.init(host: try LiveServiceHarness.trustedHost(), alias: "Replacement", transport: replacement))
+        try await h.waitUntil { h.host?.connection == .connected }
+        await #expect(throws: CompanionServiceError.self) { try await h.service.groupRoles(for: group) }
+        #expect(await replacement.readRoutes.filter { $0.name == "groupRoles" }.isEmpty)
+    }
+
 }
