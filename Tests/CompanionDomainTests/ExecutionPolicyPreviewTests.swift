@@ -23,6 +23,11 @@ import Testing
     @Test func acceptedPreviewEditsKeepAxesIndependentAndClearOnlyExplicitOverrides() async throws {
         let sample = CompanionPreviewService(); sample.executionPolicyPreview = .normal
         let target = CompanionPreviewService.sleepingTarget
+        var reported: CompanionHost?
+        for await event in sample.events() {
+            if case .hosts(let hosts) = event { reported = hosts.first { $0.id == target.hostID }; break }
+        }
+        #expect(reported?.controlEpoch == "preview-policy-epoch", "Synthetic read authority and settings use the same epoch")
         let before = try await sample.settings(for: target)
         let first = try #require(before.executionPolicy)
         #expect(first.sandbox.value == .readOnly && first.approvalPolicy.value == .onRequest)
