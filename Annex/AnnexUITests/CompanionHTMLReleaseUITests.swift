@@ -48,13 +48,16 @@ import CryptoKit
         XCTAssertTrue(chip.isHittable); chip.tap()
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10))
         app.buttons["Open in browser (leaves the sandbox)"].tap()
-        let close = app.buttons["Close"].firstMatch
+        let close = app.buttons.matching(NSPredicate(format: "label == %@", "Close")).firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 15))
         let browser = app.webViews.firstMatch
         XCTAssertTrue(browser.staticTexts["Total: 80"].waitForExistence(timeout: 15))
         let capture = XCTAttachment(screenshot: app.screenshot())
         capture.name = "Release explicit Safari outside sandbox"; capture.lifetime = .keepAlways; add(capture)
-        close.tap()
+        // Safari's circular Close control can expose an AX hit point in its transparent corner.
+        // Tap its center so the underlying preview's Done control cannot receive that event.
+        XCTAssertTrue(close.isHittable)
+        close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(browser.waitForNonExistence(timeout: 5))
         let source = app.textViews["companion-file-source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
