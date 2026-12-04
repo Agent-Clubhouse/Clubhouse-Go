@@ -926,3 +926,18 @@ func invalidObservationKeyIsSkippedBesideValidRealKeysAndNextSaveCleansIt(shape:
         #expect(try await AnnexTransportRegistry(pairings: store).restoreSaved().count == 1)
     }
 }
+
+@Test func currentRegistryProjectsUpdatedAuthenticatedScopeWithoutReplacingTransport() async throws {
+    let (registry, pairings, _, originalMember) = try await pairedNetwork()
+    let captured = try #require(await registry.all().first)
+    let capturedScope = try #require(captured.contentPermissionScope)
+    let updated = try await member(desktopA.get(), pairingID: "new-desktop-generation", joinedAt: "2026-11-08T10:01:00.000Z", isSelf: true)
+    try await registry.reconcileNetwork(snapshot([updated]), from: originalMember.fingerprint)
+    let current = try #require(await registry.all().first)
+    let saved = try #require(await pairings.loadAll().first)
+    #expect(current.transportID == captured.transportID)
+    #expect(current.contentPermissionScope != capturedScope)
+    #expect(current.contentPermissionScope == AnnexTransportRegistry.contentPermissionScope(host: current.host, network: saved.network))
+    #expect(captured.contentPermissionScope == capturedScope, "The pair/registry value snapshot does not mutate after return")
+    await registry.disconnectAll()
+}

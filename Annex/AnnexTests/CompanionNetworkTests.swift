@@ -209,7 +209,12 @@ extension CompanionNetworkTests {
         let replacement = try await registry.pair(host: memberB.trustedHost(), pin: "123456", alias: "Phone", persistence: .persistent)
         #expect(!runtime.service.hasRegistration(replacement))
         try await ioA.change(.init(version: 1, joined: true, members: [memberA, repaired], removals: [removal]))
-        #expect(await eventually { runtime.service.hasRegistration(replacement) })
+        #expect(await eventually {
+            guard let current = await registry.all().first(where: { $0.host.hostID == replacement.host.hostID }) else { return false }
+            // Pair returns a value snapshot. Membership reconciliation may update its authenticated
+            // scope without changing this replacement transport's identity.
+            return current.transportID == replacement.transportID && runtime.service.hasRegistration(current)
+        })
         #expect(await eventually { await ioB.identityReads > readsBefore })
         // Also replace the sender from inside its own event callback. Rebinding
         // cancels that callback's task, but must still connect the new transport.
