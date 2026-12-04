@@ -52,11 +52,13 @@ import CryptoKit
             app.buttons["companion-preview-done"].tap()
         }
     }
-    private enum Direction { case up, down }
+    private enum Direction: Equatable { case up, down }
     private func reveal(_ element: XCUIElement, app: XCUIApplication, direction: Direction) {
-        for _ in 0..<16 {
-            if element.exists && element.isHittable { return }
-            if direction == .up { app.swipeUp() } else { app.swipeDown() }
+        for search in [direction, direction == .up ? .down : .up] {
+            for _ in 0..<8 {
+                if element.exists && element.isHittable { return }
+                if search == .up { app.swipeUp() } else { app.swipeDown() }
+            }
         }
     }
 }
