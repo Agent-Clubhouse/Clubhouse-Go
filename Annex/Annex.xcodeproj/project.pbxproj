@@ -32,6 +32,7 @@
 				Transport/AnnexEndpoint.swift,
 				Transport/AnnexIO.swift,
 				Transport/AnnexPairing.swift,
+				Transport/AnnexPairingConfirmation.swift,
 				Transport/AnnexClientInfo.swift,
                 Transport/AnnexNetwork.swift,
                 Transport/AnnexAgentAddress.swift,
