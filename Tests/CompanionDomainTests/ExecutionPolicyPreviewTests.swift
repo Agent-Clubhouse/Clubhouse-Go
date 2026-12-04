@@ -35,7 +35,10 @@ import Testing
         let current = try #require(changed.executionPolicy)
         #expect(current.sandbox.value == .workspaceWrite && current.approvalPolicy.value == .onRequest)
         #expect(current.expectedState != first.expectedState && changed.access?.value == .auto)
-        let cleared = try await sample.updateSettings(.init(sandbox: .clear, approvalPolicy: .clear), target: target, clientCommandID: "clear-overrides")
+        // The demo saves each picker independently, just as the native Settings form does.
+        let clearedSandbox = try await sample.updateSettings(.init(sandbox: .clear), target: target, clientCommandID: "clear-sandbox")
+        #expect(clearedSandbox.executionPolicy?.sandbox.value == nil && clearedSandbox.executionPolicy?.approvalPolicy.value == .onRequest)
+        let cleared = try await sample.updateSettings(.init(approvalPolicy: .clear), target: target, clientCommandID: "clear-approval")
         #expect(cleared.executionPolicy?.sandbox.value == nil && cleared.executionPolicy?.approvalPolicy.value == nil)
         #expect(cleared.resolvedOrchestrator == "codex-cli" && cleared.resolvedRuntime == "terminal")
         let approval = try await sample.updateSettings(.init(approvalPolicy: .set("never")), target: target, clientCommandID: "set-approval")
