@@ -109,6 +109,9 @@ import Observation
     /// The durable agent just created from this phone, so its chat can offer "Wake with a message".
     var justCreated: CompanionTarget?
     var justCreatedContext: CompanionCreatedContext?
+    private struct PendingRemoteWorkflow { let commandID: String; let epoch: String }
+    private var pendingRemoteWorkflows: [CompanionRemoteWorkflow: PendingRemoteWorkflow] = [:]
+    private var remoteWorkflowOwners: [CompanionRemoteWorkflow: UUID] = [:]
     private struct PendingPolicyUpdate { let commandID: String; let epoch: String }
     private var pendingPolicyUpdates: [CompanionTarget: PendingPolicyUpdate] = [:]
     /// Quick agents that exited, until dismissed: each project's "Finished, waiting on you".
@@ -205,6 +208,7 @@ import Observation
         appUpdateInFlight.removeAll()
         appUpdateErrors.removeAll()
         pendingPolicyUpdates.removeAll()
+        pendingRemoteWorkflows.removeAll(); remoteWorkflowOwners.removeAll()
         appUpdateChecksInFlight.removeAll()
         appUpdateCheckErrors.removeAll()
         appUpdateCheckAttempts.removeAll()
@@ -1551,6 +1555,94 @@ import Observation
         return saved
     }
 
+    func hasPendingRemoteWorkflow(_ scope: CompanionRemoteWorkflow) -> Bool { pendingRemoteWorkflows[scope] != nil }
+    func isRemoteWorkflowBusy(_ scope: CompanionRemoteWorkflow) -> Bool { remoteWorkflowOwners[scope] != nil }
+
+    func handoffs(for target: CompanionTarget, cursor: String? = nil) async throws -> CompanionHandoffListRead {
+        guard !isShutDown else { throw CompanionServiceError.unavailable("This phone session has ended.") }
+        return try await service.handoffs(for: target, cursor: cursor)
+    }
+    func handoffTargets(for target: CompanionTarget, responseID: String? = nil) async throws -> CompanionHandoffChoicesRead {
+        guard !isShutDown else { throw CompanionServiceError.unavailable("This phone session has ended.") }
+        return try await service.handoffTargets(for: target, responseID: responseID)
+    }
+    func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead {
+        guard !isShutDown else { throw CompanionServiceError.unavailable("This phone session has ended.") }
+        return try await service.groupRoles(for: target)
+    }
+    func performHandoff(_ intent: AnnexHandoffIntent, target: CompanionTarget, list: CompanionHandoffListRead?, choices: CompanionHandoffChoicesRead?) async throws -> CompanionHandoffToolResult {
+        try await submitRemoteWorkflow(.handoff(target), settled: { _ in true }) { id in
+            try await service.performHandoff(intent, target: target, list: list, choices: choices, clientCommandID: id)
+        }
+    }
+    func checkHandoff(_ target: CompanionTarget) async throws -> CompanionHandoffToolResult {
+        try await checkRemoteWorkflow(.handoff(target), settled: { _ in true }) { id in
+            try await service.checkHandoff(target, clientCommandID: id)
+        }
+    }
+    func createGroup(_ request: AnnexGroupCreate, hostID: String) async throws -> CompanionGroupCreateResult {
+        try await submitRemoteWorkflow(.groupCreate(hostID), settled: { _ in true }) { id in
+            try await service.createGroup(request, hostID: hostID, clientCommandID: id)
+        }
+    }
+    func checkGroupCreate(hostID: String) async throws -> CompanionGroupCreateResult {
+        try await checkRemoteWorkflow(.groupCreate(hostID), settled: { _ in true }) { id in
+            try await service.checkGroupCreate(hostID: hostID, clientCommandID: id)
+        }
+    }
+    func changeGroupRole(_ role: AnnexGroupRoleChange.Role, mode: AnnexGroupRoleChange.Mode, agentID: String, using read: CompanionGroupRoleRead) async throws -> CompanionGroupRoleResult {
+        try await submitRemoteWorkflow(.groupRole(read.target), settled: { $0.outcome.state == .settled && $0.outcome.applied != nil }) { id in
+            try await service.changeGroupRole(.init(operation: id, groupID: read.target.groupID, agentID: agentID, role: role, mode: mode, revision: read.view.revision), using: read)
+        }
+    }
+    func checkGroupRole(_ target: CompanionGroupTarget) async throws -> CompanionGroupRoleResult {
+        try await checkRemoteWorkflow(.groupRole(target), settled: { $0.outcome.state == .settled && $0.outcome.applied != nil }) { id in
+            try await service.checkGroupRole(target, operation: id)
+        }
+    }
+
+    private func submitRemoteWorkflow<Result>(_ scope: CompanionRemoteWorkflow, settled: (Result) -> Bool,
+                                              operation: @MainActor (String) async throws -> Result) async throws -> Result {
+        guard pendingRemoteWorkflows[scope] == nil, remoteWorkflowOwners[scope] == nil else {
+            throw CompanionServiceError.uncertain("Check the original request before saving another one.")
+        }
+        guard !isShutDown, let host = hosts.first(where: { $0.id == scope.hostID }), host.connection.canOperate,
+              let epoch = host.controlEpoch else { throw CompanionServiceError.unavailable("Reconnect to the paired desktop before saving.") }
+        let pending = PendingRemoteWorkflow(commandID: UUID().uuidString.lowercased(), epoch: epoch)
+        pendingRemoteWorkflows[scope] = pending
+        return try await runRemoteWorkflow(scope, pending: pending, settled: settled, operation: operation)
+    }
+
+    private func checkRemoteWorkflow<Result>(_ scope: CompanionRemoteWorkflow, settled: (Result) -> Bool,
+                                             operation: @MainActor (String) async throws -> Result) async throws -> Result {
+        guard !isShutDown, remoteWorkflowOwners[scope] == nil, let pending = pendingRemoteWorkflows[scope],
+              let host = hosts.first(where: { $0.id == scope.hostID }), host.connection.canOperate,
+              host.controlEpoch == pending.epoch else {
+            throw CompanionServiceError.uncertain("Reconnect to the original desktop to check this request. If it restarted, review the result there.")
+        }
+        return try await runRemoteWorkflow(scope, pending: pending, settled: settled, operation: operation)
+    }
+
+    private func runRemoteWorkflow<Result>(_ scope: CompanionRemoteWorkflow, pending: PendingRemoteWorkflow, settled: (Result) -> Bool,
+                                           operation: @MainActor (String) async throws -> Result) async throws -> Result {
+        let owner = UUID()
+        remoteWorkflowOwners[scope] = owner
+        defer { if remoteWorkflowOwners[scope] == owner { remoteWorkflowOwners[scope] = nil } }
+        do {
+            let result = try await operation(pending.commandID)
+            guard !isShutDown, pendingRemoteWorkflows[scope]?.commandID == pending.commandID,
+                  hosts.first(where: { $0.id == scope.hostID })?.controlEpoch == pending.epoch else {
+                throw CompanionServiceError.uncertain("The original desktop changed while checking this request. Review its result there.")
+            }
+            if settled(result) { pendingRemoteWorkflows[scope] = nil }
+            return result
+        } catch {
+            if case CompanionServiceError.uncertain = error { /* Preserve only the original GET recovery intent. */ }
+            else if pendingRemoteWorkflows[scope]?.commandID == pending.commandID { pendingRemoteWorkflows[scope] = nil }
+            throw error
+        }
+    }
+
     func hasPendingExecutionPolicyUpdate(_ target: CompanionTarget) -> Bool { pendingPolicyUpdates[target] != nil }
 
     func checkExecutionPolicyUpdate(_ target: CompanionTarget) async throws -> CompanionAgentSettings {
@@ -2366,6 +2458,8 @@ import Observation
         var gone: Set<CompanionTarget> = []
         if !removedHosts.isEmpty {
             pendingPolicyUpdates = pendingPolicyUpdates.filter { !removedHosts.contains($0.key.hostID) }
+            pendingRemoteWorkflows = pendingRemoteWorkflows.filter { !removedHosts.contains($0.key.hostID) }
+            remoteWorkflowOwners = remoteWorkflowOwners.filter { !removedHosts.contains($0.key.hostID) }
             gone.formUnion(conversations.keys.filter { removedHosts.contains($0.hostID) })
             gone.formUnion(pendingCommands.filter { removedHosts.contains($0.hostID) })
             gone.formUnion(settingsRevisions.keys.filter { removedHosts.contains($0.hostID) })

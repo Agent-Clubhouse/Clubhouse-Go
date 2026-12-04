@@ -305,3 +305,10 @@ struct CompanionGroupCreateResult: Sendable, Equatable {
         }
     }
 }
+
+enum CompanionRemoteWorkflow: Hashable, Sendable {
+    case handoff(CompanionTarget), groupCreate(String), groupRole(CompanionGroupTarget)
+    var hostID: String {
+        switch self { case .handoff(let target): target.hostID; case .groupCreate(let host): host; case .groupRole(let target): target.hostID }
+    }
+}
