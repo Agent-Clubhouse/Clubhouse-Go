@@ -78,6 +78,7 @@ import ClubhouseTransport
     private var appUpdateCheckRevisions: [CompanionCommandKey: UUID] = [:]
     private var pendingEvents: [String: [AnnexTransportEvent]] = [:]
     private var eventDrainTasks: [String: Task<Void, Never>] = [:]
+    private var overflowRecoveryTasks: [String: Task<Void, Never>] = [:]
     private let streamDiagnostics = CompanionStreamDiagnostics()
     private var isSuspended = false
     private var lifecycleGeneration = UUID()
@@ -1144,6 +1145,7 @@ import ClubhouseTransport
         eventGenerations.removeValue(forKey: hostID)
         eventTasks.removeValue(forKey: hostID)?.cancel()
         eventDrainTasks.removeValue(forKey: hostID)?.cancel()
+        overflowRecoveryTasks.removeValue(forKey: hostID)?.cancel()
         pendingEvents.removeValue(forKey: hostID)
         cancelRefresh(hostID: hostID)
         cancelHelperLabels(hostID: hostID)
@@ -1194,6 +1196,7 @@ import ClubhouseTransport
     }
 
     private func enqueue(_ event: AnnexTransportEvent, hostID: String, generation: UUID) {
+        guard overflowRecoveryTasks[hostID] == nil else { return }
         switch event {
         case .connection(.disconnected), .connection(.suspended), .resyncRequired:
             resolvedGrantRequests[hostID] = nil
@@ -1246,10 +1249,39 @@ import ClubhouseTransport
     }
 
     private func subscriptionEnded(hostID: String, error: Error) {
+        if error as? AnnexTransportError == .queueOverflow {
+            recoverOverflow(hostID: hostID)
+            return
+        }
         invalidateEvents(hostID: hostID)
         hosts[hostID]?.connection = .failed(Self.readableError(error))
         emit(.resyncRequired(hostID: hostID))
         emitHosts()
+    }
+
+    /// An incomplete bounded stream needs a fresh snapshot and history, not a permanent failed subscription.
+    private func recoverOverflow(hostID: String) {
+        guard !isSuspended, let generation = eventGenerations[hostID],
+              transports[hostID] != nil, overflowRecoveryTasks[hostID] == nil else { return }
+        let drain = eventDrainTasks[hostID]
+        let refresh = refreshTasks[hostID]
+        eventTasks[hostID]?.cancel()
+        pendingEvents.removeValue(forKey: hostID)
+        cancelRefresh(hostID: hostID)
+        clearFullReviews(hostID: hostID)
+        streamDiagnostics.disconnect(hostID: hostID)
+        beginSynchronizing(hostID: hostID)
+        needsCatchUp.insert(hostID)
+        emitHosts()
+        emit(.resyncRequired(hostID: hostID))
+        overflowRecoveryTasks[hostID] = Task { [weak self] in
+            // Preserve ordering of in-flight membership/refusal callbacks before the new connection's reads.
+            await drain?.value
+            await refresh?.value
+            guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
+            self?.overflowRecoveryTasks.removeValue(forKey: hostID)
+            await self?.reconnect(hostID: hostID)
+        }
     }
 
     // Catalog reads must not stall consumption of the bounded transport stream.

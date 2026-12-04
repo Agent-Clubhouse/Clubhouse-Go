@@ -47,12 +47,12 @@ import Testing
         #expect(calls.hosts.count == 2)
     }
 
-    @Test(arguments: [AnnexTransportError?]([nil, .queueOverflow]))
+    @Test(arguments: [AnnexTransportError?]([nil, .unauthorized, .identityMismatch]))
     func anEndedEventStreamFailsTheHostUntilReconnected(error: AnnexTransportError?) async throws {
         let harness = try await Harness.start()
         defer { harness.stop() }
         await harness.transport.finishEvents(throwing: error)
-        let expected = error == nil ? "The desktop is offline. Reconnect to continue." : CompanionLiveService.readableError(AnnexTransportError.queueOverflow)
+        let expected = error.map(CompanionLiveService.readableError) ?? "The desktop is offline. Reconnect to continue."
         try await harness.waitUntil { harness.host?.connection == .failed(expected) }
         await harness.service.reconnect(hostID: Harness.hostID)
         try await harness.waitUntil { harness.host?.connection == .connected }
