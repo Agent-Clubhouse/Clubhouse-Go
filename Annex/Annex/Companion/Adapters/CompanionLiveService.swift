@@ -67,6 +67,19 @@ import ClubhouseTransport
     private struct PolicyReadKey: Hashable { let target: CompanionTarget; let handle: String }
     private var policyReads: [PolicyReadKey: PolicyRead] = [:]
     private var policyCommandOwners: [CompanionCommandKey: UUID] = [:]
+    private struct HandoffChoicesKey: Hashable { let target: CompanionTarget; let responseID: String? }
+    private enum WorkflowScope: Equatable { case groupCreate(String), handoff(CompanionTarget) }
+    private struct WorkflowOperation {
+        let command: AnnexCommand
+        let scope: WorkflowScope
+        let transportID: UUID
+        var unresolved = true
+    }
+    private var handoffLists: [CompanionTarget: CompanionHandoffListRead] = [:]
+    private var handoffListGenerations: [CompanionTarget: UUID] = [:]
+    private var handoffChoices: [HandoffChoicesKey: CompanionHandoffChoicesRead] = [:]
+    private var handoffChoiceGenerations: [HandoffChoicesKey: UUID] = [:]
+    private var workflowOperations: [CompanionCommandKey: WorkflowOperation] = [:]
     private struct RoleReadProof {
         let witness: CompanionRemoteReadWitness
         let holderIDs: Set<String>
@@ -1072,6 +1085,7 @@ import ClubhouseTransport
     func remove(hostID: String) {
         registrationIntents.removeValue(forKey: hostID)
         roleOperations = roleOperations.filter { $0.key.hostID != hostID }
+        workflowOperations = workflowOperations.filter { $0.key.hostID != hostID }
         policyReads = policyReads.filter { $0.key.target.hostID != hostID }
         streamDiagnostics.remove(hostID: hostID)
         invalidateEvents(hostID: hostID)
@@ -1122,6 +1136,7 @@ import ClubhouseTransport
         savedCommands.removeAll()
         policyReads.removeAll(); policyCommandOwners.removeAll()
         roleReadProofs.removeAll(); roleReadGenerations.removeAll(); roleOperations.removeAll()
+        handoffLists.removeAll(); handoffListGenerations.removeAll(); handoffChoices.removeAll(); handoffChoiceGenerations.removeAll(); workflowOperations.removeAll()
         expiredCommandIDs.removeAll()
         requestedUpdateVersions.removeAll()
         updateEpochChanged.removeAll()
@@ -1585,7 +1600,8 @@ import ClubhouseTransport
             // reload its history now, under this connection's capabilities, instead of after every project's agents.
             if rawCaps != nil {
                 knownCapabilities.insert(hostID)
-                if capabilities[hostID]?.epoch != newCapabilities?.epoch || capabilities[hostID]?.supportsGroupRoles != newCapabilities?.supportsGroupRoles {
+                if capabilities[hostID]?.epoch != newCapabilities?.epoch || capabilities[hostID]?.supportsGroupRoles != newCapabilities?.supportsGroupRoles ||
+                    capabilities[hostID]?.supportsHandoffs != newCapabilities?.supportsHandoffs {
                     retireRemoteReads(hostID: hostID)
                 }
                 if capabilities[hostID]?.epoch != newCapabilities?.epoch {
@@ -2419,6 +2435,10 @@ import ClubhouseTransport
                               agentID: result?["agentId"]?.string, mcpOff: CompanionDispatcherMCPOff(json: result), hostID: hostID)
     }
     private func retireRemoteReads(hostID: String) {
+        handoffLists = handoffLists.filter { $0.key.hostID != hostID }
+        handoffListGenerations = handoffListGenerations.filter { $0.key.hostID != hostID }
+        handoffChoices = handoffChoices.filter { $0.key.target.hostID != hostID }
+        handoffChoiceGenerations = handoffChoiceGenerations.filter { $0.key.target.hostID != hostID }
         roleReadProofs = roleReadProofs.filter { $0.key.hostID != hostID }
         roleReadGenerations = roleReadGenerations.filter { $0.key.hostID != hostID }
     }
@@ -2439,6 +2459,206 @@ import ClubhouseTransport
             hosts[hostID]?.groupProjectsError = "Group projects could not be read from this desktop."
             retireRemoteReads(hostID: hostID)
         }
+    }
+
+    private func requireHandoffActor(_ target: CompanionTarget) throws -> (AnnexCapabilities, UUID, any AnnexTransporting) {
+        guard !isSuspended, hosts[target.hostID]?.connection.canOperate == true,
+              let caps = capabilities[target.hostID], caps.supportsHandoffs,
+              let owner = registeredTransportIDs[target.hostID],
+              hosts[target.hostID]?.allAgents.contains(where: { $0.id == target && !$0.isQuick }) == true,
+              mcpOff(for: target) == nil else {
+            throw CompanionServiceError.unavailable("Choose a saved agent on this connected desktop to use handoffs.")
+        }
+        return (caps, owner, try transport(for: target.hostID))
+    }
+
+    func handoffs(for target: CompanionTarget, cursor: String?) async throws -> CompanionHandoffListRead {
+        let generation = UUID()
+        handoffListGenerations[target] = generation; handoffLists[target] = nil
+        let (caps, owner, transport) = try requireHandoffActor(target)
+        do {
+            let raw: AnnexJSON, restarted: Bool
+            do { raw = try await transport.read(.handoffs(agentID: target.agentID, cursor: cursor, epoch: caps.epoch)); restarted = false }
+            catch AnnexTransportError.rejected(409, "handoffs_changed"?, _) where cursor != nil {
+                guard handoffListGenerations[target] == generation, registeredTransportIDs[target.hostID] == owner,
+                      capabilities[target.hostID]?.epoch == caps.epoch else { throw CompanionServiceError.unavailable("The desktop connection changed. Reload handoffs.") }
+                raw = try await transport.read(.handoffs(agentID: target.agentID, epoch: caps.epoch)); restarted = true
+            }
+            guard handoffListGenerations[target] == generation, registeredTransportIDs[target.hostID] == owner,
+                  capabilities[target.hostID]?.epoch == caps.epoch else { throw CompanionServiceError.unavailable("The desktop connection changed. Reload handoffs.") }
+            let page = try CompanionHandoffPage(json: raw, agentID: target.agentID, epoch: caps.epoch)
+            let read = CompanionHandoffListRead(target: target, page: page, witness: .init(id: generation, epoch: caps.epoch, transportID: owner, revision: page.revision), restarted: restarted)
+            handoffLists[target] = read
+            return read
+        } catch let error as CompanionServiceError { throw error }
+        catch { throw CompanionServiceError.unavailable("Handoffs could not be read. Reload this desktop's list.") }
+    }
+
+    func handoffTargets(for target: CompanionTarget, responseID: String?) async throws -> CompanionHandoffChoicesRead {
+        let key = HandoffChoicesKey(target: target, responseID: responseID), generation = UUID()
+        handoffChoiceGenerations[key] = generation; handoffChoices[key] = nil
+        let (caps, owner, transport) = try requireHandoffActor(target)
+        do {
+            let raw = try await transport.read(.handoffTargets(agentID: target.agentID, id: responseID, epoch: caps.epoch))
+            guard handoffChoiceGenerations[key] == generation, registeredTransportIDs[target.hostID] == owner,
+                  capabilities[target.hostID]?.epoch == caps.epoch else { throw CompanionServiceError.unavailable("The desktop connection changed. Reload handoff choices.") }
+            let choices = try CompanionHandoffTargets(json: raw, agentID: target.agentID, epoch: caps.epoch, responseID: responseID)
+            let read = CompanionHandoffChoicesRead(target: target, responseID: responseID, choices: choices,
+                witness: .init(id: generation, epoch: caps.epoch, transportID: owner, revision: choices.revision))
+            handoffChoices[key] = read
+            return read
+        } catch let error as CompanionServiceError { throw error }
+        catch { throw CompanionServiceError.unavailable("Handoff choices could not be read. Reload before saving.") }
+    }
+
+    func performHandoff(_ intent: AnnexHandoffIntent, target: CompanionTarget, list: CompanionHandoffListRead?, choices: CompanionHandoffChoicesRead?, clientCommandID: String) async throws -> CompanionHandoffToolResult {
+        let kind = AnnexCommand.Kind.handoff(agentID: target.agentID, intent: intent)
+        let key = CompanionCommandKey(hostID: target.hostID, commandID: clientCommandID)
+        if let previous = workflowOperations[key] {
+            guard previous.command.kind == kind else { throw CompanionServiceError.rejected("The original handoff request cannot be changed. Check its result first.") }
+            return try await checkHandoff(target, clientCommandID: clientCommandID)
+        }
+        let (caps, owner, _) = try requireHandoffActor(target)
+        let scope = WorkflowScope.handoff(target)
+        guard !workflowOperations.values.contains(where: { $0.scope == scope && $0.unresolved }) else {
+            throw CompanionServiceError.uncertain("Check the original handoff request before saving another one.")
+        }
+        func availableChoices(_ responseID: String?) throws -> CompanionHandoffTargets {
+            let key = HandoffChoicesKey(target: target, responseID: responseID)
+            guard let choices, choices.target == target, choices.responseID == responseID,
+                  handoffChoices[key]?.witness == choices.witness, choices.witness.epoch == caps.epoch,
+                  choices.witness.transportID == owner else { throw CompanionServiceError.rejected("Reload the available handoff choices before saving.") }
+            return choices.choices
+        }
+        func row(_ id: String, direction: CompanionHandoffPage.Row.Direction) throws -> CompanionHandoffPage.Row {
+            guard let list, list.target == target, handoffLists[target]?.witness == list.witness,
+                  list.witness.epoch == caps.epoch, list.witness.transportID == owner,
+                  let row = list.page.rows.first(where: { $0.id == id && $0.direction == direction }) else {
+                throw CompanionServiceError.rejected("Reload and select the original handoff before saving.")
+            }
+            return row
+        }
+        switch intent {
+        case .offer(let to, _, _, _):
+            guard try availableChoices(nil).offers.contains(where: { $0.value == to && $0.available }) else {
+                throw CompanionServiceError.rejected("Choose an available handoff destination from this desktop.")
+            }
+        case .respond(let id, let accept, _, let agent, let project):
+            _ = try row(id, direction: .incoming)
+            if accept {
+                let choices = try availableChoices(id)
+                guard let agent, choices.agents.contains(where: { $0.value == agent && $0.available }),
+                      agent != "new_helper" || choices.projects.contains(where: { $0.value == project && $0.available }) else {
+                    throw CompanionServiceError.rejected("Choose an available receiving agent and, for a new helper, its project.")
+                }
+            }
+        case .cancel(let id, _): _ = try row(id, direction: .outgoing)
+        }
+        let receipt = try await runWorkflow(kind, scope: scope, id: clientCommandID, hostID: target.hostID, caps: caps, owner: owner)
+        do {
+            let result = try CompanionHandoffToolResult(json: receipt.result ?? .null)
+            workflowOperations[CompanionCommandKey(hostID: target.hostID, commandID: clientCommandID)]?.unresolved = false
+            return result
+        }
+        catch { throw CompanionServiceError.uncertain("The handoff tool returned a result this phone cannot read. Check the original request or the desktop.") }
+    }
+
+    func checkHandoff(_ target: CompanionTarget, clientCommandID: String) async throws -> CompanionHandoffToolResult {
+        let receipt = try await recoverWorkflow(.handoff(target), hostID: target.hostID, id: clientCommandID)
+        do {
+            let result = try CompanionHandoffToolResult(json: receipt.result ?? .null)
+            workflowOperations[CompanionCommandKey(hostID: target.hostID, commandID: clientCommandID)]?.unresolved = false
+            return result
+        }
+        catch { throw CompanionServiceError.uncertain("The original handoff result is unreadable. Check the desktop.") }
+    }
+
+    func createGroup(_ request: AnnexGroupCreate, hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult {
+        let scope = WorkflowScope.groupCreate(hostID), key = CompanionCommandKey(hostID: hostID, commandID: clientCommandID)
+        let kind = AnnexCommand.Kind.groupCreate(request)
+        if let original = workflowOperations[key] {
+            guard original.command.kind == kind else { throw CompanionServiceError.rejected("The original group request cannot be changed. Check its result first.") }
+            return try await checkGroupCreate(hostID: hostID, clientCommandID: clientCommandID)
+        }
+        guard !isSuspended, hosts[hostID]?.connection.canOperate == true,
+              let caps = capabilities[hostID], caps.supportsGroupCreate, let owner = registeredTransportIDs[hostID],
+              request.projectID == nil || hosts[hostID]?.projects.contains(where: { $0.id == request.projectID }) == true else {
+            throw CompanionServiceError.unavailable("Choose this paired desktop or one of its registered projects for the new group.")
+        }
+        guard !workflowOperations.values.contains(where: { $0.scope == scope && $0.unresolved }) else {
+            throw CompanionServiceError.uncertain("Check the original group creation before saving another one.")
+        }
+        let receipt = try await runWorkflow(kind, scope: scope, id: clientCommandID, hostID: hostID, caps: caps, owner: owner)
+        do {
+            let result = try CompanionGroupCreateResult(json: receipt.result ?? .null, original: request)
+            workflowOperations[CompanionCommandKey(hostID: hostID, commandID: clientCommandID)]?.unresolved = false
+            return result
+        }
+        catch { throw CompanionServiceError.uncertain("The group creation result could not be confirmed. Check its original request or the desktop; it may have been created.") }
+    }
+
+    func checkGroupCreate(hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult {
+        let key = CompanionCommandKey(hostID: hostID, commandID: clientCommandID)
+        guard case .groupCreate(let request)? = workflowOperations[key]?.command.kind else {
+            throw CompanionServiceError.uncertain("The original group request is no longer available. Check the desktop.")
+        }
+        let receipt = try await recoverWorkflow(.groupCreate(hostID), hostID: hostID, id: clientCommandID)
+        do {
+            let result = try CompanionGroupCreateResult(json: receipt.result ?? .null, original: request)
+            workflowOperations[CompanionCommandKey(hostID: hostID, commandID: clientCommandID)]?.unresolved = false
+            return result
+        }
+        catch { throw CompanionServiceError.uncertain("The original group creation result is unreadable. Check the desktop; it may have been created.") }
+    }
+
+    private func runWorkflow(_ kind: AnnexCommand.Kind, scope: WorkflowScope, id: String, hostID: String, caps: AnnexCapabilities, owner: UUID) async throws -> AnnexCommandReceipt {
+        let key = CompanionCommandKey(hostID: hostID, commandID: id)
+        guard savedCommands[key] == nil, !expiredCommandIDs.contains(key) else {
+            throw CompanionServiceError.rejected("Use a new request after checking the desktop's earlier outcomes.")
+        }
+        let command = AnnexCommand(commandID: id, epoch: caps.epoch, kind: kind)
+        do { _ = try command.encoded() }
+        catch { throw CompanionServiceError.rejected("This request is incomplete or too large. Review its fields before saving.") }
+        if workflowOperations.count >= 256 {
+            guard let resolved = workflowOperations.first(where: { !$0.value.unresolved }) else {
+                throw CompanionServiceError.unavailable("Finish checking earlier requests before saving another one.")
+            }
+            // savedCommands retains the original ID: an evicted record can never be admitted for another POST.
+            workflowOperations[resolved.key] = nil
+        }
+        workflowOperations[key] = WorkflowOperation(command: command, scope: scope, transportID: owner)
+        savedCommands[key] = command
+        let receipt: AnnexCommandReceipt
+        do { receipt = try await transport(for: hostID).execute(command) }
+        catch AnnexTransportError.unsupportedCapability, AnnexTransportError.credentialMissing, AnnexTransportError.commandTooLarge, AnnexTransportError.invalidEndpoint {
+            workflowOperations[key] = nil; savedCommands[key] = nil
+            throw CompanionServiceError.rejected("This request was not sent. Reload the desktop's current choices before saving again.")
+        }
+        catch { throw CompanionServiceError.uncertain("The desktop may have received this request. Check its original outcome before saving again.") }
+        return try finishWorkflow(receipt, key: key, original: command, owner: owner)
+    }
+
+    private func recoverWorkflow(_ scope: WorkflowScope, hostID: String, id: String) async throws -> AnnexCommandReceipt {
+        let key = CompanionCommandKey(hostID: hostID, commandID: id)
+        guard !isSuspended, hosts[hostID]?.connection.canOperate == true, let operation = workflowOperations[key], operation.scope == scope,
+              operation.transportID == registeredTransportIDs[hostID], operation.command.epoch == capabilities[hostID]?.epoch,
+              !expiredCommandIDs.contains(key) else {
+            throw CompanionServiceError.uncertain("The original desktop connection changed. Check the previous result on the desktop.")
+        }
+        let receipt: AnnexCommandReceipt
+        do { receipt = try await transport(for: hostID).recoverCommandReceipt(operation.command) }
+        catch { throw CompanionServiceError.uncertain("The original request is still unconfirmed. Check it again or review it on the desktop.") }
+        return try finishWorkflow(receipt, key: key, original: operation.command, owner: operation.transportID)
+    }
+
+    private func finishWorkflow(_ receipt: AnnexCommandReceipt, key: CompanionCommandKey, original: AnnexCommand, owner: UUID) throws -> AnnexCommandReceipt {
+        guard registeredTransportIDs[key.hostID] == owner, capabilities[key.hostID]?.epoch == original.epoch,
+              workflowOperations[key]?.command == original, receipt.epoch == original.epoch, receipt.commandID == original.commandID else {
+            throw CompanionServiceError.uncertain("The original desktop connection or request changed. Check the desktop before saving again.")
+        }
+        if receipt.status == .rejected { workflowOperations[key]?.unresolved = false }
+        if let error = Self.receiptError(receipt) { throw error }
+        return receipt
     }
 
     private func requireGroupRoles(_ target: CompanionGroupTarget) throws -> (AnnexCapabilities, UUID, any AnnexTransporting) {

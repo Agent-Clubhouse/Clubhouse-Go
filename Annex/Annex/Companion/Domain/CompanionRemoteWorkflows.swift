@@ -276,3 +276,32 @@ struct CompanionGroupRoleResult: Sendable, Equatable {
     let outcome: CompanionGroupRoleOutcome
     let current: CompanionGroupRoleRead?
 }
+
+struct CompanionHandoffListRead: Sendable, Equatable {
+    let target: CompanionTarget
+    let page: CompanionHandoffPage
+    let witness: CompanionRemoteReadWitness
+    let restarted: Bool
+}
+struct CompanionHandoffChoicesRead: Sendable, Equatable {
+    let target: CompanionTarget
+    let responseID: String?
+    let choices: CompanionHandoffTargets
+    let witness: CompanionRemoteReadWitness
+}
+struct CompanionGroupCreateResult: Sendable, Equatable {
+    let groupID: String
+    let name: String
+    init(json: AnnexJSON, original: AnnexGroupCreate) throws {
+        let fields = try RemoteWorkflowJSON.object(json, keys: ["version", "groupProjectId", "name", "scope"])
+        guard fields["version"] == .integer(1) else { throw AnnexTransportError.malformedResponse }
+        groupID = try RemoteWorkflowJSON.text(fields["groupProjectId"])
+        name = try RemoteWorkflowJSON.text(fields["name"], max: 100)
+        let scope = try RemoteWorkflowJSON.object(fields["scope"], keys: ["level", "projectId", "reach"])
+        guard name == original.name.trimmingCharacters(in: .whitespacesAndNewlines),
+              scope["level"] == .string(original.projectID == nil ? "app" : "project"),
+              scope["projectId"] == original.projectID.map(AnnexJSON.string), scope["reach"] == .string(original.reach.rawValue) else {
+            throw AnnexTransportError.malformedResponse
+        }
+    }
+}

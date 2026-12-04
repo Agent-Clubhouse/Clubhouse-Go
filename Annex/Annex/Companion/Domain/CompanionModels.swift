@@ -1028,6 +1028,12 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func answer(_ questionID: String, answers: [String: CompanionAnswer], target: CompanionTarget, clientCommandID: String) async throws
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt
     func reconnect(hostID: String) async
+    func handoffs(for target: CompanionTarget, cursor: String?) async throws -> CompanionHandoffListRead
+    func handoffTargets(for target: CompanionTarget, responseID: String?) async throws -> CompanionHandoffChoicesRead
+    func performHandoff(_ intent: AnnexHandoffIntent, target: CompanionTarget, list: CompanionHandoffListRead?, choices: CompanionHandoffChoicesRead?, clientCommandID: String) async throws -> CompanionHandoffToolResult
+    func checkHandoff(_ target: CompanionTarget, clientCommandID: String) async throws -> CompanionHandoffToolResult
+    func createGroup(_ request: AnnexGroupCreate, hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult
+    func checkGroupCreate(hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult
     func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead
     func changeGroupRole(_ change: AnnexGroupRoleChange, using read: CompanionGroupRoleRead) async throws -> CompanionGroupRoleResult
     func checkGroupRole(_ target: CompanionGroupTarget, operation: String) async throws -> CompanionGroupRoleResult
@@ -1083,6 +1089,12 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
 }
 
 @MainActor extension CompanionService {
+    func handoffs(for target: CompanionTarget, cursor: String?) async throws -> CompanionHandoffListRead { throw CompanionServiceError.unavailable("Handoffs are not available on this desktop.") }
+    func handoffTargets(for target: CompanionTarget, responseID: String?) async throws -> CompanionHandoffChoicesRead { throw CompanionServiceError.unavailable("Handoff choices are not available on this desktop.") }
+    func performHandoff(_ intent: AnnexHandoffIntent, target: CompanionTarget, list: CompanionHandoffListRead?, choices: CompanionHandoffChoicesRead?, clientCommandID: String) async throws -> CompanionHandoffToolResult { throw CompanionServiceError.unavailable("Handoffs are not available on this desktop.") }
+    func checkHandoff(_ target: CompanionTarget, clientCommandID: String) async throws -> CompanionHandoffToolResult { throw CompanionServiceError.uncertain("The original handoff result is unavailable. Check the desktop.") }
+    func createGroup(_ request: AnnexGroupCreate, hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult { throw CompanionServiceError.unavailable("Group creation is not available on this desktop.") }
+    func checkGroupCreate(hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult { throw CompanionServiceError.uncertain("The original group result is unavailable. Check the desktop.") }
     func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead { throw CompanionServiceError.unavailable("Group roles are not available on this desktop.") }
     func changeGroupRole(_ change: AnnexGroupRoleChange, using read: CompanionGroupRoleRead) async throws -> CompanionGroupRoleResult { throw CompanionServiceError.unavailable("Group roles are not available on this desktop.") }
     func checkGroupRole(_ target: CompanionGroupTarget, operation: String) async throws -> CompanionGroupRoleResult { throw CompanionServiceError.uncertain("The original role result is unavailable. Check the desktop.") }
