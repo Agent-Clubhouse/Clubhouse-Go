@@ -13,7 +13,8 @@ import ClubhouseTransport
         url.queryItems = [URLQueryItem(name: "v", value: "1"), .init(name: "host", value: "127.0.0.1"), .init(name: "port", value: "4321"),
             .init(name: "id", value: try AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.publicKeyBase64)),
             .init(name: "cert", value: certificate), .init(name: "pin", value: String(UInt32.random(in: 1...UInt32.max)))] + extra
-        return try #require(CompanionPairingLink(url: #require(url.url)))
+        let invitationURL = try #require(url.url)
+        return try #require(CompanionPairingLink(url: invitationURL))
     }
     private func host(_ link: CompanionPairingLink) throws -> TrustedAnnexHost {
         try .init(endpoint: AnnexEndpoint.advertised(host: link.hosts[0], port: link.port), verifiedHostID: link.identity,
