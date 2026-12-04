@@ -221,7 +221,7 @@ struct CompanionComponentGallery: View {
     @ViewBuilder private var sheetContent: some View {
         switch sample {
         case .context: CompanionConversationUsageSheet(store: store, target: target)
-        case .wake: CompanionWakeSheet(store: store, project: CompanionGalleryData.project) { _, _ in }
+        case .wake: CompanionWakeSheet(store: store, project: CompanionGalleryData.project) { _, _, _ in }
         case .details: CompanionAgentDetailsSheet(store: store, target: target)
         case .settings: CompanionAgentSettingsSheet(store: store, target: target)
         case .spawn: CompanionSpawnSheet(store: store, initialProject: CompanionGalleryData.project)

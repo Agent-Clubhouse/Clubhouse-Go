@@ -376,3 +376,30 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
         XCTAssertTrue(error.waitForExistence(timeout: 5), "Preview refuses it visibly")
     }
 }
+
+extension CompanionAgentSheetsTests {
+    private func firstMessageChoiceSurvivesARefusedWake(_ choice: String) {
+        let app = launch()
+        let fold = element(app, "fold-quiet-preview-studio-clubhouse")
+        let juniper = element(app, "agent-preview-studio-juniper")
+        scrollUntilExists(fold, in: app); expandFold(fold, revealing: juniper, in: app)
+        let picker = app.segmentedControls["wake-first-message-session"]
+        waitAndTap(juniper, until: picker)
+        picker.buttons[choice].tap()
+        let composer = app.textFields["companion-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5)); composer.tap()
+        let text = "Review this change in a \(choice.lowercased())."
+        composer.typeText(text)
+        screenshot(app, "First message — \(choice)")
+        app.buttons["Send message"].tap()
+        // A first message uses send(request), carrying wakeChoice to the live adapter.
+        // The synthetic send adapter refuses with its message-specific copy.
+        let refusal = app.staticTexts["Preview only. Pair a desktop to send messages."].firstMatch
+        XCTAssertTrue(refusal.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", text), timeout: 5))
+        XCTAssertTrue(picker.buttons[choice].isSelected)
+        screenshot(app, "Refused wake preserves \(choice) and draft")
+    }
+    func testFirstMessageNewSessionKeepsTheDraftOnARefusedWake() { firstMessageChoiceSurvivesARefusedWake("New session") }
+    func testFirstMessageResumeKeepsTheDraftOnARefusedWake() { firstMessageChoiceSurvivesARefusedWake("Resume") }
+}

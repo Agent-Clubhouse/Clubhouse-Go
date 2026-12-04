@@ -264,8 +264,11 @@ import ClubhouseTransport
             guard request.attachmentIDs.isEmpty else { throw CompanionServiceError.rejected(Self.notChatMessage) }
             // Resume the last session when there is one; the desktop starts fresh when asked to resume none.
             let hasSession = hosts[request.target.hostID]?.agent(for: request.target)?.hasSession
-            kind = .start(agentID: request.target.agentID, message: request.text, resume: hasSession ?? true)
+            kind = .start(agentID: request.target.agentID, message: request.text, resume: request.wakeChoice?.resume ?? hasSession ?? true)
         } else {
+            guard request.wakeChoice == nil else {
+                throw CompanionServiceError.rejected("This agent is already awake. Review its current chat before sending the first message.")
+            }
             kind = .send(agentID: request.target.agentID, sessionID: try session(for: request.target), text: request.text,
                          delivery: request.isSteering ? .steer : request.queueIfBusy ? .queued : .auto, attachmentIDs: request.attachmentIDs)
         }
