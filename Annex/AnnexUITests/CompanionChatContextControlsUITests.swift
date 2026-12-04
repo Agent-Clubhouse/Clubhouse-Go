@@ -22,7 +22,16 @@ import XCTest
         let row = element(app, dispatcher ? "dispatcher-row-preview-studio" : sleeping ? "agent-preview-studio-juniper" : "agent-preview-studio-river")
         if sleeping { expandFold(element(app, "fold-quiet-preview-studio-clubhouse"), revealing: row, in: app) }
         XCTAssertTrue(scrollTo(row, in: app))
-        waitAndTap(row, until: app.buttons["companion-level-menu"])
+        if dispatcher {
+            // Tap the visible part of the pinned row rather than scrolling the
+            // whole short section offscreen or using a center behind the tab bar.
+            let top = app.navigationBars.firstMatch.frame.maxY + 12
+            let visible = row.frame.intersection(CGRect(x: 0, y: top, width: app.frame.width,
+                                                        height: rowContentBottom(in: app) - top))
+            XCTAssertFalse(visible.isNull)
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: visible.midX, dy: visible.midY)).tap()
+            XCTAssertTrue(app.buttons["companion-level-menu"].waitForExistence(timeout: 10))
+        } else { waitAndTap(row, until: app.buttons["companion-level-menu"]) }
         let options = app.buttons["companion-level-menu"]
         waitValue(options, contains: "Saved for next start: 500K")
         XCTAssertEqual(options.frame.width, 44, accuracy: 1)
