@@ -181,7 +181,7 @@ import Testing
         await replacement.setCapability("groupRoles", caps["groupRoles"] ?? .null)
         await replacement.setRead("groupRoles", try view())
         await h.service.register(.init(host: try LiveServiceHarness.trustedHost(), alias: "Replacement", transport: replacement))
-        try await h.waitUntil { h.host?.connection == .connected }
+        try await h.waitUntil { h.host?.name == "Replacement" && h.host?.connection == .connected }
         await #expect(throws: CompanionServiceError.self) { try await h.service.groupRoles(for: group) }
         #expect(await replacement.readRoutes.filter { $0.name == "groupRoles" }.isEmpty)
     }
