@@ -19,6 +19,7 @@ struct CompanionChatControlsBar: View, Equatable {
     var contextWindow: CompanionContextWindow?
     var sleeping = false
     var canSetContext = false
+    var canResetContext = false
     var contextLoading = false
     var contextError: String?
     var setContext: @MainActor (String?) -> Void = { _ in }
@@ -32,6 +33,7 @@ struct CompanionChatControlsBar: View, Equatable {
             && lhs.modelDifference == rhs.modelDifference && lhs.savedModelError == rhs.savedModelError
             && lhs.contextWindow == rhs.contextWindow && lhs.sleeping == rhs.sleeping
             && lhs.canSetContext == rhs.canSetContext && lhs.contextLoading == rhs.contextLoading
+            && lhs.canResetContext == rhs.canResetContext
             && lhs.contextError == rhs.contextError
     }
 
@@ -155,7 +157,7 @@ struct CompanionChatControlsBar: View, Equatable {
                         if context.value == nil { Label(context.displayDefaultLabel, systemImage: "checkmark") }
                         else { Text(context.displayDefaultLabel) }
                     }
-                    .disabled(!canSetContext)
+                    .disabled(!canSetContext && !canResetContext)
                     .accessibilityAddTraits(context.value == nil ? .isSelected : [])
                     .accessibilityIdentifier("companion-context-default")
                     ForEach(context.choices) { choice in

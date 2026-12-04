@@ -360,6 +360,8 @@ struct CompanionConversationComposer: View {
                 sleeping: settings?.sleeping ?? isAsleep,
                 canSetContext: !savingContext && connection.canOperate && store.host(for: target)?.canSetContextWindow == true
                     && settings?.contextWindow?.canEdit(sleeping: settings?.sleeping ?? false) == true,
+                canResetContext: !savingContext && connection.canOperate && store.host(for: target)?.canSetContextWindow == true
+                    && settings?.contextWindow?.canReset(sleeping: settings?.sleeping ?? false, isDispatcher: store.isDispatcher(target)) == true,
                 contextLoading: canReadModelSettings && !hasCurrentSettings,
                 contextError: contextSaveError ?? (hasCurrentSettings ? savedModelError : nil),
                 setContext: { value in Task { await saveContext(value) } })

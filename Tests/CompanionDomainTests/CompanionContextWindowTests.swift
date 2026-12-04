@@ -291,6 +291,8 @@ private func settingsBody(context: AnnexJSON?, model: String = "model-a", provid
         let result = try await h.store.setChatContextWindow("large", target: h.target)
         #expect(result.contextWindow?.value == "large")
         await h.transport.setRead("agentSettings", saved)
+        _ = try await h.store.setChatContextWindow("large", target: h.target)
+        #expect(await h.transport.executed.count == 1, "Reselecting the authoritative saved value sends no duplicate update")
         await h.transport.enqueue(.completed(settingsBody(context: .object(contextFields()))))
         let reset = try await h.store.setChatContextWindow(nil, target: h.target)
         #expect(reset.contextWindow?.value == nil)
