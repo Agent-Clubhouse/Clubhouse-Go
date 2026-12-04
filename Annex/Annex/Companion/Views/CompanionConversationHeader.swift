@@ -325,7 +325,8 @@ struct CompanionConversationUsageSheet: View {
                     }
                     NavigationLink {
                         CompanionAgentSettingsForm(store: store, target: target, focusContext: true)
-                            .toolbar { ToolbarItem(placement: .cancellationAction) { closeButton } }
+                            .companionSheetChrome(kind: .readOnly, size: .inherited,
+                                                  dismissIdentifier: "companion-context-close", onDismiss: { dismiss() })
                     } label: {
                         Label("Context settings", systemImage: "slider.horizontal.3")
                             .frame(minHeight: 44)

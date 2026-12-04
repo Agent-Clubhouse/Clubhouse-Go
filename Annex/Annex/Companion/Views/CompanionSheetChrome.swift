@@ -9,7 +9,7 @@ enum CompanionSheetKind: Equatable {
 }
 
 enum CompanionSheetSize: Equatable {
-    case compact, large
+    case compact, large, inherited
     var initial: PresentationDetent { self == .compact ? .medium : .large }
     var detents: Set<PresentationDetent> { self == .compact ? [.medium, .large] : [.large] }
 }
@@ -58,15 +58,23 @@ private struct CompanionSheetChrome: ViewModifier {
         _detent = State(initialValue: size.initial)
     }
 
-    func body(content: Content) -> some View {
+    @ViewBuilder func body(content: Content) -> some View {
+        if size == .inherited {
+            chrome(content)
+        } else {
+            chrome(content)
+                .presentationDetents(size.detents, selection: $detent)
+                .presentationDragIndicator(size == .compact ? .visible : .automatic)
+        }
+    }
+
+    private func chrome(_ content: Content) -> some View {
         content
             .environment(\.companionSheetSurface, true)
             .scrollContentBackground(.hidden)
             // Preserve the system sheet material. The theme is a translucent wash, never its ground.
             .background(Color(palette.tint).opacity(kind == .system ? 0 : 0.06))
             .tint(Color(palette.tint))
-            .presentationDetents(size.detents, selection: $detent)
-            .presentationDragIndicator(size == .compact ? .visible : .automatic)
             .toolbar {
                 if kind != .system {
                     ToolbarItem(placement: .cancellationAction) {
