@@ -83,6 +83,8 @@ private struct CompanionSheetChrome: ViewModifier {
                 if kind != .system {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(role: .close, action: close)
+                            .controlSize(.large)
+                            .buttonSizing(.flexible)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                             .accessibilityLabel(kind == .editing ? "Cancel" : "Close")
