@@ -1372,6 +1372,9 @@ import ClubhouseTransport
         if target == Self.dispatcherTarget {
             var settings = Self.dispatcherSettings
             if showsContextWindow { settings.contextWindow = Self.previewContext(editable: .always) }
+            #if DEBUG && canImport(UIKit)
+            if CompanionChatContextFixture.enabled { return CompanionChatContextFixture.applying(to: settings, target: target) }
+            #endif
             return settings
         }
         let sleeping = target == Self.sleepingTarget
@@ -1436,6 +1439,9 @@ import ClubhouseTransport
             result.parentAgentID = Self.target.agentID
         }
         #endif
+        #if DEBUG && canImport(UIKit)
+        if CompanionChatContextFixture.enabled { return CompanionChatContextFixture.applying(to: result, target: target) }
+        #endif
         return result
     }
     /// What the desktop lets you change on the Dispatcher: its CLI, model, runtime, Free Agent Mode and auto-sleep.
@@ -1462,6 +1468,10 @@ import ClubhouseTransport
     static let juniperWorkspace = CompanionAgentWorkspace(branch: "main", changes: .init(base: "main", ahead: 0, uncommitted: 0))
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
         #if DEBUG && canImport(UIKit)
+        if CompanionChatContextFixture.enabled {
+            return try CompanionChatContextFixture.update(change, target: target, commandID: clientCommandID,
+                                                          settings: try await settings(for: target))
+        }
         if CompanionUnicodeFocusFixture.enabled, let name = change.name { throw CompanionUnicodeFocusFixture.requestError(name) }
         #endif
         throw previewError

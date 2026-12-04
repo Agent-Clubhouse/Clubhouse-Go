@@ -38,6 +38,8 @@ struct CompanionConversationComposer: View {
     @State private var savedModelError: String?
     @State private var loadedModelSettingsKey: [String]?
     @State private var modelSettingsRetry = 0
+    @State private var savingContext = false
+    @State private var contextSaveError: String?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControlEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -210,7 +212,7 @@ struct CompanionConversationComposer: View {
         }
         // Large-text controls can extend beyond the 44pt row; retain their keyboard clearance.
         .padding(.horizontal, 16).padding(.vertical, composerVerticalPadding)
-        .frame(maxWidth: 900)
+        .frame(maxWidth: composerMaximumWidth)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("companion-composer-region")
@@ -342,39 +344,58 @@ struct CompanionConversationComposer: View {
 
     /// Keep configuration collapsed while reading as well as editing, independent of the running turn.
     @ViewBuilder private var chatControls: some View {
-        if let controls = agent.chatControls, !isAsleep {
+        if agent.chatControls != nil || isAsleep {
             let hasCurrentSettings = loadedModelSettingsKey == modelSettingsKey
-            CompanionChatControlsBar(agentName: agent.name, controls: controls, enabled: store.canChangeChatControls(target),
+            let settings = hasCurrentSettings ? modelSettings : nil
+            CompanionChatControlsBar(agentName: agent.name, controls: composerChatControls(settings: settings),
+                enabled: store.canChangeChatControls(target) && !isAsleep && !savingContext,
                 setLevel: { level in Task { await store.setLevel(level, target: target) } },
                 setModel: { model, effort in Task { await store.setModel(model, effort: effort, target: target) } },
                 compact: true, availableHeight: permissionMenuAvailableHeight,
                 keyboardVisible: permissionMenuKeyboardVisible, requestLevel: { pendingLevel = $0 },
-                modelDifference: agent.modelDifference(from: hasCurrentSettings ? modelSettings : nil),
+                modelDifference: agent.modelDifference(from: settings),
                 savedModelError: hasCurrentSettings ? savedModelError : nil,
-                retrySavedModel: { modelSettingsRetry += 1 })
+                retrySavedModel: { modelSettingsRetry += 1 },
+                contextWindow: settings?.contextWindow,
+                sleeping: settings?.sleeping ?? isAsleep,
+                canSetContext: !savingContext && connection.canOperate && store.host(for: target)?.canSetContextWindow == true
+                    && settings?.contextWindow?.canEdit(sleeping: settings?.sleeping ?? false) == true,
+                contextLoading: canReadModelSettings && !hasCurrentSettings,
+                contextError: contextSaveError ?? (hasCurrentSettings ? savedModelError : nil),
+                setContext: { value in Task { await saveContext(value) } })
                 .equatable()
                 .task(id: modelSettingsKey) { await loadModelSettings() }
+                #if DEBUG
+                .background {
+                    if CompanionChatContextFixture.enabled {
+                        Color.clear.allowsHitTesting(false).accessibilityElement()
+                            .accessibilityLabel("Sample context command evidence")
+                            .accessibilityValue("\(CompanionChatContextFixture.commandCount): \(CompanionChatContextFixture.commandJSON)")
+                            .accessibilityIdentifier("companion-chat-context-command")
+                    }
+                }
+                #endif
         }
     }
 
     private var canReadModelSettings: Bool {
-        guard store.canEditSettings(target), connection.canOperate, agent.isRunning, agent.isSleepingOnDesktop != true, !isAsleep,
-              let controls = agent.chatControls, controls.showsModelMenu, let model = controls.model,
-              !model.isEmpty,
-              controls.startModel?.isEmpty == false || (model != "default" && controls.models.contains(where: { $0.id == model })) else { return false }
-        return true
+        // Context belongs to the saved next-start settings, including while asleep and
+        // before a live session has reported a model. This is a read, never a launch.
+        store.canEditSettings(target) && connection.canOperate
     }
 
     private var modelSettingsKey: [String] {
         [target.hostID, target.projectID, target.agentID, conversation.sessionID ?? "", agent.chatControls?.model ?? "",
          agent.chatControls?.startModel ?? "",
          agent.orchestrator ?? "", connection.label, String(canReadModelSettings), String(modelSettingsRetry),
+         String(isAsleep), String(describing: agent.isSleepingOnDesktop), store.host(for: target)?.controlEpoch ?? "",
          store.settingsRevisions[target]?.uuidString ?? ""]
     }
 
     private func loadModelSettings() async {
         modelSettings = nil
         savedModelError = nil
+        contextSaveError = nil
         loadedModelSettingsKey = nil
         guard canReadModelSettings else { return }
         let key = modelSettingsKey
@@ -389,6 +410,41 @@ struct CompanionConversationComposer: View {
             savedModelError = error.localizedDescription
             loadedModelSettingsKey = key
         }
+    }
+
+    private func composerChatControls(settings: CompanionAgentSettings?) -> CompanionChatControls {
+        var controls = agent.chatControls ?? .init()
+        if agent.chatControls == nil {
+            controls.level = agent.displayedChatAccess
+            controls.effort = agent.session?.effort
+            controls.effortReported = agent.session?.effort != nil
+        }
+        if isAsleep, let settings {
+            controls.model = settings.model.value
+            controls.models = settings.options.models(for: settings.resolvedOrchestrator).map { .init(id: $0.id, label: $0.label) }
+            controls.level = settings.access?.value ?? agent.displayedChatAccess
+        }
+        return controls
+    }
+
+    private var composerMaximumWidth: CGFloat {
+        #if DEBUG
+        CompanionChatContextFixture.maximumWidth
+        #else
+        900
+        #endif
+    }
+
+    private func saveContext(_ value: String?) async {
+        guard !savingContext else { return }
+        savingContext = true
+        contextSaveError = nil
+        defer { savingContext = false }
+        do {
+            _ = try await store.setChatContextWindow(value, target: target)
+            // updateSettings advances settingsRevisions; the keyed read refreshes the
+            // saved choice from the desktop rather than treating a tap as a receipt.
+        } catch { contextSaveError = error.localizedDescription }
     }
 
     private var composerInputHook: some View {

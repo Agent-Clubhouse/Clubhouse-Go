@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The desktop composer's level, model and effort pills (`Composer.tsx`), as menus above the phone's composer.
+/// One small composer button for access, model, context and reasoning effort.
 /// Changes show once the session's own event arrives, from the phone or the desktop alike.
 /// Equatable on its inputs, so streamed transcript updates don't rebuild the menus (each rebuild is costly mid-stream).
 struct CompanionChatControlsBar: View, Equatable {
@@ -16,6 +16,12 @@ struct CompanionChatControlsBar: View, Equatable {
     var modelDifference: CompanionModelDifference?
     var savedModelError: String?
     var retrySavedModel: @MainActor () -> Void = {}
+    var contextWindow: CompanionContextWindow?
+    var sleeping = false
+    var canSetContext = false
+    var contextLoading = false
+    var contextError: String?
+    var setContext: @MainActor (String?) -> Void = { _ in }
     @Environment(\.companionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -24,6 +30,9 @@ struct CompanionChatControlsBar: View, Equatable {
             && lhs.keyboardVisible == rhs.keyboardVisible
             && lhs.usesCompactPermissionHeader == rhs.usesCompactPermissionHeader
             && lhs.modelDifference == rhs.modelDifference && lhs.savedModelError == rhs.savedModelError
+            && lhs.contextWindow == rhs.contextWindow && lhs.sleeping == rhs.sleeping
+            && lhs.canSetContext == rhs.canSetContext && lhs.contextLoading == rhs.contextLoading
+            && lhs.contextError == rhs.contextError
     }
 
     private var usesSingleLinePermissionRows: Bool {
@@ -41,30 +50,48 @@ struct CompanionChatControlsBar: View, Equatable {
     var body: some View {
         Group {
             if compact {
-                Menu {
-                    levelMenu
-                    if let label = controls.modelLabel { modelMenu(label) }
-                    if controls.showsEffortChip { effortMenu }
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 20))
-                        .frame(width: 44, height: 44)
-                        .background(Color(palette.fill), in: Circle())
+                HStack(spacing: 4) {
+                    Menu {
+                        levelMenu
+                        modelMenu(controls.modelLabel ?? "Model not reported")
+                        contextMenu
+                        effortMenu
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 20))
+                            .frame(width: 44, height: 44)
+                            .background(Color(palette.fill), in: Circle())
+                    }
+                    // This control lives on the composer lens; a second glass lens doubles its edges.
+                    .buttonStyle(.plain)
+                    // Keep choices before explanatory notes in every submenu. Automatic proximity
+                    // ordering reverses them at this bottom anchor and hides Low below XXXL's viewport.
+                    .menuOrder(.fixed)
+                    .foregroundStyle(Color(controls.currentLevel >= .auto ? palette.warning : palette.secondaryLabel))
+                    .frame(width: 44, height: 44)
+                    .contentShape(.circle)
+                    .accessibilityLabel(["Chat controls", "Permissions: \(controls.currentLevel.label)", controls.modelLabel.map { "Model: \($0)" }]
+                        .compactMap { $0 }.joined(separator: ", "))
+                    .accessibilityInputLabels(["Chat controls", "Options"])
+                    .accessibilityValue([contextAccessibilityValue, "Reasoning effort: \(controls.effortReported ? controls.effortLabel : "Not reported")"].compactMap { $0 }.joined(separator: ", "))
+                    .accessibilityHint("Permissions, model, context and reasoning effort")
+                    .accessibilityIdentifier("companion-level-menu")
+                    if !valueSummary.isEmpty {
+                        // A plain caption beside the circle, never another pill or a wide glass button.
+                        // Keep the full spoken values on the 44pt menu target. Native text still scales;
+                        // the shorter spelling wins when the full words don't fit at accessibility sizes.
+                        ViewThatFits(in: .horizontal) {
+                            Text(valueSummary).fixedSize()
+                            Text(shortValueSummary).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        .font(.caption2.weight(.medium)).monospacedDigit()
+                        .foregroundStyle(Color(palette.secondaryLabel))
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 104 : 84, alignment: .leading)
+                        .layoutPriority(-1)
+                        .accessibilityHidden(true)
+                        .accessibilityIdentifier("companion-chat-controls-summary")
+                    }
                 }
-                // This control lives on the composer lens; a second glass lens doubles its edges.
-                .buttonStyle(.plain)
-                // Keep choices before explanatory notes in every submenu. Automatic proximity
-                // ordering reverses them at this bottom anchor and hides Low below XXXL's viewport.
-                .menuOrder(.fixed)
-                .foregroundStyle(Color(controls.currentLevel >= .auto ? palette.warning : palette.secondaryLabel))
-                .frame(width: 44, height: 44)
-                .contentShape(.circle)
-                .accessibilityLabel(["Chat controls", "Permissions: \(controls.currentLevel.label)", controls.modelLabel.map { "Model: \($0)" }]
-                    .compactMap { $0 }.joined(separator: ", "))
-                .accessibilityInputLabels(["Chat controls", "Options"])
-                .accessibilityValue(controls.effortLabel)
-                .accessibilityHint("Permissions, model and reasoning effort")
-                .accessibilityIdentifier("companion-level-menu")
             } else {
                 HStack(spacing: 8) {
                     levelMenu
@@ -74,6 +101,97 @@ struct CompanionChatControlsBar: View, Equatable {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        #if DEBUG
+        .background {
+            if compact && CompanionChatContextFixture.enabled {
+                Color.clear.allowsHitTesting(false).accessibilityElement()
+                    .accessibilityLabel("Chat controls layout")
+                    .accessibilityValue(valueSummary)
+                    .accessibilityIdentifier("companion-chat-controls-bounds")
+            }
+        }
+        #endif
+    }
+
+    private var contextTokens: Int? {
+        let saved = contextWindow.flatMap { context in
+            if let value = context.value { return context.choices.first { $0.id == value }?.tokens }
+            return context.defaultTokens
+        }
+        return sleeping ? saved ?? controls.context?.effectiveTokens : controls.context?.effectiveTokens ?? saved
+    }
+
+    private var contextValue: String? {
+        contextTokens.map { $0.formatted(.number.notation(.compactName)).lowercased() }
+            ?? contextWindow?.selectedLabel
+    }
+
+    private var effortValue: String {
+        guard controls.effortReported else { return "Not reported" }
+        guard let effort = controls.effort else { return "Default" }
+        return CompanionChatControls.effortWord(effort) + (controls.effortIsDefault ? " (default)" : "")
+    }
+
+    private var valueSummary: String {
+        [contextValue, controls.effortReported ? effortValue : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private var shortValueSummary: String {
+        let effort = controls.effortReported ? (controls.effort == "xhigh" ? "XH" : String(effortValue.prefix(1))) : nil
+        return [contextValue, effort].compactMap { $0 }.joined(separator: "·")
+    }
+
+    private var contextAccessibilityValue: String? {
+        let facts = [controls.context?.summary.nonEmpty,
+                     contextWindow.map { "Saved for next start: \($0.selectedLabel)" }].compactMap { $0 }
+        return facts.isEmpty ? nil : "Context: " + facts.joined(separator: "; ")
+    }
+
+    private var contextMenu: some View {
+        Menu {
+            if let context = contextWindow {
+                Section("Saved for next start: \(context.selectedLabel)") {
+                    Button { setContext(nil) } label: {
+                        if context.value == nil { Label(context.displayDefaultLabel, systemImage: "checkmark") }
+                        else { Text(context.displayDefaultLabel) }
+                    }
+                    .disabled(!canSetContext)
+                    .accessibilityIdentifier("companion-context-default")
+                    ForEach(context.choices) { choice in
+                        Button { setContext(choice.id) } label: {
+                            if choice.id == context.value { Label(choice.label, systemImage: "checkmark") }
+                            else { Text(choice.label) }
+                        }
+                        .disabled(!canSetContext)
+                        .accessibilityIdentifier("companion-context-choice-\(choice.id)")
+                    }
+                }
+                Section {
+                    if !sleeping && context.editable == .sleeping {
+                        Text("Sleep \(agentName) to change context. Your choice applies the next time it starts.")
+                    } else { Text(context.applicationNote) }
+                    if let reason = context.availabilityReason { Text(reason) }
+                    if let notice = context.notice { Text(notice) }
+                }
+            } else if contextLoading { Text("Loading saved context…") }
+            else if contextError == nil { Text("No saved context setting reported by this desktop.") }
+            if let context = controls.context {
+                Section(sleeping ? "Last reported session" : "Current session") {
+                    if let tokens = context.effectiveTokens { Text("Effective context: \(tokens.formatted()) tokens") }
+                    if let tokens = context.compactAtTokens { Text("Auto-compaction at: \(tokens.formatted()) tokens") }
+                    if let tokens = context.reservedTokens { Text("Reserved: \(tokens.formatted()) tokens") }
+                    if let note = context.note { Text(note) }
+                }
+            }
+            if let contextError {
+                Section {
+                    Text(contextError)
+                    Button("Try again", action: retrySavedModel)
+                }
+            }
+        } label: { Label("Context: \(contextValue ?? "Not reported")", systemImage: "square.stack.3d.up") }
+        .accessibilityLabel(contextAccessibilityValue ?? "Context: Not reported")
+        .accessibilityIdentifier("companion-context-menu")
     }
 
     private var levelMenu: some View {
@@ -205,11 +323,12 @@ struct CompanionChatControlsBar: View, Equatable {
             }
             note
         } label: {
-            if compact { Label(controls.effortLabel, systemImage: "gauge.with.dots.needle.50percent") }
+            if compact { Label("Reasoning effort: \(effortValue)", systemImage: "gauge.with.dots.needle.50percent") }
             else { chip(controls.effortLabel, systemImage: "gauge.with.dots.needle.50percent", menu: controls.showsEffortMenu) }
         }
         .disabled(!enabled || !controls.showsEffortMenu)
-        .accessibilityLabel("Reasoning effort: \(controls.effortLabel)")
+        .accessibilityLabel("Reasoning effort: \(effortValue)")
+        .accessibilityHint(sleeping ? "Last reported effort. Changes are available while the agent is awake." : "Changes reasoning effort")
         .accessibilityIdentifier("companion-effort-menu")
     }
 
