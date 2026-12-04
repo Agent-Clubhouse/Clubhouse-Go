@@ -69,6 +69,17 @@ import Testing
         #expect(store.hasPendingExecutionPolicyUpdate(target))
         #expect(service.checked == [service.submitted[0].1, service.submitted[0].1] && service.submitted.count == 1)
     }
+    @Test func removingTheDesktopRetiresItsPendingPolicyReceipt() async throws {
+        let (store, service) = try setup()
+        let desktop = try #require(store.host(for: target))
+        await #expect(throws: CompanionServiceError.self) { try await store.updateSettings(change, target: target) }
+        #expect(store.hasPendingExecutionPolicyUpdate(target))
+        store.apply(.hosts([]))
+        #expect(!store.hasPendingExecutionPolicyUpdate(target))
+        store.apply(.hosts([desktop]))
+        await #expect(throws: CompanionServiceError.self) { try await store.checkExecutionPolicyUpdate(target) }
+        #expect(service.checked.isEmpty, "Re-adding a removed desktop cannot recover its retired receipt")
+    }
     @Test func aDefinitiveStaleRefusalDoesNotBecomeAPendingMutation() async throws {
         let (store, service) = try setup(); service.rejectSubmit = true
         await #expect(throws: CompanionServiceError.self) { try await store.updateSettings(change, target: target) }

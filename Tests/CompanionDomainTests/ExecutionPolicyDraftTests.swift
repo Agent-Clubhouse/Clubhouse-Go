@@ -14,6 +14,23 @@ import Testing
         #expect(change.access == nil, "Execution policy never changes Access by implication")
         #expect(CompanionExecutionPolicyDrafts().change(using: policy).isEmpty)
     }
+    @Test func aRefusedDraftNeedsReviewWhenTheOtherAxisChanges() {
+        var draft = CompanionExecutionPolicyDrafts(sandbox: .set("workspace-write"))
+        draft.requiresReview = true
+        draft.approvalPolicy = .set("on-request")
+        #expect(draft.needsConfirmation(using: policy))
+        let change = draft.change(using: policy)
+        #expect(change.sandbox == .set("workspace-write") && change.approvalPolicy == .set("on-request"))
+    }
+    @Test func resetWarningIsLimitedToActualOverrideResets() {
+        let reset = CompanionExecutionPolicyDrafts(sandbox: .clear)
+        let warning = reset.resetWarning(using: policy)
+        #expect(warning?.contains("desktop defaults") == true)
+        #expect(warning?.contains("broader than the current value, up to full access") == true)
+        #expect(CompanionExecutionPolicyDrafts(sandbox: .set("danger-full-access")).resetWarning(using: policy) == nil)
+        var defaultPolicy = policy; defaultPolicy.sandbox.value = nil
+        #expect(reset.resetWarning(using: defaultPolicy) == nil)
+    }
     @Test func elevatedChoicesAndRemovingAnExplicitOverrideNeedConfirmation() {
         #expect(CompanionExecutionPolicyDrafts(sandbox: .set("danger-full-access")).needsConfirmation(using: policy))
         #expect(CompanionExecutionPolicyDrafts(approvalPolicy: .set("never")).needsConfirmation(using: policy))
