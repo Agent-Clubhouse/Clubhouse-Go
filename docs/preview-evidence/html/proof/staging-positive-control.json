@@ -1,0 +1,81 @@
+{
+  "sourceHead": "0ae5872b69f2dbdc0bca0b656be8d0a9c2eee9ca",
+  "kind": "Full Debug hosted AnnexTests and native positive-control regression; staging proof, not final Release proof",
+  "testOnlyChange": true,
+  "productTreeUnchangedFrom": "3290958a9296223497ed0b8c81db17ff4072c69f",
+  "fullHosted": {
+    "passedTests": 336,
+    "failedTests": 0,
+    "skippedTests": 3,
+    "expectedFailures": 0,
+    "totalTestCount": 339
+  },
+  "parameterizedPassingExecutions": 341,
+  "fullHostedSeconds": 528.193,
+  "memoryFirstRepeats": [
+    {
+      "passedTests": 2,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    {
+      "passedTests": 2,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    {
+      "passedTests": 2,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    {
+      "passedTests": 2,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    {
+      "passedTests": 2,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    {
+      "passedTests": 2,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    {
+      "passedTests": 2,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    {
+      "passedTests": 2,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    {
+      "passedTests": 2,
+      "failedTests": 0,
+      "skippedTests": 0
+    },
+    {
+      "passedTests": 2,
+      "failedTests": 0,
+      "skippedTests": 0
+    }
+  ],
+  "load1Range": [
+    3.02,
+    20.63
+  ],
+  "load5Range": [
+    9.57,
+    17.92
+  ],
+  "swapMiBStayedFlat": 2855.5,
+  "positiveOnlyWaitCheckpointSeconds": 15,
+  "denialSecondsPerModeUnchanged": 2,
+  "inconclusiveStillFails": true,
+  "deinitToolTests": 20,
+  "debugBinaryGate": "Deinit policy: 43 ARC-only protections; 2 deferred main-actor protections; 31 reviewed isolated paths retained. UI affinity is not waived."
+}
