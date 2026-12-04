@@ -57,11 +57,17 @@ import CryptoKit
         // Safari's circular Close control can expose an AX hit point in its transparent corner.
         // Tap its center so the underlying preview's Done control cannot receive that event.
         XCTAssertTrue(close.isHittable)
+        let fallbackCloseTime = Date().timeIntervalSince1970
         close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(browser.waitForNonExistence(timeout: 5))
         let source = app.textViews["companion-file-source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         XCTAssertEqual(SHA256.hash(data: Data((source.value as? String ?? "").utf8)).map { String(format: "%02x", $0) }.joined(), "c295632f70320b1dd4db54421035a30acbce72aaf692a31f5323e29ffc550795")
+        // Keep the live app available for the host's native listener/owned-copy cleanup observer.
+        let nativeCleanupWindow = XCTNSPredicateExpectation(predicate: NSPredicate(value: false), object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [nativeCleanupWindow], timeout: 2), .timedOut)
+        let receipt = XCTAttachment(string: "Safari close requested: \(fallbackCloseTime); exact Source retained: \(Date().timeIntervalSince1970)")
+        receipt.name = "Release Safari return native observation window"; receipt.lifetime = .keepAlways; add(receipt)
     }
     private func openDemoAgent() -> XCUIApplication {
         continueAfterFailure = false
