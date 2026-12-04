@@ -1,0 +1,63 @@
+#if !DEBUG
+import XCTest
+import CryptoKit
+
+/// Exercises the real Release welcome-demo chat route, with no Debug launch arguments or app-side test switch.
+@MainActor final class CompanionHTMLReleaseUITests: XCTestCase {
+    func testReleaseChatRendersInlinePagesWithoutPreviewFlagsAndKeepsRemoteOff() {
+        continueAfterFailure = false
+        executionTimeAllowance = 240
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = []
+        app.launch()
+        let demo = app.buttons["Look around first"]
+        XCTAssertTrue(demo.waitForExistence(timeout: 20)); demo.tap()
+        let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
+        reveal(river, app: app, direction: .up)
+        XCTAssertTrue(river.isHittable); river.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch.waitForExistence(timeout: 10))
+        let cases = [
+            ("a-cdn-chart.html", "Quarterly chart", "0f03634ced5874587f1ed6ccb9a03d261677a400d610b4231e071c6a9b5311a6"),
+            ("b-web-font-image.html", "A page with a web font and an image", "55c2acf93ad3e276dbfa3bb86efb20a9c0546c6c2700b35290339fc4dc43925b"),
+            ("c-inline-report.html", "Self-contained report", "c295632f70320b1dd4db54421035a30acbce72aaf692a31f5323e29ffc550795"),
+            ("d-agent-dashboard.html", "Operations dashboard", "27ff53d73b824dc964e09db538144f8e69ccd461f502dee0546629e7df2fc0fc")
+        ]
+        for (name, heading, digest) in cases {
+            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", name)).firstMatch
+            reveal(chip, app: app, direction: .down)
+            XCTAssertTrue(chip.isHittable); chip.tap()
+            XCTAssertTrue(app.segmentedControls["companion-html-mode"].waitForExistence(timeout: 10))
+            let page = app.webViews.firstMatch
+            XCTAssertTrue(page.staticTexts[heading].waitForExistence(timeout: 10))
+            switch name {
+            case "a-cdn-chart.html": XCTAssertTrue(page.staticTexts["Chart library blocked until remote content is allowed."].waitForExistence(timeout: 10))
+            case "b-web-font-image.html": XCTAssertTrue(page.staticTexts["Web font blocked"].waitForExistence(timeout: 10))
+            case "c-inline-report.html": XCTAssertTrue(page.staticTexts["Total: 80"].waitForExistence(timeout: 10))
+            default:
+                page.buttons["Show active only"].tap()
+                XCTAssertTrue(page.staticTexts["2 example tasks"].waitForExistence(timeout: 5))
+            }
+            XCTAssertTrue(app.buttons["Open in browser (leaves the sandbox)"].exists)
+            XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
+            for identifier in ["companion-html-remote", "companion-html-remember"] {
+                XCTAssertFalse(app.descendants(matching: .any).matching(identifier: identifier).firstMatch.exists)
+            }
+            let capture = XCTAttachment(screenshot: app.screenshot())
+            capture.name = "Release chat \(name) no preview flags"; capture.lifetime = .keepAlways; add(capture)
+            app.segmentedControls["companion-html-mode"].buttons["Source"].tap()
+            let source = app.textViews["companion-file-source"]
+            XCTAssertTrue(source.waitForExistence(timeout: 5))
+            XCTAssertEqual(SHA256.hash(data: Data((source.value as? String ?? "").utf8)).map { String(format: "%02x", $0) }.joined(), digest)
+            app.buttons["companion-preview-done"].tap()
+        }
+    }
+    private enum Direction { case up, down }
+    private func reveal(_ element: XCUIElement, app: XCUIApplication, direction: Direction) {
+        for _ in 0..<16 {
+            if element.exists && element.isHittable { return }
+            if direction == .up { app.swipeUp() } else { app.swipeDown() }
+        }
+    }
+}
+#endif

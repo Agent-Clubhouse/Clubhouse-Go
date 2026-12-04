@@ -145,7 +145,7 @@ import WebKit
         for remote in [false, true] {
             let stopped = expectation(description: "Native watchdog retires the runaway view, remote=\(remote)")
             let started = Date()
-            _ = start(CompanionHTMLFixtureSample.sources["busy-loop.html"]!, remote: remote) { reason in
+            _ = start(CompanionHTMLTestFixtures.sources["busy-loop.html"]!, remote: remote) { reason in
                 XCTAssertTrue(reason.contains("5 seconds")); self.webView = nil; stopped.fulfill()
             }
             await fulfillment(of: [stopped], timeout: 8)
@@ -161,7 +161,7 @@ import WebKit
         for remote in [false, true] {
             for name in fixtures {
                 coordinator?.retire(); coordinator = nil; webView = nil
-                let source = try XCTUnwrap(CompanionHTMLFixtureSample.sources[name + ".html"])
+                let source = try XCTUnwrap(CompanionHTMLTestFixtures.sources[name + ".html"])
                 let view = start(source, remote: remote) { reason in XCTFail("\(name), remote=\(remote): \(reason)") }
                 let served = await waitUntil { self.coordinator?.document.served == true }
                 XCTAssertTrue(served, "\(name) never reached the WebKit document handler")

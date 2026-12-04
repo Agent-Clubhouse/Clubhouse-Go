@@ -132,7 +132,7 @@ import Network
         for remote in [false, true] {
             for name in ["dns-prefetch.html", "webrtc.html", "nested-srcdoc.html"] {
                 let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
-                var source = try XCTUnwrap(CompanionHTMLFixtureSample.sources[name])
+                var source = try XCTUnwrap(CompanionHTMLTestFixtures.sources[name])
                 // The original fixture is tested separately. Only reserved endpoint destinations change here.
                 source = source.replacingOccurrences(of: #"https://[a-z-]+\.html-preview-test\.invalid"#, with: trap.http, options: .regularExpression)
                 source = source.replacingOccurrences(of: #"wss://[a-z-]+\.html-preview-test\.invalid"#, with: trap.socket, options: .regularExpression)
