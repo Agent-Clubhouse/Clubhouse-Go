@@ -276,16 +276,13 @@ struct CompanionRootView: View {
     private var dispatcherRoot: some View {
         let cached = Dictionary(uniqueKeysWithValues: navigation.dispatcherDesktops.compactMap { desktop -> (String, CompanionDispatcherReplyCheckpoint)? in
             guard let target = desktop.target else { return nil }
-            let conversation = store.conversation(for: target)
-            guard conversation.isLoaded else { return nil }
-            return (desktop.id, .init(target: target, conversation: conversation))
+            let chrome = store.conversationChrome(for: target)
+            guard chrome.isLoaded else { return nil }
+            return (desktop.id, .init(target: target, chrome: chrome))
         })
         let followsLatest = navigation.dispatcherTarget.map { store.readingBookmark(for: $0).followsLatest } ?? true
         let isStreaming = navigation.dispatcherTarget.map { target in
-            store.conversation(for: target).items.contains { item in
-                if case .message(let message) = item { return message.role == .assistant && message.isStreaming }
-                return false
-            }
+            store.conversationChrome(for: target).hasStreamingAssistant
         } ?? false
         let visibleHostID = navigation.tab == .dispatcher && (navigation.paths[.dispatcher] ?? []).isEmpty ? navigation.dispatcherHostID : nil
         let conversations = ZStack {
@@ -362,7 +359,7 @@ struct CompanionRootView: View {
                 .padding()
                 .accessibilityIdentifier("dispatcher-mcp-off-notice")
             }
-            CompanionConversationView(store: store, agent: agent, showsActions: visible ?? true, isVisible: visible)
+            CompanionConversationView(store: store, agent: agent, showsActions: visible ?? true, isVisible: visible).equatable()
         }
         .companionTheme(preferences.theme(forHost: agent.id.hostID, hosts: store.hosts))
     }

@@ -29,6 +29,9 @@ struct CompanionMessageView: View, Equatable {
 
     /// Like the desktop: agent replies have no author label; your messages sit on the right with their source.
     var body: some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordMessage?(message.id)
+        #endif
         AnnexTelemetry.shared.measurePerformance(.messageBody, messageCount: 1, textBytes: message.text.utf8.count) {
         Group {
             switch message.role {
