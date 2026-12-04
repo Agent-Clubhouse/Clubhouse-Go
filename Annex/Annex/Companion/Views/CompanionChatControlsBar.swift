@@ -84,7 +84,9 @@ struct CompanionChatControlsBar: View, Equatable {
                         // the shorter spelling wins when the full words don't fit at accessibility sizes.
                         ViewThatFits(in: .horizontal) {
                             Text(valueSummary).fixedSize()
-                            Text(shortValueSummary).lineLimit(1).minimumScaleFactor(0.8)
+                            // At AX XXXL + SE width, preserve both the numeric context
+                            // and effort initial instead of truncating away the latter.
+                            Text(shortValueSummary).lineLimit(1).minimumScaleFactor(0.5)
                         }
                         .font(.caption2.weight(.medium)).monospacedDigit()
                         .foregroundStyle(Color(palette.secondaryLabel))
