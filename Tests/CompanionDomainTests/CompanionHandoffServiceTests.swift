@@ -106,4 +106,35 @@ import Testing
         let reads = await h.transport.readRoutes.filter { $0.name == "handoffs" }
         #expect(reads.map(\.cursor) == ["stale-cursor", nil])
     }
+    @Test(arguments: [false, true])
+    func decliningOrRequestingCancellationUsesOnlyTheSelectedNativeHandoff(cancel: Bool) async throws {
+        let h = try await harness(); defer { h.stop() }
+        let list = try await h.store.handoffs(for: target)
+        let selected = try #require(list.page.rows.first { $0.direction == (cancel ? .outgoing : .incoming) })
+        let intent: AnnexHandoffIntent = cancel ? .cancel(id: selected.id, reason: "Work moved") : .respond(id: selected.id, accept: false, reason: "Not now")
+        let text = cancel ? "{\"cancellation_pending\":true}" : "Declined"
+        await h.transport.enqueue(.completed(tool(text, isError: false)))
+        let result = try await h.store.performHandoff(intent, target: target, list: list, choices: nil)
+        #expect(!result.isError && result.messages == [text])
+        #expect(await h.transport.executed.map(\.kind) == [.handoff(agentID: target.agentID, intent: intent)])
+        #expect(await h.transport.recovered.isEmpty)
+        #expect(!h.store.hasPendingRemoteWorkflow(.handoff(target)))
+    }
+
+    @Test func aSupersededTargetsReadCannotRestoreAnEarlierChoiceAfterAFailedReload() async throws {
+        let h = try await harness(); defer { h.stop() }
+        let original = try await h.service.handoffTargets(for: target, responseID: nil)
+        await h.transport.holdNextRead("handoffTargets", returning: try body("targets"))
+        let older = Task { try await h.service.handoffTargets(for: target, responseID: nil) }
+        try await h.waitUntil { await h.transport.isReadPaused("handoffTargets") }
+        await h.transport.setRead("handoffTargets", .object([:]))
+        await #expect(throws: CompanionServiceError.self) { try await h.service.handoffTargets(for: target, responseID: nil) }
+        await h.transport.resumeRead("handoffTargets")
+        await #expect(throws: CompanionServiceError.self) { try await older.value }
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.performHandoff(offer(), target: target, list: nil, choices: original, clientCommandID: "old")
+        }
+        #expect(await h.transport.executed.isEmpty)
+    }
+
 }

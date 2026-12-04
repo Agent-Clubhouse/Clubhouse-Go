@@ -108,4 +108,15 @@ import Testing
         #expect(await h.transport.recovered.isEmpty)
     }
 
+    @Test(arguments: [AnnexTransportError.credentialMissing, .unsupportedCapability("groupCreate"), .commandTooLarge, .invalidEndpoint])
+    func aProvenLocalRefusalRetiresTheUnsentCreateReservation(error: AnnexTransportError) async throws {
+        let h = try await harness(); defer { h.stop() }
+        await h.transport.enqueue(.thrown(error))
+        #expect(await serviceErrorKind { _ = try await h.service.createGroup(request, hostID: LiveServiceHarness.hostID, clientCommandID: "not-sent") } == .rejected)
+        #expect(await h.transport.recovered.isEmpty)
+        await h.transport.enqueue(.completed(result()))
+        #expect(try await h.service.createGroup(request, hostID: LiveServiceHarness.hostID, clientCommandID: "human-save").groupID == "created")
+        #expect(await h.transport.executed.map(\.commandID) == ["not-sent", "human-save"])
+    }
+
 }
