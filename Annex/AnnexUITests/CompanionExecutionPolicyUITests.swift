@@ -146,6 +146,7 @@ import XCTest
         app.buttons["agent-settings-sandbox"].tap(); app.buttons["Default"].tap()
         XCTAssertTrue(app.buttons["Apply policy"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "broader than the current value, up to full access")).firstMatch.exists)
+        capture(app, "Execution policy — reset warns about broader desktop defaults")
         cancelPolicyConfirmation(app)
         assertApplyCount(0, in: app)
     }
