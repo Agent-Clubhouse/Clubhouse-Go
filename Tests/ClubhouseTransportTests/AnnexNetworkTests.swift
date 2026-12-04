@@ -956,13 +956,12 @@ func invalidObservationKeyIsSkippedBesideValidRealKeysAndNextSaveCleansIt(shape:
     let host = try b.trustedHost()
     let decision = AnnexPairingConfirmation(hostID: host.hostID, certificatePin: host.certificatePin, routes: [host.endpoint])
     try await joined.pair(host: host, pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", persistence: .persistent, confirmation: decision)
-    try decision.complete(host)
     decision.cancel()
     let beforeOld = await oldIO.requests.count, beforeNew = await newIO.requests.count
     await joined.introduceNetworkMembers()
     #expect(await oldIO.requests.count == beforeOld)
     #expect(await newIO.requests.count == beforeNew)
-    await joined.cancelInvitationPairing(hostID: host.hostID, confirmation: decision)
+    try await joined.cancelInvitationPairing(hostID: host.hostID, confirmation: decision)
     #expect(await joined.all().count == 1)
     #expect(await store.loadAll().count == 1)
 }
@@ -987,4 +986,142 @@ func invalidObservationKeyIsSkippedBesideValidRealKeysAndNextSaveCleansIt(shape:
     #expect(await io.requests.isEmpty)
     #expect(await registry.all().isEmpty)
     #expect(await store.loadAll().isEmpty)
+}
+
+private actor InvitationLatch {
+    private var open = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async { if !open { await withCheckedContinuation { waiters.append($0) } } }
+    func release() { open = true; for waiter in waiters { waiter.resume() }; waiters.removeAll() }
+}
+
+private actor InvitationStore: AnnexPairingStore {
+    private var records: [String: Data] = [:]
+    private var heldSave: String?
+    private var heldRemove: String?
+    private var removalFails = false
+    let entered = InvitationLatch()
+    let resume = InvitationLatch()
+    func holdSave(_ hostID: String) { heldSave = hostID }
+    func holdRemove(_ hostID: String) { heldRemove = hostID }
+    func failRemoval() { removalFails = true }
+    func loadAll() throws -> [AnnexSavedPairing] { try records.values.map(AnnexSavedPairing.decode) }
+    func save(_ pairing: AnnexSavedPairing) async throws {
+        records[pairing.host.hostID] = try pairing.encoded()
+        if heldSave == pairing.host.hostID {
+            heldSave = nil
+            await entered.release(); await resume.wait()
+        }
+    }
+    func remove(hostID: String) async throws {
+        if heldRemove == hostID {
+            heldRemove = nil
+            await entered.release(); await resume.wait()
+        }
+        if removalFails { throw AnnexTransportError.persistenceFailed(-1) }
+        records.removeValue(forKey: hostID)
+    }
+}
+
+private func invitationNetwork(_ store: InvitationStore) async throws -> (AnnexTransportRegistry, NetworkIO, NetworkIO, TrustedAnnexHost) {
+    let a = try await member(desktopA.get(), isSelf: true)
+    let b = try await member(desktopB.get(), isSelf: true)
+    let oldIO = try await NetworkIO(desktopA.get()), newIO = try await NetworkIO(desktopB.get())
+    let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: store, pairingIO: { host, _ in
+        host.hostID == a.fingerprint ? oldIO : newIO
+    })
+    try await registry.pair(host: a.trustedHost(), pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", clientIdentity: phoneIdentity.get(), persistence: .persistent)
+    return (registry, oldIO, newIO, try b.trustedHost())
+}
+
+@Test func invitationRemovalReservesItsOwnerAcrossStorageSuspension() async throws {
+    let store = InvitationStore()
+    let (registry, oldIO, newIO, host) = try await invitationNetwork(store)
+    let original = AnnexPairingConfirmation(hostID: host.hostID, certificatePin: host.certificatePin, routes: [host.endpoint])
+    let first = try await registry.pair(host: host, pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", persistence: .persistent, confirmation: original)
+    await store.holdRemove(host.hostID)
+    let cleanup = Task { try await registry.cancelInvitationPairing(hostID: host.hostID, confirmation: original) }
+    await store.entered.wait()
+    let replacement = AnnexPairingConfirmation(hostID: host.hostID, certificatePin: host.certificatePin, routes: [host.endpoint])
+    await #expect(throws: AnnexTransportError.commandInFlight) {
+        try await registry.pair(host: host, pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", persistence: .persistent, confirmation: replacement)
+    }
+    let beforeOld = await oldIO.requests.count, beforeNew = await newIO.requests.count
+    await registry.introduceNetworkMembers()
+    #expect(await oldIO.requests.count == beforeOld)
+    #expect(await newIO.requests.count == beforeNew)
+    await store.resume.release()
+    try await cleanup.value
+    let next = try await registry.pair(host: host, pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", persistence: .persistent, confirmation: replacement)
+    #expect(next.transportID != first.transportID)
+    try await registry.cancelInvitationPairing(hostID: host.hostID, confirmation: original)
+    let newCount = await newIO.requests.count
+    await registry.introduceNetworkMembers()
+    #expect(await oldIO.requests.count == beforeOld)
+    #expect(await newIO.requests.count == newCount)
+    try replacement.complete(host)
+    try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: replacement)
+    #expect(await registry.all().contains { $0.transportID == next.transportID })
+}
+
+@Test func pendingInvitationRecordCannotRestoreAfterCancellationAndRemovalFailure() async throws {
+    let store = InvitationStore()
+    let (registry, oldIO, newIO, host) = try await invitationNetwork(store)
+    let decision = AnnexPairingConfirmation(hostID: host.hostID, certificatePin: host.certificatePin, routes: [host.endpoint])
+    await store.holdSave(host.hostID)
+    let pairing = Task {
+        try await registry.pair(host: host, pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", persistence: .persistent, confirmation: decision)
+    }
+    await store.entered.wait()
+    decision.cancel()
+    await store.failRemoval()
+    await store.resume.release()
+    await #expect(throws: AnnexTransportError.persistenceFailed(-1)) { try await pairing.value }
+    let records = try await store.loadAll()
+    let pending = try #require(records.first { $0.host.hostID == host.hostID })
+    #expect(!pending.isApproved)
+    let restored = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: store, pairingIO: { target, _ in
+        target.hostID == host.hostID ? newIO : oldIO
+    })
+    let loaded = try await restored.restoreSaved()
+    #expect(loaded.count == 1 && !loaded.contains { $0.host.hostID == host.hostID })
+    let beforeOld = await oldIO.requests.count, beforeNew = await newIO.requests.count
+    await restored.introduceNetworkMembers()
+    #expect(await oldIO.requests.count == beforeOld)
+    #expect(await newIO.requests.count == beforeNew)
+}
+
+@Test func pendingInvitationRestoresOnlyAfterTheCompletedDecisionIsSaved() async throws {
+    let store = InvitationStore()
+    let (registry, oldIO, newIO, host) = try await invitationNetwork(store)
+    let decision = AnnexPairingConfirmation(hostID: host.hostID, certificatePin: host.certificatePin, routes: [host.endpoint])
+    try await registry.pair(host: host, pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", persistence: .persistent, confirmation: decision)
+    let records = try await store.loadAll()
+    let pending = try #require(records.first { $0.host.hostID == host.hostID })
+    #expect(!pending.isApproved)
+    let credentials = MemoryAnnexCredentialStore()
+    let restored = AnnexTransportRegistry(credentials: credentials, pairings: store, pairingIO: { target, _ in
+        target.hostID == host.hostID ? newIO : oldIO
+    })
+    #expect(try await restored.restoreSaved().count == 1)
+    try await credentials.save(pending.credential, for: host.hostID)
+    await #expect(throws: AnnexTransportError.trustRequired) {
+        try await restored.restore(host: host, alias: "Sample phone", clientIdentity: pending.identity)
+    }
+    let beforeOld = await oldIO.requests.count, beforeNew = await newIO.requests.count
+    await registry.introduceNetworkMembers()
+    #expect(await oldIO.requests.count == beforeOld)
+    #expect(await newIO.requests.count == beforeNew)
+    try decision.complete(host)
+    try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: decision)
+    await registry.introduceNetworkMembers()
+    #expect(await oldIO.requests.contains { $0.httpMethod == "POST" && $0.url?.path.hasSuffix("/network/members") == true })
+    #expect(await newIO.requests.contains { $0.httpMethod == "POST" && $0.url?.path.hasSuffix("/network/members") == true })
+    let approvedRecords = try await store.loadAll()
+    let approved = try #require(approvedRecords.first { $0.host.hostID == host.hostID })
+    #expect(approved.isApproved)
+    let nextProcess = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: store, pairingIO: { target, _ in
+        target.hostID == host.hostID ? newIO : oldIO
+    })
+    #expect(try await nextProcess.restoreSaved().count == 2)
 }

@@ -233,6 +233,7 @@ import ClubhouseTransport
             guard pairingInvitation?.id == invitationID else { throw CancellationError() }
             try confirmation.complete(host)
             pairingInvitation = nil
+            try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: confirmation)
         }
         store.invalidateFileStatsForPairing(hostID: host.hostID, inProgress: true)
         defer { store.invalidateFileStatsForPairing(hostID: host.hostID) }
@@ -265,8 +266,16 @@ import ClubhouseTransport
             try await pair(host: host, pin: link.pin, names: CompanionPairingNames(deviceName: preferences.pairingAlias, link: link), routes: routes, remember: remember, confirmation: confirmation, invitationID: invitationID)
             try confirmation.check(host)
         } catch {
-            confirmation.cancel()
-            await registry.cancelInvitationPairing(hostID: link.identity, confirmation: confirmation)
+            if confirmation.cancel() {
+                do { try await registry.cancelInvitationPairing(hostID: link.identity, confirmation: confirmation) }
+                catch {
+                    let message = "Couldn't finish removing this pairing on this phone. Try again."
+                    restoreError = message
+                    throw CompanionServiceError.unavailable(message)
+                }
+            } else {
+                restoreError = "Couldn't finish saving this pairing on this phone. Try again."
+            }
             throw error
         }
     }
