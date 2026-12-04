@@ -111,9 +111,7 @@ actor CompanionIconStore {
     init(directory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("CompanionIcons", isDirectory: true), limits: Limits = .init(),
          now: @escaping @Sendable () -> Date = { Date() }) {
-        // Use one absolute directory identity for inserted and enumerated file URL keys.
-        // In particular, /var and /private/var aliases must survive a cold disk scan.
-        self.directory = URL(fileURLWithPath: directory.path, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+        self.directory = directory
         self.limits = limits
         self.now = now
         decoded.totalCostLimit = 16 * 1024 * 1024
@@ -131,7 +129,10 @@ actor CompanionIconStore {
     }
     func setFetcher(for host: String, _ fetcher: Fetcher?) { fetchers[host] = fetcher }
     func fileURL(for key: CompanionIconReference) -> URL {
-        directory.appendingPathComponent(key.hostDigest, isDirectory: true).appendingPathComponent(key.digest)
+        fileURL(hostDigest: key.hostDigest, imageDigest: key.digest)
+    }
+    private func fileURL(hostDigest: String, imageDigest: String) -> URL {
+        directory.appendingPathComponent(hostDigest, isDirectory: true).appendingPathComponent(imageDigest)
     }
 
     /// Inline data is consumed once; callers retain only the returned key, never its base64 or decoded bytes.
@@ -331,9 +332,12 @@ actor CompanionIconStore {
             while let url = urls?.nextObject() as? URL {
                 guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]), values.isRegularFile == true else { continue }
                 let isDigest: (String) -> Bool = { $0.count == 64 && $0.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }
-                guard isDigest(url.lastPathComponent), isDigest(url.deletingLastPathComponent().lastPathComponent), let bytes = values.fileSize, bytes > 0, bytes <= limits.imageBytes else { try? FileManager.default.removeItem(at: url); continue }
+                guard urls?.level == 2, isDigest(url.lastPathComponent), isDigest(url.deletingLastPathComponent().lastPathComponent), let bytes = values.fileSize, bytes > 0, bytes <= limits.imageBytes else { try? FileManager.default.removeItem(at: url); continue }
                 let access = values.contentModificationDate?.timeIntervalSince1970 ?? 0
-                files[url] = .init(bytes: bytes, access: access); stats.totalBytes += bytes; lastAccess = max(lastAccess, access)
+                // Enumeration can return /private/var aliases for a configured /var URL.
+                // Reconstruct the key exactly as lookups do, retaining the caller's directory.
+                let indexed = fileURL(hostDigest: url.deletingLastPathComponent().lastPathComponent, imageDigest: url.lastPathComponent)
+                files[indexed] = .init(bytes: bytes, access: access); stats.totalBytes += bytes; lastAccess = max(lastAccess, access)
             }
             evict()
         } catch { /* A disk-cache failure cannot affect the host or chat. */ }
