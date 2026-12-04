@@ -691,7 +691,17 @@ import Observation
             }
             try await service.refreshSleepState(target)
         }
-        catch { fail(error, for: target) }
+        catch is CompanionSleepConfirmationExpired {
+            confirmedSleepCommands[target] = nil
+            // Retain the request until a fresh, connected catalog actually reports Sleep.
+            do { try await service.refreshSleepState(target) }
+            catch { fail(error, for: target) }
+        }
+        catch {
+            if case CompanionServiceError.rejected = error { sleepRequests.remove(target); confirmedSleepCommands[target] = nil }
+            if case CompanionServiceError.unavailable = error { sleepRequests.remove(target); confirmedSleepCommands[target] = nil }
+            fail(error, for: target)
+        }
     }
 
     func cancel(_ target: CompanionTarget) async {
@@ -2040,6 +2050,9 @@ import Observation
                     grantAnswerAttempts = grantAnswerAttempts.filter { !$0.key.hasPrefix(prefix) }
                     grantRequestErrors = grantRequestErrors.filter { !$0.key.hasPrefix(prefix) }
                     appUpdateErrors[host.id] = nil
+                    // The old epoch's stop cannot resolve this desktop lifetime. Its fresh
+                    // catalog below may confirm Sleep without replaying the retired command.
+                    confirmedSleepCommands = confirmedSleepCommands.filter { $0.key.hostID != host.id }
                 }
                 let previous = hosts.first { $0.id == host.id }
                 if previous?.controlEpoch != host.controlEpoch || !host.canCheckAppUpdate {
