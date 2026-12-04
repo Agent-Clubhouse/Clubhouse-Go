@@ -8,17 +8,18 @@ struct CompanionColdAppearanceFixture: View {
     @State private var ready = false
     @State private var connected = false
     @State private var localIconReady = false
-    private let service: CompanionColdAppearanceService
-    private let defaults: UserDefaults
-    private let cache: CompanionAppearanceCache
+    // Keep the button, store and persisted seed on the same owners when App recreates this view.
+    @State private var service: CompanionColdAppearanceService
+    @State private var defaults: UserDefaults
+    @State private var cache: CompanionAppearanceCache
 
     init() {
         let defaults = UserDefaults(suiteName: "cold-appearance-\(UUID())")!
-        self.defaults = defaults
+        _defaults = State(initialValue: defaults)
         let cache = CompanionAppearanceCache(defaults: defaults)
-        self.cache = cache
+        _cache = State(initialValue: cache)
         let service = CompanionColdAppearanceService(cache: cache)
-        self.service = service
+        _service = State(initialValue: service)
         _store = State(initialValue: CompanionStore(service: service))
         _preferences = State(initialValue: CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone"))
     }
