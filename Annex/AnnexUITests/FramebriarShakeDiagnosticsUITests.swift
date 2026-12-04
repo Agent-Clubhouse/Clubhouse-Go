@@ -21,7 +21,7 @@ final class FramebriarShakeDiagnosticsUITests: ReliableUITestCase {
         prompt.buttons["Set up feedback"].tap()
         XCTAssertTrue(app.navigationBars["Feedback enrollment"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.secureTextFields["Invitation"].exists)
-        app.buttons["Close"].tap()
+        app.buttons["Done"].tap()
         XCTAssertTrue(shake.waitForExistence(timeout: 5))
 
         // The window receiver remains eligible after the enrollment sheet closes.
