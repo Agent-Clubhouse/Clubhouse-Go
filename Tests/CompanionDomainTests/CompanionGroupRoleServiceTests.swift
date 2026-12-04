@@ -103,9 +103,9 @@ import Testing
         _ = try await h.service.changeGroupRole(intent, using: read)
         await h.transport.setEpoch("restarted")
         try await h.refreshCatalog()
-        let before = await h.transport.readCalls.filter { $0.route == "groupRoleOutcome" }.count
+        let before = await h.transport.readRoutes.filter { $0.name == "groupRoleOutcome" }.count
         await #expect(throws: CompanionServiceError.self) { try await h.service.checkGroupRole(group, operation: intent.operation) }
-        #expect(await h.transport.readCalls.filter { $0.route == "groupRoleOutcome" }.count == before)
+        #expect(await h.transport.readRoutes.filter { $0.name == "groupRoleOutcome" }.count == before)
         #expect(await h.transport.groupRolePosts.count == 1)
     }
 
@@ -132,10 +132,10 @@ import Testing
         let h = try await harness(pending: true); defer { h.stop() }
         let read = try await h.service.groupRoles(for: group), intent = change(read)
         _ = try await h.service.changeGroupRole(intent, using: read)
-        let before = await h.transport.readCalls.count
+        let before = await h.transport.readRoutes.count
         h.service.remove(hostID: group.hostID)
         await #expect(throws: CompanionServiceError.self) { try await h.service.checkGroupRole(group, operation: intent.operation) }
-        #expect(await h.transport.readCalls.count == before)
+        #expect(await h.transport.readRoutes.count == before)
         #expect(await h.transport.groupRolePosts.count == 1)
     }
 
@@ -152,9 +152,9 @@ import Testing
         let h = try await harness(); defer { h.stop() }
         let read = try await h.service.groupRoles(for: group), intent = change(read)
         await h.transport.failNextGroupRolePost(.rateLimited(code: "group_roles_busy", retryAfterSeconds: nil))
-        let before = await h.transport.readCalls.count
+        let before = await h.transport.readRoutes.count
         #expect(await serviceErrorKind { _ = try await h.service.changeGroupRole(intent, using: read) } == .rejected)
-        #expect(await h.transport.readCalls.count == before)
+        #expect(await h.transport.readRoutes.count == before)
         #expect(await h.transport.groupRolePosts.count == 1)
     }
 
