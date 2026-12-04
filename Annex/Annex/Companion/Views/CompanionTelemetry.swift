@@ -15,7 +15,6 @@ import ClubhouseTransport
     let telemetry: Telemetry
     private let source: AnnexTelemetry
     private let enrollment: EnrollmentSignal
-    private let metricKitEnabled: Bool
     private var observer: UUID?
     private var recordObserver: UUID?
     private var lifecycleObservers: [NSObjectProtocol] = []
@@ -27,7 +26,7 @@ import ClubhouseTransport
     #endif
 
     init(client: Client, configuration: Configuration, source: AnnexTelemetry = .shared, transport: any HTTPTransport = URLSessionTransport(),
-         observeAppLifecycle: Bool = true, metricKitEnabled: Bool = true, bundle: Bundle = .main, now: @escaping @Sendable () -> Date = { Date() }) throws {
+         observeAppLifecycle: Bool = true, bundle: Bundle = .main, now: @escaping @Sendable () -> Date = { Date() }) throws {
         let version = CompanionBuildInfo.version(bundle: bundle)
         // Background flush (didEnterBackground/willTerminate) is the SDK's own lifecycle observer.
         var commonAttributes = CompanionTelemetryForwarder.attributes(AnnexAppTelemetry.commonAttributes)
@@ -35,8 +34,7 @@ import ClubhouseTransport
         telemetry = try Telemetry(client: client, configuration: configuration, appVersion: version.version, appBuild: version.build,
                                   commonAttributes: commonAttributes,
                                   transport: transport, observeAppLifecycle: observeAppLifecycle, now: now)
-        self.source = source; self.enrollment = client.enrollmentSignal; self.metricKitEnabled = metricKitEnabled
-        self.now = now; lastSummary = now()
+        self.source = source; self.enrollment = client.enrollmentSignal; self.now = now; lastSummary = now()
         recordObserver = source.observeRecords { [telemetry] record in
             CompanionTelemetryForwarder.forward(AnnexAppTelemetry.signals(for: record), to: telemetry)
         }
@@ -58,29 +56,17 @@ import ClubhouseTransport
         }
     }
 
-    /// Synthetic owners inject `metricKitEnabled: false` to keep process-wide OS diagnostics out of their lifetime.
     /// Once at launch: the session start (a no-op unless enrolled) and, as the recipe recommends for Go,
     /// MetricKit crash and hang diagnostics, which iOS delivers on a later launch and the SDK drops unless enrolled.
     func start(metricKit: Bool = true) {
         telemetry.log(.info, "app.session.start")
         #if canImport(MetricKit) && os(iOS)
-        if metricKitEnabled, metricKit, self.metricKit == nil {
+        if metricKit, self.metricKit == nil {
             let diagnostics = MetricKitDiagnostics(telemetry: telemetry)
             diagnostics.start(); self.metricKit = diagnostics
         }
         #endif
     }
-
-    #if DEBUG
-    /// Lets hosted fixtures verify that their injected opt-out avoids a system subscription.
-    var isMetricKitStarted: Bool {
-        #if canImport(MetricKit) && os(iOS)
-        metricKit != nil
-        #else
-        false
-        #endif
-    }
-    #endif
 
     /// From the foreground pump: routine summaries (pings) at most once a minute, or now when `force`.
     @discardableResult func tick(force: Bool = false) -> Bool {

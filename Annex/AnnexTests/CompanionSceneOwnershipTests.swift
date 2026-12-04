@@ -217,7 +217,7 @@ import Darwin
         CompanionSceneTestSupport.makeFeedback = {
             let client = try! Client(configuration: config, transport: network, enrollmentStore: enrollment,
                                      feedbackStore: FileFeedbackStore(directory: directory))
-            return CompanionFeedback.compose(client: client, source: source, telemetryTransport: network, observeAppLifecycle: false, metricKitEnabled: false)
+            return CompanionFeedback.compose(client: client, source: source, telemetryTransport: network, observeAppLifecycle: false)
         }
         let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "scene.invalid", port: 443), verifiedHostID: Array(repeating: "ab", count: 16).joined(separator: ":"),
                                        verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "ab", count: 32)))
@@ -279,7 +279,7 @@ import Darwin
             let client = try! Client(configuration: config, transport: network, enrollmentStore: enrollment,
                                      feedbackStore: FileFeedbackStore(directory: directory))
             clients.append(WeakSceneObject(client))
-            return CompanionFeedback.compose(client: client, source: source, telemetryTransport: network, observeAppLifecycle: false, metricKitEnabled: false)
+            return CompanionFeedback.compose(client: client, source: source, telemetryTransport: network, observeAppLifecycle: false)
         }
         let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "scene.invalid", port: 443), verifiedHostID: Array(repeating: "ab", count: 16).joined(separator: ":"),
                                        verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "ab", count: 32)))
@@ -394,28 +394,6 @@ import Darwin
         }
     }
 
-    func testSyntheticRuntimeDoesNotSubscribeToMetricKit() throws {
-        let config = try Configuration(gameID: "scene-fixture")
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        CompanionSceneTestSupport.makeFeedback = {
-            let network = SceneHTTP()
-            let client = try! Client(configuration: config, transport: network, enrollmentStore: SceneEnrollment(),
-                                     feedbackStore: FileFeedbackStore(directory: directory))
-            return CompanionFeedback.compose(client: client, source: AnnexTelemetry(), telemetryTransport: network,
-                                             observeAppLifecycle: false, metricKitEnabled: false)
-        }
-        defer {
-            CompanionSceneTestSupport.makeFeedback = nil
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let runtime = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
-        let telemetry = try XCTUnwrap(runtime.appTelemetry)
-        defer { telemetry.stop() }
-        XCTAssertFalse(telemetry.isMetricKitStarted, "Synthetic runtime startup must not register with MetricKit")
-        telemetry.start()
-        XCTAssertFalse(telemetry.isMetricKitStarted, "Repeated startup must preserve the injected opt-out")
-    }
-
     func testReplacingRootOwnersReleasesEveryPreviousRuntime() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
@@ -429,7 +407,7 @@ import Darwin
             let network = SceneHTTP(released: released)
             let client = try! Client(configuration: config, transport: network, enrollmentStore: enrollment,
                                      feedbackStore: FileFeedbackStore(directory: directory))
-            return CompanionFeedback.compose(client: client, source: source, telemetryTransport: network, observeAppLifecycle: false, metricKitEnabled: false)
+            return CompanionFeedback.compose(client: client, source: source, telemetryTransport: network, observeAppLifecycle: false)
         }
         var runtimes: [WeakSceneObject<CompanionRuntime>] = []
         var presenters: [WeakSceneObject<CompanionFeedbackPresenter>] = []
@@ -589,7 +567,7 @@ import Darwin
         CompanionSceneTestSupport.makeFeedback = {
             let client = try! Client(configuration: config, transport: network, enrollmentStore: enrollment,
                                      feedbackStore: FileFeedbackStore(directory: directory))
-            return CompanionFeedback.compose(client: client, source: source, telemetryTransport: network, observeAppLifecycle: false, metricKitEnabled: false)
+            return CompanionFeedback.compose(client: client, source: source, telemetryTransport: network, observeAppLifecycle: false)
         }
         let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "qa-prompt.invalid", port: 443),
                                        verifiedHostID: Array(repeating: "df", count: 16).joined(separator: ":"),
