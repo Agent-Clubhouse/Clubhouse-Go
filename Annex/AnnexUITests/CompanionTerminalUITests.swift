@@ -45,7 +45,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         try app.performAccessibilityAudit(for: .contrast) { issue in
             // Audit the reported navigation control, not selectable ANSI output.
             guard let element = issue.element else { return false }
-            return element.identifier != "terminal-done" && element.label != "Done"
+            return element.identifier != "terminal-done" && element.label != "Close"
         }
     }
 
