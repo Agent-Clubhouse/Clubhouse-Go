@@ -19,13 +19,7 @@ struct CompanionSheetChromeFixture: View {
     var body: some View {
         NavigationStack {
             List(Sample.allCases) { sample in
-                Button(sample.rawValue) {
-                    if sample == .diagnostics {
-                        AnnexTelemetry.shared.setEnabled(true)
-                        AnnexTelemetry.shared.record(.navigation)
-                    }
-                    selected = sample
-                }
+                Button(sample.rawValue) { selected = sample }
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("sheet-fixture-" + sample.rawValue)
                     .disabled(store.agent(for: target) == nil)
