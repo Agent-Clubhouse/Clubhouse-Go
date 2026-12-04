@@ -11,6 +11,32 @@ import XCTest
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
 
+    /// Scroll the frontmost native Form by measured, short distances. Whole-app
+    /// swipes can change a sheet's detent or skip this short section on SE.
+    private func revealInSettings(_ target: XCUIElement, in app: XCUIApplication,
+                                  up: Bool = true, bottomInset: CGFloat = 24) -> Bool {
+        for _ in 0..<10 {
+            let forms = app.collectionViews
+            guard forms.count > 0 else { return false }
+            let form = forms.element(boundBy: forms.count - 1)
+            let navigation = app.navigationBars.element(boundBy: app.navigationBars.count - 1)
+            let top = max(form.frame.minY, navigation.frame.maxY) + 12
+            let bottom = min(form.frame.maxY - 24, app.frame.maxY - bottomInset)
+            guard bottom > top else { return false }
+            let distance: CGFloat
+            if target.exists {
+                let frame = target.frame
+                if frame.minY >= top && frame.maxY < bottom && target.isHittable { return true }
+                distance = frame.minY < top ? min(120, top - frame.minY + 16)
+                    : -min(120, max(24, frame.maxY - bottom + 16))
+            } else { distance = up ? -120 : 120 }
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: form.frame.midX, dy: (top + bottom) / 2))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)))
+        }
+        return target.exists && target.isHittable
+    }
+
     private func openSettings(_ app: XCUIApplication, rowID: String, sleeping: Bool = false) {
         let home = app.buttons.matching(NSPredicate(format: "label == %@", "Home")).firstMatch
         if home.exists && !home.isSelected { home.tap() }
@@ -55,23 +81,19 @@ import XCTest
         let app = launchApp(["--companion-preview", "--companion-preview-context-window"])
         openSettings(app, rowID: "agent-preview-studio-juniper", sleeping: true)
         let picker = app.buttons["agent-settings-context-window"]
-        XCTAssertTrue(scrollTo(picker, in: app) && picker.isEnabled)
+        XCTAssertTrue(revealInSettings(picker, in: app) && picker.isEnabled)
         XCTAssertTrue(picker.label.contains("Working context") && picker.label.contains("500K"), picker.label)
         XCTAssertTrue(app.staticTexts["Applies the next time the agent starts. Also applies when resuming a session."].exists)
         screenshot(app, "Context - sleeping agent pending choice (preview)")
         let reset = app.buttons["agent-settings-context-window-reset"]
-        XCTAssertTrue(scrollTo(reset, in: app) && reset.isEnabled)
+        XCTAssertTrue(revealInSettings(reset, in: app, bottomInset: 120) && reset.isEnabled)
         // SwiftUI can call a partially clipped form control hittable; keep this action inside the viewport.
-        for _ in 0..<4 {
-            if reset.frame.maxY < app.windows.firstMatch.frame.maxY - 120 { break }
-            app.swipeUp()
-        }
         XCTAssertLessThan(reset.frame.maxY, app.windows.firstMatch.frame.maxY - 120)
         reset.tap()
         let error = app.staticTexts["agent-settings-error"]
-        XCTAssertTrue(scrollUntilExists(error, in: app, up: false) && error.waitForExistence(timeout: 10))
+        XCTAssertTrue(revealInSettings(error, in: app, up: false) && error.waitForExistence(timeout: 10))
         XCTAssertTrue(error.label.contains("Preview only"))
-        XCTAssertTrue(scrollTo(picker, in: app) && picker.label.contains("500K"), "A refused reset keeps the saved choice")
+        XCTAssertTrue(revealInSettings(picker, in: app) && picker.label.contains("500K"), "A refused reset keeps the saved choice")
     }
 
     func testDispatcherPendingChoiceCanChangeWithoutSleeping() {
