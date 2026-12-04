@@ -216,6 +216,44 @@ import Testing
         return value.resolution
     }
 
+    @Test(arguments: ["resolved", "removed", "replaced"])
+    func staleApprovalCopiesCannotSendEvenDeny(_ replacement: String) async {
+        let service = ScriptedCompanionService()
+        let store = makeStore(service)
+        store.apply(.upsert(target, .approval(approval), sequence: 1))
+        var current = approval
+        switch replacement {
+        case "resolved": current.resolution = .allowed
+        case "replaced": current.summary = "Replacement with the same request id"
+        default: break
+        }
+        let items: [CompanionTimelineItem] = replacement == "removed" ? [] : [.approval(current)]
+        store.apply(.timeline(target, items: items, sequence: 2, reset: true, sessionID: "current"))
+        for option in approval.options {
+            await store.respond(approval, option: option, target: target)
+        }
+        #expect(service.responses.isEmpty)
+        #expect(store.conversation(for: target).items == items)
+    }
+
+    @Test(arguments: ["resolved", "removed", "replaced"])
+    func staleQuestionCopiesCannotSendOrResurrect(_ replacement: String) async {
+        let service = ScriptedCompanionService()
+        let store = makeStore(service)
+        store.apply(.upsert(target, .question(question), sequence: 1))
+        var current = question
+        switch replacement {
+        case "resolved": current.resolution = .answered
+        case "replaced": current.prompts[0].text = "Replacement with the same question id"
+        default: break
+        }
+        let items: [CompanionTimelineItem] = replacement == "removed" ? [] : [.question(current)]
+        store.apply(.timeline(target, items: items, sequence: 2, reset: true, sessionID: "current"))
+        await store.answer(question, answers: ["color": .choices(["red"])], target: target)
+        #expect(service.answered.isEmpty)
+        #expect(store.conversation(for: target).items == items)
+    }
+
     @Test func pinnedDecisionQueueIsChronologicalBoundedAndKeepsSubmitting() {
         var second = approval; second.id = "second"; second.resolution = .submitting
         var expired = approval; expired.id = "expired"; expired.deadline = .distantPast
