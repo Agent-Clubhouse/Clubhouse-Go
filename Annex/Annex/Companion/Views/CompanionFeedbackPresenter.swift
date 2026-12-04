@@ -392,14 +392,11 @@ struct CompanionEnrollmentSheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
-            CompanionFeedbackEnrollment(model: model).toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done", systemImage: "xmark") {
-                        CompanionUIActions.record(.done, on: .feedbackEnrollment)
-                        dismiss()
-                    }.companionToolbarClose()
-                }
-            }
+            CompanionFeedbackEnrollment(model: model)
+                .companionSheetChrome(kind: .readOnly, onDismiss: {
+                    CompanionUIActions.record(.done, on: .feedbackEnrollment)
+                    dismiss()
+                })
         }
     }
 }
