@@ -105,6 +105,7 @@ private struct CompanionSheetChrome: ViewModifier {
                                     if confirm.busy { ProgressView() }
                                     Text(confirm.title)
                                 }
+                                .companionProminentLabel()
                                 .frame(minWidth: 48, minHeight: 48)
                             }
                             .buttonStyle(.glassProminent)
