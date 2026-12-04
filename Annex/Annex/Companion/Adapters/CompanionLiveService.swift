@@ -72,6 +72,7 @@ import ClubhouseTransport
         var transportID: UUID
     }
     private var quickSpawnReads: [CompanionProjectTarget: QuickSpawnRead] = [:]
+    private var quickSpawnReadGenerations: [CompanionProjectTarget: UUID] = [:]
     private var policyCommandOwners: [CompanionCommandKey: UUID] = [:]
     /// Value-only v2 receipts and mutation tombstones survive reconnect; never a retry queue.
     private var providerV2CapabilityRevisions: [String: UUID] = [:]
@@ -137,6 +138,7 @@ import ClubhouseTransport
         invalidateEvents(hostID: id)
         policyReads = policyReads.filter { $0.key.target.hostID != id }
         quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != id }
+        quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != id }
         transports[id] = registration.transport
         registeredTransportIDs[id] = registration.transportID
         let endpoint = registration.host.endpoint
@@ -603,12 +605,17 @@ import ClubhouseTransport
         })
     }
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions {
+        // A reload immediately retires the prior authority, including while IO is suspended.
+        let generation = UUID()
+        quickSpawnReadGenerations[project] = generation
+        quickSpawnReads[project] = nil
         guard capabilities[project.hostID]?.supportsAgentCreate == true else { throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to create durable agents from your phone.") }
         let owner = registeredTransportIDs[project.hostID]
         let epoch = capabilities[project.hostID]?.epoch
         do {
             let options = try CompanionCreateOptions(json: try await transport(for: project.hostID).read(.createOptions(projectID: project.projectID)))
-            guard let owner, let epoch, owner == registeredTransportIDs[project.hostID], epoch == capabilities[project.hostID]?.epoch else {
+            guard quickSpawnReadGenerations[project] == generation,
+                  let owner, let epoch, owner == registeredTransportIDs[project.hostID], epoch == capabilities[project.hostID]?.epoch else {
                 throw CompanionServiceError.unavailable("The desktop connection changed. Reload new agent options.")
             }
             quickSpawnReads[project] = QuickSpawnRead(options: options, epoch: epoch, transportID: owner)
@@ -1097,6 +1104,7 @@ import ClubhouseTransport
         registrationIntents.removeValue(forKey: hostID)
         policyReads = policyReads.filter { $0.key.target.hostID != hostID }
         quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != hostID }
+        quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != hostID }
         streamDiagnostics.remove(hostID: hostID)
         invalidateEvents(hostID: hostID)
         transports.removeValue(forKey: hostID)
@@ -1144,7 +1152,7 @@ import ClubhouseTransport
         registeredTransportIDs.removeAll()
         capabilities.removeAll()
         savedCommands.removeAll()
-        policyReads.removeAll(); policyCommandOwners.removeAll(); quickSpawnReads.removeAll()
+        policyReads.removeAll(); policyCommandOwners.removeAll(); quickSpawnReads.removeAll(); quickSpawnReadGenerations.removeAll()
         expiredCommandIDs.removeAll()
         requestedUpdateVersions.removeAll()
         updateEpochChanged.removeAll()
