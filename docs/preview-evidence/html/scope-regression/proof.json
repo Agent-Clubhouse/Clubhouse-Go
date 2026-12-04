@@ -869,5 +869,19 @@
   "appSourceTreeUnchanged": "1506aa54599a046d4cd74320a8f2c7ac59cffefc",
   "uiTestTreeUnchanged": "0422b8b642f33addc95d79fe96db5911ea30d650",
   "deinitToolTests": 20,
-  "binaryGate": "Deinit policy: 43 ARC-only protections; 2 deferred main-actor protections; 31 reviewed isolated paths retained. UI affinity is not waived.\n"
+  "binaryGate": "Deinit policy: 43 ARC-only protections; 2 deferred main-actor protections; 31 reviewed isolated paths retained. UI affinity is not waived.\n",
+  "preexistingRuntimeSkips": [
+    {
+      "test": "CompanionIconDecoderTests/testLoopbackClose1013Audit()",
+      "reason": "Test skipped - Requires this audit's two private loopback WebSocket fixtures"
+    },
+    {
+      "test": "CompanionLongChatRenderingTests/testLongChatStreamingTypingAndReconnectFanout()",
+      "reason": "Test skipped - Run this measurement with an isolated --companion-preview test host; default-launch teardown is tracked in #218"
+    },
+    {
+      "test": "CompanionSceneOwnershipTests/testSceneActivationOwnership()",
+      "reason": "Test skipped - Requires isolated scene test launch argument"
+    }
+  ]
 }
