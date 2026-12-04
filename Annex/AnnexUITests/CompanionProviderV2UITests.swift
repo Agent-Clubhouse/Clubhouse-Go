@@ -15,6 +15,28 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
         waitAndTap(settings, until: any.matching(identifier: "agent-settings-summary").firstMatch)
     }
 
+    func testPinnedApplyBarKeepsActionsVisibleAsContentScrolls() {
+        let app = openProviderV2Capture(largeText: false, unsupportedStart: false)
+        selectProviderV2ForCapture(app)
+        let apply = app.buttons["provider-save"]
+        let before = apply.frame
+        let form = app.collectionViews["provider-flow"]
+        XCTAssertTrue(form.exists)
+        let top = max(form.frame.minY, app.navigationBars["Provider"].frame.maxY) + 16
+        let bottom = min(apply.frame.minY, app.buttons["provider-review-change"].frame.minY) - 16
+        XCTAssertGreaterThan(bottom - top, 80)
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: form.frame.midX, dy: bottom - 12))
+        let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: form.frame.midX, dy: max(top, bottom - 180)))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertEqual(apply.frame.minY, before.minY, accuracy: 1)
+        XCTAssertEqual(apply.frame.height, before.height, accuracy: 1)
+        XCTAssertTrue(apply.isEnabled && apply.isHittable)
+        XCTAssertTrue(app.staticTexts["provider-apply-reason"].isHittable)
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "PRIVATE pinned bars Provider content fading under Apply"
+        attachment.lifetime = .keepAlways; add(attachment)
+    }
+
     /// Capture-only supplement: one preview, no Apply or Start.
     func testProviderV2CaptureAccessibilityLargeReviewRows() {
         let app = openProviderV2Capture(largeText: true, unsupportedStart: false)

@@ -221,11 +221,11 @@ private struct CompanionFeedbackCapturedComposer: View {
                     prepared = false
                     dismiss()
                 })
-                .safeAreaInset(edge: .top, spacing: 0) {
+                .safeAreaBar(edge: .top, spacing: 0) {
                     if missingCapture {
                         Text("Add or replace a screenshot from Photos below, or reopen Settings for a new screen capture.")
                             .font(.caption).padding(.horizontal).padding(.vertical, 6)
-                            .frame(maxWidth: .infinity, alignment: .leading).background(.bar)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier("settings-feedback-screenshot-missing")
                     }
                 }
@@ -266,7 +266,8 @@ struct CompanionFeedbackComposer: View {
     var body: some View {
         FeedbackView(model: model, initialScreenshotPNG: screenshot, onClose: onClose,
                      reportDiagnostics: isDiagnosticsTest ? .on : .off, screenshotUnavailable: screenshotUnavailable)
-            .safeAreaInset(edge: .top, spacing: 0) {
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .safeAreaBar(edge: .top, spacing: 0) {
                 if isDiagnosticsTest {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(enrollmentChanged ? "Diagnostics test ended — enrollment changed" : "Diagnostics test report").bold()
@@ -275,7 +276,7 @@ struct CompanionFeedbackComposer: View {
                              ? "This test permission cannot move to the new enrollment. The replacement draft has report diagnostics off. Cancel and prepare a new test from Settings to include them."
                              : "Start your note with ‘Diagnostics test’. Only this draft can include the recent records shown in Included. Review them before Send; Cancel leaves the next report off.")
                         if captureWasOff { Text("Capture was off when this opened; recent transport records may be missing.") }
-                    }.font(.caption).padding().frame(maxWidth: .infinity, alignment: .leading).background(.bar)
+                    }.font(.caption).padding().frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             #if DEBUG

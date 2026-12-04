@@ -140,7 +140,8 @@ private struct CompanionGuidedProviderForm: View {
             }
         }
         .accessibilityIdentifier("provider-flow")
-        .safeAreaInset(edge: .bottom) { applyBar(proxy: proxy) }
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
+        .safeAreaBar(edge: .bottom, spacing: 0) { applyBar(proxy: proxy) }
         .companionTelemetryScreen(.providerSettings)
         .confirmationDialog("Start a new session?", isPresented: $confirmStart, titleVisibility: .visible) {
             Button("Start new session") {
@@ -175,7 +176,6 @@ private struct CompanionGuidedProviderForm: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(.regularMaterial)
     }
 
     private var savedModelSummary: String {

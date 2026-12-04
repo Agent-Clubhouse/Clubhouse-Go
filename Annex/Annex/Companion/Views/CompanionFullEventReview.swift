@@ -64,13 +64,14 @@ struct CompanionFullEventReview: View {
                                 .onAppear { reachedEnd = true }
                         }.padding()
                     }
+                    .scrollEdgeEffectStyle(.soft, for: .bottom)
                 } else if let failure {
                     ContentUnavailableView("Full review unavailable", systemImage: "exclamationmark.triangle", description: Text(failure))
                 } else { ProgressView("Fetching full event…") }
             }
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaBar(edge: .bottom, spacing: 0) {
                 if full?.event["type"]?.string == "permission_request", !reachedEnd {
-                    Text("Scroll to the end to confirm").font(.caption).padding().frame(maxWidth: .infinity).background(.bar)
+                    Text("Scroll to the end to confirm").font(.caption).padding().frame(maxWidth: .infinity)
                 }
             }
             .navigationTitle(reference.reviewLabel).navigationBarTitleDisplayMode(.inline)

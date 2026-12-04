@@ -1619,10 +1619,11 @@ struct CompanionNeedsYouView: View {
             }
         }
         .companionListStyle()
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .navigationTitle("Needs you")
         .navigationSubtitle(subtitle(requestCount: items.count))
         .toolbar { ToolbarItem(placement: .topBarTrailing) { CompanionReviewButton(needsYouOnly: true) } }
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaBar(edge: .bottom, spacing: 0) {
             GlassEffectContainer(spacing: 4) {
                 VStack(spacing: 8) {
                     ForEach(decisions.pending) { pending in
