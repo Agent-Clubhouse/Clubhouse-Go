@@ -46,7 +46,9 @@ struct CompanionPreviewRoot: View {
     @State private var settingsCapture: CompanionFeedbackSettingsCapture?
     @State private var desktopToForget: CompanionHost?
     var body: some View {
-        if ProcessInfo.processInfo.arguments.contains("--mobile-links-ui-testing") {
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-html-gallery") {
+            CompanionHTMLFixtureGallery()
+        } else if ProcessInfo.processInfo.arguments.contains("--mobile-links-ui-testing") {
             CompanionLinkTapFixture(store: store)
         } else if CompanionConversationHeaderFixture.isEnabled {
             CompanionConversationHeaderFixture()

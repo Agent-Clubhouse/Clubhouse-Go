@@ -1,0 +1,215 @@
+import SwiftUI
+import WebKit
+
+/// Review-gated iOS mapping. Never shares the app's bridge, persistent website data or file access.
+struct CompanionHTMLSandbox: UIViewRepresentable {
+    let source: String
+    let remote: Bool
+    let stopped: @MainActor (String) -> Void
+    var ownerID = UUID()
+    func makeCoordinator() -> Coordinator { Coordinator(ownerID: ownerID, stopped: stopped) }
+    func makeUIView(context: Context) -> WKWebView { Self.makeWebView(coordinator: context.coordinator) }
+    static func makeWebView(coordinator: Coordinator) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.preferences.isTextInteractionEnabled = false // Source supplies selection/copy; no rendered edit/share menus.
+        configuration.preferences.isElementFullscreenEnabled = false
+        configuration.dataDetectorTypes = []
+        configuration.allowsAirPlayForMediaPlayback = false
+        configuration.allowsPictureInPictureMediaPlayback = false
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        configuration.userContentController = WKUserContentController()
+        configuration.userContentController.addUserScript(.init(source: CompanionHTMLPreviewPolicy.disableRealtime, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        configuration.setURLSchemeHandler(coordinator.document, forURLScheme: CompanionHTMLPreviewPolicy.scheme)
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = coordinator; view.uiDelegate = coordinator
+        view.allowsLinkPreview = false
+        view.accessibilityIdentifier = "companion-html-preview"
+        coordinator.webView = view
+        return view
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.update(source: source, remote: remote)
+    }
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { coordinator.retire() }
+
+    @MainActor final class Document: NSObject, WKURLSchemeHandler {
+        var url: URL?
+        var data: Data?
+        var csp = ""
+        var served = false
+        var retiredRuleIdentifiers: [String] = []
+        isolated deinit {
+            // The configuration retains this scheme handler at least as long as its WKWebView.
+            for identifier in retiredRuleIdentifiers { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in } }
+        }
+        func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+            guard !served, let url, urlSchemeTask.request.url == url, urlSchemeTask.request.httpMethod == "GET", let data,
+                  let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [
+                    "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": csp, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"
+                  ]) else { urlSchemeTask.didFailWithError(URLError(.noPermissionsToReadFile)); return }
+            served = true
+            urlSchemeTask.didReceive(response); urlSchemeTask.didReceive(data); urlSchemeTask.didFinish()
+        }
+        func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
+    }
+
+    /// Owns no page, callback or view; a lingering retired WKWebView keeps unconditional native denial.
+    @MainActor final class RetiredDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
+        static let shared = RetiredDelegate()
+        private(set) var deniedNavigations = 0
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) { deniedNavigations += 1; decisionHandler(.cancel) }
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) { decisionHandler(.cancel) }
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
+        func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) { completionHandler(nil) }
+        func webView(_ webView: WKWebView, requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+        func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo, completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) { completionHandler(nil) }
+        func webView(_ webView: WKWebView, contextMenuForElement elementInfo: WKContextMenuElementInfo, willCommitWithAnimator animator: any UIContextMenuInteractionCommitAnimating) {}
+        func webView(_ webView: WKWebView, insertInputSuggestion inputSuggestion: UIInputSuggestion) {}
+        // Preserve WebKit's trusted OS security warning; never replace/suppress a Lockdown Mode gate.
+        func webView(_ webView: WKWebView, showLockdownModeFirstUseMessage message: String, completionHandler: @escaping (WKDialogResult) -> Void) { completionHandler(.showDefault) }
+        func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+        func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) { completionHandler(.cancelAuthenticationChallenge, nil) }
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) { completionHandler() }
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) { completionHandler(false) }
+        func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) { completionHandler(nil) }
+    }
+
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        let document = Document()
+        weak var webView: WKWebView?
+        let stopped: @MainActor (String) -> Void
+        var current: String?
+        var remote: Bool?
+        var allowedInitial: URL?
+        var generation = UUID()
+        var retired = false
+        var watchdog: Task<Void, Never>?
+        var heartbeat: Task<Void, Never>?
+        var ruleIdentifiers: [String] = []
+        private var appliedRules: [WKContentRuleList] = []
+        typealias RuleCompiler = @MainActor (String, String) async throws -> WKContentRuleList?
+        private let compileRules: RuleCompiler
+        private(set) var deniedNavigations = 0
+        private(set) var deniedPopups = 0
+        private(set) var deniedDownloads = 0
+        private static weak var active: Coordinator?
+        private let ownerID: UUID
+        private var admitted = false
+        init(ownerID: UUID = UUID(), stopped: @escaping @MainActor (String) -> Void,
+             compileRules: @escaping RuleCompiler = { identifier, source in
+                 try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
+             }) {
+            self.ownerID = ownerID; self.stopped = stopped; self.compileRules = compileRules
+        }
+        func update(source: String, remote: Bool) {
+            let permitsRemote = remote && CompanionHTMLPreviewPolicy.remoteContentEnabled
+            guard !retired, current != source || self.remote != permitsRemote else { return }
+            if !admitted {
+                if let active = Self.active, active !== self {
+                    guard active.ownerID == ownerID else { stop("Another HTML preview is active. Close it before opening this page. Source remains available."); return }
+                    active.retire()
+                }
+                Self.active = self; admitted = true
+            }
+            current = source; self.remote = permitsRemote
+            generation = UUID(); let generation = generation
+            watchdog?.cancel(); heartbeat?.cancel()
+            armWatchdog()
+            Task { [weak self] in
+                guard let self, let webView = self.webView else { return }
+                do {
+                    let data = try CompanionHTMLPreviewPolicy.document(source)
+                    let url = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
+                    let identifier = "companion-html-" + UUID().uuidString
+                    self.ruleIdentifiers.append(identifier)
+                    let rules = try await self.compileRules(identifier, CompanionHTMLPreviewPolicy.rules(remote: permitsRemote, documentURL: url))
+                    guard !self.retired, self.generation == generation, let rules else {
+                        WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in }
+                        return
+                    }
+                    let controller = webView.configuration.userContentController
+                    controller.add(rules) // Add the replacement deny policy before removing its predecessor.
+                    for previous in self.appliedRules { controller.remove(previous) }
+                    self.appliedRules = [rules]
+                    self.document.url = url; self.document.data = data; self.document.csp = CompanionHTMLPreviewPolicy.csp(remote: permitsRemote); self.document.served = false
+                    self.allowedInitial = url
+                    self.armWatchdog()
+                    webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+                } catch { guard !self.retired, self.generation == generation else { return }; self.stop("HTML isolation could not be configured. Source remains available.") }
+            }
+        }
+        func armWatchdog() {
+            watchdog?.cancel()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(CompanionHTMLPreviewPolicy.watchdogSeconds))
+            watchdog = Task { [weak self] in
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                self?.stop("Page stopped: the HTML preview did not respond within 5 seconds. Source remains available.")
+            }
+        }
+        func ping() {
+            guard !retired, let webView else { return }
+            let generation = generation
+            heartbeat?.cancel()
+            // Keep the existing deadline while waiting for a response. Starting a ping
+            // must not extend the five-second budget since the last confirmed response.
+            webView.evaluateJavaScript("globalThis.__clubhousePreviewRealtimeDisabled === true") { [weak self] result, error in
+                guard let self, !self.retired, self.generation == generation else { return }
+                guard error == nil, result as? Bool == true else { self.stop("HTML isolation checks failed. Source remains available."); return }
+                self.armWatchdog()
+                self.heartbeat = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    self?.ping()
+                }
+            }
+        }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { ping() }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ping() }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { stop("Page stopped: WebKit ended this preview. Source remains available.") }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { stop("This HTML preview couldn't load in isolation. Source remains available.") }
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard !retired, !navigationAction.shouldPerformDownload, let initial = allowedInitial,
+                  navigationAction.request.url == initial, navigationAction.targetFrame?.isMainFrame == true else {
+                deniedNavigations += 1
+                if navigationAction.shouldPerformDownload { deniedDownloads += 1 }
+                decisionHandler(.cancel); return
+            }
+            allowedInitial = nil; decisionHandler(.allow)
+        }
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            decisionHandler(!retired && navigationResponse.isForMainFrame && navigationResponse.response.url == document.url && navigationResponse.canShowMIMEType ? .allow : .cancel)
+        }
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { deniedPopups += 1; return nil }
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) { completionHandler() }
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) { completionHandler(false) }
+        func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) { completionHandler(nil) }
+        func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) { completionHandler(nil); stop("File selection is unavailable in this preview. Source remains available.") }
+        func webView(_ webView: WKWebView, requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+        func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo, completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) { completionHandler(nil) }
+        func webView(_ webView: WKWebView, contextMenuForElement elementInfo: WKContextMenuElementInfo, willCommitWithAnimator animator: any UIContextMenuInteractionCommitAnimating) {}
+        func webView(_ webView: WKWebView, insertInputSuggestion inputSuggestion: UIInputSuggestion) {}
+        // Preserve WebKit's trusted OS security warning; never replace/suppress a Lockdown Mode gate.
+        func webView(_ webView: WKWebView, showLockdownModeFirstUseMessage message: String, completionHandler: @escaping (WKDialogResult) -> Void) { completionHandler(.showDefault) }
+        func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+        func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            completionHandler(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
+        }
+        func stop(_ reason: String) { guard !retired else { return }; retire(); stopped(reason) }
+        func retire() {
+            guard !retired else { return }; retired = true
+            generation = UUID(); watchdog?.cancel(); heartbeat?.cancel()
+            if admitted, Self.active === self { Self.active = nil }
+            admitted = false
+            allowedInitial = nil
+            webView?.stopLoading()
+            // UIKit may retain a transitioning/retired view. Its deny policy must outlive this owner.
+            webView?.navigationDelegate = RetiredDelegate.shared; webView?.uiDelegate = RetiredDelegate.shared
+            document.data = nil; document.url = nil
+            document.retiredRuleIdentifiers.append(contentsOf: ruleIdentifiers)
+            ruleIdentifiers.removeAll(); appliedRules.removeAll(); current = nil
+            // Leave content rules and the all-frame hardening installed until WKWebView deallocation.
+        }
+    }
+}

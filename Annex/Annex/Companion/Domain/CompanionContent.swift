@@ -226,6 +226,8 @@ struct CompanionContent: Sendable {
     var text: String?
     var truncated = false
     var tooLarge = false
+    /// Trusted app origin flag; future received-artifact v1 envelopes must set this false.
+    var permitsScriptedHTML = true
     /// Kind `folder`: the desktop's listing from the chat-link route.
     var folder: CompanionFolderListing?
     /// Canonical identity returned by the paired desktop's link route, never inferred on the phone.

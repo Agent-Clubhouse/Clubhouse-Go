@@ -247,4 +247,33 @@ private actor ResumePreparationGate {
         await h.service.shutdown()
         h.stop()
     }
+    @Test func currentScopeWinsOverHeldStaleAdmissionOnTheSameTransport() async throws {
+        let h = try await LiveServiceHarness.start()
+        let preparation = ResumePreparationGate()
+        let old = AnnexTransportRegistry.Registration(contentPermissionScope: "previous-authenticated-scope",
+            host: try LiveServiceHarness.trustedHost(), alias: "Fixture", transport: h.transport)
+        var current = old
+        current.contentPermissionScope = "current-authenticated-scope"
+        #expect(current.transportID == old.transportID)
+        let registering = Task { await h.service.register(old, beforeIconWork: { await preparation.hold() }) }
+        do {
+            try #require(try await wait { await preparation.waiting })
+            await h.service.register(current)
+            try #require(try await wait { h.host?.contentPermissionScope == current.contentPermissionScope && h.host?.connection == .connected })
+            #expect(h.service.hasRegistration(current))
+            #expect(!h.service.hasRegistration(old), "Transport identity alone cannot authorize a stale scope")
+            var unproven = current; unproven.contentPermissionScope = nil
+            #expect(!h.service.hasRegistration(unproven), "An unproven scope cannot match the current authenticated one")
+            await preparation.release(); await registering.value
+            #expect(h.service.hasRegistration(current), "A held old admission must not overwrite the newer authenticated scope")
+            #expect(!h.service.hasRegistration(old))
+            #expect(h.host?.contentPermissionScope == current.contentPermissionScope)
+        } catch {
+            registering.cancel(); await preparation.release(); await registering.value
+            await h.service.shutdown(); h.stop(); throw error
+        }
+        registering.cancel(); await preparation.release(); await registering.value
+        await h.service.shutdown(); h.stop()
+    }
+
 }
