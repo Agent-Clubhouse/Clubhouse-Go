@@ -17,7 +17,7 @@ import XCTest
         XCTAssertTrue(button.waitForExistence(timeout: 10), "A sheet has a named \(name) button", file: file, line: line)
         XCTAssertTrue(waitFor(button, NSPredicate { _, _ in
             button.isHittable && button.frame.width >= 44 && button.frame.height >= 44
-        }, timeout: 5), "The presented dismiss control settles at its minimum hit size", file: file, line: line)
+        }, timeout: 5), "The presented dismiss control settles at its minimum hit size: \(button.frame)", file: file, line: line)
         XCTAssertEqual(button.label, name, file: file, line: line)
         XCTAssertTrue(button.isHittable, file: file, line: line)
         XCTAssertGreaterThanOrEqual(button.frame.width, 44, file: file, line: line)

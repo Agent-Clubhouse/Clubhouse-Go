@@ -84,7 +84,9 @@ private struct CompanionSheetChrome: ViewModifier {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(role: .close, action: close) {
                             Image(systemName: "xmark")
-                                .frame(minWidth: 44, minHeight: 44)
+                                // Partial sheets scale their content into the inset card. Keep the
+                                // rendered target above 44 points after that system transform.
+                                .frame(minWidth: 48, minHeight: 48)
                         }
                             .buttonStyle(.glass)
                             .controlSize(.large)
@@ -103,7 +105,7 @@ private struct CompanionSheetChrome: ViewModifier {
                                     if confirm.busy { ProgressView() }
                                     Text(confirm.title)
                                 }
-                                .frame(minWidth: 44, minHeight: 44)
+                                .frame(minWidth: 48, minHeight: 48)
                             }
                             .disabled(!confirm.enabled)
                             .accessibilityIdentifier(confirm.identifier)
