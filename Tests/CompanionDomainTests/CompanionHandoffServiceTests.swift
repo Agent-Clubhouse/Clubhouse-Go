@@ -148,4 +148,16 @@ import Testing
         #expect(await h.transport.executed.map(\.kind) == [.handoff(agentID: target.agentID, intent: intent)])
     }
 
+    @Test func anUnreadableGroupCatalogDoesNotRevokeIndependentHandoffChoices() async throws {
+        let h = try await harness(); defer { h.stop() }
+        let choices = try await h.store.handoffTargets(for: target)
+        await h.transport.emit(h.snapshotEvent(["groupProjects": .object([:]), "agents": .object(["project": .array([
+            .object(["id": .string(target.agentID), "name": .string("Sleepy"), "status": .string("sleeping")])
+        ])])]))
+        try await h.waitUntil { h.host?.groupProjectsError != nil }
+        await h.transport.enqueue(.completed(tool("Offered", isError: false)))
+        _ = try await h.store.performHandoff(offer(), target: target, list: nil, choices: choices)
+        #expect(await h.transport.executed.map(\.type) == ["handoff.offer"])
+    }
+
 }
