@@ -1,0 +1,19 @@
+{
+  "beforeHead": "d6a87a10169f3457b5739df976890a96cc7faee8",
+  "beforeOverlay": "pre-HTML ZIP 079796efc with sample/test-only overlay, previously reviewed",
+  "afterHead": "896d4739d997fd90f9229fc28ca4e73ad5672ae5",
+  "desktopFixtures": "Agent-Clubhouse/Clubhouse b515840c2690c2ab655f6e391ae2834b1d9582a9 test/html-preview",
+  "sampleOnly": "Studio Mac / River synthetic fixtures, no real desktop data or Photos library",
+  "sha256": {
+    "after/a-cdn-chart-chat.png": "ba09800d71095d17f72389cfe34ef8b70323edefe99905f80ee10997c3679ce0",
+    "after/b-web-font-image-chat.png": "4103121e49a8fa8b5d8dfd6ed18209b3ac9ef85ecbed454b8cc2db32d13963b6",
+    "after/c-inline-report-chat.png": "4622784190543f2012b611f0b46a8aaacf11dddc8adfbdbb9fa91105d7b873fe",
+    "after/d-agent-dashboard-chat.png": "7915cafe76c015d40c53cbbfbcbe20ebde449ac9194ac9b9f12505d152cd7487",
+    "after/explicit-safari.png": "e0b37e12e4287df11f088d6ef6d18dde09714007a82a6258232eddad4e424434",
+    "after/source-after-swipe.png": "0214df9508f2b71f077d679c9fff79cc89d1620285fd600126a5b80eeb6441ef",
+    "before/a-cdn-chart-before.png": "30d7999ed3d46a25a8504a8f42867fadf0d983255dc3c97e628e5cf4413d52e2",
+    "before/b-web-font-image-before.png": "7e25e2377c56ee7cbe9aa8f72a6a8c11ae89ae4a1dc8175561464df4f78e1159",
+    "before/c-inline-report-before.png": "fcaccc3fcc90b6bfd8609e89e8649845a065814afe1a912958e2d9751a9dea14",
+    "before/d-agent-dashboard-before.png": "48fa7c54504a8cfd2b20385cc86756b0967e538b0c67de88503d2cfb5d53f2de"
+  }
+}

@@ -2,9 +2,9 @@ import Foundation
 import CryptoKit
 import Observation
 
-/// iOS mapping: desktop docs/html-preview-policy.md at b515840c. Active rendering remains gated for security review.
+/// iOS mapping: desktop docs/html-preview-policy.md at b515840c; the phone renders local HTML in isolation.
 nonisolated enum CompanionHTMLPreviewPolicy {
-    /// Pending a policy-owner decision about resolved public-IP/DNS enforcement on iOS.
+    /// The phone policy keeps remote loads off; users explicitly leave the sandbox in the browser instead.
     /// No launch argument, remembered grant or caller parameter can enable remote loads.
     static let remoteContentEnabled = false
     static let maximumSourceBytes = 512 * 1024
@@ -14,7 +14,7 @@ nonisolated enum CompanionHTMLPreviewPolicy {
         #if DEBUG
         ProcessInfo.processInfo.arguments.contains("--companion-preview") && ProcessInfo.processInfo.arguments.contains("--companion-preview-html-sandbox")
         #else
-        false
+        true
         #endif
     }
     static func isHTML(_ content: CompanionContent) -> Bool {

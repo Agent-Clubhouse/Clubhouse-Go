@@ -15,7 +15,7 @@ import UIKit
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previousKey?.makeKeyAndVisible() }
         for remote in [false, true] {
-            let source = try XCTUnwrap(CompanionHTMLFixtureSample.sources["memory-bomb.html"])
+            let source = try XCTUnwrap(CompanionHTMLTestFixtures.sources["memory-bomb.html"])
             var reason: String?
             let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason = $0 })
             var view: WKWebView? = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)

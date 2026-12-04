@@ -20,6 +20,15 @@ import CryptoKit
             }
         }
     }
+    @Test func releaseDemoContainsOnlyTheFourPinnedBenignPages() throws {
+        let names = Set(["a-cdn-chart.html", "b-web-font-image.html", "c-inline-report.html", "d-agent-dashboard.html"])
+        #expect(Set(CompanionHTMLSamplePages.sources.keys) == names)
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/HTMLPreview")
+        for name in names {
+            let source = try #require(CompanionHTMLSamplePages.sources[name])
+            #expect(Data(source.utf8) == (try Data(contentsOf: root.appendingPathComponent(name))))
+        }
+    }
     private struct Provenance: Decodable {
         struct File: Decodable { let path: String; let sha256: String }
         let commit: String

@@ -815,6 +815,9 @@ import ClubhouseTransport
             .message(.init(id: "agent-5", role: .assistant, text: Self.longCodeReply, timestamp: Date().addingTimeInterval(-15)))
         ] : []) + (showsLongReply ? [
             .message(.init(id: "agent-6", role: .assistant, text: Self.longReply, timestamp: Date().addingTimeInterval(-10)))
+        ] : []) + (target == Self.target ? [
+            .message(.init(id: "sample-html-reports", role: .assistant,
+                text: "Sample reports: `a-cdn-chart.html`, `b-web-font-image.html`, `c-inline-report.html`, `d-agent-dashboard.html`."))
         ] : []) + [
             // Two waiting approvals show "1 of 2"; "Always allow" is a secondary action, confirmed first.
             .approval(.init(id: "approval-1", toolName: "Bash", summary: "Build the iOS application to verify the updated conversation layout.", title: "Run xcodebuild",
@@ -952,6 +955,10 @@ import ClubhouseTransport
             return content
         }
         #endif
+        let sampleName = (path as NSString).lastPathComponent
+        if target == Self.target, let source = CompanionHTMLSamplePages.sources[sampleName] {
+            return .init(kind: "text", name: sampleName, mimeType: "text/html", size: source.utf8.count, text: source)
+        }
         try await Task.sleep(for: .milliseconds(300))
         let name = (path as NSString).lastPathComponent
         return .init(kind: "text", name: name, mimeType: "text/plain", text: "// \(name) · sample preview\nstruct Conversation {\n    var target: ConversationTarget\n    var draft = \"\"\n}")

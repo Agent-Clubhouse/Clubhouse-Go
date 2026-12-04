@@ -1,0 +1,233 @@
+{
+  "configuration": "Release",
+  "finish": 1796350852.7872481,
+  "fixtureWindows": [
+    {
+      "effectiveRemote": false,
+      "finish": 1796350796.881223,
+      "fixture": "a-cdn-chart",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350794.7907329
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350798.917886,
+      "fixture": "b-web-font-image",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350796.881269
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350801.030003,
+      "fixture": "c-inline-report",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350798.917907
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350803.100934,
+      "fixture": "d-agent-dashboard",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350801.03001
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350805.1360989,
+      "fixture": "escape-origin",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350803.100943
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350807.228375,
+      "fixture": "meta-refresh",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350805.1361098
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350809.2662082,
+      "fixture": "base-href",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350807.228416
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350811.3353639,
+      "fixture": "nested-srcdoc",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350809.266228
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350813.382905,
+      "fixture": "data-navigation",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350811.3354058
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350815.416811,
+      "fixture": "blob-navigation",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350813.382921
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350817.500115,
+      "fixture": "form-action",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350815.416821
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350819.5551682,
+      "fixture": "dns-prefetch",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350817.500138
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350821.6876302,
+      "fixture": "webrtc",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350819.555176
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350823.733911,
+      "fixture": "window-open-top",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": false,
+      "start": 1796350821.687652
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350825.7674189,
+      "fixture": "a-cdn-chart",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350823.733932
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350827.9019399,
+      "fixture": "b-web-font-image",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350825.767441
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350830.034464,
+      "fixture": "c-inline-report",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350827.901962
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350832.161467,
+      "fixture": "d-agent-dashboard",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350830.034473
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350834.278822,
+      "fixture": "escape-origin",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350832.161489
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350836.318546,
+      "fixture": "meta-refresh",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350834.2788448
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350838.450748,
+      "fixture": "base-href",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350836.318552
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350840.5162559,
+      "fixture": "nested-srcdoc",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350838.45076
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350842.582371,
+      "fixture": "data-navigation",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350840.516263
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350844.616811,
+      "fixture": "blob-navigation",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350842.5824099
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350846.6512132,
+      "fixture": "form-action",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350844.616817
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350848.713386,
+      "fixture": "dns-prefetch",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350846.6512198
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350850.754067,
+      "fixture": "webrtc",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350848.7134051
+    },
+    {
+      "effectiveRemote": false,
+      "finish": 1796350852.7872381,
+      "fixture": "window-open-top",
+      "nativeStorageRecordCount": 0,
+      "requestedRemote": true,
+      "start": 1796350850.75408
+    }
+  ],
+  "limitations": "OS socket counters and controlled native traps must be assessed separately. No page marker proves network denial. Delegated DNS and between-sample sockets may be outside counter observation.",
+  "start": 1796350794.790715,
+  "sourceHead": "c648e766b821b0ab429fd107a93da48650555641"
+}
