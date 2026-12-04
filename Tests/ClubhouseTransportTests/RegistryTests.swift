@@ -185,3 +185,23 @@ private func savedPairing(_ desktop: Desktop, alias: String = "Saved") async thr
     // Restoring again is a no-op for hosts that are already registered.
     #expect(try await registry.restoreSaved().count == 2)
 }
+
+@Test func invitationCancellationWhilePairingWaitsDoesNotPersistOrRegister() async throws {
+    let desktop = try Desktop()
+    let io = try RegistryIO(pairBody: desktop.pairBody(mode: "persistent"), gatePairing: true)
+    let saved = MemoryAnnexPairingStore()
+    let credentials = MemoryAnnexCredentialStore()
+    let registry = AnnexTransportRegistry(credentials: credentials, pairings: saved, pairingIO: { _, _ in io })
+    let decision = AnnexPairingConfirmation(hostID: desktop.host.hostID, certificatePin: desktop.host.certificatePin, routes: [desktop.host.endpoint])
+    let task = Task {
+        try await registry.pair(host: desktop.host, pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", clientIdentity: registryIdentity.get(), persistence: .persistent, confirmation: decision)
+    }
+    await io.entered.wait()
+    decision.cancel()
+    await io.release.release()
+    await #expect(throws: AnnexTransportError.trustRequired) { try await task.value }
+    await registry.introduceNetworkMembers()
+    #expect(await registry.all().isEmpty)
+    #expect(await saved.loadAll().isEmpty)
+    #expect(await credentials.credential(for: desktop.host.hostID) == nil)
+}

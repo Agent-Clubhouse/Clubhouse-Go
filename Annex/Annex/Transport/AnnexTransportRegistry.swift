@@ -22,6 +22,7 @@ public actor AnnexTransportRegistry {
     private let sessionCredentials = MemoryAnnexCredentialStore()
     private let pairingIO: @Sendable (TrustedAnnexHost, AnnexClientIdentity) -> any AnnexIO
     private var registrations: [String: Registration] = [:]
+    private var invitationConfirmations: [String: AnnexPairingConfirmation] = [:]
     private var networkStates: [String: AnnexNetworkState] = [:]
     private var networkRefusals: Set<String> = []
     private var networkQueue: [(String, AnnexNetworkSnapshot)] = []
@@ -78,8 +79,11 @@ public actor AnnexTransportRegistry {
     /// device calls the desktop; without one the desktop's reported alias is kept.
     @discardableResult
     public func pair(host: TrustedAnnexHost, pin: String, alias: String, label: String? = nil, routes: [AnnexEndpoint] = [],
-                     clientIdentity: AnnexClientIdentity? = nil, persistence: Persistence = .sessionOnly) async throws -> Registration {
+                     clientIdentity: AnnexClientIdentity? = nil, persistence: Persistence = .sessionOnly,
+                     confirmation: AnnexPairingConfirmation? = nil) async throws -> Registration {
         return try await AnnexTelemetry.shared.measure(.pairing) {
+            try confirmation?.check(host)
+            try Task.checkCancellation()
             guard !busyHosts.contains(host.hostID) else { throw AnnexTransportError.commandInFlight }
             if persistence == .persistent && pairings == nil { throw AnnexTransportError.persistenceFailed(errSecNotAvailable) }
             if persistence == .persistent, networkStates[host.hostID] == nil {
@@ -97,6 +101,8 @@ public actor AnnexTransportRegistry {
             let io = pairingIO(host, identity)
             let temporary = MemoryAnnexCredentialStore()
             let result = try await AnnexPairingClient(host: host, clientIdentity: identity, credentials: temporary, io: io).pair(pin: pin, alias: alias, mode: persistence == .persistent ? .persistent : .session, selfPairing: keptPairing)
+            try confirmation?.check(host)
+            try Task.checkCancellation()
             guard let credential = await temporary.credential(for: host.hostID) else { throw AnnexTransportError.credentialMissing }
             var network = result.pairing.map { AnnexNetworkState(pairing: $0, serverPairing: result.serverPairing,
                 member: nil, learned: false, removals: networkStates.values.flatMap(\.removals), needsIntroduction: keptPairing != nil,
@@ -109,35 +115,55 @@ public actor AnnexTransportRegistry {
             if let evidence = network?.observations {
                 network?.observations = Self.bounded(evidence, knownHosts: Set(networkStates.keys).union([host.hostID]))
             }
-            let hostLabel = label.flatMap { $0.isEmpty ? nil : $0 } ?? result.alias
-            if persistence == .persistent, let pairings {
-                try await pairings.save(AnnexSavedPairing(host: host, alias: hostLabel, routes: Self.merge(routes).filter { !$0.sameAddress(as: host.endpoint) },
-                                                          identity: identity, credential: credential, network: network))
-            } else {
-                // Choosing session-only must not leave an older durable pairing to
-                // silently reappear on the next app launch.
-                try await pairings?.remove(hostID: host.hostID)
-                try await credentials.remove(for: host.hostID)
-            }
-            let activeCredentials: any AnnexCredentialStore = persistence == .sessionOnly ? sessionCredentials : credentials
-            try await activeCredentials.save(credential, for: host.hostID)
-            let transport = AnnexTransport(host: host, credentials: activeCredentials, clientIdentity: identity, io: io)
-            if let old = registrations[host.hostID] { await old.transport.disconnect() }
-            let registration = Registration(contentPermissionScope: Self.contentPermissionScope(host: host, network: network), host: host, alias: hostLabel, transport: transport)
-            networkStates[host.hostID] = network
-            if let network {
-                for id in Array(networkStates.keys) where id != host.hostID {
-                    networkStates[id]?.pairing = network.pairing
-                    networkStates[id]?.observations = network.observations
-                    try await saveNetworkState(for: id)
+            let previousConfirmation = invitationConfirmations[host.hostID]
+            invitationConfirmations[host.hostID] = confirmation
+            do {
+                let hostLabel = label.flatMap { $0.isEmpty ? nil : $0 } ?? result.alias
+                if persistence == .persistent, let pairings {
+                    try await pairings.save(AnnexSavedPairing(host: host, alias: hostLabel, routes: Self.merge(routes).filter { !$0.sameAddress(as: host.endpoint) },
+                                                              identity: identity, credential: credential, network: network))
+                } else {
+                    // Choosing session-only must not leave an older durable pairing to
+                    // silently reappear on the next app launch.
+                    try await pairings?.remove(hostID: host.hostID)
+                    try await credentials.remove(for: host.hostID)
                 }
+                try confirmation?.check(host)
+                try Task.checkCancellation()
+                let activeCredentials: any AnnexCredentialStore = persistence == .sessionOnly ? sessionCredentials : credentials
+                try await activeCredentials.save(credential, for: host.hostID)
+                try confirmation?.check(host)
+                try Task.checkCancellation()
+                let transport = AnnexTransport(host: host, credentials: activeCredentials, clientIdentity: identity, io: io)
+                if let old = registrations[host.hostID] { await old.transport.disconnect() }
+                try confirmation?.check(host)
+                try Task.checkCancellation()
+                let registration = Registration(contentPermissionScope: Self.contentPermissionScope(host: host, network: network), host: host, alias: hostLabel, transport: transport)
+                networkStates[host.hostID] = network
+                if let network {
+                    for id in Array(networkStates.keys) where id != host.hostID {
+                        networkStates[id]?.pairing = network.pairing
+                        networkStates[id]?.observations = network.observations
+                        try await saveNetworkState(for: id)
+                    }
+                }
+                try Task.checkCancellation()
+                networkRefusals.remove(host.hostID)
+                identities[host.hostID] = identity
+                registrations[host.hostID] = registration
+                setAlternates(routes, hostID: host.hostID)
+                return registration
+            } catch {
+                // An unfinished invitation must not become a restorable network member.
+                if confirmation != nil {
+                    invitationConfirmations[host.hostID] = previousConfirmation
+                    networkStates.removeValue(forKey: host.hostID)
+                    try? await pairings?.remove(hostID: host.hostID)
+                    try? await credentials.remove(for: host.hostID)
+                    try? await sessionCredentials.remove(for: host.hostID)
+                }
+                throw error
             }
-            networkRefusals.remove(host.hostID)
-            identities[host.hostID] = identity
-            registrations[host.hostID] = registration
-            setAlternates(routes, hostID: host.hostID)
-            return registration
-
         }
     }
 
@@ -287,7 +313,13 @@ public actor AnnexTransportRegistry {
         try await registration.transport.revokeSessionPairing()
         try await removeRegistration(hostID: hostID)
     }
+    public func cancelInvitationPairing(hostID: String, confirmation: AnnexPairingConfirmation) async {
+        confirmation.cancel()
+        guard invitationConfirmations[hostID] === confirmation else { return }
+        try? await removeRegistration(hostID: hostID)
+    }
     private func removeRegistration(hostID: String) async throws {
+        invitationConfirmations[hostID]?.cancel()
         // Explicit forget must also erase ordering evidence from surviving items.
         for id in Array(networkStates.keys) where networkStates[id]?.observations?[hostID] != nil {
             networkStates[id]?.observations?.removeValue(forKey: hostID)
@@ -295,6 +327,7 @@ public actor AnnexTransportRegistry {
         }
         try await pairings?.remove(hostID: hostID)
         if let registration = registrations.removeValue(forKey: hostID) { await registration.transport.disconnect() }
+        invitationConfirmations.removeValue(forKey: hostID)
         networkStates.removeValue(forKey: hostID)
         networkRefusals.remove(hostID)
         identities.removeValue(forKey: hostID)
@@ -348,7 +381,7 @@ extension AnnexTransportRegistry {
     /// Only views delivered through an authenticated, pinned network host can add
     /// trust. A stale view can never undo a saved removal, including after restart.
     public func reconcileNetwork(_ snapshot: AnnexNetworkSnapshot, from hostID: String) async throws {
-        guard snapshot.version == 1, snapshot.joined, networkStates[hostID] != nil else { return }
+        guard snapshot.version == 1, snapshot.joined, networkStates[hostID] != nil, networkAuthorized(hostID) else { return }
         networkQueue.append((hostID, snapshot))
         guard !applyingNetwork else { return }
         applyingNetwork = true
@@ -360,7 +393,7 @@ extension AnnexTransportRegistry {
     }
 
     private func applyNetwork(_ view: AnnexNetworkSnapshot, from source: String) async throws {
-        guard let own = networkStates[source], let identity = identities[source] else { return }
+        guard networkAuthorized(source), let own = networkStates[source], let identity = identities[source] else { return }
         let networkRevision = revision
         // One malformed tombstone cannot suppress another valid revocation.
         let removals = view.removals.filter(\.isValid)
@@ -524,7 +557,12 @@ extension AnnexTransportRegistry {
         if Set(networkStates.keys).isSubset(of: networkRefusals) { try await forgetNetwork() }
     }
 
-    private func networkRequest(hostID: String, members: [AnnexNetworkMember]? = nil) async throws -> AnnexNetworkSnapshot? {
+    private func networkAuthorized(_ hostID: String) -> Bool {
+        guard let registration = registrations[hostID] else { return false }
+        guard let confirmation = invitationConfirmations[hostID] else { return true }
+        return (try? confirmation.check(registration.host, introduction: true)) != nil
+    }
+    private func networkRequest(hostID: String, members: [AnnexNetworkMember]? = nil, introduction: [String] = []) async throws -> AnnexNetworkSnapshot? {
         guard let registration = registrations[hostID], let identity = identities[hostID], networkStates[hostID] != nil else {
             throw AnnexTransportError.credentialMissing
         }
@@ -541,7 +579,9 @@ extension AnnexTransportRegistry {
         }
         // Authentication on these routes is the pinned client certificate. No
         // source desktop's bearer token is ever sent to another desktop.
+        guard networkAuthorized(hostID), introduction.allSatisfy(networkAuthorized) else { throw AnnexTransportError.trustRequired }
         let response = try await pairingIO(registration.host, identity).perform(request)
+        guard registrations[hostID]?.transportID == registration.transportID, networkAuthorized(hostID), introduction.allSatisfy(networkAuthorized) else { throw AnnexTransportError.trustRequired }
         guard response.status == 200 else { throw AnnexHTTPValidation.error(response) }
         if members != nil {
             let result = try JSONDecoder().decode(AnnexJSON.self, from: response.data)
@@ -562,10 +602,10 @@ extension AnnexTransportRegistry {
         guard !introducingNetwork else { return }
         introducingNetwork = true
         defer { introducingNetwork = false }
-        for newcomer in networkStates.keys.sorted() where networkStates[newcomer]?.needsIntroduction == true {
-            for existing in networkStates.keys.sorted() where existing != newcomer {
+        for newcomer in networkStates.keys.sorted() where networkStates[newcomer]?.needsIntroduction == true && networkAuthorized(newcomer) {
+            for existing in networkStates.keys.sorted() where existing != newcomer && networkAuthorized(existing) {
                 do {
-                    guard let old = try await networkRequest(hostID: existing), let new = try await networkRequest(hostID: newcomer),
+                    guard let old = try await networkRequest(hostID: existing, introduction: [existing, newcomer]), let new = try await networkRequest(hostID: newcomer, introduction: [existing, newcomer]),
                           let desktop = new.members.first(where: { $0.isSelf == true }) else { continue }
                     try await reconcileNetwork(old, from: existing)
                     try await reconcileNetwork(new, from: newcomer)
@@ -574,8 +614,8 @@ extension AnnexTransportRegistry {
                     let active = old.members.filter { member in
                         !journal.contains { $0.fingerprint.lowercased() == member.fingerprint.lowercased() && $0.ends(pairingID: member.pairingId, joinedAt: member.joinedAt) }
                     }
-                    _ = try await networkRequest(hostID: newcomer, members: active)
-                    _ = try await networkRequest(hostID: existing, members: [desktop])
+                    _ = try await networkRequest(hostID: newcomer, members: active, introduction: [existing, newcomer])
+                    _ = try await networkRequest(hostID: existing, members: [desktop], introduction: [existing, newcomer])
                     guard networkStates[newcomer] != nil, networkStates[existing] != nil else { break }
                     networkStates[newcomer]?.needsIntroduction = false
                     try await saveNetworkState(for: newcomer)

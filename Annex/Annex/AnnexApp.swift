@@ -57,7 +57,7 @@ struct ClubhouseGoApp: App {
         #if DEBUG
         // Hosting ClubhouseGoTests (XCTest injected; never set in the app UI tests launch): no Keychain feedback
         // client, telemetry bridge or feedback pump sharing notifications and AnnexTelemetry.shared with the tests (#340).
-        let testMode = Self.unitTestHost || ProcessInfo.processInfo.environment["CLUBHOUSE_COMPANION_TEST_INVITATION"] != nil || (ProcessInfo.processInfo.arguments.contains("--scene-runtime-testing") || ProcessInfo.processInfo.arguments.contains("--companion-root-ui-testing"))
+        let testMode = ProcessInfo.processInfo.arguments.contains("--pairing-review-ui-testing") || Self.unitTestHost || ProcessInfo.processInfo.environment["CLUBHOUSE_COMPANION_TEST_INVITATION"] != nil || (ProcessInfo.processInfo.arguments.contains("--scene-runtime-testing") || ProcessInfo.processInfo.arguments.contains("--companion-root-ui-testing"))
         _runtimeLifetime = State(initialValue: CompanionStateLifetime {
             // Lazy: previews/probes never reset the install or construct a feedback client.
             if !testMode { CompanionInstallReset.clearLeftoversIfFreshInstall() }

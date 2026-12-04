@@ -941,3 +941,50 @@ func invalidObservationKeyIsSkippedBesideValidRealKeysAndNextSaveCleansIt(shape:
     #expect(captured.contentPermissionScope == capturedScope, "The pair/registry value snapshot does not mutate after return")
     await registry.disconnectAll()
 }
+
+@Test func invitationConfirmationFencesTheActualRegistryIntroduction() async throws {
+    let (registry, store, oldIO, a) = try await pairedNetwork()
+    let b = try await member(desktopB.get(), isSelf: true)
+    let newIO = try await NetworkIO(desktopB.get())
+    // A separate registry uses the same isolated network fixtures; no sockets are opened.
+    let joined = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: store, pairingIO: { host, _ in
+        host.hostID == a.fingerprint ? oldIO : newIO
+    })
+    _ = registry
+    let registrations = try await joined.restoreSaved()
+    #expect(registrations.count == 1)
+    let host = try b.trustedHost()
+    let decision = AnnexPairingConfirmation(hostID: host.hostID, certificatePin: host.certificatePin, routes: [host.endpoint])
+    try await joined.pair(host: host, pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", persistence: .persistent, confirmation: decision)
+    try decision.complete(host)
+    decision.cancel()
+    let beforeOld = await oldIO.requests.count, beforeNew = await newIO.requests.count
+    await joined.introduceNetworkMembers()
+    #expect(await oldIO.requests.count == beforeOld)
+    #expect(await newIO.requests.count == beforeNew)
+    await joined.cancelInvitationPairing(hostID: host.hostID, confirmation: decision)
+    #expect(await joined.all().count == 1)
+    #expect(await store.loadAll().count == 1)
+}
+
+@Test func cancelledOrDifferentTargetDecisionMakesNoPairingOrIntroductionRequest() async throws {
+    let desktop = try await member(desktopB.get(), isSelf: true)
+    let io = try await NetworkIO(desktopB.get())
+    let store = MemoryAnnexPairingStore()
+    let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: store, pairingIO: { _, _ in io })
+    let host = try desktop.trustedHost()
+    let cancelled = AnnexPairingConfirmation(hostID: host.hostID, certificatePin: host.certificatePin, routes: [host.endpoint])
+    cancelled.cancel()
+    await #expect(throws: AnnexTransportError.trustRequired) {
+        try await registry.pair(host: host, pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", persistence: .persistent, confirmation: cancelled)
+    }
+    let other = try await member(desktopA.get()).trustedHost()
+    let different = AnnexPairingConfirmation(hostID: other.hostID, certificatePin: other.certificatePin, routes: [other.endpoint])
+    await #expect(throws: AnnexTransportError.trustRequired) {
+        try await registry.pair(host: host, pin: String(UInt32.random(in: 1...UInt32.max)), alias: "Sample phone", persistence: .persistent, confirmation: different)
+    }
+    await registry.introduceNetworkMembers()
+    #expect(await io.requests.isEmpty)
+    #expect(await registry.all().isEmpty)
+    #expect(await store.loadAll().isEmpty)
+}
