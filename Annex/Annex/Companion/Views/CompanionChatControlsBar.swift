@@ -315,7 +315,7 @@ struct CompanionChatControlsBar: View, Equatable {
 
     private var effortMenu: some View {
         Menu {
-            if let model = controls.model {
+            if let model = controls.model, controls.effortDefault || !controls.offeredEfforts.isEmpty {
                 Section("Effort") {
                     if controls.effortDefault {
                         Button {
@@ -342,7 +342,8 @@ struct CompanionChatControlsBar: View, Equatable {
             } else {
                 // An empty native submenu is omitted entirely by SwiftUI. Keep its
                 // read-only row while asleep, even without a reported session model.
-                Text(controls.effortReported ? "Last reported reasoning effort: \(effortValue)" : "No live reasoning effort is reported for this agent.")
+                Button(controls.effortReported ? "Last reported reasoning effort: \(effortValue)" : "No live reasoning effort is reported for this agent.") {}
+                    .disabled(true)
             }
             note
         } label: {
