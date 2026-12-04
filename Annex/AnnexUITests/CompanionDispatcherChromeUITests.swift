@@ -66,13 +66,13 @@ import XCTest
     }
 
     func testLightDispatcherChromeAndNativeActions() {
-        check(["--companion-preview-theme-latte"], name: "light")
+        check(["--companion-preview-theme-latte", "--companion-preview-light"], name: "light")
     }
     func testDarkDispatcherChromeAndNativeActions() {
-        check(["--companion-preview-theme-mocha"], name: "dark")
+        check(["--companion-preview-theme-mocha", "--companion-preview-dark"], name: "dark")
     }
     func testLargestTextDispatcherChromeAndNativeActions() {
-        check(["--companion-preview-theme-mocha", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"],
+        check(["--companion-preview-theme-mocha", "--companion-preview-dark", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"],
               name: "SE largest text")
     }
 }

@@ -25,7 +25,7 @@ import Vision
         let candidates = (request.results ?? []).compactMap { observation -> CGRect? in
             guard let text = observation.topCandidates(1).first,
                   text.confidence >= 0.5,
-                  text.string.lowercased().filter(\.isLetter) == "headerworker" else { return nil }
+                  text.string.lowercased().filter(\.isLetter) == "header" else { return nil }
             let box = observation.boundingBox
             let rect = CGRect(x: box.minX * CGFloat(image.width) / scale,
                               y: (1 - box.maxY) * CGFloat(image.height) / scale,
@@ -34,7 +34,7 @@ import Vision
             return identity.insetBy(dx: -2, dy: -2).contains(rect) ? rect : nil
         }
         return try XCTUnwrap(candidates.count == 1 ? candidates.first : nil,
-                             "Recognize the actual Header worker text once inside its native identity control")
+                             "Recognize the complete Header fixture name once inside its native identity control")
     }
 
     private func check(theme: String, light: Bool, connection: String = "connected", independentLightSystem: Bool = false) throws {
