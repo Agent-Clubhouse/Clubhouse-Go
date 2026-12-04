@@ -33,11 +33,11 @@ import XCTest
         for id in ["companion-permissions-menu", "companion-model-menu", "companion-context-menu", "companion-effort-menu"] {
             let row = element(app, id)
             XCTAssertTrue(row.exists, "Top-level \(id)")
-            // UIKit owns native menu row geometry (42pt AX content frames on SE).
-            // Our circle and composer actions retain their separate 44pt target proof.
-            let geometry = XCTAttachment(string: "System-owned \(id): \(row.frame), enabled=\(row.isEnabled)")
-            geometry.name = "Native menu row geometry"; geometry.lifetime = .keepAlways; add(geometry)
         }
+        // UIKit owns menu row geometry (42pt AX content frames on SE). Sample one
+        // frame rather than issuing extra full accessibility snapshots for every row.
+        let geometry = XCTAttachment(string: "System-owned Context menu row: \(element(app, "companion-context-menu").frame)")
+        geometry.name = "Native menu row geometry"; geometry.lifetime = .keepAlways; add(geometry)
         XCTAssertTrue(element(app, "companion-context-menu").label.hasPrefix("Context:"))
         XCTAssertTrue(element(app, "companion-effort-menu").label.hasPrefix("Reasoning effort:"))
     }
