@@ -75,7 +75,7 @@ struct CompanionChatControlsBar: View, Equatable {
                     .accessibilityLabel(["Chat controls", "Permissions: \(controls.currentLevel.label)", controls.modelLabel.map { "Model: \($0)" }]
                         .compactMap { $0 }.joined(separator: ", "))
                     .accessibilityInputLabels(["Chat controls", "Options"])
-                    .accessibilityValue([contextAccessibilityValue ?? "Context: Not reported", "Reasoning effort: \(controls.effortReported ? controls.effortLabel : "Not reported")"].joined(separator: ", "))
+                    .accessibilityValue([contextAccessibilityValue ?? "Context: Not reported", "Reasoning effort: \(spokenEffortValue)"].joined(separator: ", "))
                     .accessibilityHint("Permissions, model, context and reasoning effort")
                     .accessibilityIdentifier("companion-level-menu")
                     if !valueSummary.isEmpty {
@@ -138,13 +138,19 @@ struct CompanionChatControlsBar: View, Equatable {
         [contextValue, controls.effortReported ? effortValue : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
+    private var spokenEffortValue: String {
+        let value = controls.effortReported ? controls.effortLabel : "Not reported"
+        return sleeping && controls.effortReported ? "Last reported \(value)" : value
+    }
+
     private var shortValueSummary: String {
         let effort = controls.effortReported ? (controls.effort == "xhigh" ? "XH" : String(effortValue.prefix(1))) : nil
         return [contextValue, effort].compactMap { $0 }.joined(separator: "·")
     }
 
     private var contextAccessibilityValue: String? {
-        let facts = [controls.context?.summary.nonEmpty,
+        let reported: String? = controls.context?.summary.nonEmpty
+        let facts = [reported.map { sleeping ? "Last reported session: \($0)" : $0 },
                      contextWindow.map { "Saved for next start: \($0.selectedLabel)" }].compactMap { $0 }
         return facts.isEmpty ? nil : "Context: " + facts.joined(separator: "; ")
     }
@@ -340,8 +346,8 @@ struct CompanionChatControlsBar: View, Equatable {
             else { chip(controls.effortLabel, systemImage: "gauge.with.dots.needle.50percent", menu: controls.showsEffortMenu) }
         }
         .disabled(!enabled || !controls.showsEffortMenu)
-        .accessibilityLabel("Reasoning effort: \(effortValue)")
-        .accessibilityHint(sleeping ? "Last reported effort. Changes are available while the agent is awake." : "Changes reasoning effort")
+        .accessibilityLabel("Reasoning effort: \(spokenEffortValue)")
+        .accessibilityHint(sleeping ? "Changes are available while the agent is awake." : "Changes reasoning effort")
         .accessibilityIdentifier("companion-effort-menu")
     }
 
