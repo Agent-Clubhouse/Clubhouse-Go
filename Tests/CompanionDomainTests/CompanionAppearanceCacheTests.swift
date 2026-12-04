@@ -111,6 +111,51 @@ import Testing
         #expect(cache.read()[hostID] == nil)
     }
 
+    @Test func rePairInvalidatesRetainedNavigationAndHydratedServiceBeforeAnyFreshSnapshot() async throws {
+        let defaults = self.defaults()
+        let cache = CompanionAppearanceCache(defaults: defaults)
+        let hostID = LiveServiceHarness.hostID
+        var seed = CompanionPreviewService.hosts(now: .now, dispatcher: true)[0]
+        seed.id = hostID
+        let target = CompanionTarget(hostID: hostID, projectID: CompanionDispatcher.defaultProjectID, agentID: "sample-dispatcher")
+        let icon = CompanionIconReference.inline(host: hostID, kind: .agent, id: target.agentID, data: Data([1]))
+        seed.dispatcher?.agent?.id = target; seed.dispatcher?.agent?.icon = icon
+        seed.dispatcher?.agent?.color = "#224488"; seed.dispatcher?.agent?.emoji = "🌱"
+        var theme = CompanionDesktopTheme.clubhouse; theme.id = "discarded-theme"
+        cache.remember(hostID: hostID, theme: theme, icons: .init(agents: [target.agentID: icon]))
+        let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        let desktop = try #require(CompanionDispatcherDesktop(host: seed))
+        preferences.dispatcherDesktops = [desktop]
+        var navigation = CompanionNavigation(lastTab: .dispatcher, cached: [desktop], lastHostID: hostID, lastDispatcherHostID: hostID)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = await ScriptedAnnexTransport()
+        let service = CompanionLiveService(iconStore: CompanionIconStore(directory: directory), appearanceCache: cache)
+        let store = CompanionStore(service: service)
+        let harness = LiveServiceHarness(transport: transport, service: service, store: store)
+        defer { harness.stop() }
+        store.start(); await service.suspend()
+        let registration = AnnexTransportRegistry.Registration(host: try LiveServiceHarness.trustedHost(), alias: "Sample desktop", transport: transport)
+        await service.register(registration)
+        try await harness.waitUntil { harness.host?.connection == .offline }
+        #expect(harness.host?.theme?.id == "discarded-theme")
+        preferences.clearAppearance(hostID: hostID)
+        await service.register(registration)
+        try await harness.waitUntil { harness.host?.connection == .offline }
+        navigation.update(hosts: store.hosts)
+        preferences.dispatcherDesktops = navigation.dispatcherDesktops
+        let current = try #require(navigation.dispatcherDesktops.first)
+        #expect(current.target == desktop.target && current.displayName == desktop.displayName)
+        #expect(current.icon == nil && current.color == nil && current.emoji == nil)
+        #expect(harness.host?.theme == nil)
+        let fresh = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        #expect(fresh.cachedAppearances[hostID] == nil)
+        let reloaded = try #require(fresh.dispatcherDesktops?.first)
+        #expect(reloaded.target == desktop.target && reloaded.displayName == desktop.displayName)
+        #expect(reloaded.icon == nil && reloaded.color == nil && reloaded.emoji == nil)
+        #expect(await transport.connectCount == 0, "The replacement snapshot stays held")
+    }
+
     @Test func unknownReferenceIconMapsPreserveCacheButExplicitEmptyMapsClearIt() async {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
