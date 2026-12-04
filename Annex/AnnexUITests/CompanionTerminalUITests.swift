@@ -51,7 +51,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
 
     func testCloseKeepsCustomTerminalForegroundContrast() throws {
         // A dark purple app accent deliberately differs from the terminal's bright green text.
-        let colors = #"{"base":"#05080b","text":"#b0ffb0","accent":"#27002f","surface0":"#101419"}"#
+        let colors = ##"{"base":"#05080b","text":"#b0ffb0","accent":"#27002f","surface0":"#101419"}"##
         let app = launchApp(["--companion-preview", "--companion-preview-dark"],
                             environment: ["CLUBHOUSE_PREVIEW_THEME": colors], attempts: 1)
         let output = openProjectTerminal(app)
