@@ -93,10 +93,15 @@ private struct CompanionHTMLSafari: UIViewControllerRepresentable {
         func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { finish() }
         private func finish() { guard !finished else { return }; finished = true; done() }
         func close() {
+            let abandoned = !finished
             finished = true; presentation?.cancel(); presentation = nil
             safari?.delegate = nil; safari?.presentationController?.delegate = nil
-            // Dismiss only the browser we own, never its presenting file sheet.
-            safari?.dismiss(animated: false); safari = nil
+            // Native Done and interactive dismissal already dismiss Safari. Their finish() path
+            // only cleans the session; never send another dismiss when dismantling that anchor.
+            if abandoned, let safari, safari.presentingViewController != nil, !safari.isBeingDismissed {
+                safari.dismiss(animated: false)
+            }
+            safari = nil
         }
     }
 }
