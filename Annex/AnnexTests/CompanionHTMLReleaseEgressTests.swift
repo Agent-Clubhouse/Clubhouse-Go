@@ -41,7 +41,13 @@ import WebKit
                     view.configuration.websiteDataStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
                 }
                 XCTAssertTrue(cookies.isEmpty, name)
-                observations.append(["fixture": name, "requestedRemote": remote, "effectiveRemote": false,
+                let storage: [WKWebsiteDataRecord] = await withCheckedContinuation { continuation in
+                    view.configuration.websiteDataStore.fetchDataRecords(ofTypes: [WKWebsiteDataTypeCookies, WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeSessionStorage, WKWebsiteDataTypeIndexedDBDatabases]) {
+                        continuation.resume(returning: $0)
+                    }
+                }
+                XCTAssertTrue(storage.isEmpty, "The opaque guest created native cookie/storage records: \(name)")
+                observations.append(["fixture": name, "requestedRemote": remote, "effectiveRemote": false, "nativeStorageRecordCount": storage.count,
                                      "start": fixtureStart, "finish": Date().timeIntervalSince1970])
             }
         }
