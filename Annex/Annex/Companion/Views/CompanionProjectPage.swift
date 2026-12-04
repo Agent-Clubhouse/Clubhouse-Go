@@ -518,12 +518,14 @@ struct CompanionWakeSheet: View {
                     }
                     .accessibilityIdentifier("wake-agent-picker")
                 }
-                Section("First message") {
+                Section {
                     CompanionWakeSessionPicker(hasSession: chosen?.hasSession, selection: $sessionChoice)
                     TextField("What should \(chosen?.name ?? "it") do?", text: $message, axis: .vertical)
                         .lineLimit(4...10)
                         .focused($focused)
                         .accessibilityIdentifier("wake-message")
+                } header: {
+                    Text("First message")
                 } footer: {
                     Text("It wakes and starts with this message. Its chat opens so you can follow along.")
                 }
