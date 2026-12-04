@@ -46,6 +46,11 @@ import XCTest
                     XCTAssertGreaterThanOrEqual(confirm.frame.height, 44)
                 }
                 if sample == "diagnostics" {
+                    let capture = app.descendants(matching: .any).matching(identifier: "diagnostics.capture").firstMatch
+                    XCTAssertTrue(capture.waitForExistence(timeout: 5))
+                    capture.tap()
+                    app.buttons["This session"].tap()
+                    app.buttons["Refresh"].tap()
                     let export = app.buttons["Review diagnostic export"]
                     XCTAssertTrue(scrollTo(export, in: app, maxSwipes: 5))
                     XCTAssertTrue(export.isEnabled)
@@ -97,12 +102,12 @@ import XCTest
     }
 
     func testExistingPreviewAndAuxiliaryFixtureSheetsUseClose() {
-        var app = launchApp(["--companion-preview", "--companion-preview-start-home"], attempts: 1)
+        var app = launchApp(["--companion-preview", "--companion-preview-start-home"], allowance: 600, attempts: 1)
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 15))
         app.buttons["Settings"].tap()
         checkDismiss(app, named: "Close", within: app.navigationBars["Settings"]).tap()
 
-        app = launchApp(["--framebriar-shake-ui-testing"], attempts: 1)
+        app = launchApp(["--framebriar-shake-ui-testing"], allowance: 600, attempts: 1)
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 15))
         app.buttons["Settings"].tap()
         checkDismiss(app, named: "Close", within: app.navigationBars["Fixture settings"]).tap()
@@ -110,12 +115,12 @@ import XCTest
         app.buttons["Present other screen"].tap()
         checkDismiss(app, named: "Close").tap()
 
-        app = launchApp(["--companion-component-gallery"], attempts: 1)
+        app = launchApp(["--companion-component-gallery"], allowance: 600, attempts: 1)
         XCTAssertTrue(app.buttons["gallery-settings"].waitForExistence(timeout: 15))
         app.buttons["gallery-settings"].tap()
         checkDismiss(app, named: "Close", within: app.navigationBars["Gallery settings"]).tap()
 
-        app = launchApp(["--companion-preview", "--companion-preview-recovery-fixture"], attempts: 1)
+        app = launchApp(["--companion-preview", "--companion-preview-recovery-fixture"], allowance: 600, attempts: 1)
         XCTAssertTrue(app.buttons["Recovery fixture"].waitForExistence(timeout: 15))
         app.buttons["Recovery fixture"].tap()
         checkDismiss(app, named: "Close", within: app.navigationBars["Recovery fixture"]).tap()
