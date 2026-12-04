@@ -128,4 +128,34 @@ import Testing
         }
         #expect(await h.transport.groupRolePosts.count == 1)
     }
+    @Test func removingTheDesktopRetiresOriginalRoleRecoveryWithoutAnotherRequest() async throws {
+        let h = try await harness(pending: true); defer { h.stop() }
+        let read = try await h.service.groupRoles(for: group), intent = change(read)
+        _ = try await h.service.changeGroupRole(intent, using: read)
+        let before = await h.transport.readCalls.count
+        h.service.remove(hostID: group.hostID)
+        await #expect(throws: CompanionServiceError.self) { try await h.service.checkGroupRole(group, operation: intent.operation) }
+        #expect(await h.transport.readCalls.count == before)
+        #expect(await h.transport.groupRolePosts.count == 1)
+    }
+
+    @Test func anUnreadableGroupCatalogRetiresAnEarlierRoleRead() async throws {
+        let h = try await harness(); defer { h.stop() }
+        let original = try await h.service.groupRoles(for: group)
+        await h.transport.emit(h.snapshotEvent(["groupProjects": .object([:])]))
+        try await h.waitUntil { h.host?.groupProjectsError != nil }
+        await #expect(throws: CompanionServiceError.self) { try await h.service.changeGroupRole(change(original), using: original) }
+        #expect(await h.transport.groupRolePosts.isEmpty)
+    }
+
+    @Test func aBusyRoleAdmissionIsARefusalWithoutAnOutcomeLookup() async throws {
+        let h = try await harness(); defer { h.stop() }
+        let read = try await h.service.groupRoles(for: group), intent = change(read)
+        await h.transport.failNextGroupRolePost(.rateLimited(code: "group_roles_busy", retryAfterSeconds: nil))
+        let before = await h.transport.readCalls.count
+        #expect(await serviceErrorKind { _ = try await h.service.changeGroupRole(intent, using: read) } == .rejected)
+        #expect(await h.transport.readCalls.count == before)
+        #expect(await h.transport.groupRolePosts.count == 1)
+    }
+
 }
