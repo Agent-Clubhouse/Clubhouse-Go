@@ -74,6 +74,7 @@ struct CompanionColdAppearanceFixture: View {
     private let cache: CompanionAppearanceCache
     var icon: CompanionIconReference?
     private var continuation: AsyncStream<CompanionEvent>.Continuation?
+    private var connected: Bool = false
     init(cache: CompanionAppearanceCache) { self.cache = cache }
     static var cachedTheme: CompanionDesktopTheme {
         var theme = CompanionPreviewService.appearanceTheme ?? .clubhouse
@@ -87,12 +88,21 @@ struct CompanionColdAppearanceFixture: View {
         host.dispatcher?.agent?.icon = icon
         return host
     }
-    func events() -> AsyncStream<CompanionEvent> { AsyncStream { continuation = $0 } }
-    func connect() {
+    func events() -> AsyncStream<CompanionEvent> {
+        AsyncStream {
+            continuation = $0
+            if connected { $0.yield(.hosts([freshHost])) }
+        }
+    }
+    private var freshHost: CompanionHost {
         var theme = Self.cachedTheme; theme.id = "sample-fresh"; theme.name = "Sample fresh theme"
         theme.accent = CompanionRGB(hex: "#2e8659")!
-        let host = sampleHost(theme: theme, icon: icon)
-        cache.remember(hostID: host.id, theme: theme, icons: .init(agents: icon.map { [$0.id: $0] } ?? [:]))
+        return sampleHost(theme: theme, icon: icon)
+    }
+    func connect() {
+        connected = true
+        let host = freshHost
+        cache.remember(hostID: host.id, theme: host.theme, icons: .init(agents: icon.map { [$0.id: $0] } ?? [:]))
         continuation?.yield(.hosts([host]))
     }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
