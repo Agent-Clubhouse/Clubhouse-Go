@@ -1,0 +1,75 @@
+import Foundation
+import Testing
+@testable import CompanionDomain
+@testable import ClubhouseTransport
+
+@Suite @MainActor struct CompanionGroupCreateServiceTests {
+    private var request: AnnexGroupCreate { .init(name: "Phone planning", projectID: "project") }
+    private func result() -> AnnexJSON {
+        .object(["version": .integer(1), "groupProjectId": .string("created"), "name": .string("Phone planning"),
+            "scope": .object(["level": .string("project"), "projectId": .string("project"), "reach": .string("local")])])
+    }
+    private func harness() async throws -> LiveServiceHarness {
+        let caps = try ContractFixtures.body("capabilities.json")
+        return try await LiveServiceHarness.start { transport in
+            await transport.setCapability("groupCreate", caps["groupCreate"] ?? .null)
+            await transport.setCapability("commandReceipts", caps["commandReceipts"] ?? .null)
+            await transport.addCommands(["group.create"])
+        }
+    }
+
+    @Test func openingTheGroupCatalogNeverCreatesAGroup() async throws {
+        let h = try await harness(); defer { h.stop() }
+        #expect(h.host?.canCreateGroups == true)
+        #expect(await h.transport.executed.isEmpty)
+    }
+
+    @Test func aLostGroupCreateReplyUsesOnlyItsOriginalReceipt() async throws {
+        let h = try await harness(); defer { h.stop() }
+        await h.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "create")))
+        await #expect(throws: CompanionServiceError.self) { try await h.service.createGroup(request, hostID: LiveServiceHarness.hostID, clientCommandID: "create") }
+        await h.transport.enqueueRecovery(.completed(result()))
+        let created = try await h.service.checkGroupCreate(hostID: LiveServiceHarness.hostID, clientCommandID: "create")
+        #expect(created.groupID == "created" && created.name == "Phone planning")
+        #expect(await h.transport.executed.count == 1)
+        #expect(await h.transport.recovered.map(\.commandID) == ["create"])
+    }
+
+    @Test func aPendingCreateBlocksAnotherSaveAndNeverChangesTheOriginalIntent() async throws {
+        let h = try await harness(); defer { h.stop() }
+        await h.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "original")))
+        await #expect(throws: CompanionServiceError.self) { try await h.service.createGroup(request, hostID: LiveServiceHarness.hostID, clientCommandID: "original") }
+        for id in ["another", "original"] {
+            await #expect(throws: CompanionServiceError.self) {
+                try await h.service.createGroup(.init(name: "Other"), hostID: LiveServiceHarness.hostID, clientCommandID: id)
+            }
+        }
+        #expect(await h.transport.executed.count == 1 && h.transport.recovered.isEmpty)
+    }
+
+    @Test func anUnknownProjectCannotBecomeAnArbitraryCreateScope() async throws {
+        let h = try await harness(); defer { h.stop() }
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.createGroup(.init(name: "Group", projectID: "not-registered"), hostID: LiveServiceHarness.hostID, clientCommandID: "bad")
+        }
+        #expect(await h.transport.executed.isEmpty)
+    }
+
+    @Test func aMismatchedOrMalformedCreateResultNeverConfirmsCreation() async throws {
+        for damaged in [AnnexJSON.object([:]), .object(["version": .integer(1), "groupProjectId": .string("created"), "name": .string("Other"), "scope": .object(["level": .string("app"), "reach": .string("local")])])] {
+            let h = try await harness(); defer { h.stop() }
+            await h.transport.enqueue(.completed(damaged))
+            await #expect(throws: CompanionServiceError.self) { try await h.service.createGroup(request, hostID: LiveServiceHarness.hostID, clientCommandID: "bad-result") }
+            #expect(await h.transport.executed.count == 1)
+        }
+    }
+
+    @Test func aNewEpochCannotRecoverAnOldGroupCreateOnTheNewDesktop() async throws {
+        let h = try await harness(); defer { h.stop() }
+        await h.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "old")))
+        await #expect(throws: CompanionServiceError.self) { try await h.service.createGroup(request, hostID: LiveServiceHarness.hostID, clientCommandID: "old") }
+        await h.transport.setEpoch("new-epoch"); try await h.refreshCatalog()
+        await #expect(throws: CompanionServiceError.self) { try await h.service.checkGroupCreate(hostID: LiveServiceHarness.hostID, clientCommandID: "old") }
+        #expect(await h.transport.executed.count == 1 && h.transport.recovered.isEmpty)
+    }
+}
