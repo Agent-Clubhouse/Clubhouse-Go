@@ -113,15 +113,10 @@ struct CompanionPreviewRoot: View {
                     }
                     .navigationTitle("Settings")
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close", systemImage: "xmark") {
-                                CompanionUIActions.record(.close, on: .settings)
-                                $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil
-                            }
-                                .companionToolbarClose().accessibilityIdentifier("settings-close")
-                        }
-                    }
+                    .companionSheetChrome(kind: .readOnly, dismissIdentifier: "settings-close", onDismiss: {
+                        CompanionUIActions.record(.close, on: .settings)
+                        $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil
+                    })
                     .companionTelemetryScreen(.settings)
                 }
                 .confirmationDialog("Forget \(desktopToForget?.name ?? "desktop")?",

@@ -464,15 +464,10 @@ struct CompanionSettingsSheet: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") {
-                        CompanionUIActions.record(.close, on: .settings)
-                        dismiss()
-                    }.companionToolbarClose()
-                        .accessibilityIdentifier("settings-close")
-                }
-            }
+            .companionSheetChrome(kind: .readOnly, dismissIdentifier: "settings-close", onDismiss: {
+                CompanionUIActions.record(.close, on: .settings)
+                dismiss()
+            })
             .companionTelemetryScreen(.settings)
         }
         .confirmationDialog("Forget \(hostToForget?.name ?? "desktop")?", isPresented: Binding(get: { hostToForget != nil }, set: { if !$0 { hostToForget = nil } }), titleVisibility: .visible) {

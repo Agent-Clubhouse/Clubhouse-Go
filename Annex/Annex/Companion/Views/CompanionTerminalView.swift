@@ -73,18 +73,13 @@ struct CompanionTerminalScreenView: View {
             }
             .navigationTitle(session?.title ?? "Terminal")
             .navigationBarTitleDisplayMode(.inline)
+            .companionSheetChrome(kind: .readOnly, dismissIdentifier: "terminal-done", onDismiss: {
+                CompanionUIActions.record(.done, on: .terminal)
+                dismiss()
+            })
             .toolbarBackground(Color(colors.background), for: .navigationBar)
             .toolbarColorScheme(colors.background.luminance < 0.4 ? .dark : .light, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        CompanionUIActions.record(.done, on: .terminal)
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark").foregroundStyle(Color(colors.foreground)).accessibilityLabel("Done")
-                    }
-                    .accessibilityIdentifier("terminal-done")
-                }
                 if let session {
                     if !session.links.isEmpty {
                         ToolbarItem(placement: .topBarTrailing) {

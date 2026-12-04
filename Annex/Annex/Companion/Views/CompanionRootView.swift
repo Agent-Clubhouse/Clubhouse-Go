@@ -1392,13 +1392,9 @@ struct CompanionArrangeProjectsView: View {
             .environment(\.editMode, .constant(.active))
             .navigationTitle("Arrange projects")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { dismiss() }.companionToolbarClose() }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", systemImage: "checkmark") { preferences.setProjectOrder(order.map(\.orderKey)); dismiss() }
-                        .labelStyle(.iconOnly).buttonStyle(.glassProminent).companionProminentLabel()
-                }
-            }
+            .companionSheetChrome(kind: .editing, confirm: .init(title: "Done", action: {
+                preferences.setProjectOrder(order.map(\.orderKey)); dismiss()
+            }))
         }
     }
 }

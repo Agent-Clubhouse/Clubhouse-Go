@@ -437,14 +437,10 @@ struct CompanionProjectMachineChooser: View {
             .companionListStyle()
             .navigationTitle("Choose a desktop")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", systemImage: "xmark") {
-                        AnnexTelemetry.shared.recordAction(screen: screen, control: .cancel)
-                        dismiss()
-                    }.companionToolbarClose()
-                }
-            }
+            .companionSheetChrome(kind: .readOnly, size: .compact, onDismiss: {
+                AnnexTelemetry.shared.recordAction(screen: screen, control: .cancel)
+                dismiss()
+            })
         }
         .accessibilityIdentifier("project-machine-chooser")
     }

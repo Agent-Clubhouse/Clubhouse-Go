@@ -206,14 +206,9 @@ struct CompanionConversationGrantRequests: View {
                     .accessibilityIdentifier("companion-grant-review-scroll")
                     .navigationTitle("Review permission")
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close", systemImage: "xmark") { showsReview = false }.companionToolbarClose()
-                                .accessibilityIdentifier("companion-grant-review-close")
-                        }
-                    }
+                    .companionSheetChrome(kind: .readOnly, dismissIdentifier: "companion-grant-review-close",
+                                          onDismiss: { showsReview = false })
             }
-            .presentationDetents([.large])
         }
         .onChange(of: requests.isEmpty) { _, empty in
             if empty { showsReview = false }

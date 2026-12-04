@@ -39,6 +39,15 @@ struct CompanionFullEventReview: View {
     @State private var failure: String?
     @State private var reachedEnd = false
     @Environment(\.dismiss) private var dismiss
+    private var reviewConfirmation: CompanionSheetConfirmation? {
+        guard let full, full.event["type"]?.string == "permission_request" else { return nil }
+        return .init(title: "Reviewed", enabled: reachedEnd,
+                     hint: reachedEnd ? "Confirm that you reviewed this complete request" : "Scroll to the end to confirm", action: {
+            if store.acknowledgeFullReview(full, reference: reference, target: target) { dismiss() }
+            else { acknowledgmentFailure = "This request changed or the review expired while it was open. Close this review, refresh the conversation, and fetch the request again." }
+        })
+    }
+
     var body: some View {
         NavigationStack {
             Group {
@@ -74,18 +83,7 @@ struct CompanionFullEventReview: View {
                 }
             }
             .navigationTitle(reference.reviewLabel).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.companionToolbarClose() }
-                if let full, full.event["type"]?.string == "permission_request" {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Reviewed", systemImage: "checkmark") {
-                            if store.acknowledgeFullReview(full, reference: reference, target: target) { dismiss() }
-                            else { acknowledgmentFailure = "This request changed or the review expired while it was open. Close this review, refresh the conversation, and fetch the request again." }
-                        }.labelStyle(.iconOnly).buttonStyle(.glassProminent).companionProminentLabel().disabled(!reachedEnd)
-                        .accessibilityHint(reachedEnd ? "Confirm that you reviewed this complete request" : "Scroll to the end to confirm")
-                    }
-                }
-            }
+            .companionSheetChrome(kind: .readOnly, confirm: reviewConfirmation)
         }
         .alert("Review no longer current", isPresented: Binding(get: { acknowledgmentFailure != nil }, set: { if !$0 { acknowledgmentFailure = nil } })) {
             Button("Close review") { dismiss() }

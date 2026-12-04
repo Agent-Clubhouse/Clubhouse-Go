@@ -290,11 +290,6 @@ struct CompanionConversationUsageSheet: View {
     private func tokens(_ count: Int) -> String {
         count.formatted(.number.notation(.compactName)).lowercased()
     }
-    private var closeButton: some View {
-        Button("Close", systemImage: "xmark") { dismiss() }
-            .companionToolbarClose()
-            .accessibilityIdentifier("companion-context-close")
-    }
 
     var body: some View {
         NavigationStack {
@@ -346,12 +341,7 @@ struct CompanionConversationUsageSheet: View {
             }
             .navigationTitle("Context and limits")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    closeButton
-                }
-            }
+            .companionSheetChrome(kind: .readOnly, size: .compact, dismissIdentifier: "companion-context-close")
         }
-        .presentationDetents([.medium, .large])
     }
 }
