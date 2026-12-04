@@ -7,11 +7,15 @@ import Testing
 private actor BurstDesktop {
     let reads: ScriptedAnnexTransport
     let capacity: Int
+    let networkGate: NetworkGate
+    private(set) var reconnectedBeforeNetworkFinished = false
     private var continuation: AsyncThrowingStream<AnnexTransportEvent, Error>.Continuation?
     private(set) var subscriptions = 0
     private(set) var connects = 0
     private(set) var disconnects = 0
-    init(reads: ScriptedAnnexTransport, capacity: Int) { self.reads = reads; self.capacity = capacity }
+    init(reads: ScriptedAnnexTransport, capacity: Int, networkGate: NetworkGate) {
+        self.reads = reads; self.capacity = capacity; self.networkGate = networkGate
+    }
     func events() -> AsyncThrowingStream<AnnexTransportEvent, Error> {
         subscriptions += 1
         let pair = AsyncThrowingStream<AnnexTransportEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(capacity))
@@ -22,8 +26,12 @@ private actor BurstDesktop {
         if case .dropped? = continuation?.yield(event) { continuation?.finish(throwing: AnnexTransportError.queueOverflow) }
     }
     func burst(_ events: [AnnexTransportEvent]) { for event in events { emit(event) } }
-    func connect() {
+    func connect() async {
         connects += 1
+        if connects > 1 {
+            let finished = await networkGate.finished
+            if !finished { reconnectedBeforeNetworkFinished = true }
+        }
         emit(.connection(.connected))
         emit(.message(.init(type: "snapshot", payload: .object([
             "projects": .array([.object(["id": .string("project"), "name": .string("Project")])]),
@@ -60,8 +68,8 @@ private struct BurstTransport: AnnexTransporting {
         // 16 exercises the transport buffer; 1024 reaches the service's own 256-event drain queue.
         let reads = await ScriptedAnnexTransport()
         await reads.setRead("chat", LiveServiceHarness.chatSnapshot())
-        let desktop = BurstDesktop(reads: reads, capacity: streamCapacity)
         let gate = NetworkGate()
+        let desktop = BurstDesktop(reads: reads, capacity: streamCapacity, networkGate: gate)
         let service = CompanionLiveService()
         let store = CompanionStore(service: service)
         let h = LiveServiceHarness(transport: reads, service: service, store: store)
@@ -98,6 +106,7 @@ private struct BurstTransport: AnnexTransporting {
         let connects = await desktop.connects, disconnects = await desktop.disconnects
         #expect(connects == 2 && disconnects == 1, "One automatic recovery; no human Retry")
         #expect(gate.finished)
+        #expect(await !desktop.reconnectedBeforeNetworkFinished, "Membership reconciliation keeps its ordering before fresh connection reads")
         #expect(await reads.executed.isEmpty, "Resync is read-only")
     }
 }
