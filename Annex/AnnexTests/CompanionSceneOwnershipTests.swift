@@ -414,6 +414,7 @@ import Darwin
         var presenters: [WeakSceneObject<CompanionFeedbackPresenter>] = []
         var clients: [WeakSceneObject<Client>] = []
         var bridges: [WeakSceneObject<CompanionTelemetry>] = []
+        var sdkTelemetry: [WeakSceneObject<Framebriar.Telemetry>] = []
         defer {
             window.rootViewController = nil; window.isHidden = true
             CompanionSceneTestSupport.makeFeedback = nil
@@ -434,6 +435,7 @@ import Darwin
                 try await Task.sleep(for: .seconds(2))
             }
             bridges.append(WeakSceneObject(try XCTUnwrap(runtime.appTelemetry)))
+            sdkTelemetry.append(WeakSceneObject(try XCTUnwrap(runtime.appTelemetry?.telemetry)))
             window.rootViewController = UIHostingController(rootView: CompanionAppRoot(runtimeLifetime: lifetime).environment(\.scenePhase, .active))
             window.makeKeyAndVisible()
             try await wait { runtimes.last?.value?.restoredHostIDs != nil }
@@ -441,13 +443,14 @@ import Darwin
                 let previousClients = Array(clients.dropLast())
                 let previousRuntimes = Array(runtimes.dropLast())
                 let previousBridges = Array(bridges.dropLast())
+                let previousSDKTelemetry = Array(sdkTelemetry.dropLast())
                 let diagnostic = Task { @MainActor in
                     do { try await Task.sleep(for: .seconds(5)) } catch { return }
                     let addresses = previousClients.compactMap { weak -> String? in
                         guard let value = weak.value else { return nil }
                         return String(describing: Unmanaged.passUnretained(value).toOpaque())
                     }
-                    if !addresses.isEmpty { print("SCENE_RETAINED pid=\(getpid()) clients=\(addresses.joined(separator: ",")) runtimes=\(previousRuntimes.filter { $0.value != nil }.count) bridges=\(previousBridges.filter { $0.value != nil }.count)") }
+                    if !addresses.isEmpty { print("SCENE_RETAINED pid=\(getpid()) clients=\(addresses.joined(separator: ",")) runtimes=\(previousRuntimes.filter { $0.value != nil }.count) bridges=\(previousBridges.filter { $0.value != nil }.count) sdkTelemetry=\(previousSDKTelemetry.filter { $0.value != nil }.count)") }
                 }
                 await fulfillment(of: [previousRelease], timeout: 30)
                 diagnostic.cancel()
