@@ -73,7 +73,7 @@ struct CompanionChatControlsBar: View, Equatable {
                     .accessibilityLabel(["Chat controls", "Permissions: \(controls.currentLevel.label)", controls.modelLabel.map { "Model: \($0)" }]
                         .compactMap { $0 }.joined(separator: ", "))
                     .accessibilityInputLabels(["Chat controls", "Options"])
-                    .accessibilityValue([contextAccessibilityValue, "Reasoning effort: \(controls.effortReported ? controls.effortLabel : "Not reported")"].compactMap { $0 }.joined(separator: ", "))
+                    .accessibilityValue([contextAccessibilityValue ?? "Context: Not reported", "Reasoning effort: \(controls.effortReported ? controls.effortLabel : "Not reported")"].joined(separator: ", "))
                     .accessibilityHint("Permissions, model, context and reasoning effort")
                     .accessibilityIdentifier("companion-level-menu")
                     if !valueSummary.isEmpty {
@@ -189,7 +189,10 @@ struct CompanionChatControlsBar: View, Equatable {
                     Button("Try again", action: retrySavedModel)
                 }
             }
-        } label: { Label("Context: \(contextValue ?? "Not reported")", systemImage: "square.stack.3d.up") }
+        } label: {
+            Label(contextValue.map { "Context: \($0)" } ?? (dynamicTypeSize.isAccessibilitySize ? "Context" : "Context: Not reported"),
+                  systemImage: "square.stack.3d.up")
+        }
         .accessibilityLabel(contextAccessibilityValue ?? "Context: Not reported")
         .accessibilityIdentifier("companion-context-menu")
     }
@@ -323,7 +326,13 @@ struct CompanionChatControlsBar: View, Equatable {
             }
             note
         } label: {
-            if compact { Label("Reasoning effort: \(effortValue)", systemImage: "gauge.with.dots.needle.50percent") }
+            if compact {
+                // Native menu titles grow with accessibility text. Keep the field name
+                // and value concise so the fourth row remains reachable on SE height.
+                // The circular control always speaks the full "Reasoning effort" value.
+                Label("\(dynamicTypeSize.isAccessibilitySize ? "Effort" : "Reasoning effort"): \(effortValue)",
+                      systemImage: "gauge.with.dots.needle.50percent")
+            }
             else { chip(controls.effortLabel, systemImage: "gauge.with.dots.needle.50percent", menu: controls.showsEffortMenu) }
         }
         .disabled(!enabled || !controls.showsEffortMenu)

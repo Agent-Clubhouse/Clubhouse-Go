@@ -21,6 +21,13 @@ import XCTest
         XCTAssertTrue(scrollUntilExists(row, in: app) && scrollTo(row, in: app))
         let settings = app.buttons["Agent settings"]
         if rowID.hasPrefix("dispatcher-row-") {
+            // On SE height the native row can be hittable while its lower edge is
+            // behind the tab bar. Bring the whole label into the scroll viewport.
+            for _ in 0..<4 {
+                if row.frame.maxY > rowContentBottom(in: app) { app.swipeUp() }
+                else if row.frame.minY < app.navigationBars.firstMatch.frame.maxY + 12 { app.swipeDown() }
+                else { break }
+            }
             let frame = row.frame
             XCTAssertGreaterThanOrEqual(frame.minY, app.navigationBars.firstMatch.frame.maxY + 12)
             XCTAssertLessThanOrEqual(frame.maxY, rowContentBottom(in: app))
@@ -88,9 +95,10 @@ import XCTest
         waitAndTap(app.buttons["companion-context-settings-row"], until: picker)
         XCTAssertTrue(picker.isHittable, "The ring opens Agent settings at the context row")
         let report = element(app, "companion-context-report")
+        XCTAssertTrue(scrollUntilExists(report, in: app) && scrollTo(report, in: app), "The live report is below the picker on SE")
         XCTAssertTrue(report.label.contains("Effective context:") && report.label.contains("Auto-compaction at:") && report.label.contains("Reserved:"), report.label)
         screenshot(app, "Context - current reported limits in Agent settings (preview)")
-        XCTAssertTrue(scrollTo(picker, in: app))
+        XCTAssertTrue(scrollUntilExists(picker, in: app, up: false) && scrollTo(picker, in: app))
         XCTAssertFalse(picker.isEnabled)
         XCTAssertFalse(app.buttons["agent-settings-context-window-reset"].isEnabled)
         screenshot(app, "Context - awake pending choice locked (preview)")

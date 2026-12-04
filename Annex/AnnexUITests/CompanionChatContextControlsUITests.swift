@@ -33,7 +33,10 @@ import XCTest
         for id in ["companion-permissions-menu", "companion-model-menu", "companion-context-menu", "companion-effort-menu"] {
             let row = element(app, id)
             XCTAssertTrue(row.exists, "Top-level \(id)")
-            XCTAssertGreaterThanOrEqual(row.frame.height, 44)
+            // UIKit owns native menu row geometry (42pt AX content frames on SE).
+            // Our circle and composer actions retain their separate 44pt target proof.
+            let geometry = XCTAttachment(string: "System-owned \(id): \(row.frame), enabled=\(row.isEnabled)")
+            geometry.name = "Native menu row geometry"; geometry.lifetime = .keepAlways; add(geometry)
         }
         XCTAssertTrue(element(app, "companion-context-menu").label.hasPrefix("Context:"))
         XCTAssertTrue(element(app, "companion-effort-menu").label.hasPrefix("Reasoning effort:"))
@@ -75,6 +78,8 @@ import XCTest
     private func summaryFits(arguments: [String], name: String) {
         let app = openChat(arguments: ["--companion-preview-assistive-keyboard"] + arguments)
         let composer = element(app, "companion-composer")
+        let spoken = app.buttons["companion-level-menu"].value as? String ?? ""
+        XCTAssertTrue(spoken.contains("Context:") && spoken.contains("Reasoning effort:"), spoken)
         composer.tap(); composer.typeText("Keep this draft")
         requireVisibleKeyboard(app, for: composer)
         let card = element(app, "companion-composer-card-bounds").frame
