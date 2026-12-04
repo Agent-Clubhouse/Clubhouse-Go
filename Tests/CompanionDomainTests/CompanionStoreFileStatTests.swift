@@ -22,7 +22,11 @@ import Testing
         let requests = service.requests
         await store.requestFileStats(["sample.md", "missing.md"], in: scope)
         #expect(service.requests == requests) // no request/debounce on navigation return
+        store.apply(.upsert(target, .message(.init(id: "stream", role: .assistant, text: "First chunk")), sequence: nil))
+        store.apply(.textDelta(target, messageID: "stream", text: " and another chunk", sequence: nil))
         #expect(store.fileStatScope(for: target) == scope)
+        await store.requestFileStats(["sample.md"], in: scope)
+        #expect(service.requests == requests) // stream chunks never republish/retire stat metadata
         store.shutdown()
     }
 

@@ -96,8 +96,11 @@ private struct CompanionContentPreviews: ViewModifier {
             #endif
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
             .onChange(of: roots) { _, _ in invalidateDetails() }
-            .onChange(of: scope) { previous, _ in
-                if let previous { store.retireFileStatScope(previous) }
+            .onChange(of: scope) { previous, current in
+                // Navigation keeps cached sessions. Only replacing this snapshot's roots retires it.
+                guard let previous, let current, previous.target == current.target,
+                      previous.sessionID == current.sessionID, previous.roots != current.roots else { return }
+                store.retireFileStatScope(previous)
             }
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
