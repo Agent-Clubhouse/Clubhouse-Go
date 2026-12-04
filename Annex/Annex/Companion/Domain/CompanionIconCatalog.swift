@@ -22,8 +22,8 @@ nonisolated struct CompanionIconCatalog: Codable, Sendable, Equatable {
         var result = await Self.inline(projects: omitted.contains("projectIcons") ? nil : snapshot.payload?["projectIcons"],
                                        agents: omitted.contains("agentIcons") ? nil : snapshot.payload?["agentIcons"],
                                        host: host, store: store)
-        if !omitted.contains("projectIcons"), case .object? = snapshot.payload?["projectIcons"] {} else { result.projects = projects }
-        if !omitted.contains("agentIcons"), case .object? = snapshot.payload?["agentIcons"] {} else { result.agents = agents }
+        if omitted.contains("projectIcons") { result.projects = projects }
+        if omitted.contains("agentIcons") { result.agents = agents }
         await store.setReferences(result.references, for: host)
         return result
     }
