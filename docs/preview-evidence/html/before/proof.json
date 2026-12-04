@@ -1,0 +1,63 @@
+{
+  "head": "d6a87a10169f3457b5739df976890a96cc7faee8",
+  "productBase": "079796efcaacfd11860f74ea1ff2bcafe765cc50",
+  "fixtureSourceCommit": "b515840c2690c2ab655f6e391ae2834b1d9582a9",
+  "summary": {
+    "devicesAndConfigurations": [
+      {
+        "device": {
+          "architecture": "arm64",
+          "deviceId": "58F5B764-7AB6-49C1-B473-13522D9E2101",
+          "deviceName": "go-previews-26.5",
+          "modelName": "iPhone 17 Pro",
+          "osBuildNumber": "23F73",
+          "osVersion": "26.5",
+          "platform": "iOS Simulator"
+        },
+        "expectedFailures": 0,
+        "failedTests": 0,
+        "passedTests": 1,
+        "skippedTests": 0,
+        "testPlanConfiguration": {
+          "configurationId": "1",
+          "configurationName": "Test Scheme Action"
+        }
+      }
+    ],
+    "environmentDescription": "ClubhouseGo \u00b7 Built with macOS 26.5.2",
+    "expectedFailures": 0,
+    "failedTests": 0,
+    "finishTime": 1796343444.272,
+    "passedTests": 1,
+    "result": "Passed",
+    "skippedTests": 0,
+    "startTime": 1796343411.292,
+    "statistics": [],
+    "testFailures": [],
+    "title": "Test - ClubhouseGo",
+    "topInsights": [],
+    "totalTestCount": 1
+  },
+  "captures": {
+    "d-agent-dashboard-before.png": {
+      "sha256": "48fa7c54504a8cfd2b20385cc86756b0967e538b0c67de88503d2cfb5d53f2de",
+      "timestamp": 1796343443.294,
+      "test": "CompanionHTMLChatBeforeUITests/testMatchingHTMLSourcesOnSampleDesktop()"
+    },
+    "c-inline-report-before.png": {
+      "sha256": "fcaccc3fcc90b6bfd8609e89e8649845a065814afe1a912958e2d9751a9dea14",
+      "timestamp": 1796343438.741,
+      "test": "CompanionHTMLChatBeforeUITests/testMatchingHTMLSourcesOnSampleDesktop()"
+    },
+    "b-web-font-image-before.png": {
+      "sha256": "7e25e2377c56ee7cbe9aa8f72a6a8c11ae89ae4a1dc8175561464df4f78e1159",
+      "timestamp": 1796343434.226,
+      "test": "CompanionHTMLChatBeforeUITests/testMatchingHTMLSourcesOnSampleDesktop()"
+    },
+    "a-cdn-chart-before.png": {
+      "sha256": "30d7999ed3d46a25a8504a8f42867fadf0d983255dc3c97e628e5cf4413d52e2",
+      "timestamp": 1796343429.805,
+      "test": "CompanionHTMLChatBeforeUITests/testMatchingHTMLSourcesOnSampleDesktop()"
+    }
+  }
+}
