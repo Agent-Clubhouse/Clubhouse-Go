@@ -49,6 +49,7 @@ import XCTest
         element(app, "remote-role-mode").tap(); app.buttons["Allow"].tap()
         app.buttons["remote-role-save"].tap()
         XCTAssertTrue(app.staticTexts["Role saved."].waitForExistence(timeout: 10))
+        XCTAssertTrue(scrollTo(app.staticTexts["Role saved."], in: app, maxSwipes: 8))
         XCTAssertTrue(element(app, "remote-role-mode").label.contains("Allow"))
         capture(app, "741 role saved — confirmed outcome and fresh view")
     }
@@ -87,6 +88,7 @@ import XCTest
         XCTAssertTrue(scrollTo(save, in: app, maxSwipes: 8)); save.tap()
         XCTAssertTrue(app.staticTexts["Waiting for the human to approve this exact handoff."].waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["Handoff accepted"].exists)
+        XCTAssertTrue(scrollTo(app.staticTexts["Waiting for the human to approve this exact handoff."], in: app, maxSwipes: 8))
         capture(app, "741 handoff Ask — tool refusal is not success")
     }
 }
