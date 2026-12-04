@@ -15,7 +15,7 @@ struct CompanionHTMLFullViewButton: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Full view leaves the preview sandbox and may load remote content. It opens only this \(partial ? "partial " : "")snapshot.").font(.caption).foregroundStyle(.secondary)
-            Button("Open in browser / full view", systemImage: "safari") {
+            Button("Open in browser (leaves the sandbox)", systemImage: "safari") {
                 willOpen()
                 preparing = true
                 Task {

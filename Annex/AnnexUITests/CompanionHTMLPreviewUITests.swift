@@ -100,7 +100,7 @@ import CryptoKit
             XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remote").firstMatch.exists)
             XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remember").firstMatch.exists)
             XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
-            XCTAssertTrue(app.buttons["Open in browser / full view"].exists)
+            XCTAssertTrue(app.buttons["Open in browser (leaves the sandbox)"].exists)
             capture(app, name: "Shared fixture \(name) remote unavailable by policy")
             app.navigationBars.buttons.element(boundBy: 0).tap()
         }
