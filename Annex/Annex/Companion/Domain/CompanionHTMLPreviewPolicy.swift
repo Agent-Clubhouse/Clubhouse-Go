@@ -14,7 +14,7 @@ nonisolated enum CompanionHTMLPreviewPolicy {
         #if DEBUG
         ProcessInfo.processInfo.arguments.contains("--companion-preview") && ProcessInfo.processInfo.arguments.contains("--companion-preview-html-sandbox")
         #else
-        false
+        true
         #endif
     }
     static func isHTML(_ content: CompanionContent) -> Bool {
