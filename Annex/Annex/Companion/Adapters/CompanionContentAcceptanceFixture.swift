@@ -54,6 +54,10 @@ import UniformTypeIdentifiers
         return data
     }()
     static var history: CompanionHistory {
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-html-chat") {
+            return .init(items: [.message(.init(id: "html-chat-acceptance", role: .assistant,
+                text: "Synthetic HTML files: `a-cdn-chart.html`, `b-web-font-image.html`, `c-inline-report.html`, `d-agent-dashboard.html`."))], contentRoots: .init(anyPath: true))
+        }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-archive-media") {
             return .init(items: [.message(.init(id: "archive-media-acceptance", role: .assistant,
                 text: "Synthetic files: `sample.zip`, `paths.zip`, `limited.zip`, `sample.wav`, `sample.mp4`, `partial.wav`, `invalid.wav`."))], contentRoots: .init(anyPath: true))
@@ -88,6 +92,8 @@ import UniformTypeIdentifiers
     /// The desktop's chat-link answers for the links above and the entries of the folders it lists.
     static func resolve(_ href: String) -> CompanionLinkTarget {
         switch href {
+        case _ where CompanionHTMLFixtureSample.sources[href] != nil:
+            return .file(path: href, name: href, kind: "text", size: CompanionHTMLFixtureSample.sources[href]!.utf8.count)
         case "sample.zip", "paths.zip", "limited.zip", "sample.wav", "sample.mp4", "partial.wav", "invalid.wav":
             return .file(path: href, name: href, kind: href.hasSuffix("zip") ? "zip" : href.hasSuffix("mp4") ? "video" : "audio", size: nil)
         case _ where structuredSources[href] != nil:
@@ -122,6 +128,9 @@ import UniformTypeIdentifiers
     static func content(path: String) throws -> CompanionContent {
         let name = (path as NSString).lastPathComponent
         switch path {
+        case _ where CompanionHTMLFixtureSample.sources[path] != nil:
+            let text = CompanionHTMLFixtureSample.sources[path]!
+            return .init(kind: "text", name: name, mimeType: "text/html", size: text.utf8.count, text: text)
         case "sample.zip", "paths.zip", "limited.zip":
             let sample = try CompanionZIPFixtureSample.value(path == "sample.zip" ? "regular" : path == "paths.zip" ? "traversal-names" : "oversized-listed-count")
             let listing = try CompanionZIPListing(json: sample, capabilityAvailable: true)
