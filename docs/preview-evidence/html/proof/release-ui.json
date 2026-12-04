@@ -1,0 +1,52 @@
+{
+  "sourceHead": "896d4739d997fd90f9229fc28ca4e73ad5672ae5",
+  "configuration": "Release, ENABLE_TESTABILITY=YES; no signing override/settings edits",
+  "launchArguments": [],
+  "device": "owned iPhone 17 Pro simulator, iOS 26.5 (23F73)",
+  "tests": {
+    "passedTests": 3,
+    "failedTests": 0,
+    "skippedTests": 0,
+    "expectedFailures": 0
+  },
+  "coverage": [
+    "all four shared chat acceptance pages and exact Source hashes",
+    "native Safari Close preserves existing file sheet and exact Source",
+    "offered page-sheet swipe preserves exact Source",
+    "same file reopens a fresh owned Safari session and Close preserves Source"
+  ],
+  "nativeCleanupMethod": "Native lsof on owned app PID from owned simulator launchctl; native loopback TCP positive/refused controls; owned snapshot count before app teardown",
+  "sessions": [
+    {
+      "firstSeen": 1796360205.321131,
+      "nativeTCPPositiveControl": 0,
+      "ownedCopySeen": true,
+      "stoppedWhileAppAlive": true,
+      "cleanupWhileAppAlive": true,
+      "nativeTCPAfterDismiss": 61,
+      "closedObservedAt": 1796360209.453341
+    },
+    {
+      "firstSeen": 1796360231.7600288,
+      "nativeTCPPositiveControl": 0,
+      "ownedCopySeen": true,
+      "stoppedWhileAppAlive": true,
+      "cleanupWhileAppAlive": true,
+      "nativeTCPAfterDismiss": 61,
+      "closedObservedAt": 1796360237.452065
+    },
+    {
+      "firstSeen": 1796360242.407039,
+      "nativeTCPPositiveControl": 0,
+      "ownedCopySeen": true,
+      "stoppedWhileAppAlive": true,
+      "cleanupWhileAppAlive": true,
+      "nativeTCPAfterDismiss": 61,
+      "closedObservedAt": 1796360246.498732
+    }
+  ],
+  "observerErrors": [],
+  "ownedCopyFinalCount": 0,
+  "noKnownFailureException": true,
+  "allCompilesAndSimulatorRunsThroughGoSlot": true
+}
