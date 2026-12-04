@@ -445,6 +445,24 @@ import Darwin
                 let previousBridges = Array(bridges.dropLast())
                 let previousSDKTelemetry = Array(sdkTelemetry.dropLast())
                 let diagnostic = Task { @MainActor in
+                    if ProcessInfo.processInfo.environment["SCENE_CAPTURE_EDGE"] == "1" {
+                        // Allocation investigation only: freeze this owned test process at the
+                        // first client-only lifetime edge so the external watcher can inspect it.
+                        for _ in 0..<200 {
+                            do { try await Task.sleep(for: .milliseconds(5)) } catch { return }
+                            let addresses = previousClients.compactMap { weak -> String? in
+                                guard let value = weak.value else { return nil }
+                                return String(describing: Unmanaged.passUnretained(value).toOpaque())
+                            }
+                            if addresses.isEmpty { return }
+                            if previousRuntimes.allSatisfy({ $0.value == nil }), previousBridges.allSatisfy({ $0.value == nil }) {
+                                print("SCENE_EDGE pid=\(getpid()) clients=\(addresses.joined(separator: ",")) sdkTelemetry=\(previousSDKTelemetry.filter { $0.value != nil }.count)")
+                                fflush(stdout)
+                                raise(SIGSTOP)
+                                break
+                            }
+                        }
+                    }
                     do { try await Task.sleep(for: .seconds(5)) } catch { return }
                     let addresses = previousClients.compactMap { weak -> String? in
                         guard let value = weak.value else { return nil }
