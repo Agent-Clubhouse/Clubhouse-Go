@@ -124,6 +124,31 @@ import XCTest
         assertApplyCount(1, in: app)
         capture(app, "Execution policy — stale draft and current values")
     }
+    func testChangingTheOtherAxisAfterARefusalRequiresReviewAgain() {
+        let app = open(["--companion-preview-execution-policy-stale"])
+        let sandbox = app.buttons["agent-settings-sandbox"]
+        sandbox.tap(); app.buttons["Full filesystem access"].tap(); app.buttons["Apply policy"].tap()
+        let current = app.descendants(matching: .any).matching(identifier: "agent-settings-policy-current").firstMatch
+        XCTAssertTrue(scrollTo(current, in: app, maxSwipes: 5))
+        XCTAssertTrue(current.label.contains("Workspace write"))
+        let approval = app.buttons["agent-settings-approval-policy"]
+        XCTAssertTrue(scrollTo(approval, in: app, up: true, maxSwipes: 5))
+        approval.tap(); app.buttons["Ask before commands"].tap()
+        XCTAssertTrue(app.buttons["Apply policy"].waitForExistence(timeout: 5), "A retained refused field cannot be silently sent with another choice")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Sandbox: Full filesystem access")).firstMatch.exists)
+        cancelPolicyConfirmation(app)
+        assertApplyCount(1, in: app)
+        XCTAssertTrue(sandbox.label.contains("Full filesystem access"))
+        capture(app, "Execution policy — refused draft needs another explicit Apply")
+    }
+    func testResetWarningExplainsPotentiallyBroaderDesktopDefaults() {
+        let app = open()
+        app.buttons["agent-settings-sandbox"].tap(); app.buttons["Default"].tap()
+        XCTAssertTrue(app.buttons["Apply policy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "broader than the current value, up to full access")).firstMatch.exists)
+        cancelPolicyConfirmation(app)
+        assertApplyCount(0, in: app)
+    }
     func testLostReplyChecksTheOriginalRequestBeforeAnotherEdit() {
         let app = open(["--companion-preview-execution-policy-unknown"])
         app.buttons["agent-settings-sandbox"].tap(); app.buttons["Workspace write"].tap()
