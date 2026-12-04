@@ -138,12 +138,15 @@ nonisolated public struct AnnexGroupRoleChange: Sendable, Equatable {
     }
     public var json: AnnexJSON {
         get throws {
-            guard Self.validOperationID(operation), Self.validText(groupID), Self.validText(agentID), AnnexFullEvent.isDigest(revision) else {
+            guard Self.validOperationID(operation), Self.validText(groupID), Self.validText(agentID), Self.validRevision(revision) else {
                 throw AnnexTransportError.malformedResponse
             }
             return .object(["version": .integer(1), "operation": .string(operation), "groupProjectId": .string(groupID),
                 "agentId": .string(agentID), "role": .string(role.rawValue), "mode": .string(mode.rawValue), "revision": .string(revision)])
         }
+    }
+    public static func validRevision(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
     public static func validOperationID(_ value: String) -> Bool {
         value.utf8.count == 36 && value == value.lowercased() && UUID(uuidString: value) != nil

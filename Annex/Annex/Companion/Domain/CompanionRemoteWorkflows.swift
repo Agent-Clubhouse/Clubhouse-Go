@@ -189,7 +189,7 @@ struct CompanionGroupRolesView: Sendable, Equatable {
         guard fields["version"] == .integer(1), fields["capability"] == .string("human-group-roles-v1"),
               fields["groupProjectId"] == .string(groupID) else { throw AnnexTransportError.malformedResponse }
         revision = try RemoteWorkflowJSON.text(fields["revision"])
-        guard AnnexFullEvent.isDigest(revision) else { throw AnnexTransportError.malformedResponse }
+        guard AnnexGroupRoleChange.validRevision(revision) else { throw AnnexTransportError.malformedResponse }
         self.groupID = groupID
         func mode(_ value: AnnexJSON?) throws -> Mode {
             guard let mode = value?.string.flatMap(Mode.init(rawValue:)) else { throw AnnexTransportError.malformedResponse }; return mode
@@ -222,7 +222,7 @@ struct CompanionGroupRoleOutcome: Sendable, Equatable {
         if fields["applied"] == .null { applied = nil } else { applied = try RemoteWorkflowJSON.bool(fields["applied"]) }
         error = try fields["error"].map { value in
             let code = try RemoteWorkflowJSON.text(value)
-            guard code.hasPrefix("group_roles_"), code.utf8.allSatisfy({ (97...122).contains($0) || $0 == 95 }) else { throw AnnexTransportError.malformedResponse }
+            guard code.hasPrefix("group_roles_"), code.utf8.count > 12, code.utf8.allSatisfy({ (97...122).contains($0) || $0 == 95 }) else { throw AnnexTransportError.malformedResponse }
             return code
         }
         observed = try fields["observed"].map { value in

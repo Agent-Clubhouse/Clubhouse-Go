@@ -104,3 +104,16 @@ import Testing
         #expect(refused.applied == false && refused.error == "group_roles_stale")
     }
 }
+
+
+extension CompanionRemoteWorkflowDecodingTests {
+    @Test func roleRevisionsUseTheDeclaredRawHexHandle() throws {
+        for revision in ["sha256:" + String(repeating: "a", count: 64), String(repeating: "A", count: 64), "short"] {
+            let change = AnnexGroupRoleChange(operation: "00000000-0000-4000-8000-000000000001", groupID: "phone_roles",
+                agentID: "durable_sleepy", role: .lead, mode: .ask, revision: revision)
+            #expect(throws: AnnexTransportError.self) { try change.json }
+            let invalid = try replacing(body("group-roles-v1.json", "view"), key: "revision", with: .string(revision))
+            #expect(throws: AnnexTransportError.self) { try CompanionGroupRolesView(json: invalid, groupID: "phone_roles") }
+        }
+    }
+}
