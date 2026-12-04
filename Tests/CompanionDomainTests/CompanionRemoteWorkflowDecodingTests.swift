@@ -30,7 +30,7 @@ import Testing
                 try CompanionHandoffPage(json: original, agentID: agent, epoch: currentEpoch)
             }
         }
-        let row = try #require(original["handoffs"]?.arrayValue.first)
+        let row = try #require(original["handoffs"].arrayValue.first)
         for rows in [Array(repeating: row, count: 2), Array(repeating: row, count: 51)] {
             #expect(throws: AnnexTransportError.self) {
                 try CompanionHandoffPage(json: replacing(original, key: "handoffs", with: .array(rows)), agentID: "durable_sleepy", epoch: epoch)
