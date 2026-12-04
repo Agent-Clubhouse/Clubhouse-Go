@@ -259,3 +259,15 @@ explicitly on MainActor; Store's empty ARC-only deinit and concrete constructors
 Trust UUIDs are host-keyed. A String host-ID set blocks new stat leases while replacement
 pairing credentials are being registered; completing registration rotates that host's UUID
 again. Pairing or epoch changes leave unrelated hosts' metadata intact.
+
+Cold-launch appearance (#644) adds a value-only cache wrapper around optional UserDefaults
+to Preferences and LiveService. The stored DTO graph is theme RGB numbers, String/enum
+values, icon-reference metadata, Date and CoW maps/arrays; Preferences additionally keeps
+bounded Data to skip decoding unchanged snapshots. No decoded image, UI callback, view,
+credential, registry or transport is persisted. Runtime copies the cache value into its
+service; lifecycle and Store constructor captures remain the reviewed UI-free service.
+Their existing empty ARC-only deinits gain no cleanup work.
+
+| Class | Policy | Reviewed ownership |
+| --- | --- | --- |
+| `CompanionColdAppearanceService` | arc_only | DEBUG-only cache value (optional thread-safe UserDefaults), optional Sendable icon reference, Bool and AsyncStream continuation of value-only events. The stream builder is synchronous and installs no termination callback; no UIKit owner, image, client or registry is retained. Its empty nonisolated deinit does no work. Fixture Store owns only this synthetic service. |
