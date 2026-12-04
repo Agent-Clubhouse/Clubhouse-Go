@@ -126,7 +126,8 @@ private struct CompanionProviderV2Form: View {
                 Section { Text("Resume is unavailable here. The requested runtime is kept. If the desktop cannot preserve it, this change is unavailable. Provider sign-in and quota are not verified here.") }
             }
             .accessibilityIdentifier("provider-flow")
-            .safeAreaInset(edge: .bottom) {
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .safeAreaBar(edge: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Button("Review change") { proxy.scrollTo("provider-v2-review", anchor: .top) }
@@ -138,7 +139,7 @@ private struct CompanionProviderV2Form: View {
                     Text(applyReason).font(.caption).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("provider-apply-reason")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading).padding(12).background(.regularMaterial)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
         }
         .confirmationDialog("Start a new session?", isPresented: $confirmStart, titleVisibility: .visible) {

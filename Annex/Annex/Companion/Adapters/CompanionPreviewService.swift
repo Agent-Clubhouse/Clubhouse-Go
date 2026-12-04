@@ -1493,6 +1493,13 @@ import ClubhouseTransport
     }
     func diff(of file: CompanionChangedFile, in project: CompanionProjectTarget) async throws -> CompanionFileDiff {
         try await Task.sleep(for: .milliseconds(200))
+        #if DEBUG && canImport(UIKit)
+        if CompanionPinnedBarsFixture.showsDiff, file.status == .modified {
+            let original = (1...80).map { "let sample\($0) = \($0)" }.joined(separator: "\n")
+            let modified = (1...80).map { "let sample\($0) = \($0 + 100)" }.joined(separator: "\n")
+            return .make(path: file.path, original: original, modified: modified)
+        }
+        #endif
         switch file.status {
         case .added: return .make(path: file.path, original: "", modified: "struct ProjectPage {\n    var finished: [Run]\n}\n")
         case .deleted: return .make(path: file.path, original: "# Old notes\n\nNothing to keep.\n", modified: nil)
@@ -1505,6 +1512,24 @@ import ClubhouseTransport
                          modified: (["struct Conversation {"] + edited + ["}"]).joined(separator: "\n"))
         }
     }
+    #if DEBUG && canImport(UIKit)
+    func fullEvent(_ reference: CompanionEventReference, target: CompanionTarget) async throws -> AnnexFullEvent {
+        guard CompanionPinnedBarsFixture.showsFullReview, reference == CompanionPinnedBarsFixture.reference,
+              target == Self.target else {
+            throw CompanionServiceError.unavailable("Reconnect to the latest desktop to review this event in full.")
+        }
+        guard case .object(var event) = reference.event else { throw AnnexTransportError.malformedResponse }
+        event["data"] = .object([
+            "requestId": .string("sample-full-review"), "toolName": .string("Write"),
+            "rawInput": .object(["content": .string((1...120).map { "Sample permission line \($0). Review content only; no command is sent." }.joined(separator: "\n"))])
+        ])
+        let body: AnnexJSON = .object(["version": .integer(1), "agentId": .string(target.agentID),
+            "sessionId": .string(reference.sessionID), "seq": .integer(reference.sequence),
+            "digest": .string("sha256:" + String(repeating: "a", count: 64)), "event": .object(event)])
+        return try AnnexFullEvent(data: JSONEncoder().encode(body), agentID: target.agentID,
+                                  sessionID: reference.sessionID, sequence: reference.sequence)
+    }
+    #endif
     /// A fake shell that echoes, and a terminal-mode agent's screen.
     func terminal(_ scope: CompanionTerminalScope) throws -> any CompanionTerminalChannel { CompanionPreviewTerminalChannel(scope: scope) }
     private var previewError: CompanionServiceError { .unavailable("Preview only. This action does not contact a desktop.") }

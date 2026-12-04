@@ -169,7 +169,7 @@ struct CompanionFileDiffView: View {
         .companionBackground()
         .navigationTitle(file.name)
         .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .top, spacing: 0) { summary }
+        .safeAreaBar(edge: .top, spacing: 0) { summary }
         .task { await load() }
     }
 
@@ -186,7 +186,6 @@ struct CompanionFileDiffView: View {
         }
         .font(.footnote.monospaced())
         .padding(.horizontal, 16).padding(.vertical, 8)
-        .background(.bar)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("diff-summary")
     }
@@ -223,6 +222,7 @@ struct CompanionDiffLinesView: View {
                 .frame(minHeight: geometry.size.height, alignment: .top)
             }
             .accessibilityIdentifier("diff-lines")
+            .scrollEdgeEffectStyle(.soft, for: .top)
         }
         .font(Font(font))
     }

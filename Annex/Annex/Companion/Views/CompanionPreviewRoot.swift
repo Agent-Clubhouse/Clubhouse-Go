@@ -48,6 +48,8 @@ struct CompanionPreviewRoot: View {
     var body: some View {
         if ProcessInfo.processInfo.arguments.contains("--mobile-links-ui-testing") {
             CompanionLinkTapFixture(store: store)
+        } else if CompanionPinnedBarsFixture.isEnabled {
+            CompanionPinnedBarsFixture(store: store)
         } else if CompanionConversationHeaderFixture.isEnabled {
             CompanionConversationHeaderFixture()
         } else if CompanionRecoveryFixture.isEnabled {
