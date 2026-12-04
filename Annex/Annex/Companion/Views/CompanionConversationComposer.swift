@@ -69,7 +69,7 @@ struct CompanionConversationComposer: View {
     }
     private var sendEnabled: Bool { store.canSend(target) && hasMessage }
     private var draft: Binding<String> {
-        Binding(get: { store.drafts[target] ?? "" }, set: { store.drafts[target] = $0 })
+        Binding(get: { store.drafts[target] ?? "" }, set: { store.setDraft($0, for: target) })
     }
     /// Text edits, including undo/redo, always preserve their literal text. Return completion is an input action.
     private var composerText: Binding<String> {

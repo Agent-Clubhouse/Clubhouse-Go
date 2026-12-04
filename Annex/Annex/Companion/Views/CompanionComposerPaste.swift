@@ -91,6 +91,9 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
         private var initialSelection: NSRange?
         private weak var cachedTextView: UITextView?
         private weak var discoveryRoot: UIView?
+        private struct WeakView { weak var view: UIView? }
+        private var hookDiscoveryPath: [WeakView] = []
+        private var inputDiscoveryPath: [WeakView] = []
         private(set) var textViewSearchCount = 0
 
         override init(frame: CGRect) {
@@ -148,12 +151,16 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
         /// UIKit can replace or reparent SwiftUI's input; that invalidates discovery, never its one-shot bookmark.
         private func resolvedTextView() -> UITextView? {
             if let textView = cachedTextView, let discoveryRoot,
-               textView.window === window, isDescendant(of: discoveryRoot), textView.isDescendant(of: discoveryRoot),
+               textView.window === window,
+               Self.matches(hookDiscoveryPath, from: self, through: discoveryRoot),
+               Self.matches(inputDiscoveryPath, from: textView, through: discoveryRoot),
                textView.convert(textView.bounds, to: nil).intersects(convert(bounds, to: nil)) {
                 return textView
             }
             cachedTextView = nil
             discoveryRoot = nil
+            hookDiscoveryPath = []
+            inputDiscoveryPath = []
             let found = findTextView()
             cachedTextView = found
             return found
@@ -168,11 +175,33 @@ struct CompanionComposerPasteHook: UIViewRepresentable {
                 guard let current = ancestor else { return nil }
                 if let match = Self.firstTextView(in: current, overlapping: frame) {
                     discoveryRoot = current
+                    hookDiscoveryPath = Self.path(from: self, through: current)
+                    inputDiscoveryPath = Self.path(from: match, through: current)
                     return match
                 }
                 ancestor = current.superview
             }
             return nil
+        }
+
+        private static func path(from view: UIView, through root: UIView) -> [WeakView] {
+            var result: [WeakView] = [], current: UIView? = view
+            while let next = current {
+                result.append(.init(view: next))
+                if next === root { return result }
+                current = next.superview
+            }
+            return []
+        }
+
+        private static func matches(_ path: [WeakView], from view: UIView, through root: UIView) -> Bool {
+            guard !path.isEmpty, path.last?.view === root else { return false }
+            var current: UIView? = view
+            for ancestor in path {
+                guard let original = ancestor.view, current === original else { return false }
+                current = original.superview
+            }
+            return true
         }
 
         private static func firstTextView(in view: UIView, overlapping frame: CGRect) -> UITextView? {

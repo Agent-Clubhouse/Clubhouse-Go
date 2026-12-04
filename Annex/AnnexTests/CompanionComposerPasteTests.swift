@@ -139,6 +139,33 @@ import UIKit
         #expect(original.selectedRange == originalSelection, "Moving back must not replay the stale bookmark")
     }
 
+    @Test func reparentedHookDiscoversTheNearerEditorWhileTheOldEditorStaysAlive() throws {
+        let (window, previous, root, original, hook, coordinator) = try selectionFixture()
+        defer {
+            withExtendedLifetime(coordinator) {}
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
+        }
+        // Initially the nearest editor lives at the common root, outside the hook's own container.
+        let a = UIView(frame: root.bounds), b = UIView(frame: root.bounds)
+        root.addSubview(a); root.addSubview(b)
+        a.addSubview(hook)
+        hook.attach()
+        #expect(original.pasteDelegate === coordinator)
+        let before = hook.textViewSearchCount
+        let replacement = UITextView(frame: original.frame)
+        replacement.text = "New owner"
+        b.addSubview(replacement)
+        b.addSubview(hook)
+        hook.attach()
+        #expect(original.window === window, "The original overlapping editor must remain alive in the same window/root")
+        #expect(original.frame == replacement.frame)
+        #expect(replacement.pasteDelegate === coordinator, "Paste and hardware Return must follow the new nearest native owner")
+        #expect(hook.textViewSearchCount > before)
+        let after = hook.textViewSearchCount
+        hook.attach()
+        #expect(hook.textViewSearchCount == after, "The new owner is cached after re-discovery")
+    }
+
     @Test func offersPasteForImagesOnlyInTheHookedComposer() throws {
         let (composer, composerWindow) = try textView(hooked: true)
         let (other, otherWindow) = try textView(hooked: false)

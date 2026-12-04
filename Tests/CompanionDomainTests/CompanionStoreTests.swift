@@ -464,7 +464,8 @@ import ClubhouseTransport
         store.apply(.hosts([host(id: "host-a")]))
         #expect(store.drafts[target] == "Saved across launch")
         store.drafts[target] = "Updated draft"
-        #expect(persistence.values[target] == "Saved across launch", "Typing waits for the debounce or a durability boundary")
+        #expect(persistence.values[target] == "Updated draft", "Every edit has an immediate recovery record")
+        #expect(persistence.saveCount == 0, "Whole-dictionary compaction waits for a pause or checkpoint")
         await store.sendDraft(to: target)
         #expect(persistence.values[target] == "")
         #expect(persistence.saveCount == 1, "Sending synchronously persists the cleared draft")
@@ -801,7 +802,9 @@ import ClubhouseTransport
 @MainActor private final class TestDraftPersistence: CompanionDraftPersistence {
     var values: [CompanionTarget: String] = [:]
     var saveCount = 0
+    var recordCount = 0
     func load() -> [CompanionTarget: String] { values }
+    func record(_ text: String?, for target: CompanionTarget) { recordCount += 1; values[target] = text }
     func save(_ drafts: [CompanionTarget: String]) { saveCount += 1; values = drafts }
 }
 
@@ -812,11 +815,12 @@ extension CompanionStoreTests {
         let store = CompanionStore(service: TestCompanionService(), draftPersistence: persistence, clock: clock.clock)
         defer { store.stop() }
         for count in 1...50 {
-            store.drafts[target] = String(repeating: "🙂", count: count)
+            store.setDraft(String(repeating: "🙂", count: count), for: target)
             await clock.waitForSleepers()
             clock.advance(by: .milliseconds(10))
         }
         #expect(persistence.saveCount == 0)
+        #expect(persistence.recordCount == 50, "Recovery never waits for compaction")
         clock.advance(by: .milliseconds(489))
         for _ in 0..<10 { await Task.yield() }
         #expect(persistence.saveCount == 0)

@@ -891,6 +891,7 @@ nonisolated private enum SceneFixtureValues { static let expiry = Date(timeInter
     var values: [CompanionTarget: String] = [:]
     var saveCount = 0
     func load() -> [CompanionTarget: String] { values }
+    func record(_ text: String?, for target: CompanionTarget) { values[target] = text }
     func save(_ drafts: [CompanionTarget: String]) { saveCount += 1; values = drafts }
 }
 

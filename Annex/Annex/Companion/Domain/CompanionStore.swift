@@ -34,7 +34,7 @@ import Observation
         didSet { if selection != oldValue { flushDrafts(); reloadSelectionIfStale() } }
     }
     var drafts: [CompanionTarget: String] = [:] {
-        didSet { scheduleDraftSave() }
+        didSet { persistDraftChanges(from: oldValue) }
     }
     /// Images picked for each agent's next message. Kept for this session only, not across launches.
     var attachmentDrafts: [CompanionTarget: [CompanionImageAttachment]] = [:]
@@ -136,6 +136,7 @@ import Observation
     @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
     @ObservationIgnored private var draftSaveGeneration: UInt64 = 0
     @ObservationIgnored private var draftsNeedSaving = false
+    @ObservationIgnored private var draftEditTarget: CompanionTarget?
     @ObservationIgnored private let finishedPersistence: (any CompanionFinishedPersistence)?
     @ObservationIgnored private var listeningTask: Task<Void, Never>?
     private var isShutDown = false
@@ -192,7 +193,34 @@ import Observation
         }
     }
 
-    /// Typing updates memory immediately; encode the whole draft dictionary only after a pause.
+    /// Native edits identify their target, avoiding a scan of unrelated long drafts.
+    func setDraft(_ text: String?, for target: CompanionTarget) {
+        let previous = draftEditTarget
+        draftEditTarget = target
+        defer { draftEditTarget = previous }
+        drafts[target] = text
+    }
+
+    private func persistDraftChanges(from previous: [CompanionTarget: String]) {
+        guard let draftPersistence else { return }
+        var changed = false
+        if let target = draftEditTarget {
+            if let before = previous[target], let after = drafts[target], before.utf8.elementsEqual(after.utf8) { return }
+            if previous[target] == nil, drafts[target] == nil { return }
+            draftPersistence.record(drafts[target], for: target)
+            changed = true
+        } else {
+            // Preserve the dictionary API for bulk replacement and DEBUG fixtures.
+            for (target, text) in drafts where previous[target]?.utf8.elementsEqual(text.utf8) != true {
+                draftPersistence.record(text, for: target)
+                changed = true
+            }
+            for target in previous.keys where drafts[target] == nil { draftPersistence.record(nil, for: target); changed = true }
+        }
+        if changed { scheduleDraftSave() }
+    }
+
+    /// Journal every edit immediately; encode the whole dictionary only after a pause.
     private func scheduleDraftSave() {
         guard draftPersistence != nil else { return }
         draftsNeedSaving = true
@@ -689,7 +717,7 @@ import Observation
                                        timestamp: Date(), delivery: .sending, clientCommandID: commandID,
                                        images: attachments.map { .init(id: $0.id, mimeType: $0.mimeType, width: $0.width, height: $0.height, local: $0.bytes) })
         conversations[target, default: .init()].items.append(.message(message))
-        drafts[target] = ""
+        setDraft("", for: target)
         flushDrafts()
         attachmentDrafts[target] = nil
         let dispatcher = isDispatcher(target)
@@ -698,7 +726,7 @@ import Observation
         if let refusal = await submit(message, to: target, wakeChoice: firstMessageChoice), dispatcher || sleeping || wakeChoice != nil {
             // A session can end after the button was enabled, including while a send is in flight.
             // Keep newer typing; a definitive refusal restores the submitted draft for editing.
-            if (drafts[target] ?? "").isEmpty { drafts[target] = draft }
+            if (drafts[target] ?? "").isEmpty { setDraft(draft, for: target) }
             flushDrafts()
             let current = attachmentDrafts[target] ?? []
             let restored = Set(attachments.map(\.id))
@@ -1961,7 +1989,7 @@ import Observation
     func wake(_ target: CompanionTarget, message: String, choice: CompanionWakeChoice? = nil) async {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, host(for: target)?.connection.canOperate == true else { return }
-        drafts[target] = text
+        setDraft(text, for: target)
         if let choice { wakeMessageChoices[target] = choice }
         selection = target
         await load(target)

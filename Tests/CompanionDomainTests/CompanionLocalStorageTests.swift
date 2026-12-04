@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ClubhouseTransport
 @testable import CompanionDomain
 
 /// The phone's own drafts and finished list in UserDefaults, and the fresh-install reset, each in a private suite.
@@ -40,6 +41,75 @@ import Testing
         #expect(CompanionLocalDrafts(defaults: defaults).load() == [first: "new"])
     }
 
+    @Test func reconstructingBeforeDebounceOrCheckpointRecoversEveryEditAndClear() throws {
+        let (defaults, name) = try suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let persistence = CompanionLocalDrafts(defaults: defaults)
+        persistence.save([first: "A", second: "Unrelated draft"])
+        let clock = AnnexManualClock()
+        let store = CompanionStore(service: CompanionPreviewService(), draftPersistence: persistence, clock: clock.clock)
+        defer { store.stop() }
+        store.setDraft("AB", for: first)
+        // Simulate a crash/restart: no time advance, background, stop, or compaction.
+        let restored = CompanionStore(service: CompanionPreviewService(), draftPersistence: CompanionLocalDrafts(defaults: defaults))
+        defer { restored.stop() }
+        #expect(restored.drafts[first] == "AB")
+        #expect(restored.drafts[second] == "Unrelated draft")
+        store.setDraft("AB e\u{301} 👩🏽‍💻", for: first)
+        #expect(CompanionLocalDrafts(defaults: defaults).load()[first]?.utf8.elementsEqual("AB e\u{301} 👩🏽‍💻".utf8) == true)
+        #expect(defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("clubhouse.companion.draft-edit.v1.") }.count == 1)
+        store.setDraft(nil, for: first)
+        #expect(CompanionLocalDrafts(defaults: defaults).load() == [second: "Unrelated draft"], "A clear cannot resurrect the old compacted A")
+        store.flushDrafts()
+        #expect(CompanionLocalDrafts(defaults: defaults).load() == [second: "Unrelated draft"])
+        #expect(!defaults.dictionaryRepresentation().keys.contains { $0.hasPrefix("clubhouse.companion.draft-edit.v1.") })
+    }
+
+    @Test func journalRecoversWhenTheCompactedSnapshotIsAbsentOrUnreadable() throws {
+        let (defaults, name) = try suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let persistence = CompanionLocalDrafts(defaults: defaults)
+        persistence.record("Latest", for: first)
+        #expect(CompanionLocalDrafts(defaults: defaults).load() == [first: "Latest"])
+        defaults.set(Data("not JSON".utf8), forKey: "clubhouse.companion.drafts.v1")
+        #expect(CompanionLocalDrafts(defaults: defaults).load() == [first: "Latest"])
+        persistence.record("Newer", for: first)
+        #expect(CompanionLocalDrafts(defaults: defaults).load() == [first: "Newer"])
+    }
+
+    @Test func representativeTypingEncodesOnlyTheEditedTargetBeforeOneCompaction() async throws {
+        let oldName = "draft-cost-old-\(UUID().uuidString)", newName = "draft-cost-new-\(UUID().uuidString)"
+        let oldDefaults = try #require(DraftMeasuringDefaults(suiteName: oldName))
+        let newDefaults = try #require(DraftMeasuringDefaults(suiteName: newName))
+        defer {
+            oldDefaults.removePersistentDomain(forName: oldName)
+            newDefaults.removePersistentDomain(forName: newName)
+        }
+        let before = CompanionLocalDrafts(defaults: oldDefaults), after = CompanionLocalDrafts(defaults: newDefaults)
+        var drafts: [CompanionTarget: String] = [first: "A"]
+        for index in 1...7 {
+            drafts[.init(hostID: "host", projectID: "project", agentID: "long-\(index)")] = String(repeating: "x", count: 8_192)
+        }
+        before.save(drafts); after.save(drafts)
+        oldDefaults.resetMeasurement(); newDefaults.resetMeasurement()
+        // The previous production path: a whole-dictionary JSON encode/write on every key.
+        for index in 1...50 { drafts[first] = "A" + String(repeating: "B", count: index); before.save(drafts) }
+        let clock = AnnexManualClock()
+        let store = CompanionStore(service: CompanionPreviewService(), draftPersistence: after, clock: clock.clock)
+        defer { store.stop() }
+        for index in 1...50 { store.setDraft("A" + String(repeating: "B", count: index), for: first) }
+        let typing = newDefaults.measurement
+        #expect(typing.writes == 50)
+        #expect(CompanionLocalDrafts(defaults: newDefaults).load() == drafts, "Every edit is already recoverable before compaction")
+        await clock.waitForSleepers()
+        clock.advance(by: .milliseconds(500))
+        for _ in 0..<100 where newDefaults.measurement.writes < 51 { await Task.yield() }
+        let legacy = oldDefaults.measurement, compacted = newDefaults.measurement
+        #expect(legacy.writes == 50 && compacted.writes == 51)
+        #expect(compacted.bytes < legacy.bytes / 20, "Bounded fixture: seven inactive 8 KiB drafts plus 50 edits to one short draft")
+        print("DRAFT832_COST legacyWrites=\(legacy.writes) legacyEncodedBytes=\(legacy.bytes) journalWrites=\(typing.writes) journalEncodedBytes=\(typing.bytes) totalWrites=\(compacted.writes) totalEncodedBytes=\(compacted.bytes)")
+    }
+
     @Test func finishedRunsRoundTrip() throws {
         let (defaults, name) = try suite()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -78,5 +148,20 @@ import Testing
     @Test func deletingAMissingKeychainServiceIsHarmless() {
         // A service no app uses: nothing to delete, and nothing thrown.
         CompanionInstallReset.deleteGenericPasswords(service: "com.agentclubhouse.tests.\(UUID().uuidString)")
+    }
+}
+
+/// Observe actual adapter Data writes, including journal-key bytes; no timing or mock encoder.
+private final class DraftMeasuringDefaults: UserDefaults, @unchecked Sendable {
+    private let measurementLock = NSLock()
+    private var writes = 0
+    private var bytes = 0
+    var measurement: (writes: Int, bytes: Int) { measurementLock.withLock { (writes, bytes) } }
+    func resetMeasurement() { measurementLock.withLock { writes = 0; bytes = 0 } }
+    override func set(_ value: Any?, forKey name: String) {
+        if let data = value as? Data, name == "clubhouse.companion.drafts.v1" || name.hasPrefix("clubhouse.companion.draft-edit.v1.") {
+            measurementLock.withLock { writes += 1; bytes += data.count + name.utf8.count }
+        }
+        super.set(value, forKey: name)
     }
 }
