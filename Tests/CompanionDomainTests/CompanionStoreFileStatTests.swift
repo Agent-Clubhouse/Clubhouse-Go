@@ -1,0 +1,180 @@
+import Foundation
+import Testing
+@testable import ClubhouseTransport
+@testable import CompanionDomain
+
+@Suite @MainActor struct CompanionStoreFileStatTests {
+    private func fixture() async -> (CompanionStore, StatService, CompanionTarget) {
+        let service = StatService()
+        let store = CompanionStore(service: service)
+        store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
+        let target = CompanionPreviewService.target
+        await store.load(target)
+        return (store, service, target)
+    }
+
+    @Test func returningToConversationReusesConfirmedAndMissingResults() async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        #expect(store.confirmedFilePaths(in: scope).isEmpty) // pending is plain text
+        await store.requestFileStats(["sample.md", "missing.md"], in: scope)
+        #expect(store.confirmedFilePaths(in: scope) == ["sample.md"])
+        let requests = service.requests
+        await store.requestFileStats(["sample.md", "missing.md"], in: scope)
+        #expect(service.requests == requests) // no request/debounce on navigation return
+        store.apply(.upsert(target, .message(.init(id: "stream", role: .assistant, text: "First chunk")), sequence: nil))
+        store.apply(.textDelta(target, messageID: "stream", text: " and another chunk", sequence: nil))
+        #expect(store.fileStatScope(for: target) == scope)
+        await store.requestFileStats(["sample.md"], in: scope)
+        #expect(service.requests == requests) // stream chunks never republish/retire stat metadata
+        store.shutdown()
+    }
+
+    @Test func batchesDeduplicateAndBoundMetadata() async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        let paths = (0..<2_010).map { "sample\($0).md" }
+        await store.requestFileStats(paths + paths, in: scope)
+        #expect(service.requests.count == 10)
+        #expect(service.requests.allSatisfy { $0.count <= 200 && Set($0).count == $0.count })
+        #expect(service.requests.flatMap { $0 }.count == 2_000)
+        store.shutdown()
+    }
+
+    @Test(arguments: ["removal", "pairing", "epoch", "roots", "session"])
+    func trustChangesInvalidateConfirmedAndInflightResults(_ change: String) async throws {
+        let (store, service, target) = await fixture()
+        let old = try #require(store.fileStatScope(for: target))
+        await store.requestFileStats(["sample.md"], in: old)
+        #expect(store.confirmedFilePaths(in: old) == ["sample.md"])
+        service.suspended = true
+        let pending = Task { await store.requestFileStats(["late.md"], in: old) }
+        while service.reply == nil { await Task.yield() }
+        switch change {
+        case "removal":
+            let hosts = store.hosts
+            store.apply(.hosts([])); store.apply(.hosts(hosts))
+        case "pairing": store.invalidateFileStatsForPairing(hostID: target.hostID)
+        case "epoch":
+            var hosts = store.hosts; hosts[0].controlEpoch = "new-epoch"
+            store.apply(.hosts(hosts))
+        case "roots": service.roots = .init(paths: ["/different"]); await store.load(target, force: true)
+        default: service.sessionID = "different-session"; await store.load(target, force: true)
+        }
+        service.reply?.resume(returning: ["late.md"]); service.reply = nil
+        await pending.value
+        service.suspended = false
+        #expect(store.confirmedFilePaths(in: old).isEmpty)
+        let count = service.requests.count
+        await store.requestFileStats(["sample.md"], in: old)
+        #expect(service.requests.count == count) // a retired view cannot revive its authority
+        let fresh = try #require(store.fileStatScope(for: target))
+        #expect(fresh != old)
+        await store.requestFileStats(["sample.md"], in: fresh)
+        #expect(service.requests.count == count + 1)
+        store.shutdown()
+    }
+
+    @Test func archivedScopesAreSeparateAndBounded() async throws {
+        let (store, _, target) = await fixture()
+        let first = try #require(store.fileStatScope(for: target, roots: .init(paths: ["/a"]), sessionID: "a"))
+        await store.requestFileStats(["sample.md"], in: first)
+        let otherRoots = try #require(store.fileStatScope(for: target, roots: .init(paths: ["/b"]), sessionID: "a"))
+        let otherSession = try #require(store.fileStatScope(for: target, roots: .init(paths: ["/a"]), sessionID: "b"))
+        #expect(store.confirmedFilePaths(in: otherRoots).isEmpty)
+        #expect(store.confirmedFilePaths(in: otherSession).isEmpty)
+        for n in 0..<9 {
+            let scope = try #require(store.fileStatScope(for: target, roots: .init(), sessionID: "archive\(n)"))
+            await store.requestFileStats(["sample.md"], in: scope)
+        }
+        #expect(store.confirmedFilePaths(in: first).isEmpty) // global scope budget is eight
+        store.shutdown()
+    }
+
+    @Test func simultaneousRowsShareABatchAndOneCancellationKeepsTheOtherLease() async throws {
+        let (store, service, target) = await fixture()
+        service.suspended = true
+        let scope = try #require(store.fileStatScope(for: target))
+        let first = Task { await store.requestFileStats(["aa.md", "bb.md"], in: scope) }
+        let second = Task { await store.requestFileStats(["bb.md", "cc.md"], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        #expect(service.requests.count == 1)
+        #expect(Set(service.requests[0]) == ["aa.md", "bb.md", "cc.md"])
+        first.cancel()
+        service.reply?.resume(returning: ["aa.md", "bb.md", "cc.md"]); service.reply = nil
+        await first.value; await second.value
+        #expect(store.confirmedFilePaths(in: scope).isSuperset(of: ["bb.md", "cc.md"]))
+        store.shutdown()
+    }
+
+    @Test func hostAndAgentBoundariesCannotReuseConfirmation() async throws {
+        let (store, _, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        await store.requestFileStats(["sample.md"], in: scope)
+        var host = store.hosts[0]; host.id = "other-host"
+        store.apply(.hosts(store.hosts + [host]))
+        for other in [CompanionTarget(hostID: target.hostID, projectID: target.projectID, agentID: "other-agent"),
+                      CompanionTarget(hostID: host.id, projectID: target.projectID, agentID: target.agentID)] {
+            let otherScope = try #require(store.fileStatScope(for: other))
+            #expect(store.confirmedFilePaths(in: otherScope).isEmpty)
+        }
+        store.shutdown()
+    }
+
+    @Test func pairingSuspendsAdmissionAndOtherHostsKeepTheirConfirmation() async throws {
+        let (store, service, target) = await fixture()
+        let original = try #require(store.fileStatScope(for: target))
+        await store.requestFileStats(["sample.md"], in: original)
+        var other = store.hosts[0]; other.id = "other-host"
+        store.apply(.hosts(store.hosts + [other]))
+        store.invalidateFileStatsForPairing(hostID: other.id, inProgress: true)
+        #expect(store.confirmedFilePaths(in: original) == ["sample.md"])
+        store.invalidateFileStatsForPairing(hostID: target.hostID, inProgress: true)
+        #expect(store.fileStatScope(for: target) == nil)
+        let requests = service.requests
+        await store.requestFileStats(["sample.md"], in: original)
+        #expect(service.requests == requests)
+        store.invalidateFileStatsForPairing(hostID: target.hostID)
+        let fresh = try #require(store.fileStatScope(for: target))
+        #expect(fresh != original)
+        #expect(store.confirmedFilePaths(in: fresh).isEmpty)
+        store.shutdown()
+    }
+
+    @Test func canceledViewCannotPublishALateResponse() async throws {
+        let (store, service, target) = await fixture()
+        service.suspended = true
+        let scope = try #require(store.fileStatScope(for: target))
+        let request = Task { await store.requestFileStats(["sample.md"], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        request.cancel()
+        // Deliberately non-cooperative transport: cancellation must still reject this result.
+        service.reply?.resume(returning: ["sample.md"]); service.reply = nil
+        await request.value
+        #expect(store.confirmedFilePaths(in: scope).isEmpty)
+        service.suspended = false
+        await store.requestFileStats(["sample.md"], in: scope)
+        #expect(store.confirmedFilePaths(in: scope) == ["sample.md"])
+        store.shutdown()
+    }
+}
+
+@MainActor private final class StatService: CompanionService {
+    var roots = CompanionContentRoots()
+    var sessionID = "sample-session"
+    var requests: [[String]] = []
+    var suspended = false
+    var reply: CheckedContinuation<Set<String>, Never>?
+    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
+    func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: [], sessionID: sessionID, contentRoots: roots) }
+    func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
+        requests.append(paths)
+        if suspended { return await withCheckedContinuation { reply = $0 } }
+        return Set(paths.filter { $0 != "missing.md" })
+    }
+    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
+    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
+    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
+    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
+    func reconnect(hostID: String) async {}
+}

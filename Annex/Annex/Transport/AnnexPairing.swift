@@ -105,7 +105,8 @@ nonisolated enum AnnexHTTPValidation {
             // Keep a machine code for classification and plain desktop text for the user.
             // Diagnostics classify this error without recording either string.
             let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data)
-            let code = body?["error"]?.string
+            let code = response.status == 404 && body?["code"]?.string == "not_found" && body?["error"]?.string == "content_unavailable"
+                ? "not_found" : body?["error"]?.string
             let safe = code.flatMap { $0.count <= 80 && $0.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) ? $0 : nil }
             if response.status == 429 { return .rateLimited(code: safe, retryAfterSeconds: response.retryAfter) }
             let message = body?["message"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)

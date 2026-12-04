@@ -28,3 +28,10 @@ func rejectedHTTPKeepsPlainMessageWithoutChangingDiagnosticClassification(body: 
     let error = AnnexHTTPValidation.error(.init(status: 503, data: data))
     #expect(error == .rejected(status: 503, code: "pending_overflow", message: String(text.prefix(500))))
 }
+
+@Test func additiveFileNotFoundCodeIsDistinctFromContentRefusal() {
+    let missing = AnnexHTTPValidation.error(.init(status: 404, data: Data(#"{"code":"not_found","error":"content_unavailable"}"#.utf8)))
+    let refused = AnnexHTTPValidation.error(.init(status: 404, data: Data(#"{"error":"content_unavailable"}"#.utf8)))
+    #expect(missing == .rejected(status: 404, code: "not_found"))
+    #expect(refused == .rejected(status: 404, code: "content_unavailable"))
+}

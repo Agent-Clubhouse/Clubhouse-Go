@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
         let arguments = ProcessInfo.processInfo.arguments
         return arguments.contains("--companion-preview") && arguments.contains("--companion-preview-content-acceptance")
     }
+    static var statReleased = false
     static let homeText = "~/.clubhouse/scratch/home.txt"
     static let temporaryText = "/tmp/clubhouse-preview/scratch.txt"
     static let homePDF = "~/.clubhouse/scratch/acceptance.pdf"
@@ -62,6 +63,10 @@ import UniformTypeIdentifiers
             return .init(items: [.message(.init(id: "archive-media-acceptance", role: .assistant,
                 text: "Synthetic files: `sample.zip`, `paths.zip`, `limited.zip`, `sample.wav`, `sample.mp4`, `partial.wav`, `invalid.wav`."))], contentRoots: .init(anyPath: true))
         }
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
+            return .init(items: [.message(.init(id: "sample-file-stat", role: .assistant,
+                text: "Sample files: sample.md and missing.md. Version v0.43.0-beta.10."))], contentRoots: .init(anyPath: true))
+        }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-structured-files") {
             return .init(items: [.message(.init(id: "structured-file-acceptance", role: .assistant,
                 text: "Sample files: `sample.swift`, `sample.json`, `sample.csv`, `partial.json`, `budget.swift`."))], contentRoots: .init(anyPath: true))
@@ -96,6 +101,7 @@ import UniformTypeIdentifiers
             return .file(path: href, name: href, kind: "text", size: CompanionHTMLFixtureSample.sources[href]!.utf8.count)
         case "sample.zip", "paths.zip", "limited.zip", "sample.wav", "sample.mp4", "partial.wav", "invalid.wav":
             return .file(path: href, name: href, kind: href.hasSuffix("zip") ? "zip" : href.hasSuffix("mp4") ? "video" : "audio", size: nil)
+        case "sample.md": return .file(path: href, name: href, kind: "text", size: 16)
         case _ where structuredSources[href] != nil:
             return .file(path: href, name: href, kind: "text", size: structuredSources[href]!.utf8.count)
         case markdownPath, "phone-notes.markdown", "phone-notes.mdx":
@@ -138,6 +144,7 @@ import UniformTypeIdentifiers
         case "sample.wav", "partial.wav", "invalid.wav":
             let bytes = path == "invalid.wav" ? Data("not media".utf8) : audioSample
             return .init(kind: "audio", name: name, mimeType: "audio/wav", size: bytes.count, bytes: bytes, truncated: path == "partial.wav")
+        case "sample.md": return .init(kind: "text", name: name, text: "Sample file text")
         case _ where structuredSources[path] != nil:
             return .init(kind: "text", name: name, size: structuredSources[path]!.utf8.count, text: structuredSources[path], truncated: path == "partial.json")
         case markdownPath, "phone-notes.markdown", "phone-notes.mdx":

@@ -159,6 +159,19 @@ import Testing
         #expect(await h.transport.readRoutes.filter { $0.name == "chatContent" }.isEmpty)
     }
 
+    @Test func structuredMissingLinkAndFileKeepTheMissingPreviewState() async throws {
+        let h = try await Self.harness()
+        defer { h.stop() }
+        await h.transport.failRead("chatLink", .rejected(status: 404, code: "not_found"))
+        await #expect(throws: CompanionLinkError.missing(hostName: "Fixture")) {
+            try await h.store.content(.link("sample.md"), target: h.target)
+        }
+        await h.transport.failRead("chatContent", .rejected(status: 404, code: "not_found"))
+        await #expect(throws: CompanionLinkError.missing(hostName: "Fixture")) {
+            try await h.store.content(.file("sample.md"), target: h.target)
+        }
+    }
+
     @Test func routeRefusalsAreWorded() async throws {
         let h = try await Self.harness()
         defer { h.stop() }
@@ -170,7 +183,7 @@ import Testing
         let unavailable = await refused(.rejected(status: 404, code: "content_unavailable"))
         #expect(unavailable?.contains("can't be previewed from Fixture") == true)
         #expect(unavailable?.contains("Rich chat content is off") == false)
-        #expect(await refused(.rejected(status: 404, code: "not_found")) == CompanionContentReference.linksNeedUpdate)
+        #expect(await refused(.rejected(status: 404, code: "not_found")) == CompanionLinkError.missing(hostName: "Fixture").localizedDescription)
         #expect(await refused(.rejected(status: 400, code: "invalid_query")) == "This link can't be opened from the phone. Open it on Fixture.")
         await h.transport.setRead("chatLink", .object(["version": .integer(1), "type": .string("socket")]))
         await #expect(throws: CompanionServiceError.self) { try await h.store.content(.link("a.md"), target: h.target) }

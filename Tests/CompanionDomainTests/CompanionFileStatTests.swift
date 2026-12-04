@@ -1,0 +1,112 @@
+import Foundation
+import Testing
+@testable import ClubhouseTransport
+@testable import CompanionDomain
+
+@Test func statCacheRequiresConfirmationAndDeduplicatesBoundedBatches() {
+    var cache = CompanionFileStatCache()
+    let generation = cache.begin()
+    let paths = (0..<205).map { "file\($0).md" }
+    let first = cache.nextBatch(paths + paths, generation: generation)
+    #expect(first.count == 200 && Set(first).count == 200)
+    #expect(!cache.isConfirmed("file0.md")) // pending stays text
+    cache.complete(first, confirmed: ["file0.md"], generation: generation)
+    #expect(cache.isConfirmed("file0.md"))
+    #expect(!cache.isConfirmed("file1.md")) // not_found stays text
+    let second = cache.nextBatch(paths, generation: generation)
+    #expect(second == Array(paths.suffix(5)))
+    cache.complete(second, confirmed: [], generation: generation) // unavailable is cached
+    #expect(cache.nextBatch(paths, generation: generation).isEmpty)
+}
+
+@Test func canceledStatGenerationCannotPublishAndCanBeRequestedOnReturn() {
+    var cache = CompanionFileStatCache()
+    let old = cache.begin()
+    let pending = cache.nextBatch(["sample.md"], generation: old)
+    cache.cancel(generation: old)
+    cache.complete(pending, confirmed: ["sample.md"], generation: old)
+    #expect(!cache.isConfirmed("sample.md"))
+    let fresh = cache.begin()
+    #expect(cache.nextBatch(["sample.md"], generation: fresh) == ["sample.md"])
+    cache.complete(["sample.md"], confirmed: ["sample.md"], generation: fresh)
+    #expect(cache.isConfirmed("sample.md"))
+    #expect(!CompanionFileStatCache().isConfirmed("sample.md")) // another conversation has no shared cache
+}
+
+@Test @MainActor func structuredNotFoundUsesExistingMissingFileMessage() {
+    let missing = AnnexTransportError.rejected(status: 404, code: "not_found")
+    let refused = AnnexTransportError.rejected(status: 404, code: "content_unavailable")
+    let expected = CompanionLinkError.missing(hostName: "Sample desktop").localizedDescription
+    #expect(CompanionLiveService.linkErrorMessage(missing, hostName: "Sample desktop") == expected)
+    #expect(CompanionLiveService.contentErrorMessage(missing, reference: .file("sample.md"), hostName: "Sample desktop") == expected)
+    #expect(CompanionLiveService.contentErrorMessage(refused, reference: .file("sample.md"), hostName: "Sample desktop") != expected)
+}
+
+@Test func sharedStatCapabilityRequiresLatestDeclaredRoute() throws {
+    let capability = try ContractFixtures.body("capabilities.json").decode(AnnexCapabilities.self)
+    #expect(capability.supportsChatStat)
+    guard case .object(let fields) = try ContractFixtures.body("capabilities.json") else { Issue.record("Missing capability fields"); return }
+    let variants: [AnnexJSON?] = [nil,
+        .object(["version": .integer(0), "path": .string("/api/v1/mobile/agents/{agentId}/stat")]),
+        .object(["version": .integer(1), "path": .string("/unknown/stat")])]
+    for feature in variants {
+        var value = fields; value["chatStat"] = feature
+        let decoded = try AnnexJSON.object(value).decode(AnnexCapabilities.self)
+        #expect(!decoded.supportsChatStat)
+    }
+}
+
+@Test func sharedStatFixtureIsMetadataOnlyAndMarksMissingPaths() throws {
+    let body = try ContractFixtures.json("chat-stat.json")["found"]?["response"]?["body"]
+    #expect(body?["version"]?.int == 1)
+    let rows = try #require(body?["paths"]).arrayValue
+    let value = try #require(body)
+    #expect(try CompanionFileStatResponse.confirmed(value, requested: ["docs/guide.md", "docs/old.md"]) == ["docs/guide.md"])
+    #expect(try CompanionFileStatResponse.confirmed(value, requested: ["other.md"]).isEmpty)
+    #expect(rows.count == 2)
+    #expect(rows[0]["exists"] == .bool(true))
+    #expect(rows[1]["exists"] == .bool(false))
+    #expect(rows.allSatisfy { $0["bytes"] == nil && $0["text"] == nil })
+}
+
+@Test @MainActor func oldDesktopAndDisabledRichContentNeverStatOrOfferGuessChips() async throws {
+    let store = CompanionStore(service: CompanionPreviewService())
+    let target = CompanionPreviewService.target
+    var hosts = CompanionPreviewService.hosts(now: .now)
+    hosts[0].canStatFiles = false
+    store.apply(.hosts(hosts))
+    #expect(try await store.statFiles(["sample.md"], target: target).isEmpty)
+    #expect(!CompanionContentReference.file("sample.md").statConfirmed(in: .init()))
+    hosts[0].canStatFiles = true; hosts[0].richContentAvailable = false
+    store.apply(.hosts(hosts))
+    #expect(try await store.statFiles(["sample.md"], target: target).isEmpty)
+    hosts[0].richContentAvailable = true
+    store.apply(.hosts(hosts))
+    #expect(try await store.statFiles(["sample.md"], target: target) == ["sample.md"])
+}
+
+@Test func statCacheBoundsItsConversationMetadataBudget() {
+    var cache = CompanionFileStatCache()
+    let generation = cache.begin()
+    let paths = (0..<CompanionFileStatCache.capacity + 1).map { "sample\($0).md" }
+    var attempted = 0
+    while true {
+        let batch = cache.nextBatch(paths, generation: generation)
+        if batch.isEmpty { break }
+        #expect(batch.count <= 200)
+        attempted += batch.count
+        cache.complete(batch, confirmed: [], generation: generation)
+    }
+    #expect(attempted == CompanionFileStatCache.capacity)
+    #expect(!cache.isConfirmed(paths.last!))
+}
+
+@Test func malformedStatMetadataCannotAuthorizeFiles() {
+    for value: AnnexJSON in [.object(["version": .integer(2), "paths": .array([])]),
+        .object(["version": .integer(1), "paths": .string("invalid")]),
+        .object(["version": .integer(1), "paths": .array(Array(repeating: .object(["path": .string("sample.md"), "exists": .bool(true)]), count: 201))])] {
+        #expect(throws: AnnexTransportError.malformedResponse) {
+            try CompanionFileStatResponse.confirmed(value, requested: ["sample.md"])
+        }
+    }
+}

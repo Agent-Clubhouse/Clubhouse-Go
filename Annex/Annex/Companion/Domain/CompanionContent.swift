@@ -15,24 +15,33 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
         return parts.count == 2 && parts[0].count == 64 && parts[0].allSatisfy { $0.isASCII && ($0.isNumber || ("a"..."f").contains(String($0))) }
             && ["png", "jpg", "gif", "webp", "svg"].contains(String(parts[1]))
     }
-    /// Explicit paths in code spans and Markdown links only. No filesystem scan
-    /// or network load happens until the user asks for a preview.
+    private static let filePattern = try? NSRegularExpression(pattern: #"`([^`\n]{1,1024})`|\]\(([^)\n]{1,1024})\)|([^\s\"'`<>()\[\]{}|,;]+)"#)
+    private static let locationPattern = try? NSRegularExpression(pattern: #"^(.+?)(?::[0-9]{1,7}(?:(?::|-)[0-9]{1,7})?|#L[0-9]{1,7}(?:-L?[0-9]{1,7})?)$"#)
+    /// Bounded path candidates in prose, code spans and Markdown links. The desktop must confirm
+    /// metadata before a candidate becomes a chip; preview bytes still require an explicit tap.
     static func files(in text: String) -> [Self] {
-        guard let regex = try? NSRegularExpression(pattern: #"`([^`\n]{1,1024})`|\]\(([^)\n]{1,1024})\)"#) else { return [] }
+        // Most transcript prose contains no path candidate. Avoid per-word regex/URL work there.
+        guard text.contains(".") || text.contains("/") || text.contains("\\") || text.contains("`") || text.contains("]("),
+              let regex = filePattern else { return [] }
         let bounded = String(text.prefix(64 * 1024)) as NSString
         var seen = Set<String>(); var result: [Self] = []
-        for match in regex.matches(in: bounded as String, range: NSRange(location: 0, length: bounded.length)).prefix(40) {
-            let isLink = match.range(at: 1).location == NSNotFound
-            let value = bounded.substring(with: match.range(at: isLink ? 2 : 1))
+        for match in regex.matches(in: bounded as String, range: NSRange(location: 0, length: bounded.length)).prefix(4096) {
+            let isLink = match.range(at: 2).location != NSNotFound
+            let index = isLink ? 2 : (match.range(at: 1).location != NSNotFound ? 1 : 3)
+            var value = bounded.substring(with: match.range(at: index))
+            if index == 3 {
+                while value.first == "*" { value.removeFirst() }
+                while let last = value.last, ".,:;!?*".contains(last) { value.removeLast() }
+            }
             let reference: Self
             if isLink {
                 guard !linkPaths(value).isEmpty else { continue }
                 reference = .link(value)
             } else {
-                let path = Self.file(value).markdownLineTarget.map { if case .file(let path) = $0.reference { path } else { value } } ?? value
+                let path = Self.pathWithoutLocation(value)
                 guard isValidFilePath(path), isInsideAgentFolders(path) || isAbsolute(path) || isHomeRelative(path),
-                      (path.contains("/") || path.contains("\\") || isHomeRelative(path) || looksLikeFileName(path)) else { continue }
-                reference = .file(value)
+                      Self.looksLikePath(path, explicit: index == 1) else { continue }
+                reference = .file(Self.file(value).markdownLineTarget == nil ? path : value)
             }
             guard seen.insert(reference.id).inserted else { continue }
             result.append(reference)
@@ -44,13 +53,37 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
     /// Version numbers and tags (`v0.43.0-beta.10`, `1.2.3`), numeric suffixes (`notes.10`), issue refs and
     /// commit hashes stay plain text instead of becoming chips that resolve to nothing on the desktop.
     static func looksLikeFileName(_ name: String) -> Bool {
+        guard name.contains(".") else { return false }
         let ext = URL(fileURLWithPath: name).pathExtension
-        guard let first = ext.first, first.isASCII, first.isLetter, ext.count <= 16,
+        guard let first = ext.first, first.isASCII, first.isLetter, ext.count >= 2, ext.count <= 10,
               ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else { return false }
         // Semantic-version shaped (`v1.2.3`, `1.2.3-rc.1+build.5`) even when a later part has letters.
         let version = #"^[vV]?\d+(\.\d+)+([-+][0-9A-Za-z.-]+)?$"#
         return name.range(of: version, options: .regularExpression) == nil
+            && name.range(of: #"^[A-Za-z_][\w.-]*[^\/.]\.[A-Za-z][A-Za-z0-9]{1,9}$"#, options: .regularExpression) != nil
     }
+    static func pathWithoutLocation(_ value: String) -> String {
+        guard value.contains(":") || value.contains("#L"), let regex = locationPattern,
+              let match = regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
+              let range = Range(match.range(at: 1), in: value) else { return value }
+        let path = String(value[range])
+        return path.count == 1 && path.first?.isLetter == true ? value : path
+    }
+    private static func looksLikePath(_ path: String, explicit: Bool) -> Bool {
+        if explicit { return path.contains("/") || path.contains("\\") || isHomeRelative(path) || looksLikeFileName(path) }
+        let parts = path.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+        let extensionPattern = #"[^\\/]\.[A-Za-z][A-Za-z0-9]{0,9}$"#
+        if isAbsolute(path) || isHomeRelative(path) || path.hasPrefix("./") || path.hasPrefix("../") {
+            return parts.count >= 2 || path.range(of: extensionPattern, options: .regularExpression) != nil
+        }
+        if parts.count >= 2 {
+            return path.contains(where: { $0.isASCII && $0.isLetter })
+                && path.range(of: #"^\d+[\\/]\d+"#, options: .regularExpression) == nil
+                && (parts.count >= 3 || path.range(of: extensionPattern, options: .regularExpression) != nil)
+        }
+        return looksLikeFileName(path)
+    }
+
     /// A relative-path candidate, resolved by the desktop against the agent's base folder.
     /// Absolute paths need roots or any-path; home-relative paths need any-path.
     static func isInsideAgentFolders(_ path: String) -> Bool {
@@ -186,7 +219,7 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
 
 /// One chat snapshot's content eligibility hints, for either a current or archived conversation.
 /// The desktop still resolves and authorizes every path, symlinks included, and may refuse it.
-struct CompanionContentRoots: Equatable, Sendable {
+struct CompanionContentRoots: Hashable, Sendable {
     var paths: [String] = []
     /// A Windows desktop (`ptyHost.platform == "win32"`): `/` and `\` are both separators and case doesn't matter.
     var windows = false

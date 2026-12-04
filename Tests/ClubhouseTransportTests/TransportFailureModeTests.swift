@@ -1234,3 +1234,20 @@ func transportEnforcesItsByteLimitBeforeDecodingAndAcceptsTheBoundary(refresh: B
     print("147: no snapshot deadline before watchdog; snapshot_failed at15s starts30s grace; replies accepted at44s; reconnect at45s + ordinary backoff")
     await transport.disconnect()
 }
+
+@Test func batchStatUsesRepeatedEncodedPathsAndRejectsMoreThan200BeforeIO() async throws {
+    let io = QueueIO([ok("{}")])
+    let transport = try await queueTransport(io)
+    await #expect(throws: AnnexTransportError.invalidEndpoint) {
+        try await transport.read(.chatStat(agentID: "sample", paths: []))
+    }
+    await #expect(throws: AnnexTransportError.invalidEndpoint) {
+        try await transport.read(.chatStat(agentID: "sample", paths: Array(repeating: "sample.md", count: 201)))
+    }
+    #expect(await io.requests.isEmpty)
+    let paths = ["docs/a + b.md", "src/c&d.swift"]
+    _ = try await transport.read(.chatStat(agentID: "sample", paths: paths))
+    let url = try #require(await io.requests.last?.url)
+    #expect(url.path == "/api/v1/mobile/agents/sample/stat")
+    #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.filter { $0.name == "path" }.compactMap(\.value) == paths)
+}
