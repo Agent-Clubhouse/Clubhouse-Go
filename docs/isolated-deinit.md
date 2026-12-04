@@ -256,3 +256,6 @@ owns a Sendable Task<Void, Never> handle. Its worker captures Store weakly befor
 cold debounce and borrows the existing UI-free service for each awaited stat. It captures
 no presenter, view, UI callback or image. Shutdown and scope invalidation cancel work
 explicitly on MainActor; Store's empty ARC-only deinit and concrete constructors are unchanged.
+Trust UUIDs are host-keyed. A String host-ID set blocks new stat leases while replacement
+pairing credentials are being registered; completing registration rotates that host's UUID
+again. Pairing or epoch changes leave unrelated hosts' metadata intact.

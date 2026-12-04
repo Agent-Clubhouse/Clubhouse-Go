@@ -117,6 +117,26 @@ import Testing
         store.shutdown()
     }
 
+    @Test func pairingSuspendsAdmissionAndOtherHostsKeepTheirConfirmation() async throws {
+        let (store, service, target) = await fixture()
+        let original = try #require(store.fileStatScope(for: target))
+        await store.requestFileStats(["sample.md"], in: original)
+        var other = store.hosts[0]; other.id = "other-host"
+        store.apply(.hosts(store.hosts + [other]))
+        store.invalidateFileStatsForPairing(hostID: other.id, inProgress: true)
+        #expect(store.confirmedFilePaths(in: original) == ["sample.md"])
+        store.invalidateFileStatsForPairing(hostID: target.hostID, inProgress: true)
+        #expect(store.fileStatScope(for: target) == nil)
+        let requests = service.requests
+        await store.requestFileStats(["sample.md"], in: original)
+        #expect(service.requests == requests)
+        store.invalidateFileStatsForPairing(hostID: target.hostID)
+        let fresh = try #require(store.fileStatScope(for: target))
+        #expect(fresh != original)
+        #expect(store.confirmedFilePaths(in: fresh).isEmpty)
+        store.shutdown()
+    }
+
     @Test func canceledViewCannotPublishALateResponse() async throws {
         let (store, service, target) = await fixture()
         service.suspended = true

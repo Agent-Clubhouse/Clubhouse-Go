@@ -79,7 +79,7 @@ struct CompanionFileStatContext: Hashable, Sendable {
     var roots = CompanionContentRoots()
     var loaded = false
 }
-struct CompanionFileStatWork {
+struct CompanionFileStatWork: Sendable {
     var cache = CompanionFileStatCache()
     var generation: UUID
     var requests: [UUID: [String]] = [:]

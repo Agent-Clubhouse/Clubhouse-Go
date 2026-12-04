@@ -214,7 +214,8 @@ import ClubhouseTransport
     private func pair(host: TrustedAnnexHost, pin: String, names: CompanionPairingNames, routes: [AnnexEndpoint] = [], remember: Bool) async throws {
         let registration = try await registry.pair(host: host, pin: pin, alias: names.alias, label: names.desktopLabel, routes: routes,
                                                    persistence: remember ? .persistent : .sessionOnly)
-        store.invalidateFileStatsForPairing(hostID: host.hostID)
+        store.invalidateFileStatsForPairing(hostID: host.hostID, inProgress: true)
+        defer { store.invalidateFileStatsForPairing(hostID: host.hostID) }
         preferences.saveDeviceName()
         if remember { sessionHosts.remove(host.hostID) }
         else { sessionHosts.insert(host.hostID) }

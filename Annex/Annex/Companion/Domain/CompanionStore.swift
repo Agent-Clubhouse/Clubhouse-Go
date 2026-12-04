@@ -157,7 +157,8 @@ import Observation
     /// Stable metadata projection: streaming text never republishes the preview environment.
     private(set) var fileStatContexts: [CompanionTarget: CompanionFileStatContext] = [:]
     private var confirmedFileStats: [CompanionFileStatScope: Set<String>] = [:]
-    private var fileStatTrust: UUID = UUID()
+    private var fileStatTrust: [String: UUID] = [:]
+    private var fileStatPairingsInFlight: Set<String> = []
     @ObservationIgnored private var fileStatWork: [CompanionFileStatScope: CompanionFileStatWork] = [:]
     @ObservationIgnored private var fileStatClock: UInt64 = 0
     @ObservationIgnored private let clock: AnnexClock
@@ -318,29 +319,36 @@ import Observation
         fileStatContexts = contexts
     }
     private func reconcileFileStatHosts(previous: [CompanionHost]) {
-        // A reconnect in the same control epoch keeps metadata; authority changes never do.
-        let changed = previous.contains { old in
-            guard let new = hosts.first(where: { $0.id == old.id }) else { return true }
-            return old.controlEpoch != new.controlEpoch || (old.canStatFiles && !new.canStatFiles)
-                || (old.richContentAvailable == true && new.richContentAvailable != true)
+        guard !isShutDown else { return }
+        // Reconnects in the same epoch keep metadata. Other hosts' changes cannot flush this chat.
+        for old in previous {
+            let new = hosts.first(where: { $0.id == old.id })
+            if new == nil || old.controlEpoch != new?.controlEpoch || (old.canStatFiles && new?.canStatFiles != true)
+                || (old.richContentAvailable == true && new?.richContentAvailable != true) {
+                clearFileStatWork(hostID: old.id)
+            }
         }
-        if changed { clearFileStatWork() }
+        let ids = Set(hosts.map(\.id))
+        for host in hosts where fileStatTrust[host.id] == nil { fileStatTrust[host.id] = UUID() }
+        if fileStatTrust.keys.contains(where: { !ids.contains($0) }) { fileStatTrust = fileStatTrust.filter { ids.contains($0.key) } }
     }
-    func invalidateFileStatsForPairing(hostID: String) {
-        // Pairing is a new authority even if the desktop reuses its host ID and control epoch.
-        clearFileStatWork()
+    func invalidateFileStatsForPairing(hostID: String, inProgress: Bool = false) {
+        // No stat may run between receiving new credentials and installing their registration.
+        if inProgress { fileStatPairingsInFlight.insert(hostID) }
+        else { fileStatPairingsInFlight.remove(hostID) }
+        clearFileStatWork(hostID: hostID)
     }
-    private func clearFileStatWork() {
-        for work in fileStatWork.values { work.worker?.cancel() }
-        fileStatWork.removeAll()
-        if !confirmedFileStats.isEmpty { confirmedFileStats.removeAll() }
-        fileStatTrust = UUID()
+    private func clearFileStatWork(hostID: String? = nil) {
+        for scope in Array(fileStatWork.keys) where hostID == nil || scope.target.hostID == hostID { retireFileStatScope(scope) }
+        if let hostID { fileStatTrust[hostID] = UUID() }
+        else { fileStatTrust.removeAll(); fileStatPairingsInFlight.removeAll() }
     }
     func fileStatScope(for target: CompanionTarget, roots: CompanionContentRoots? = nil, sessionID: String? = nil) -> CompanionFileStatScope? {
-        guard !isShutDown, let host = host(for: target), host.canStatFiles, host.richContentAvailable == true else { return nil }
+        guard !isShutDown, !fileStatPairingsInFlight.contains(target.hostID), let trust = fileStatTrust[target.hostID],
+              let host = host(for: target), host.canStatFiles, host.richContentAvailable == true else { return nil }
         let context = fileStatContexts[target] ?? .init()
         return .init(target: target, sessionID: sessionID ?? context.sessionID, roots: roots ?? context.roots,
-                     epoch: host.controlEpoch, trust: fileStatTrust, context: context)
+                     epoch: host.controlEpoch, trust: trust, context: context)
     }
     private func validFileStatScope(_ scope: CompanionFileStatScope) -> Bool {
         guard let current = fileStatScope(for: scope.target, roots: scope.roots, sessionID: scope.sessionID) else { return false }
