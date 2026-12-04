@@ -75,7 +75,6 @@ import ClubhouseTransport
         let transportID: UUID
         var unresolved = true
     }
-    private var handoffLists: [CompanionTarget: CompanionHandoffListRead] = [:]
     private var handoffListGenerations: [CompanionTarget: UUID] = [:]
     private var handoffChoices: [HandoffChoicesKey: CompanionHandoffChoicesRead] = [:]
     private var handoffChoiceGenerations: [HandoffChoicesKey: UUID] = [:]
@@ -1136,7 +1135,7 @@ import ClubhouseTransport
         savedCommands.removeAll()
         policyReads.removeAll(); policyCommandOwners.removeAll()
         roleReadProofs.removeAll(); roleReadGenerations.removeAll(); roleOperations.removeAll()
-        handoffLists.removeAll(); handoffListGenerations.removeAll(); handoffChoices.removeAll(); handoffChoiceGenerations.removeAll(); workflowOperations.removeAll()
+        handoffListGenerations.removeAll(); handoffChoices.removeAll(); handoffChoiceGenerations.removeAll(); workflowOperations.removeAll()
         expiredCommandIDs.removeAll()
         requestedUpdateVersions.removeAll()
         updateEpochChanged.removeAll()
@@ -2439,7 +2438,6 @@ import ClubhouseTransport
                               agentID: result?["agentId"]?.string, mcpOff: CompanionDispatcherMCPOff(json: result), hostID: hostID)
     }
     private func retireRemoteReads(hostID: String) {
-        handoffLists = handoffLists.filter { $0.key.hostID != hostID }
         handoffListGenerations = handoffListGenerations.filter { $0.key.hostID != hostID }
         handoffChoices = handoffChoices.filter { $0.key.target.hostID != hostID }
         handoffChoiceGenerations = handoffChoiceGenerations.filter { $0.key.target.hostID != hostID }
@@ -2478,7 +2476,7 @@ import ClubhouseTransport
 
     func handoffs(for target: CompanionTarget, cursor: String?) async throws -> CompanionHandoffListRead {
         let generation = UUID()
-        handoffListGenerations[target] = generation; handoffLists[target] = nil
+        handoffListGenerations[target] = generation
         let (caps, owner, transport) = try requireHandoffActor(target)
         do {
             let raw: AnnexJSON, restarted: Bool
@@ -2492,7 +2490,6 @@ import ClubhouseTransport
                   capabilities[target.hostID]?.epoch == caps.epoch else { throw CompanionServiceError.unavailable("The desktop connection changed. Reload handoffs.") }
             let page = try CompanionHandoffPage(json: raw, agentID: target.agentID, epoch: caps.epoch)
             let read = CompanionHandoffListRead(target: target, page: page, witness: .init(id: generation, epoch: caps.epoch, transportID: owner, revision: page.revision), restarted: restarted)
-            handoffLists[target] = read
             return read
         } catch let error as CompanionServiceError { throw error }
         catch { throw CompanionServiceError.unavailable("Handoffs could not be read. Reload this desktop's list.") }
