@@ -70,14 +70,7 @@ private struct CompanionSheetChrome: ViewModifier {
             .toolbar {
                 if kind != .system {
                     ToolbarItem(placement: .cancellationAction) {
-                        Group {
-                            if kind == .editing {
-                                Button("Cancel", systemImage: "xmark", role: .cancel, action: close)
-                                    .labelStyle(.iconOnly)
-                            } else {
-                                Button(role: .close, action: close)
-                            }
-                        }
+                        Button(role: .close, action: close)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                         .accessibilityLabel(kind == .editing ? "Cancel" : "Close")
