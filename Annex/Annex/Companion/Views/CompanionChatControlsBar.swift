@@ -151,18 +151,20 @@ struct CompanionChatControlsBar: View, Equatable {
         Menu {
             if let context = contextWindow {
                 Section("Saved for next start: \(context.selectedLabel)") {
-                    Button { setContext(nil) } label: {
+                    Button { if context.value != nil { setContext(nil) } } label: {
                         if context.value == nil { Label(context.displayDefaultLabel, systemImage: "checkmark") }
                         else { Text(context.displayDefaultLabel) }
                     }
                     .disabled(!canSetContext)
+                    .accessibilityAddTraits(context.value == nil ? .isSelected : [])
                     .accessibilityIdentifier("companion-context-default")
                     ForEach(context.choices) { choice in
-                        Button { setContext(choice.id) } label: {
+                        Button { if choice.id != context.value { setContext(choice.id) } } label: {
                             if choice.id == context.value { Label(choice.label, systemImage: "checkmark") }
                             else { Text(choice.label) }
                         }
                         .disabled(!canSetContext)
+                        .accessibilityAddTraits(choice.id == context.value ? .isSelected : [])
                         .accessibilityIdentifier("companion-context-choice-\(choice.id)")
                     }
                 }
