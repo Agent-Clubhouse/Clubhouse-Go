@@ -313,7 +313,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         confirmation.buttons["Clear queued feedback"].tap()
         try revealFeedbackRow(app.staticTexts["feedback-queue-status"], in: app, title: "Fixture settings")
         XCTAssertTrue(app.staticTexts["feedback-queue-status"].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
+        app.navigationBars["Fixture settings"].buttons["fixture-settings-close"].tap()
         XCTAssertTrue(app.staticTexts["fixture-counters"].label.contains("Queued: 0 · Network: 0"))
     }
 
@@ -405,7 +405,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         try revealFeedbackRow(result, in: app, title: "Fixture settings")
         XCTAssertEqual(result.label, "2 will send with this enrollment. They aren't confirmed sent yet.")
         XCTAssertFalse(summary.exists)
-        app.buttons["Done"].tap()
+        app.navigationBars["Fixture settings"].buttons["fixture-settings-close"].tap()
         XCTAssertTrue(app.staticTexts["fixture-counters"].label.hasPrefix("Queued: 2"), "Offline release queues; it isn't delivery")
 
         app.terminate()
@@ -421,7 +421,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         clearConfirmation.buttons["Clear held reports"].tap()
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         XCTAssertEqual(result.label, "2 cleared from this device. They weren't sent.")
-        app.buttons["Done"].tap()
+        app.navigationBars["Fixture settings"].buttons["fixture-settings-close"].tap()
         XCTAssertTrue(app.staticTexts["fixture-counters"].label.contains("Queued: 0 · Network: 0"))
     }
 
@@ -432,7 +432,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         XCTAssertTrue(app.navigationBars["Send feedback"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.navigationBars["Fixture settings"].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
+        app.navigationBars["Fixture settings"].buttons["fixture-settings-close"].tap()
         XCTAssertTrue(app.staticTexts["fixture-counters"].label.contains("Queued: 0 · Network: 0"))
     }
 
@@ -492,7 +492,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         expectation(for: NSPredicate(format: "value == %@", "0"), evaluatedWith: toggle)
         waitForExpectations(timeout: 5)
-        app.buttons["Done"].tap()
+        app.navigationBars["Fixture settings"].buttons["fixture-settings-close"].tap()
         let screenshot = app.buttons["fixture-screenshot"]
         XCTAssertTrue(screenshot.waitForExistence(timeout: 5))
         scrollTo(screenshot, in: app, maxSwipes: 3)

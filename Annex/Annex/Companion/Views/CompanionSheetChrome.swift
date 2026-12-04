@@ -54,6 +54,7 @@ private struct CompanionSheetChrome: ViewModifier {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionSheetSurface) private var inheritedSurface
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var detent: PresentationDetent
 
     init(kind: CompanionSheetKind, size: CompanionSheetSize, usesTheme: Bool, dismissIdentifier: String,
@@ -68,12 +69,17 @@ private struct CompanionSheetChrome: ViewModifier {
             chrome(content)
         } else {
             chrome(content)
-                .presentationDetents(size.detents, selection: $detent)
+                // Medium is too short for full choices at accessibility text sizes.
+                // Keep the normal medium/large presentation and use the system large
+                // detent from the first frame when the compact content needs more room.
+                .presentationDetents(accessibleCompact ? [.large] : size.detents,
+                                     selection: accessibleCompact ? .constant(.large) : $detent)
                 .presentationDragIndicator(size == .compact ? .visible : .automatic)
         }
     }
 
     private var compactSurface: Bool { size == .compact || (size == .inherited && inheritedSurface) }
+    private var accessibleCompact: Bool { size == .compact && dynamicTypeSize.isAccessibilitySize }
 
     @ViewBuilder private func sheetContent(_ content: Content) -> some View {
         if compactSurface { content.scrollContentBackground(.hidden) }

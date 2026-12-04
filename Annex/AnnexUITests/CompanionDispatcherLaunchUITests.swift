@@ -23,9 +23,16 @@ import XCTest
         func visibleIcon() -> XCUIElement? {
             icons.allElementsBoundByIndex.first { !$0.frame.isEmpty && $0.isHittable }
         }
+        XCTAssertTrue(springboard.wait(for: .runningForeground, timeout: 5))
+        let iconReady = NSPredicate { _, _ in visibleIcon() != nil }
         // One bounded navigation attempt, not another launch/action attempt. Cold Home can
         // expose an App Library placeholder with a zero frame before the app's actual page.
-        if visibleIcon() == nil { springboard.swipeLeft() }
+        // Home's return animation can expose a zero-frame placeholder. Observe its
+        // settled native target before the single allowed page navigation/action.
+        if !waitFor(springboard, iconReady, timeout: 5) {
+            springboard.swipeLeft()
+            _ = waitFor(springboard, iconReady, timeout: 5)
+        }
         let tree = XCTAttachment(data: Data(springboard.debugDescription.utf8), uniformTypeIdentifier: "public.plain-text")
         tree.name = "SpringBoard before native quick action"; tree.lifetime = .keepAlways; add(tree)
         guard let icon = visibleIcon() else {
@@ -127,7 +134,7 @@ import XCTest
         XCTAssertTrue(open.waitForExistence(timeout: 5), "\(round): Links offers Open")
         open.tap()
         XCTAssertTrue(element(app, "TopBrowserBar").waitForExistence(timeout: 15), "\(round): Open shows the in-app browser")
-        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 5), "\(round): the in-app browser has its Done button")
+        XCTAssertTrue(element(app, "TopBrowserBar").buttons["Close"].waitForExistence(timeout: 5), "\(round): the in-app browser has its Done button")
     }
 
     /// B1 in the real app, where presentations really complete (a hosted unit test cannot model an outside dismissal on
@@ -148,9 +155,9 @@ import XCTest
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
         XCTAssertTrue(app.navigationBars["Message Dispatcher"].waitForExistence(timeout: 15), "The action reaches the dispatcher guidance")
         XCTAssertTrue(element(app, "terminal-output").waitForNonExistence(timeout: 10), "The terminal went with the browser")
-        XCTAssertFalse(app.buttons["Close"].exists, "The in-app browser is gone")
+        XCTAssertFalse(element(app, "TopBrowserBar").exists, "The in-app browser is gone")
         screenshot(app, "after the outside clear")
-        app.buttons["Close"].tap()
+        app.buttons["sheet-dismiss"].tap()
         XCTAssertTrue(app.navigationBars["Message Dispatcher"].waitForNonExistence(timeout: 10))
 
         // The stale-browser oracle: Open presents Safari again, though the old page never reported back.
@@ -160,7 +167,7 @@ import XCTest
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         openLinkInTheInAppBrowser(app, output, round: "Second")
         screenshot(app, "in-app browser after the outside clear")
-        app.buttons["Close"].tap()
+        element(app, "TopBrowserBar").buttons["Close"].tap()
         XCTAssertTrue(output.waitForExistence(timeout: 10), "Done returns to the terminal")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The keyboard comes back with the terminal")
         app.typeText("echo after done\n")
@@ -209,8 +216,10 @@ import XCTest
         echo.tap()
         XCTAssertTrue(app.navigationBars["Echo"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        let focused = NSPredicate { _, _ in self.composer.debugDescription.contains("Keyboard Focused") }
+        XCTAssertTrue(waitFor(composer, focused, timeout: 5), "The selected native composer must own focus before the one typing action")
         app.typeText("Echo draft")
-        XCTAssertEqual(composer.value as? String, "Echo draft")
+        XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", "Echo draft"), timeout: 5), "The one typing action must deliver the complete exact draft")
     }
     func testChooserLight() { chooser(["--companion-preview-light"], name: "chooser-light") }
     func testChooserDark() { chooser(["--companion-preview-dark"], name: "chooser-dark") }

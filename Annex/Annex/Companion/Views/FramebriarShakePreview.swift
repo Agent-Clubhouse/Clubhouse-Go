@@ -79,7 +79,8 @@ struct FramebriarShakePreview: View {
                     CompanionFeedbackSettings(model: model, initialCapture: capture)
                 }
                     .navigationTitle("Fixture settings")
-                    .companionSheetChrome(kind: .readOnly, onDismiss: { $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil })
+                    .companionSheetChrome(kind: .readOnly, dismissIdentifier: "fixture-settings-close",
+                                          onDismiss: { $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil })
             }.environment(\.companionFeedbackFixtureControls, isWireFixture ? Self.wireControls : nil)
                 .fullScreenCover(isPresented: $showingSettingsCover) {
                     Button("Return to Settings") { showingSettingsCover = false }

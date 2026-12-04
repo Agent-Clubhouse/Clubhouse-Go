@@ -164,7 +164,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         // The in-app browser covers the app; the page itself can't load an invented address, and that's fine.
         // Safari's own bar and Done button (identifier "Close"); the terminal's Done is a different control.
         XCTAssertTrue(element(app, "TopBrowserBar").waitForExistence(timeout: 15), "Open shows the address in the in-app browser")
-        let done = app.buttons["Close"]
+        let done = element(app, "TopBrowserBar").buttons["Close"]
         XCTAssertTrue(done.waitForExistence(timeout: 5), "The in-app browser has its Done button")
         XCTAssertEqual(app.state, .runningForeground, "The app stays in the foreground")
         XCTAssertFalse(element(app, "terminal-output").isHittable, "The browser covers the terminal")

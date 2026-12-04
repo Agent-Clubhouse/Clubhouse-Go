@@ -26,7 +26,19 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         if sleeping { expandFold(any.matching(identifier: "fold-quiet-preview-studio-clubhouse").firstMatch, revealing: row, in: app) }
         scrollTo(row, in: app)
         let settings = app.buttons["Agent settings"]
-        longPressUntilMenu(row, shows: settings)
+        if sleeping {
+            // The existing no-session details proof records #247's center-press issue.
+            // This provider-flow test uses the same visible-name gesture; it still
+            // requires the real native menu before opening any settings screen.
+            let name = row.staticTexts["Juniper"].firstMatch
+            XCTAssertTrue(name.exists && name.isHittable)
+            XCTAssertGreaterThanOrEqual(row.frame.minY, app.navigationBars.firstMatch.frame.maxY + 12)
+            XCTAssertLessThanOrEqual(row.frame.maxY, rowContentBottom(in: app))
+            let point = CGPoint(x: name.frame.midX, y: name.frame.midY)
+            XCTAssertTrue(row.frame.contains(point))
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).press(forDuration: 1.2)
+            XCTAssertTrue(settings.waitForExistence(timeout: 5), "The visible name's native menu offers Agent settings")
+        } else { longPressUntilMenu(row, shows: settings) }
         waitAndTap(settings, until: any.matching(identifier: "agent-settings-summary").firstMatch)
     }
 
@@ -1071,7 +1083,8 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             let frame = list.frame
             let top = max(frame.minY, sheet.navigationBars.firstMatch.frame.maxY) + 12
             let visible = CGRect(x: frame.minX + 8, y: top, width: frame.width - 16, height: frame.maxY - top - 12)
-            let targetFrame = target.exists ? target.frame : nil
+            let measured = target.exists ? target.frame : .zero
+            let targetFrame = measured.isEmpty ? nil : measured
             if let targetFrame, visible.contains(targetFrame), target.isHittable { reached = true; break }
             let down = targetFrame.map { $0.minY < visible.minY } ?? !up
             let distance = min(180, visible.height * 0.35) * (down ? 1 : -1)
@@ -1079,7 +1092,24 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
                         withVelocity: XCUIGestureVelocity(rawValue: 250), thenHoldForDuration: 0.1)
         }
-        XCTAssertTrue(reached, "Details row must scroll into view")
+        XCTAssertTrue(reached, "Details row must scroll into view: row=\(target.exists ? target.frame : .zero), list=\(list.frame), sheet=\(sheet.frame)")
+    }
+
+    /// #748 deliberately starts short information sheets at medium. Expand with the
+    /// same real grabber gesture as the medium→large acceptance proof before auditing
+    /// every row of the full hover card. All row/value and visible-frame checks remain.
+    private func expandDetailsForFullCard(_ sheet: XCUIElement, app: XCUIApplication) {
+        let close = sheet.buttons["sheet-dismiss"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitFor(close, NSPredicate { _, _ in !close.frame.isEmpty && close.isHittable }, timeout: 5))
+        if close.frame.minY >= app.frame.height * 0.2 {
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: app.frame.midX, dy: close.frame.minY - 12))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+            start.press(forDuration: 0.1, thenDragTo: end)
+            XCTAssertTrue(waitFor(close, NSPredicate { _, _ in close.frame.minY < app.frame.height * 0.2 }, timeout: 5),
+                          "Agent details can expand before inspecting the full card")
+        }
     }
 
     private func openRiverDetails(_ app: XCUIApplication) -> XCUIElement {
@@ -1094,6 +1124,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         let sheet = any.matching(identifier: "agent-details-sheet").firstMatch
         waitAndTap(details, until: sheet, timeout: 10)
         XCTAssertTrue(sheet.collectionViews.firstMatch.waitForExistence(timeout: 5))
+        expandDetailsForFullCard(sheet, app: app)
         return sheet
     }
 
@@ -1180,6 +1211,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         let worktree = element("agent-details-worktree")
         waitAndTap(rowDetails, until: sheet, timeout: 10)
         XCTAssertTrue(sheet.collectionViews.firstMatch.waitForExistence(timeout: 5))
+        expandDetailsForFullCard(sheet, app: app)
         scrollDetailsRow(worktree, in: sheet, app: app)
         XCTAssertTrue(worktree.label.contains("Works in the project folder"), worktree.label)
         XCTAssertFalse(element("agent-details-effort").exists, "No session, so no effort is guessed")
@@ -1243,7 +1275,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         let effort = any.matching(identifier: "companion-effort-menu").firstMatch
         waitAndTap(level, until: effort, timeout: 5, attempts: 1)
         XCTAssertTrue(effort.exists)
-        XCTAssertTrue(effort.label.contains("High effort"), "The chip names the effort: \(effort.label)")
+        XCTAssertEqual(effort.label, "Reasoning effort: High", "The menu row names the current effort")
         let extraHigh = item("Extra high")
         waitAndTap(effort, until: extraHigh, timeout: 5, attempts: 1, "xhigh reads as Extra high")
         XCTAssertTrue(item("Default").exists, "Default is offered when the provider has one")
@@ -1461,7 +1493,9 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             XCTAssertTrue(save.isHittable)
             XCTAssertFalse(app.alerts["Couldn't export this file"].exists)
             app.buttons["Share"].tap()
-            let shareClose = app.buttons["Close"]
+            // The app-owned original-file preview is also named Close after #748.
+            // Keep the native share dismissal distinct, including the disappearance check.
+            let shareClose = app.buttons.matching(NSPredicate(format: "label == 'Close' AND identifier != 'companion-preview-done'")).element
             XCTAssertTrue(shareClose.waitForExistence(timeout: 10))
             contentAcceptanceCapture(app, name: "Native original-file Share presentation \(name)")
             shareClose.tap()
