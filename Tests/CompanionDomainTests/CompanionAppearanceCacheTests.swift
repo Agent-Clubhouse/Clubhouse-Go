@@ -111,18 +111,18 @@ import Testing
         #expect(cache.read()[hostID] == nil)
     }
 
-    @Test func unknownLegacyIconMapsPreserveCacheButExplicitEmptyMapsClearIt() async {
+    @Test func unknownReferenceIconMapsPreserveCacheButExplicitEmptyMapsClearIt() async {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let icons = CompanionIconStore(directory: directory)
         let key = CompanionIconReference.inline(host: "sample", kind: .agent, id: "agent", data: Data([1]))
         let previous = CompanionIconCatalog(agents: ["agent": key])
         for value: AnnexJSON? in [nil, .null, .string("unavailable")] {
-            var fields: [String: AnnexJSON] = [:]; fields["agentIcons"] = value
-            let kept = await previous.applyingSnapshot(.init(type: "snapshot", payload: .object(fields)), usesReferences: false, host: "sample", store: icons)
+            var fields: [String: AnnexJSON] = [:]; fields["agents"] = value
+            let kept = await previous.applyingSnapshot(.init(type: "snapshot", payload: .object(["iconRefs": .object(fields)])), usesReferences: true, host: "sample", store: icons)
             #expect(kept == previous)
         }
-        let cleared = await previous.applyingSnapshot(.init(type: "snapshot", payload: .object(["agentIcons": .object([:])])), usesReferences: false, host: "sample", store: icons)
+        let cleared = await previous.applyingSnapshot(.init(type: "snapshot", payload: .object(["iconRefs": .object(["agents": .object([:])])])), usesReferences: true, host: "sample", store: icons)
         #expect(cleared.agents.isEmpty)
     }
 

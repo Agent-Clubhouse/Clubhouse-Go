@@ -111,7 +111,9 @@ actor CompanionIconStore {
     init(directory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("CompanionIcons", isDirectory: true), limits: Limits = .init(),
          now: @escaping @Sendable () -> Date = { Date() }) {
-        self.directory = directory
+        // Use one absolute directory identity for inserted and enumerated file URL keys.
+        // In particular, /var and /private/var aliases must survive a cold disk scan.
+        self.directory = URL(fileURLWithPath: directory.path, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
         self.limits = limits
         self.now = now
         decoded.totalCostLimit = 16 * 1024 * 1024
