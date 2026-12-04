@@ -48,6 +48,7 @@ private struct CompanionContentPreviews: ViewModifier {
     @State private var fullEvent: CompanionEventReference?
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
+        let _ = CompanionHTMLPresentationDiagnosis.event("presenter body selected=\(selected != nil) epoch=\(detailsEpoch)")
         content
             .companionMarkdownBlockPreviews()
             .environment(\.companionFullEventPresenter, .init(open: { fullEvent = $0 },
@@ -78,23 +79,24 @@ private struct CompanionContentPreviews: ViewModifier {
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
                                                              loadImage: { await store.imageData($0, target: target) }))
-            .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
-            .onChange(of: roots) { _, _ in invalidateDetails() }
-            .onChange(of: target) { _, _ in invalidateDetails() }
-            .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
+            .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails("capability") }
+            .onChange(of: roots) { _, _ in invalidateDetails("roots") }
+            .onChange(of: target) { _, _ in invalidateDetails("target") }
+            .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails("scope") }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 detailsEpoch = UUID(); details.removeAll()
             }
             .sheet(item: $fullEvent) { reference in
                 CompanionFullEventReview(reference: reference, target: target, store: store)
             }
-            .sheet(item: $selected) { reference in
-                CompanionContentView(reference: reference, store: store, target: target, archiveRoots: archiveRoots, loaded: { await remember($0, for: reference) }) { selected = nil }
+            .sheet(item: $selected, onDismiss: { CompanionHTMLPresentationDiagnosis.event("file sheet onDismiss epoch=\(detailsEpoch)") }) { reference in
+                CompanionContentView(reference: reference, store: store, target: target, archiveRoots: archiveRoots, loaded: { await remember($0, for: reference) }) { CompanionHTMLPresentationDiagnosis.event("file explicit Done action"); selected = nil }
                     .presentationDetents([.large])
                     .interactiveDismissDisabled(false)
             }
     }
-    private func invalidateDetails() {
+    private func invalidateDetails(_ why: String) {
+        CompanionHTMLPresentationDiagnosis.event("presenter invalidates because \(why) selected=\(selected != nil) epoch=\(detailsEpoch)")
         detailsEpoch = UUID()
         details.removeAll()
         selected = nil
@@ -307,6 +309,7 @@ private struct CompanionContentPage: View {
             Button("OK", role: .cancel) { exportError = nil }
         } message: { Text(exportError ?? "") }
         .onDisappear {
+            CompanionHTMLPresentationDiagnosis.event("content page onDisappear loaded=\(loadedSource == source) content=\(content != nil) loading=\(loading) loadID=\(loadID)")
             // System export presentations may cover the preview without ending its lifetime.
             guard !saving, shareArtifact == nil else { return }
             loadID = UUID(); loadedSource = nil; pdf = nil; clearPlayback()
@@ -326,6 +329,7 @@ private struct CompanionContentPage: View {
     }
 
     private func load() async {
+        CompanionHTMLPresentationDiagnosis.event("content page load() loaded=\(loadedSource == source) content=\(content != nil) loading=\(loading) loadID=\(loadID)")
         guard !loading else { return }
         let id = UUID(); loadID = id
         loading = true; error = nil; linkError = nil; content = nil; image = nil; pdf = nil; loadedSource = nil; clearPlayback()

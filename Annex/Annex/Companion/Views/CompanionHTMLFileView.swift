@@ -56,13 +56,15 @@ struct CompanionHTMLFileView: View {
             if content.truncated { Text("Partial snapshot. Preview, Source and full view contain only the received text.").font(.caption).foregroundStyle(.secondary) }
             Button(content.truncated ? "Copy partial source" : "Copy exact source", systemImage: "doc.on.doc") { UIPasteboard.general.string = content.text }
                 .accessibilityIdentifier("companion-html-copy")
-            CompanionHTMLFullViewButton(source: content.text ?? "", partial: content.truncated, willOpen: { sourceMode = true })
+            CompanionHTMLFullViewButton(source: content.text ?? "", partial: content.truncated, willOpen: { CompanionHTMLPresentationDiagnosis.event("file will switch to Source owner=\(ownerID)"); sourceMode = true })
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .onChange(of: identity.map(consent.permits) ?? false) { _, allowed in
             if !allowed { perViewRemote = false }
         }
-        .onChange(of: sourceMode) { _, mode in if mode { perViewRemote = false } }
+        .onChange(of: sourceMode) { _, mode in CompanionHTMLPresentationDiagnosis.event("file sourceMode=\(mode) owner=\(ownerID)"); if mode { perViewRemote = false } }
+        .onAppear { CompanionHTMLPresentationDiagnosis.event("file onAppear owner=\(ownerID) source=\(sourceMode)") }
+        .onDisappear { CompanionHTMLPresentationDiagnosis.event("file onDisappear owner=\(ownerID) source=\(sourceMode)") }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { perViewRemote = false; reason = "Page stopped while the app left the foreground. Source remains available." }
         }

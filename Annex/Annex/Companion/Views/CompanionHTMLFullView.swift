@@ -2,6 +2,7 @@ import SwiftUI
 import SafariServices
 import Network
 import CryptoKit
+import OSLog
 
 /// Explicit full-view fallback. A loopback-only, UUID-scoped snapshot lets Safari read local HTML;
 /// SFSafariViewController is outside the preview sandbox and has no app bridge.
@@ -12,25 +13,31 @@ struct CompanionHTMLFullViewButton: View {
     @State private var session: CompanionHTMLFullViewSession?
     @State private var preparing = false
     @State private var error: String?
+    @State private var diagnosticOwner = UUID()
     var body: some View {
+        let _ = CompanionHTMLPresentationDiagnosis.event("button body owner=\(diagnosticOwner) session=\(session != nil) preparing=\(preparing)")
         VStack(alignment: .leading, spacing: 4) {
             Text("Full view leaves the preview sandbox and may load remote content. It opens only this \(partial ? "partial " : "")snapshot.").font(.caption).foregroundStyle(.secondary)
             Button("Open in browser (leaves the sandbox)", systemImage: "safari") {
+                CompanionHTMLPresentationDiagnosis.event("button willOpen owner=\(diagnosticOwner)")
                 willOpen()
                 preparing = true
                 Task {
                     defer { preparing = false }
-                    do { session = try await CompanionHTMLFullViewSession.create(source) }
+                    do { session = try await CompanionHTMLFullViewSession.create(source); CompanionHTMLPresentationDiagnosis.event("session assigned owner=\(diagnosticOwner)") }
                     catch { self.error = "The browser snapshot couldn't be opened. Source remains available." }
                 }
             }.disabled(preparing).accessibilityIdentifier("companion-html-full-view")
             if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
         }
-        .sheet(item: $session, onDismiss: { session?.close(); session = nil }) { session in
+        .sheet(item: $session, onDismiss: { CompanionHTMLPresentationDiagnosis.event("Safari SwiftUI onDismiss owner=\(diagnosticOwner)"); session?.close(); session = nil }) { session in
             CompanionHTMLSafari(url: session.url) {
+                CompanionHTMLPresentationDiagnosis.event("Safari done closure owner=\(diagnosticOwner)")
                 session.close(); self.session = nil
             }
         }
+        .onAppear { CompanionHTMLPresentationDiagnosis.event("button onAppear owner=\(diagnosticOwner)") }
+        .onDisappear { CompanionHTMLPresentationDiagnosis.event("button onDisappear owner=\(diagnosticOwner)") }
     }
 }
 
@@ -40,13 +47,21 @@ private struct CompanionHTMLSafari: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(done: done) }
     func makeUIViewController(context: Context) -> SFSafariViewController {
         let view = SFSafariViewController(url: url)
-        view.delegate = context.coordinator; return view
+        view.delegate = context.coordinator; CompanionHTMLPresentationDiagnosis.event("Safari make", controller: view); return view
     }
-    func updateUIViewController(_ view: SFSafariViewController, context: Context) {}
+    func updateUIViewController(_ view: SFSafariViewController, context: Context) {
+        CompanionHTMLPresentationDiagnosis.event("Safari update", controller: view)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak view] in CompanionHTMLPresentationDiagnosis.event("Safari after presentation", controller: view) }
+    }
     @MainActor final class Coordinator: NSObject, SFSafariViewControllerDelegate {
         let done: @MainActor () -> Void
         init(done: @escaping @MainActor () -> Void) { self.done = done }
-        func safariViewControllerDidFinish(_ controller: SFSafariViewController) { done() }
+        func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+            CompanionHTMLPresentationDiagnosis.event("Safari delegate didFinish BEFORE done", controller: controller)
+            done()
+            CompanionHTMLPresentationDiagnosis.event("Safari delegate didFinish AFTER done", controller: controller)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { CompanionHTMLPresentationDiagnosis.event("Safari one second after close") }
+        }
     }
 }
 
@@ -140,5 +155,31 @@ nonisolated private final class FullViewConnections: @unchecked Sendable {
     func close() {
         let values = lock.withLock { closed = true; let values = Array(active.values); active.removeAll(); return values }
         values.forEach { $0.cancel() }
+    }
+}
+
+/// Temporary diagnosis only: native identities/lifecycles, never document bytes, paths or URLs.
+@MainActor enum CompanionHTMLPresentationDiagnosis {
+    private static let logger = Logger(subsystem: "com.Agent-Clubhouse.Go", category: "HTMLPresentationDiagnosis")
+    private static func tag(_ controller: UIViewController?) -> String {
+        guard let controller else { return "nil" }
+        return String(String(describing: type(of: controller)).prefix(100)) + "@" + String(describing: ObjectIdentifier(controller))
+    }
+    static func event(_ message: String, controller: UIViewController? = nil) {
+        var lines = [message]
+        if let controller {
+            let pc = controller.presentationController
+            lines.append("controller=\(tag(controller)) parent=\(tag(controller.parent)) presenting=\(tag(controller.presentingViewController)) presented=\(tag(controller.presentedViewController)) disappearing=\(controller.isBeingDismissed) pc=\(String(describing: pc.map { type(of: $0) })) pcDelegate=\(String(describing: pc?.delegate.map { type(of: $0) }))")
+        }
+        func walk(_ view: UIViewController, _ depth: Int) {
+            guard depth < 6 else { return }
+            lines.append("depth=\(depth) \(tag(view)) presenting=\(tag(view.presentingViewController)) presented=\(tag(view.presentedViewController)) dismissing=\(view.isBeingDismissed)")
+            if let presented = view.presentedViewController { walk(presented, depth + 1) }
+            for child in view.children.prefix(4) { walk(child, depth + 1) }
+        }
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            if let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController { walk(root, 0) }
+        }
+        logger.notice("HTML_PRESENTATION_DIAGNOSTIC \(lines.joined(separator: " | "), privacy: .public)")
     }
 }
