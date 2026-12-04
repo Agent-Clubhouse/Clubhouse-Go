@@ -67,7 +67,7 @@ struct CompanionSpawnSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .companionSheetChrome(kind: .editing, dismissDisabled: store.spawnInProgress || store.createInProgress,
                                   confirm: effectiveKind == .durable ? .init(title: "Create", enabled: !createDisabled,
-                                      busy: store.createInProgress, identifier: "new-agent-create", hint: createAccessibilityHint, commandReturn: true,
+                                      busy: store.createInProgress, busyLabel: "Creating agent", identifier: "new-agent-create", hint: createAccessibilityHint, commandReturn: true,
                                       action: createDurableAgent) : nil)
             .interactiveDismissDisabled(store.spawnInProgress || store.createInProgress || !prompt.isEmpty)
             .confirmationDialog("Finish reviewing the previous request?", isPresented: $confirmReviewedSpawn, titleVisibility: .visible) {

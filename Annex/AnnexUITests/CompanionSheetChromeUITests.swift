@@ -56,6 +56,7 @@ import XCTest
                     let confirm = app.buttons[sample == "newAgent" ? "new-agent-create" : "sheet-confirm"]
                     XCTAssertTrue(confirm.exists)
                     XCTAssertEqual(confirm.label, sample == "newAgent" ? "Create" : "Done")
+                    if sample == "newAgent" { XCTAssertFalse(confirm.isEnabled, "A blank name cannot create an agent") }
                     // The labelled native confirmation is distinct from the 44-point
                     // Close/Cancel hit-frame requirement checked above.
                 }
@@ -113,6 +114,41 @@ import XCTest
             }
             close.tap()
         }
+    }
+
+    private func capturePrivately(_ app: XCUIApplication, name: String) {
+        guard ProcessInfo.processInfo.environment["CLUBHOUSE_CAPTURE_SHEET_CHROME"] == "1" else { return }
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    func testLargeLightSettingsAndPairingKeepGroupedGrounds() {
+        var app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-light"],
+                            allowance: 300, attempts: 1)
+        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 15))
+        app.buttons["Settings"].tap()
+        let close = checkDismiss(app, named: "Close", within: app.navigationBars["Settings"])
+        XCTAssertLessThan(close.frame.minY, app.frame.height * 0.2, "Settings opens at large")
+        capturePrivately(app, name: "Private large Settings — light")
+        close.tap()
+
+        // Existing manual-test entry: in-memory runtime, invented fields, no discovery,
+        // no auto-verification and no endpoint contact unless Inspect or Pair is pressed.
+        let invitation = #"{"host":"127.0.0.1","port":1,"hostID":"sample-desktop","certificatePin":"sample-pin","pin":"000000","name":"Sample desktop"}"#
+        app = launchApp([], environment: ["CLUBHOUSE_COMPANION_MANUAL_TEST": "1",
+                                        "CLUBHOUSE_COMPANION_TEST_INVITATION": invitation],
+                        allowance: 300, attempts: 1)
+        let navigation = app.navigationBars["Pair a desktop"]
+        XCTAssertTrue(navigation.waitForExistence(timeout: 15))
+        let cancel = checkDismiss(app, named: "Cancel", within: navigation)
+        XCTAssertLessThan(cancel.frame.minY, app.frame.height * 0.2, "Pairing opens at large")
+        let pair = navigation.buttons["Pair"]
+        XCTAssertTrue(pair.exists)
+        XCTAssertFalse(pair.isEnabled, "Sample fields do not grant verified trust")
+        XCTAssertTrue(cancel.isEnabled)
+        capturePrivately(app, name: "Private large Pairing — light")
+        cancel.tap()
+        XCTAssertTrue(navigation.waitForNonExistence(timeout: 5))
     }
 
     func testExistingPreviewAndAuxiliaryFixtureSheetsUseClose() {

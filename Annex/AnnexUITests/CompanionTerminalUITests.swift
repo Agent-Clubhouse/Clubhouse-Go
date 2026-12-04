@@ -49,6 +49,30 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         }
     }
 
+    func testCloseKeepsCustomTerminalForegroundContrast() throws {
+        // A dark purple app accent deliberately differs from the terminal's bright green text.
+        let colors = #"{"base":"#05080b","text":"#b0ffb0","accent":"#27002f","surface0":"#101419"}"#
+        let app = launchApp(["--companion-preview", "--companion-preview-dark"],
+                            environment: ["CLUBHOUSE_PREVIEW_THEME": colors], attempts: 1)
+        let output = openProjectTerminal(app)
+        waitForOutput(output, containing: "clubhouse %")
+        element(app, "terminal-keyboard").tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let close = element(app, "terminal-done")
+        XCTAssertEqual(close.label, "Close")
+        XCTAssertGreaterThanOrEqual(close.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+        if ProcessInfo.processInfo.environment["CLUBHOUSE_CAPTURE_SHEET_CHROME"] == "1" {
+            screenshot(app, "Private custom terminal Close contrast")
+        }
+        try app.performAccessibilityAudit(for: .contrast) { issue in
+            guard let element = issue.element else { return false }
+            return element.identifier != "terminal-done" && element.label != "Close"
+        }
+        close.tap()
+        XCTAssertTrue(output.waitForNonExistence(timeout: 5))
+    }
+
     func testDraggingOutputDismissesKeyboardAndKeepsInputAndSelection() {
         let app = launchApp(["--companion-preview"], attempts: 1)
         let output = openProjectTerminal(app)
