@@ -78,6 +78,19 @@ import ClubhouseTransport
     private var previewExecutionPolicy: CompanionExecutionPolicy?
     private var previewPolicyReadCount = 0
     private var previewPolicyUnknown: (commandID: String, change: CompanionSettingsChange)?
+    nonisolated enum ExecutionPolicyPreview: Sendable, Equatable {
+        case disabled, normal, stale, unknown
+        init(arguments: [String]) {
+            let flag = "--companion-preview-execution-policy"
+            guard arguments.contains(flag) else { self = .disabled; return }
+            if arguments.contains(flag + "-stale") { self = .stale }
+            else if arguments.contains(flag + "-unknown") { self = .unknown }
+            else { self = .normal }
+        }
+        var isEnabled: Bool { self != .disabled }
+    }
+    /// DEBUG-only, in-memory fixture selection. Live paired hosts never use this service.
+    var executionPolicyPreview: ExecutionPolicyPreview = .init(arguments: ProcessInfo.processInfo.arguments)
     #endif
     private var dispatcherRecoveryFixture: Bool {
         #if DEBUG
@@ -184,7 +197,7 @@ import ClubhouseTransport
                 hosts[1].projects[0].agents[0].capabilities.insert(.approve)
                 for index in hosts.indices where hosts[index].id == "preview-office" { hosts[index].connection = .offline }
             }
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-execution-policy") {
+            if executionPolicyPreview.isEnabled {
                 hosts[0].controlEpoch = "preview-policy-epoch"
             }
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-create") {
@@ -1388,7 +1401,7 @@ import ClubhouseTransport
         var includesAvailableProvider = routed
         #if DEBUG
         includesAvailableProvider = includesAvailableProvider || ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-options")
-            || ProcessInfo.processInfo.arguments.contains("--companion-preview-execution-policy")
+            || executionPolicyPreview.isEnabled
         #endif
         if includesAvailableProvider {
             options.orchestrators.append(.init(id: "codex-cli", displayName: "Codex CLI", shortName: "CX", available: true, permissions: true, chat: true,
@@ -1413,7 +1426,7 @@ import ClubhouseTransport
                      orchestration: policy, parentAgentID: (showsHelperIdentity || showsHelperPresets) && sleeping ? Self.target.agentID : nil,
                      routing: showsHelperPresets && sleeping ? .init(mode: "preset", selection: .init(provider: "codex-cli", model: "gpt-6.1-sol", effort: "high", difficulty: "hard"), reason: "preset_on_cli", summary: "gpt-6.1-sol, high effort. From the helper settings for this difficulty.", displayReason: "From the helper settings for this difficulty") : nil)
         #if DEBUG
-        if sleeping, ProcessInfo.processInfo.arguments.contains("--companion-preview-execution-policy") {
+        if sleeping, executionPolicyPreview.isEnabled {
             previewPolicyReadCount += 1
             let hex = String(previewPolicyReadCount, radix: 16)
             let handle = String(repeating: "0", count: max(0, 48 - hex.count)) + hex
@@ -1487,13 +1500,13 @@ import ClubhouseTransport
     static let juniperWorkspace = CompanionAgentWorkspace(branch: "main", changes: .init(base: "main", ahead: 0, uncommitted: 0))
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
         #if DEBUG
-        if target == Self.sleepingTarget, ProcessInfo.processInfo.arguments.contains("--companion-preview-execution-policy"),
+        if target == Self.sleepingTarget, executionPolicyPreview.isEnabled,
            change.sandbox != nil || change.approvalPolicy != nil {
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-execution-policy-stale") {
+            if executionPolicyPreview == .stale {
                 previewExecutionPolicy?.sandbox.value = .workspaceWrite
                 throw CompanionServiceError.rejected(CompanionAgentCommandError.message(code: "execution_policy_stale", message: nil)!)
             }
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-execution-policy-unknown") {
+            if executionPolicyPreview == .unknown {
                 previewPolicyUnknown = (clientCommandID, change)
                 throw CompanionServiceError.uncertain("The previous policy request is unconfirmed.")
             }
