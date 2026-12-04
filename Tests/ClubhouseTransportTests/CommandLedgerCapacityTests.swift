@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import ClubhouseTransport
 
-private actor LedgerDesktop: AnnexIO {
+private actor LedgerDesktop {
     private let disposition: AnnexCommandReceipt.Status
     private var unresolved: Set<String>
     private(set) var requests: [URLRequest] = []
@@ -27,7 +27,8 @@ private actor LedgerDesktop: AnnexIO {
             return try response(id: id, pending: true)
         }
         guard request.url?.path == "/api/v1/mobile/command-receipt" else { throw AnnexTransportError.invalidEndpoint }
-        id = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "commandId" }?.value ?? ""
+        guard let url = request.url else { throw AnnexTransportError.invalidEndpoint }
+        id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "commandId" }?.value ?? ""
         if unresolved.contains(id) { return .init(status: 503, data: Data()) }
         return try response(id: id, pending: false)
     }
@@ -42,6 +43,12 @@ private actor LedgerDesktop: AnnexIO {
     func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket { throw AnnexTransportError.disconnected }
 }
 
+private struct LedgerDesktopIO: AnnexIO {
+    let desktop: LedgerDesktop
+    func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse { try await desktop.perform(request) }
+    func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket { try await desktop.openWebSocket(request) }
+}
+
 @Suite struct CommandLedgerCapacityTests {
     private func command(_ id: String, agent: String = "agent") -> AnnexCommand {
         .init(commandID: id, epoch: "ledger-epoch", kind: .stop(agentID: agent))
@@ -52,7 +59,7 @@ private actor LedgerDesktop: AnnexIO {
             verifiedCertificatePin: .init(sha256: String(repeating: "ab", count: 32)))
         let credentials = MemoryAnnexCredentialStore()
         await credentials.save(try AnnexCredential(bearerToken: "fixture-only"), for: host.hostID)
-        let transport = AnnexTransport(host: host, credentials: credentials, io: desktop,
+        let transport = AnnexTransport(host: host, credentials: credentials, io: LedgerDesktopIO(desktop: desktop),
             commandCapacity: capacity, telemetry: AnnexTelemetry(), clock: clock.clock)
         _ = try await transport.read(.capabilities)
         return transport
@@ -121,7 +128,8 @@ private actor LedgerDesktop: AnnexIO {
         let requests = await desktop.requests
         #expect(requests.count == before + 1 && requests.last?.httpMethod == "GET")
         #expect(requests.last?.url?.path == "/api/v1/mobile/command-receipt")
-        #expect(URLComponents(url: requests.last!.url!, resolvingAgainstBaseURL: false)?.queryItems == [
+        let recoveredURL = try #require(requests.last?.url)
+        #expect(URLComponents(url: recoveredURL, resolvingAgainstBaseURL: false)?.queryItems == [
             .init(name: "epoch", value: oldest.epoch), .init(name: "commandId", value: oldest.commandID)
         ])
         #expect(requests.filter { $0.httpMethod == "POST" }.count == 3, "Recovering an evicted receipt cannot re-POST it")
@@ -131,13 +139,14 @@ private actor LedgerDesktop: AnnexIO {
         let clock = AnnexManualClock()
         let desktop = LedgerDesktop(unresolved: ["unknown", "other-unknown"])
         let transport = try await transport(desktop, clock: clock, capacity: 2)
-        for id in ["unknown", "other-unknown"] {
-            await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: id)) {
-                try await transport.execute(command(id))
+        let original = command("unknown"), other = command("other-unknown")
+        for pending in [original, other] {
+            await #expect(throws: AnnexTransportError.commandOutcomeUnknown(commandID: pending.commandID)) {
+                try await transport.execute(pending)
             }
         }
         await desktop.resolve("unknown")
-        #expect(try await transport.recoverCommandReceipt(command("unknown")).status == .completed)
+        #expect(try await transport.recoverCommandReceipt(original).status == .completed)
         #expect(try await transport.execute(command("fresh")).status == .completed)
         let before = await desktop.requests.count
         await #expect(throws: AnnexTransportError.duplicateCommandConflict) {
