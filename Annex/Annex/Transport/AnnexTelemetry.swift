@@ -67,7 +67,7 @@ nonisolated public enum AnnexDiagnosticFailure: String, Codable, CaseIterable, S
             case .malformedResponse: return .malformed
             case .responseTooLarge, .commandTooLarge: return .tooLarge
             case .queueOverflow: return .overflow
-            case .disconnected: return .connection
+            case .disconnected, .commandNotSent: return .connection
             case .commandOutcomeUnknown, .pairingRevocationOutcomeUnknown: return .outcomeUnknown
             case .commandInFlight: return .busy
             case .duplicateCommandConflict: return .conflict
