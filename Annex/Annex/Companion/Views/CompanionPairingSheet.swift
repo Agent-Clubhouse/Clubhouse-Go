@@ -153,7 +153,7 @@ struct CompanionPairingSheet: View {
                 dismiss()
             }, confirm: .init(title: "Pair",
                 enabled: verified && (try? AnnexEndpoint.manual(address: address, port: port)) != nil && !identity.isEmpty && !certificate.isEmpty && !pin.isEmpty && !isPairing,
-                busy: isPairing, action: {
+                busy: isPairing, busyLabel: "Pairing desktop", action: {
                     CompanionUIActions.record(.pairDesktop, on: .pairing)
                     Task { await pair() }
                 }))

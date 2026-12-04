@@ -73,7 +73,7 @@ struct CompanionTerminalScreenView: View {
             }
             .navigationTitle(session?.title ?? "Terminal")
             .navigationBarTitleDisplayMode(.inline)
-            .companionSheetChrome(kind: .readOnly, dismissIdentifier: "terminal-done", onDismiss: {
+            .companionSheetChrome(kind: .readOnly, usesTheme: false, dismissIdentifier: "terminal-done", onDismiss: {
                 CompanionUIActions.record(.done, on: .terminal)
                 dismiss()
             })

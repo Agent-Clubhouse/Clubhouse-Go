@@ -20,6 +20,7 @@ struct CompanionSheetConfirmation {
     var title: String
     var enabled = true
     var busy = false
+    var busyLabel: String? = nil
     var identifier = "sheet-confirm"
     var hint = ""
     var commandReturn = false
@@ -33,11 +34,11 @@ extension EnvironmentValues {
 extension View {
     /// Apply inside the sheet's NavigationStack. Inline confirmations may keep their existing
     /// location (and use `.confirm`); staged forms supply their labelled toolbar confirmation here.
-    func companionSheetChrome(kind: CompanionSheetKind, size: CompanionSheetSize = .large,
+    func companionSheetChrome(kind: CompanionSheetKind, size: CompanionSheetSize = .large, usesTheme: Bool = true,
                               dismissIdentifier: String = "sheet-dismiss", dismissDisabled: Bool = false,
                               onDismiss: (@MainActor () -> Void)? = nil,
                               confirm: CompanionSheetConfirmation? = nil) -> some View {
-        modifier(CompanionSheetChrome(kind: kind, size: size, dismissIdentifier: dismissIdentifier,
+        modifier(CompanionSheetChrome(kind: kind, size: size, usesTheme: usesTheme, dismissIdentifier: dismissIdentifier,
                                       dismissDisabled: dismissDisabled, onDismiss: onDismiss, confirm: confirm))
     }
 }
@@ -45,6 +46,7 @@ extension View {
 private struct CompanionSheetChrome: ViewModifier {
     let kind: CompanionSheetKind
     let size: CompanionSheetSize
+    let usesTheme: Bool
     let dismissIdentifier: String
     let dismissDisabled: Bool
     let onDismiss: (@MainActor () -> Void)?
@@ -54,9 +56,9 @@ private struct CompanionSheetChrome: ViewModifier {
     @Environment(\.companionSheetSurface) private var inheritedSurface
     @State private var detent: PresentationDetent
 
-    init(kind: CompanionSheetKind, size: CompanionSheetSize, dismissIdentifier: String,
+    init(kind: CompanionSheetKind, size: CompanionSheetSize, usesTheme: Bool, dismissIdentifier: String,
          dismissDisabled: Bool, onDismiss: (@MainActor () -> Void)?, confirm: CompanionSheetConfirmation?) {
-        self.kind = kind; self.size = size; self.dismissIdentifier = dismissIdentifier
+        self.kind = kind; self.size = size; self.usesTheme = usesTheme; self.dismissIdentifier = dismissIdentifier
         self.dismissDisabled = dismissDisabled; self.onDismiss = onDismiss; self.confirm = confirm
         _detent = State(initialValue: size.initial)
     }
@@ -71,14 +73,28 @@ private struct CompanionSheetChrome: ViewModifier {
         }
     }
 
+    private var compactSurface: Bool { size == .compact || (size == .inherited && inheritedSurface) }
+
+    @ViewBuilder private func sheetContent(_ content: Content) -> some View {
+        if compactSurface { content.scrollContentBackground(.hidden) }
+        else { content }
+    }
+
+    @ViewBuilder private func appearance<V: View>(_ content: V) -> some View {
+        if usesTheme {
+            content
+                .background(Color(palette.tint).opacity(kind == .system ? 0 : 0.06))
+                .tint(Color(palette.tint))
+        } else {
+            // Terminals keep their own foreground tint and opaque terminal background.
+            content
+        }
+    }
+
     private func chrome(_ content: Content) -> some View {
-        content
-            // Full-height screens keep their existing grounds; compact sheets reveal system material.
-            .environment(\.companionSheetSurface, size == .compact || (size == .inherited && inheritedSurface))
-            .scrollContentBackground(.hidden)
-            // Preserve the system sheet material. The theme is a translucent wash, never its ground.
-            .background(Color(palette.tint).opacity(kind == .system ? 0 : 0.06))
-            .tint(Color(palette.tint))
+        appearance(sheetContent(content))
+            // Keep the system grouped ground on large sheets; only compact surfaces reveal material.
+            .environment(\.companionSheetSurface, compactSurface)
             .toolbar {
                 if kind != .system {
                     ToolbarItem(placement: .cancellationAction) {
@@ -105,7 +121,7 @@ private struct CompanionSheetChrome: ViewModifier {
                         ToolbarItem(placement: .confirmationAction) {
                             Button(role: .confirm, action: confirm.action) {
                                 HStack {
-                                    if confirm.busy { ProgressView() }
+                                    if confirm.busy { ProgressView().accessibilityLabel(confirm.busyLabel ?? confirm.title) }
                                     Text(confirm.title)
                                 }
                                 .companionProminentLabel()

@@ -56,5 +56,4 @@ struct CompanionDispatcherLaunchSheet: View {
         .accessibilityLabel(desktop.accessibilityLabel)
         .accessibilityIdentifier("dispatcher-launch-choose-" + desktop.id)
     }
-
 }
