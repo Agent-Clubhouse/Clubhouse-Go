@@ -158,4 +158,19 @@ import Testing
         #expect(await h.transport.groupRolePosts.count == 1)
     }
 
+    @Test func anOlderOutcomeReadCannotOverwriteANewerConfirmedResult() async throws {
+        let h = try await harness(pending: true); defer { h.stop() }
+        let read = try await h.service.groupRoles(for: group), intent = change(read)
+        _ = try await h.service.changeGroupRole(intent, using: read)
+        await h.transport.holdNextRead("groupRoleOutcome", returning: try outcome(pending: true))
+        let older = Task { try await h.service.checkGroupRole(group, operation: intent.operation) }
+        try await h.waitUntil { await h.transport.isReadPaused("groupRoleOutcome") }
+        await h.transport.setRead("groupRoleOutcome", try outcome())
+        let confirmed = try await h.service.checkGroupRole(group, operation: intent.operation)
+        #expect(confirmed.outcome.applied == true)
+        await h.transport.resumeRead("groupRoleOutcome")
+        await #expect(throws: CompanionServiceError.self) { try await older.value }
+        #expect(await h.transport.groupRolePosts.count == 1)
+    }
+
 }
