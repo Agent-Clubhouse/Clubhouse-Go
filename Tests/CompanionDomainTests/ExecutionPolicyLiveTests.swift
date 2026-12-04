@@ -107,3 +107,114 @@ extension ExecutionPolicyLiveTests {
         #expect(await h.transport.executed.isEmpty)
     }
 }
+
+extension ExecutionPolicyLiveTests {
+    private func losePolicyReply(_ h: LiveServiceHarness, id: String = "lost-policy") async throws -> CompanionExecutionPolicy {
+        let policy = try #require(try await h.service.settings(for: h.target).executionPolicy)
+        await h.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: id)))
+        do {
+            _ = try await h.service.updateSettings(.init(sandbox: .set("workspace-write"), expectedState: policy.expectedState,
+                executionPolicyEpoch: policy.epoch), target: h.target, clientCommandID: id)
+            Issue.record("A lost POST reply cannot prove completion")
+        } catch CompanionServiceError.uncertain { }
+        return policy
+    }
+    @Test func recoveredCompletionUsesTheOriginalCommandAndAFreshReadWithoutReposting() async throws {
+        let h = try await harness(); defer { h.stop() }
+        let policy = try await losePolicyReply(h)
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.updateSettings(.init(sandbox: .clear, expectedState: policy.expectedState,
+                executionPolicyEpoch: policy.epoch), target: h.target, clientCommandID: "lost-policy")
+        }
+        await h.transport.setRead("agentSettings", try document(sandbox: "workspace-write", handle: "2"))
+        await h.transport.enqueueRecovery(.completed(.object(["untrustedReceiptSettings": .bool(true)])))
+        let current = try await h.service.checkExecutionPolicyUpdate(target: h.target, clientCommandID: "lost-policy")
+        #expect(current.executionPolicy?.sandbox.value == .workspaceWrite)
+        #expect(current.executionPolicy?.expectedState.hasSuffix("2") == true)
+        let posts = await h.transport.executed, lookups = await h.transport.recovered
+        #expect(posts.count == 1 && lookups.count == 1)
+        #expect(try lookups.first?.encoded() == posts.first?.encoded(), "Recovery retains the exact original ID, epoch and payload")
+    }
+    @Test(arguments: [false, true])
+    func aNoncompletedRecoveryNeverReadsSettingsAsProofOfSuccess(rejected: Bool) async throws {
+        let h = try await harness(); defer { h.stop() }
+        _ = try await losePolicyReply(h)
+        let reads = await h.transport.readRoutes.filter { $0.name == "agentSettings" }.count
+        await h.transport.enqueueRecovery(rejected ? .rejected(code: "execution_policy_stale", message: "Read policy again.") : .failed(message: "Partial effects remain unknown."))
+        do {
+            _ = try await h.service.checkExecutionPolicyUpdate(target: h.target, clientCommandID: "lost-policy")
+            Issue.record("A refusal or failed receipt cannot complete the edit")
+        } catch CompanionServiceError.rejected { #expect(rejected) }
+        catch CompanionServiceError.uncertain { #expect(!rejected) }
+        #expect(await h.transport.readRoutes.filter { $0.name == "agentSettings" }.count == reads)
+        let postCount = await h.transport.executed.count, lookupCount = await h.transport.recovered.count
+        #expect(postCount == 1 && lookupCount == 1)
+    }
+    @Test func aPendingLookupCanBeCheckedAgainWithoutAnotherPost() async throws {
+        let h = try await harness(); defer { h.stop() }
+        _ = try await losePolicyReply(h)
+        await h.transport.enqueueRecovery(.thrown(.commandOutcomeUnknown(commandID: "lost-policy")))
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.checkExecutionPolicyUpdate(target: h.target, clientCommandID: "lost-policy")
+        }
+        await h.transport.enqueueRecovery(.completed())
+        _ = try await h.service.checkExecutionPolicyUpdate(target: h.target, clientCommandID: "lost-policy")
+        let ids = await h.transport.recovered.map(\.commandID)
+        let postCount = await h.transport.executed.count
+        #expect(ids == ["lost-policy", "lost-policy"] && postCount == 1)
+    }
+    @Test(arguments: [false, true])
+    func missingOrUnreadableFreshPolicyKeepsACompletedReceiptUnconfirmed(unreadable: Bool) async throws {
+        let h = try await harness(); defer { h.stop() }
+        _ = try await losePolicyReply(h)
+        if unreadable { await h.transport.failRead("agentSettings", .malformedResponse) }
+        else {
+            guard case .object(var raw) = try document() else { throw AnnexTransportError.malformedResponse }
+            raw["executionPolicy"] = nil
+            await h.transport.setRead("agentSettings", .object(raw))
+        }
+        await h.transport.enqueueRecovery(.completed())
+        do {
+            _ = try await h.service.checkExecutionPolicyUpdate(target: h.target, clientCommandID: "lost-policy")
+            Issue.record("A receipt alone cannot confirm the current policy")
+        } catch CompanionServiceError.uncertain { }
+        let postCount = await h.transport.executed.count, lookupCount = await h.transport.recovered.count
+        #expect(postCount == 1 && lookupCount == 1)
+    }
+    @Test func replacementEpochBlocksRecoveryBeforeAnyLookup() async throws {
+        let h = try await harness(); defer { h.stop() }
+        _ = try await losePolicyReply(h)
+        await h.transport.setEpoch("replacement")
+        try await h.refreshCatalog()
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.checkExecutionPolicyUpdate(target: h.target, clientCommandID: "lost-policy")
+        }
+        let lookups = await h.transport.recovered, postCount = await h.transport.executed.count
+        #expect(lookups.isEmpty && postCount == 1)
+    }
+    @Test func replacementTransportDuringLookupCannotConfirmTheOldOwner() async throws {
+        let h = try await harness(); defer { h.stop() }
+        _ = try await losePolicyReply(h)
+        await h.transport.enqueueRecovery(.heldCompleted(.object([:])))
+        let lookup = Task { try await h.service.checkExecutionPolicyUpdate(target: h.target, clientCommandID: "lost-policy") }
+        try await h.waitUntil { await h.transport.isCommandHeld("lost-policy") }
+        await h.service.register(.init(host: try LiveServiceHarness.trustedHost(), alias: "Replacement", transport: h.transport))
+        await h.transport.releaseCommand()
+        do { _ = try await lookup.value; Issue.record("A replacement owner cannot confirm the old receipt") }
+        catch CompanionServiceError.uncertain { }
+        let postCount = await h.transport.executed.count, lookupCount = await h.transport.recovered.count
+        #expect(postCount == 1 && lookupCount == 1)
+    }
+    @Test func aConsumedReadHandleCannotAuthorizeANewCommandAfterARefusal() async throws {
+        let h = try await harness(); defer { h.stop() }
+        let policy = try #require(try await h.service.settings(for: h.target).executionPolicy)
+        await h.transport.enqueue(.rejected(code: "execution_policy_stale", message: "Reload."))
+        for id in ["refused", "different-command"] {
+            await #expect(throws: CompanionServiceError.self) {
+                try await h.service.updateSettings(.init(sandbox: .clear, expectedState: policy.expectedState,
+                    executionPolicyEpoch: policy.epoch), target: h.target, clientCommandID: id)
+            }
+        }
+        #expect(await h.transport.executed.count == 1)
+    }
+}

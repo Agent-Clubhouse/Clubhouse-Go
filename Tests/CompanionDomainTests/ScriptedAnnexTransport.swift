@@ -80,6 +80,10 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         continuation.resume(returning: receipt)
     }
     private(set) var executed: [AnnexCommand] = []
+    private var recoveryOutcomes: [Outcome] = []
+    private(set) var recovered: [AnnexCommand] = []
+    func enqueueRecovery(_ outcome: Outcome) { recoveryOutcomes.append(outcome) }
+    func isCommandHeld(_ id: String) -> Bool { heldCommands[id] != nil }
 
     func setEpoch(_ value: String) { epoch = value }
     func setControlAvailable(_ value: Bool) { controlAvailable = value }
@@ -196,6 +200,16 @@ actor ScriptedAnnexTransport: AnnexTransporting {
     func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
         executed.append(command)
         let outcome = outcomes.isEmpty ? .completed(nil) : outcomes.removeFirst()
+        return try await receipt(for: command, outcome: outcome)
+    }
+
+    func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
+        recovered.append(command)
+        guard !recoveryOutcomes.isEmpty else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+        return try await receipt(for: command, outcome: recoveryOutcomes.removeFirst())
+    }
+
+    private func receipt(for command: AnnexCommand, outcome: Outcome) async throws -> AnnexCommandReceipt {
         let status: String, error: AnnexJSON, result: AnnexJSON
         switch outcome {
         case .receipt(let receipt): return receipt
