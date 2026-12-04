@@ -96,6 +96,7 @@ struct CompanionConversationView: View {
         }
         .onChange(of: isVisible) { _, visible in
             if visible == false {
+                store.flushDrafts()
                 readingViewport.clearGeometry()
             }
         }

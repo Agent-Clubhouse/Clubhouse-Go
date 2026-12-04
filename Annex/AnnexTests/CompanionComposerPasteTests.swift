@@ -68,6 +68,30 @@ import UIKit
         #expect(input.selectedRange == NSRange(location: 4, length: 0), "Retire, rather than defer, the superseded bookmark")
     }
 
+    @Test func repeatedNativeUpdatesReuseDiscoveryAndReplacementFindsTheNewField() throws {
+        let (window, previous, container, input, hook, coordinator) = try selectionFixture()
+        defer {
+            withExtendedLifetime(coordinator) {}
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
+        }
+        let searches = hook.textViewSearchCount
+        for _ in 0..<50 {
+            input.text += "🙂"
+            hook.attach()
+            hook.setNeedsLayout(); hook.layoutIfNeeded()
+        }
+        #expect(hook.textViewSearchCount == searches, "Typing/layout must not walk the UIKit subtree again")
+        input.removeFromSuperview()
+        let replacement = UITextView(frame: input.frame)
+        replacement.text = "New field"
+        container.addSubview(replacement)
+        hook.attach()
+        #expect(hook.textViewSearchCount == searches + 1)
+        #expect(replacement.pasteDelegate === coordinator)
+        hook.attach()
+        #expect(hook.textViewSearchCount == searches + 1)
+    }
+
     @Test func delayedRestorationNeverMovesMarkedTextOrReplaysAfterComposition() throws {
         let (window, previous, _, input, hook, coordinator) = try selectionFixture(
             text: "a\u{4E2D}\u{6587}b", selection: NSRange(location: 3, length: 0))

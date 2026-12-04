@@ -30,9 +30,11 @@ import Observation
         return (eligible.first { $0.id == projectLinksSourceID } ?? eligible.first)?.projectLinks
     }
     /// The agent on screen. A conversation left stale by a resync reloads here, once its desktop can serve history.
-    var selection: CompanionTarget? { didSet { if selection != oldValue { reloadSelectionIfStale() } } }
+    var selection: CompanionTarget? {
+        didSet { if selection != oldValue { flushDrafts(); reloadSelectionIfStale() } }
+    }
     var drafts: [CompanionTarget: String] = [:] {
-        didSet { draftPersistence?.save(drafts) }
+        didSet { scheduleDraftSave() }
     }
     /// Images picked for each agent's next message. Kept for this session only, not across launches.
     var attachmentDrafts: [CompanionTarget: [CompanionImageAttachment]] = [:]
@@ -131,6 +133,9 @@ import Observation
     var fullReviewFailures: [CompanionTarget: [String: String]] = [:]
     @ObservationIgnored private let service: any CompanionService
     @ObservationIgnored private let draftPersistence: (any CompanionDraftPersistence)?
+    @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var draftSaveGeneration: UInt64 = 0
+    @ObservationIgnored private var draftsNeedSaving = false
     @ObservationIgnored private let finishedPersistence: (any CompanionFinishedPersistence)?
     @ObservationIgnored private var listeningTask: Task<Void, Never>?
     private var isShutDown = false
@@ -187,7 +192,33 @@ import Observation
         }
     }
 
-    func stop() { listeningTask?.cancel(); listeningTask = nil }
+    /// Typing updates memory immediately; encode the whole draft dictionary only after a pause.
+    private func scheduleDraftSave() {
+        guard draftPersistence != nil else { return }
+        draftsNeedSaving = true
+        draftSaveTask?.cancel()
+        draftSaveGeneration &+= 1
+        let generation = draftSaveGeneration
+        let clock = clock
+        draftSaveTask = Task { [weak self] in
+            do { try await clock.sleep(.milliseconds(500)) } catch { return }
+            guard !Task.isCancelled, let self, self.draftSaveGeneration == generation else { return }
+            self.flushDrafts()
+        }
+    }
+
+    /// Synchronous durability boundary: backgrounding, leaving a chat, sending, or stopping.
+    /// Read the current dictionary here so a canceled timer can never write an older draft.
+    func flushDrafts() {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        draftSaveGeneration &+= 1
+        guard draftsNeedSaving else { return }
+        draftsNeedSaving = false
+        draftPersistence?.save(drafts)
+    }
+
+    func stop() { flushDrafts(); listeningTask?.cancel(); listeningTask = nil }
 
     func shutdown() {
         isShutDown = true
@@ -659,6 +690,7 @@ import Observation
                                        images: attachments.map { .init(id: $0.id, mimeType: $0.mimeType, width: $0.width, height: $0.height, local: $0.bytes) })
         conversations[target, default: .init()].items.append(.message(message))
         drafts[target] = ""
+        flushDrafts()
         attachmentDrafts[target] = nil
         let dispatcher = isDispatcher(target)
         let sleeping = agent(for: target).map { $0.capabilities.contains(.wake) && ($0.status == .sleeping || $0.status == .stopped) } == true
@@ -667,6 +699,7 @@ import Observation
             // A session can end after the button was enabled, including while a send is in flight.
             // Keep newer typing; a definitive refusal restores the submitted draft for editing.
             if (drafts[target] ?? "").isEmpty { drafts[target] = draft }
+            flushDrafts()
             let current = attachmentDrafts[target] ?? []
             let restored = Set(attachments.map(\.id))
             attachmentDrafts[target] = attachments + current.filter { !restored.contains($0.id) }

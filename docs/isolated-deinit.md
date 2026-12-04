@@ -18,6 +18,14 @@ Lazy queue ownership removes repeated allocation/discard on SwiftUI root initial
 
 ## Field affinity decisions
 
+Draft-save debounce (#832) adds a Sendable task handle, UInt64 generation and Bool dirty flag
+to Store. The sleeping task captures a weak Store and its existing Sendable clock, never a
+UI value or a strong Store across the wait. MainActor checkpoints cancel/flush explicitly;
+the empty deinit performs no persistence or cancellation. Constructor captures are unchanged.
+The slash-token cache owns one exact draft String, a caret enum containing String indices,
+an optional String/Int token and an Int counter. These are plain values with no callbacks,
+tasks or UI handles, so its empty ARC-only deinit needs no actor-bound cleanup.
+
 Dispatcher visible-chat recovery adds five Store fields: two `Set<CompanionTarget>` values, an optional `CompanionDispatcherChatPrompt`, a UUID→chat-prompt map and a UUID→(reset-prompt, target) map. Targets contain String identifiers; chat prompts contain UUID, String and action-enum values; reset prompts contain Strings, optional Strings and the reset enum. These own no callbacks, tasks, UI objects, services or actor-bound teardown. Claims are explicitly consumed before commands; shutdown admission and the existing epoch/session checks refuse late dispatch. No deinit cleanup or constructor capture changes are required. The Store retains its empty ARC-only deinit and all other class ownership records remain unchanged.
 
 Cross-entry mutation admission (#622) adds `settingsMutationOwners: [CompanionTarget: UUID]`.
@@ -110,8 +118,9 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionGutterTextView` | main_actor | Native UITextView/UIView superclass retains UIKit layout, selection, input and hierarchy owners. Added storage is only line-offset `[Int]`, token-count Int, optional UUID requests and optional Bool wrapping state. SwiftUI owns the constructed view; updates borrow it. Drawing captures self synchronously; the deferred line-scroll closure retains the view only on DispatchQueue.main. Retain synthesized isolated teardown; these value fields do not justify an ARC-only exemption for UIKit. |
 | `CompanionMarkdownHTTPSOnly` | arc_only | Stateless Foundation NSObject/URLSessionTaskDelegate guards file-preview image redirects using request URL values and a transient completion argument. No stored fields, retained callbacks, constructor captures or UIKit owners. Explicit empty nonisolated teardown preserves its compiled Sendable-delegate behavior; the structured loading task, not deinit, invalidates/cancels its ephemeral session. |
 | `CompanionComposerMemory` | arc_only | Only an optional UTF-16 offset bookmark, a COW draft snapshot for exact remount validation, and numeric slash bookmarks. The snapshot is released on remount. TextSelection and focus State stay in the composer view; the lazy lifetime factory captures nothing. |
+| `CompanionSlashTokenCache` | arc_only | One COW exact draft String, a value caret enum with String.Index range, optional String/Int token and Int counter. No UI, callback, task or teardown owner; composer State constructs it without arguments. |
 | `CompanionComposerPasteHook.Coordinator` | main_actor | Owns UITextPasteItem array and injected main-actor paste, dismissal and hardware-Return callbacks, including composer State bindings. Return repeat tracking is a plain value. Preserve isolated teardown; no new ARC-only exemption. |
-| `CompanionComposerPasteHook.HookView` | main_actor | UIView superclass owns main-only UIKit state; the coordinator reference is weak. Its one-shot selection restoration adds only a String/UTF-16-bookmark value snapshot, a Bool, an optional native identity value and an optional NSRange snapshot. No new callbacks or teardown work; field re-resolution retains no UITextView. |
+| `CompanionComposerPasteHook.HookView` | main_actor | UIView superclass owns main-only UIKit state; coordinator, cached UITextView and discovery-root references are weak. One-shot selection restoration owns only a String/UTF-16-bookmark value snapshot, Bool, optional native identity and NSRange; discovery adds an Int counter. No new callbacks or teardown work. Keep isolated UIKit destruction; caching never retains the native field or hierarchy. |
 | `CompanionFeedbackMenuCapture.Anchor` | main_actor | UIView state, owned gesture recognizer, weak control collection and KVO observations require UIKit teardown affinity. |
 | `CompanionFeedbackSettingsCapture` | arc_only | UUID, immutable CoreGraphics bitmap and a Sendable capture-reason enum; sheet dismissal clears shared pixels even if SwiftUI retains destination values. No UI fields or callbacks. |
 | `CompanionFeedbackOpeningPress` | main_actor | UIGestureRecognizer tracking state requires UIKit teardown affinity; the anchor is weak. |
