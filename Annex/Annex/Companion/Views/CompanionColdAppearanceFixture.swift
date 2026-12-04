@@ -32,7 +32,17 @@ struct CompanionColdAppearanceFixture: View {
                             Text("\(connected ? "live" : "cached");theme=\(preferences.sharedTheme(hosts: store.hosts).id);icon=\(localIconReady)")
                                 .font(.caption2).accessibilityIdentifier("cold-appearance-state")
                             if !connected {
-                                Button("Connect sample desktop") { service.connect(); connected = true }
+                                Button("Connect sample desktop") {
+                                    Task {
+                                        let data = Self.sampleIcon(fresh: true)
+                                        let key = CompanionIconReference.inline(host: CompanionPreviewService.target.hostID,
+                                            kind: .agent, id: CompanionPreviewService.dispatcherTarget.agentID, data: data)
+                                        _ = await CompanionIconStore.shared.insert(data, for: key)
+                                        localIconReady = await CompanionIconStore.shared.cachedImage(for: key, points: 72) != nil
+                                        service.icon = key
+                                        service.connect(); connected = true
+                                    }
+                                }
                                     .accessibilityIdentifier("cold-appearance-connect")
                             }
                         }
@@ -59,12 +69,13 @@ struct CompanionColdAppearanceFixture: View {
         }
     }
     private static var cachedTheme: CompanionDesktopTheme { CompanionColdAppearanceService.cachedTheme }
-    private static func sampleIcon() -> Data {
+    private static func sampleIcon(fresh: Bool = false) -> Data {
         UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).pngData { context in
-            UIColor(red: 0.08, green: 0.2, blue: 0.55, alpha: 1).setFill()
+            (fresh ? UIColor(red: 0.1, green: 0.5, blue: 0.3, alpha: 1) : UIColor(red: 0.08, green: 0.2, blue: 0.55, alpha: 1)).setFill()
             context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
             UIColor.white.setFill()
-            context.cgContext.fillEllipse(in: CGRect(x: 15, y: 15, width: 34, height: 34))
+            if fresh { context.cgContext.fill(CGRect(x: 18, y: 18, width: 28, height: 28)) }
+            else { context.cgContext.fillEllipse(in: CGRect(x: 15, y: 15, width: 34, height: 34)) }
         }
     }
 }
