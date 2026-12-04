@@ -1173,6 +1173,8 @@ import ClubhouseTransport
     }
     private func invalidateEvents(hostID: String) {
         retireRemoteReads(hostID: hostID)
+        hosts[hostID]?.groupProjects = nil
+        hosts[hostID]?.groupProjectsError = nil
         clearFullReviews(hostID: hostID)
         streamDiagnostics.disconnect(hostID: hostID)
         eventGenerations.removeValue(forKey: hostID)
@@ -1613,6 +1615,8 @@ import ClubhouseTransport
                         resolvedGrantRequests[hostID] = nil
                         updateEpochChanged.insert(hostID)
                         if snapshotEpochs[hostID] != newCapabilities?.epoch {
+                            hosts[hostID]?.groupProjects = nil
+                            hosts[hostID]?.groupProjectsError = nil
                             hosts[hostID]?.appUpdate = nil
                             hosts[hostID]?.grantRequests = []
                         }
