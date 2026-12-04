@@ -26,7 +26,7 @@ struct CompanionHTMLFullViewButton: View {
             }.disabled(preparing).accessibilityIdentifier("companion-html-full-view")
             if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
         }
-        .sheet(item: $session, onDismiss: { session?.close(); session = nil }) { session in
+        .fullScreenCover(item: $session, onDismiss: { session?.close(); session = nil }) { session in
             CompanionHTMLSafari(url: session.url) {
                 session.close(); self.session = nil
             }

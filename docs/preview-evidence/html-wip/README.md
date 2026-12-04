@@ -10,11 +10,13 @@ Native tests cover actual rule-list compilation and fail-closed compiler errors,
 
 The required residual risks remain explicit:
 
-- WebKit may share its OS-sandboxed WebContent process. No dedicated per-preview process or CPU/RSS quota is claimed.
+- WebKit may share its OS-sandboxed WebContent process. No dedicated per-preview process or CPU/RSS quota is claimed. Retiring a preview does not force-kill WebContent.
 - All-frame, immutable WebRTC/media-capture hardening is best effort; it is not a browser-engine guarantee covering every transport.
 - A responsive memory allocator does not trigger the hang watchdog. The bounded visible memory fixture was manually retired; no automatic desktop-style memory retirement is claimed. Simulator host RSS is not a device physical-footprint or JavaScript-heap measurement.
 - Explicit Safari full view leaves the preview sandbox. It serves an owned temporary snapshot, may load author resources under browser behavior, and cleans up verified owned copies. Source remains available on return. Raw author layouts can overflow horizontally there.
 - Public WebKit delegates cannot individually suppress every native date, color or select control. File upload, media/motion permissions, script dialogs, popups and open/share context actions are denied; trusted Lockdown Mode warnings remain intact. No blanket suppression of all private native UI is claimed.
+
+Physical-device acceptance, exhaustive DNS/OS transport coverage and real OS process-loss behavior remain unverified; process-loss callback handling is tested synthetically.
 
 For the final a–d samples, default mode deliberately shows the CDN-chart blocked shell and font/image fallbacks; the inline report calculates Total 80 and the agent dashboard filters three tasks to two. Remote-enabled mode is unavailable. Remembered grants cannot bypass the hard OFF. Only opaque file/project identifiers and the choice may be stored, visible and revocable in Settings.
 
