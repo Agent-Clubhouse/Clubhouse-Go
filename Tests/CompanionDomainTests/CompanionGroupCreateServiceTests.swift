@@ -90,4 +90,22 @@ import Testing
         #expect(await h.transport.executed.count == 1)
         #expect(await h.transport.recovered.isEmpty)
     }
+    @Test(arguments: ["id", "epoch", "version"])
+    func aMismatchedReceiptCannotReleaseTheOriginalCreate(damage: String) async throws {
+        let h = try await harness(); defer { h.stop() }
+        var fields: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("epoch"), "commandId": .string("original"), "status": .string("completed"), "result": result()]
+        if damage == "id" { fields["commandId"] = .string("another") }
+        if damage == "epoch" { fields["epoch"] = .string("another") }
+        if damage == "version" { fields["version"] = .integer(2) }
+        await h.transport.enqueue(.receipt(try AnnexJSON.object(fields).decode(AnnexCommandReceipt.self)))
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.createGroup(request, hostID: LiveServiceHarness.hostID, clientCommandID: "original")
+        }
+        await #expect(throws: CompanionServiceError.self) {
+            try await h.service.createGroup(request, hostID: LiveServiceHarness.hostID, clientCommandID: "another")
+        }
+        #expect(await h.transport.executed.count == 1)
+        #expect(await h.transport.recovered.isEmpty)
+    }
+
 }
