@@ -142,6 +142,13 @@ private struct CompanionSettingsDesktopPage: View {
                     Text(isSessionOnly ? "Session-only pairing" : "Remembered desktop")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                if host.canCreateGroups || host.canManageGroupRoles || !store.pendingRemoteWorkflowScopes(hostID: hostID).isEmpty {
+                    Section {
+                        NavigationLink { CompanionGroupProjectsPage(store: store, hostID: hostID) } label: {
+                            CompanionSettingsRowLabel("Group projects and requests", symbol: "person.3")
+                        }.accessibilityIdentifier("settings-group-projects")
+                    }
+                }
                 Section { CompanionAppUpdateLink(store: store, host: host, settingsRow: true) }
                 CompanionDesktopConnectionActions(host: host, isSessionOnly: isSessionOnly,
                     retry: { Task { await store.reconnect(hostID: hostID) } }, forget: forget, endSession: endSession)

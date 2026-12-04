@@ -1555,6 +1555,9 @@ import Observation
         return saved
     }
 
+    func pendingRemoteWorkflowScopes(hostID: String) -> [CompanionRemoteWorkflow] {
+        pendingRemoteWorkflows.keys.filter { $0.hostID == hostID }.sorted { String(describing: $0) < String(describing: $1) }
+    }
     func hasPendingRemoteWorkflow(_ scope: CompanionRemoteWorkflow) -> Bool { pendingRemoteWorkflows[scope] != nil }
     func isRemoteWorkflowBusy(_ scope: CompanionRemoteWorkflow) -> Bool { remoteWorkflowOwners[scope] != nil }
 
