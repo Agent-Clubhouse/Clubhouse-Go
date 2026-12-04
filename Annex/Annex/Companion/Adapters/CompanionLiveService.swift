@@ -399,6 +399,14 @@ import ClubhouseTransport
             guard (encoded?.utf8.count ?? 0) <= 12 * 1024 * 1024 else { throw AnnexTransportError.responseTooLarge }
             let bytes = encoded.flatMap { Data(base64Encoded: $0) }
             guard encoded == nil || bytes != nil, (bytes?.count ?? 0) <= CompanionContent.maximumPreviewBytes else { throw AnnexTransportError.malformedResponse }
+            if kind == "zip" {
+                guard capabilities[target.hostID]?.supportsZIPListing == true else {
+                    return .init(kind: "other", name: name, size: value["size"]?.integer.flatMap { Int(exactly: $0) })
+                }
+                let listing = try CompanionZIPListing(json: value, capabilityAvailable: true, advertisedCaps: capabilities[target.hostID]?.richContent?.zipListing?.caps)
+                return .init(kind: "zip", name: name, mimeType: "application/zip", size: value["size"]?.integer.flatMap { $0 >= 0 ? Int(exactly: $0) : nil },
+                             truncated: listing.truncated, zipListing: listing)
+            }
             // Future kinds stay named file chips, never active content selected by their MIME or payload.
             // Known `other` retains its existing semantics; malformed envelopes and caps still reject above.
             guard ["image", "text", "video", "audio", "pdf", "other"].contains(kind) else {

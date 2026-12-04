@@ -201,10 +201,6 @@ private struct CompanionContentPage: View {
                             .accessibilityIdentifier("companion-link-not-allowed")
                     }
                 }
-                if let error {
-                    ContentUnavailableView("Preview unavailable", systemImage: "doc.questionmark", description: Text(error))
-                    Button("Try again") { Task { await load() } }.frame(maxWidth: .infinity)
-                }
                 if let content {
                     Text("\(content.typeLabel) • \(content.sizeLabel)")
                         .font(.caption).foregroundStyle(.secondary)
@@ -212,11 +208,19 @@ private struct CompanionContentPage: View {
                     Text("\(store.host(for: target)?.name ?? "Desktop") • \(store.agent(for: target)?.name ?? target.agentID)")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         .accessibilityIdentifier("companion-content-origin")
+                }
+                if let error {
+                    ContentUnavailableView("Preview unavailable", systemImage: "doc.questionmark", description: Text(error))
+                    Button("Try again") { Task { await load() } }.frame(maxWidth: .infinity)
+                }
+                if let content, error == nil {
                     if let folder = content.folder {
                         ScrollView { CompanionFolderList(listing: folder) { path in
                             CompanionContentPage(source: .entry(path), store: store, target: target, archiveRoots: archiveRoots, loaded: { _ in }, close: close)
                                 .id(path)
                         } }
+                    } else if let listing = content.zipListing {
+                        CompanionZIPListingView(listing: listing)
                     } else if content.kind == "folder" {
                         Text("This folder can't be listed on this iPhone. Open it on your desktop.")
                     } else if content.tooLarge {
@@ -246,7 +250,8 @@ private struct CompanionContentPage: View {
                             Button(content.truncated ? "Copy partial source" : "Copy exact source", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
                         }
                     } else if let player {
-                        VideoPlayer(player: player).frame(height: content.kind == "audio" ? 130 : 300)
+                        VideoPlayer(player: player).frame(maxHeight: content.kind == "audio" ? 160 : .infinity)
+                            .accessibilityIdentifier("companion-media-player")
                         Text("Playback starts only when you press Play.").font(.caption).foregroundStyle(.secondary)
                     } else {
                         Text("This format cannot be previewed on this iPhone. Open it on your desktop.")
@@ -345,22 +350,27 @@ private struct CompanionContentPage: View {
                 image = UIImage(cgImage: bitmap)
             } else if value.kind == "pdf" {
                 pdf = try CompanionPDFPreview.document(for: value)
-            } else if ["audio", "video"].contains(value.kind), let bytes = value.bytes,
-                      let mime = value.mimeType {
-                let extensions = ["video/mp4": "mp4", "video/webm": "webm", "video/ogg": "ogv", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/aac": "aac", "audio/wav": "wav", "audio/ogg": "ogg", "audio/flac": "flac"]
-                guard let ext = extensions[mime] else { throw CompanionServiceError.unavailable("Unsupported media type.") }
-                let file = FileManager.default.temporaryDirectory.appendingPathComponent("clubhouse-preview-" + UUID().uuidString).appendingPathExtension(ext)
-                try bytes.write(to: file, options: [.atomic, .completeFileProtection])
+            } else if ["audio", "video"].contains(value.kind) {
+                let payload = try CompanionMediaPreview.payload(value)
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("clubhouse-preview-" + UUID().uuidString).appendingPathExtension(payload.fileExtension)
+                try payload.bytes.write(to: file, options: [.atomic, .completeFileProtection])
                 temporaryFile = file
+                // Only local, complete bytes. No playlists, external references or network fallback.
                 let asset = AVURLAsset(url: file, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
+                guard try await asset.load(.isPlayable) else {
+                    throw CompanionContentError.unavailable("This media codec can't be played on this iPhone. Open it on your desktop.")
+                }
+                guard !Task.isCancelled, loadID == id else { clearPlayback(); return }
                 player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+
             }
         } catch let error as CompanionLinkError {
             guard !Task.isCancelled, loadID == id else { return }
             content = nil; linkError = error
         } catch {
             guard !Task.isCancelled, loadID == id else { return }
-            content = nil; self.error = error.localizedDescription
+            clearPlayback()
+            self.error = error.localizedDescription
         }
     }
     private func clearPlayback() {
