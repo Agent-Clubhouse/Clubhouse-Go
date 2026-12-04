@@ -7,7 +7,7 @@ import ClubhouseTransport
 #endif
 
 /// Validated v1 metadata; source bytes still require hash, MIME and ImageIO validation.
-nonisolated struct CompanionIconMetadata: Hashable, Sendable {
+nonisolated struct CompanionIconMetadata: Hashable, Codable, Sendable {
     let type: String
     let bytes: Int
     let width: Int
@@ -29,8 +29,8 @@ nonisolated struct CompanionIconMetadata: Hashable, Sendable {
 }
 
 /// Local identity only. The protocol adapter supplies the opaque version; these are not wire fields.
-nonisolated struct CompanionIconReference: Hashable, Sendable {
-    enum Kind: String, Sendable { case agent, project }
+nonisolated struct CompanionIconReference: Hashable, Codable, Sendable {
+    enum Kind: String, Codable, Sendable { case agent, project }
     let host: String
     let kind: Kind
     let id: String
@@ -164,6 +164,14 @@ actor CompanionIconStore {
             evict(); metric()
             return true
         } catch { return false }
+    }
+
+    /// Cached launch chrome never opens a remote request or changes reference authorization.
+    func cachedImage(for key: CompanionIconReference, points: Double) -> CompanionIconImage? {
+        guard !removedHosts.contains(key.host), CompanionIconMetadata.validVersion(key.version) else { return nil }
+        prepare()
+        let pixels = max(1, min(384, Int((points.isFinite ? max(1, min(128, points)) : 32) * 3)))
+        return read(key, pixels: pixels)
     }
 
     func image(for key: CompanionIconReference, points: Double) async -> CompanionIconImage? {

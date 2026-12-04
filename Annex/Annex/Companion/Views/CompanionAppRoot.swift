@@ -81,7 +81,7 @@ import ClubhouseTransport
         #else
         self.preferences = persistsDrafts ? CompanionPreferences() : CompanionPreferences(defaults: UserDefaults(suiteName: "companion-integration") ?? .standard)
         #endif
-        let service = CompanionLiveService()
+        let service = CompanionLiveService(appearanceCache: self.preferences.appearanceCache)
         self.service = service
         self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
             if active { await service.resume() }
@@ -216,6 +216,7 @@ import ClubhouseTransport
                                                    persistence: remember ? .persistent : .sessionOnly)
         store.invalidateFileStatsForPairing(hostID: host.hostID, inProgress: true)
         defer { store.invalidateFileStatsForPairing(hostID: host.hostID) }
+        preferences.clearAppearance(hostID: host.hostID)
         preferences.saveDeviceName()
         if remember { sessionHosts.remove(host.hostID) }
         else { sessionHosts.insert(host.hostID) }
