@@ -818,25 +818,30 @@ import Observation
         guard !sleepRefreshes.contains(target), host(for: target)?.connection.canOperate == true else { return }
         sleepRefreshes.insert(target)
         defer { sleepRefreshes.remove(target) }
-        do {
-            if let id = confirmedSleepCommands[target] {
+        if let id = confirmedSleepCommands[target] {
+            do {
                 try await service.sleepAndWait(target, clientCommandID: id)
                 confirmedSleepCommands[target] = nil; sleepRequests.remove(target); operationErrors[target] = nil
             }
-            try await service.refreshSleepState(target)
+            catch is CompanionSleepConfirmationExpired {
+                confirmedSleepCommands[target] = nil
+                retiredSleepConfirmations.insert(target)
+                // A fresh, connected catalog must resolve whether Sleep actually happened.
+                do { try await service.refreshSleepState(target) }
+                catch { fail(error, for: target) }
+                return
+            }
+            catch {
+                // Only this command's definite refusal can retire its pending stop.
+                if case CompanionServiceError.rejected = error { sleepRequests.remove(target); confirmedSleepCommands[target] = nil }
+                if case CompanionServiceError.unavailable = error { sleepRequests.remove(target); confirmedSleepCommands[target] = nil }
+                fail(error, for: target)
+                return
+            }
         }
-        catch is CompanionSleepConfirmationExpired {
-            confirmedSleepCommands[target] = nil
-            retiredSleepConfirmations.insert(target)
-            // A fresh, connected catalog must resolve whether Sleep actually happened.
-            do { try await service.refreshSleepState(target) }
-            catch { fail(error, for: target) }
-        }
-        catch {
-            if case CompanionServiceError.rejected = error { sleepRequests.remove(target); confirmedSleepCommands[target] = nil }
-            if case CompanionServiceError.unavailable = error { sleepRequests.remove(target); confirmedSleepCommands[target] = nil }
-            fail(error, for: target)
-        }
+        do { try await service.refreshSleepState(target) }
+        // A failed catalog read says nothing about whether an acknowledged stop completed.
+        catch { fail(error, for: target) }
     }
 
     func cancel(_ target: CompanionTarget) async {
