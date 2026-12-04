@@ -12,14 +12,15 @@ private func contextFields(kind: String = "context_window", value: AnnexJSON = .
      "defaultTokens": .integer(200_000), "maxTokens": .integer(1_000_000), "applies": .array([.string("launch"), .string("resume")])]
 }
 
-private func settingsBody(context: AnnexJSON?, model: String = "model-a", provider: String = "provider-a", dispatcher: Bool = false) -> AnnexJSON {
+private func settingsBody(context: AnnexJSON?, model: String = "model-a", provider: String = "provider-a", dispatcher: Bool = false,
+                          sleeping: Bool? = nil) -> AnnexJSON {
     var settings: [String: AnnexJSON] = [
         "name": .object(["value": .string(dispatcher ? "Dispatcher" : "Agent")]),
         "model": .object(["value": .string(model), "editable": .string(dispatcher ? "always" : "sleeping")]),
         "orchestrator": .object(["value": .string(provider)])
     ]
     settings["contextWindow"] = context
-    return .object(["settings": .object(settings), "sleeping": .bool(!dispatcher), "isDispatcher": .bool(dispatcher)])
+    return .object(["settings": .object(settings), "sleeping": .bool(sleeping ?? !dispatcher), "isDispatcher": .bool(dispatcher)])
 }
 
 @Suite struct CompanionContextWindowTests {
@@ -100,6 +101,20 @@ private func settingsBody(context: AnnexJSON?, model: String = "model-a", provid
         var unknownCounts = contextFields()
         unknownCounts["defaultTokens"] = .null; unknownCounts["maxTokens"] = .null
         #expect(CompanionContextWindow(json: .object(unknownCounts))?.displayDefaultLabel == "Provider default")
+    }
+
+    @Test func resetFollowsEditabilityWithoutNeedingTheChoiceCatalog() throws {
+        var fields = contextFields(value: .string("removed"))
+        fields["configurable"] = .bool(false)
+        fields["choices"] = .array([])
+        fields["state"] = .string("unavailable")
+        for editable in ["always", "sleeping", "never"] {
+            fields["editable"] = .string(editable)
+            let context = try #require(CompanionContextWindow(json: .object(fields)))
+            #expect(!context.canEdit(sleeping: true))
+            #expect(context.canReset(sleeping: false) == (editable == "always"))
+            #expect(context.canReset(sleeping: true), "An unavailable saved choice remains clearable while asleep")
+        }
     }
 
     @Test func patchOmitsUntouchedFieldsAndResetIsNull() throws {
@@ -271,6 +286,116 @@ private func settingsBody(context: AnnexJSON?, model: String = "model-a", provid
             await transport.setFeature("agentSettings", .object(["version": .integer(1)]))
             await transport.setFeature("contextWindow", .object(["version": .integer(1)]))
         }
+    }
+
+    private func setSleeping(_ sleeping: Bool, in harness: LiveServiceHarness) throws {
+        var host = try #require(harness.host)
+        #expect(host.projects[0].agents[0].id == harness.target)
+        host.projects[0].agents[0].isSleepingOnDesktop = sleeping
+        host.projects[0].agents[0].status = sleeping ? .sleeping : .idle
+        harness.store.apply(.hosts([host]))
+    }
+
+    @Test func composerContextUsesOnlyTheSavedContextFieldWhileSleeping() async throws {
+        let h = try await start(); defer { h.stop() }
+        try setSleeping(true, in: h)
+        await h.transport.setRead("agentSettings", settingsBody(context: .object(contextFields())))
+        let saved = settingsBody(context: .object(contextFields(value: .string("large"))))
+        await h.transport.enqueue(.completed(saved))
+        let result = try await h.store.setChatContextWindow("large", target: h.target)
+        #expect(result.contextWindow?.value == "large")
+        await h.transport.setRead("agentSettings", saved)
+        _ = try await h.store.setChatContextWindow("large", target: h.target)
+        #expect(await h.transport.executed.count == 1, "Reselecting the authoritative saved value sends no duplicate update")
+        await h.transport.enqueue(.completed(settingsBody(context: .object(contextFields()))))
+        let reset = try await h.store.setChatContextWindow(nil, target: h.target)
+        #expect(reset.contextWindow?.value == nil)
+        let commands = await h.transport.executed
+        #expect(commands.count == 2 && commands.allSatisfy { $0.type == "agent.update" })
+        for (command, value) in zip(commands, [AnnexJSON.string("large"), .null]) {
+            let wire = try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())
+            #expect(wire["contextWindow"] == value)
+            #expect(wire["model"] == nil && wire["orchestrator"] == nil)
+        }
+    }
+
+    @Test func awakeComposerContextSendsNothingEvenWhenCalledDirectly() async throws {
+        let h = try await start(); defer { h.stop() }
+        try setSleeping(false, in: h)
+        await h.transport.setRead("agentSettings", settingsBody(context: .object(contextFields()), sleeping: false))
+        do {
+            _ = try await h.store.setChatContextWindow("large", target: h.target)
+            Issue.record("Awake context must wait for sleep")
+        } catch { #expect(error.localizedDescription.contains("Sleep")) }
+        #expect(await h.transport.executed.isEmpty)
+    }
+
+    @Test func alwaysEditableMetadataIsAuthoritativeWithoutAHardcodedTargetException() async throws {
+        let h = try await start(); defer { h.stop() }
+        try setSleeping(false, in: h)
+        var fields = contextFields(); fields["editable"] = .string("always")
+        await h.transport.setRead("agentSettings", settingsBody(context: .object(fields), sleeping: false))
+        fields["value"] = .string("large")
+        await h.transport.enqueue(.completed(settingsBody(context: .object(fields), sleeping: false)))
+        let result = try await h.store.setChatContextWindow("large", target: h.target)
+        #expect(result.contextWindow?.value == "large")
+        #expect(await h.transport.executed.count == 1)
+    }
+
+    @Test func wakeDuringContextReadAndACompetingWriterCannotSendAnUpdate() async throws {
+        let h = try await start(); defer { h.stop() }
+        try setSleeping(true, in: h)
+        await h.transport.setRead("agentSettings", settingsBody(context: .object(contextFields())))
+        await h.transport.pauseNextRead("agentSettings")
+        let saving = Task { @MainActor in
+            do { _ = try await h.store.setChatContextWindow("large", target: h.target); return false }
+            catch { return true }
+        }
+        try await h.waitUntil { await h.transport.isReadPaused("agentSettings") }
+        #expect(h.store.pendingCommands.contains(h.target))
+        do {
+            _ = try await h.store.updateSettings(.init(name: "Competing change"), target: h.target)
+            Issue.record("The context read must retain its settings reservation")
+        } catch {}
+        try setSleeping(false, in: h)
+        await h.transport.resumeRead("agentSettings")
+        #expect(await saving.value)
+        #expect(await h.transport.executed.isEmpty)
+    }
+
+    @Test func awakeDispatcherWithNeverEditableContextCannotClear() async throws {
+        let h = try await start(); defer { h.stop() }
+        let target = CompanionTarget(hostID: h.target.hostID, projectID: CompanionDispatcher.defaultProjectID, agentID: "durable_dispatcher")
+        var host = try #require(h.host)
+        var agent = CompanionAgent(id: target, name: "Dispatcher", subtitle: "", status: .idle)
+        agent.isDispatcher = true
+        agent.isSleepingOnDesktop = false
+        host.dispatcher = .init(enabled: true, flagOn: true, agent: agent)
+        h.store.apply(.hosts([host]))
+        #expect(h.store.isDispatcher(target))
+        var fields = contextFields(value: .string("large")); fields["editable"] = .string("never")
+        await h.transport.setRead("agentSettings", settingsBody(context: .object(fields), dispatcher: true, sleeping: false))
+        await #expect(throws: CompanionServiceError.self) { _ = try await h.store.setChatContextWindow(nil, target: target) }
+        #expect(await h.transport.executed.isEmpty)
+    }
+
+    @Test func awakeOrdinaryAgentWithAlwaysEditableContextCanClearWithoutCatalog() async throws {
+        let h = try await start(); defer { h.stop() }
+        try setSleeping(false, in: h)
+        #expect(!h.store.isDispatcher(h.target))
+        var fields = contextFields(value: .string("removed"))
+        fields["editable"] = .string("always"); fields["configurable"] = .bool(false)
+        fields["choices"] = .array([]); fields["state"] = .string("unavailable")
+        await h.transport.setRead("agentSettings", settingsBody(context: .object(fields), sleeping: false))
+        fields["value"] = .null
+        await h.transport.enqueue(.completed(settingsBody(context: .object(fields), sleeping: false)))
+        let receipt = try await h.store.setChatContextWindow(nil, target: h.target)
+        #expect(receipt.contextWindow?.value == nil)
+        let commands = await h.transport.executed
+        #expect(commands.count == 1)
+        let wire = try JSONDecoder().decode(AnnexJSON.self, from: try #require(commands.first).encoded())
+        #expect(wire["type"]?.string == "agent.update" && wire["contextWindow"] == .null)
+        #expect(wire["model"] == nil && wire["orchestrator"] == nil)
     }
 
     @Test func savedContextAndModelChangesFollowDesktopWithoutStartingAgent() async throws {

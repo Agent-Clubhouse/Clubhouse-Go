@@ -1280,7 +1280,25 @@ import Observation
         }
         return settings
     }
+
+    /// Context is a saved next-start choice. The shared settings writer reserves
+    /// the target before reading its current catalog and sleep state.
+    func setChatContextWindow(_ selection: String?, target: CompanionTarget) async throws -> CompanionAgentSettings {
+        guard host(for: target)?.canSetContextWindow == true else {
+            throw CompanionServiceError.unavailable("This desktop does not offer context setting changes from the phone.")
+        }
+        return try await updateSettings(.init(contextWindow: selection.map(CompanionSettingsChange.Clearable.set) ?? .clear),
+                                        target: target, contextFromChat: true)
+    }
+
+    private static let contextNeedsSleep = "Sleep the agent to change context. Your choice applies the next time it starts."
+
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget) async throws -> CompanionAgentSettings {
+        try await updateSettings(change, target: target, contextFromChat: false)
+    }
+
+    private func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget,
+                                contextFromChat: Bool) async throws -> CompanionAgentSettings {
         guard !hasRecoveryOrSettingsMutation(target), !pendingCommands.contains(target) else { throw CompanionServiceError.rejected(Self.mutationPending) }
         guard !sleepRequests.contains(target), !hasPendingProviderAction(target) else {
             throw CompanionServiceError.rejected("Wait for the desktop to confirm that the agent is asleep.")
@@ -1294,7 +1312,43 @@ import Observation
         defer { releaseSettingsMutation(reservation) }
         let generation = accessDefaultReadGeneration(hostID: target.hostID)
         let saved: CompanionAgentSettings
-        if let provider = change.orchestrator {
+        if contextFromChat {
+            let current = try await service.settings(for: target)
+            guard settingsMutationOwners[target] == reservation.id else {
+                throw CompanionServiceError.rejected(Self.mutationPending)
+            }
+            guard host(for: target)?.connection.canOperate == true, agent(for: target) != nil else {
+                throw CompanionServiceError.unavailable("Reconnect to the desktop to change context.")
+            }
+            let selection: String?
+            switch change.contextWindow {
+            case .some(.set(let value)): selection = value
+            case .some(.clear): selection = nil
+            case .none: throw CompanionServiceError.rejected("No context choice was supplied.")
+            }
+            guard let context = current.contextWindow else {
+                throw CompanionServiceError.rejected("This desktop does not report a saved context setting.")
+            }
+            // The desktop owns editability per target. Dispatcher advertises always;
+            // regular agents advertise sleeping. Recheck the live catalog as well as
+            // the read receipt when a sleep-only choice could have raced a wake.
+            if context.editable == .sleeping,
+               !current.sleeping || agent(for: target)?.isSleepingOnDesktop != true {
+                throw CompanionServiceError.rejected(Self.contextNeedsSleep)
+            }
+            guard context.canEdit(sleeping: current.sleeping)
+                    || (selection == nil && context.canReset(sleeping: current.sleeping)) else {
+                throw CompanionServiceError.rejected(context.availabilityReason ?? "This context setting cannot be changed now.")
+            }
+            if selection == context.value { saved = current }
+            else {
+                guard let permitted = context.change(to: selection) else {
+                    throw CompanionServiceError.rejected("That context choice is no longer offered. Refresh the menu and choose again.")
+                }
+                saved = try await service.updateSettings(permitted, target: target, clientCommandID: UUID().uuidString)
+                    .keepingOptions(of: current)
+            }
+        } else if let provider = change.orchestrator {
             // Resolve the same-provider no-op here so ownership can be checked AFTER
             // the read and BEFORE any mixed edit is forwarded. The service retains its
             // independent provider enforcement for every other caller.

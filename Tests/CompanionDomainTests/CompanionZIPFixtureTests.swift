@@ -10,11 +10,13 @@ import ClubhouseTransport
         try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: directory.appendingPathComponent("received-artifact-previews-v1.json")))
     }
     @Test func publishedFixtureProvenanceAndCapabilityArePinned() throws {
-        let source = try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: directory.appendingPathComponent("received-artifact-previews-v1.SOURCE.json")))
+        // This fixture is now published on desktop main with the canonical suite;
+        // the earlier contract-only branch's per-file sidecar was retired by sync.
+        let source = try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: directory.appendingPathComponent("SOURCE.json")))
         let data = try Data(contentsOf: directory.appendingPathComponent("received-artifact-previews-v1.json"))
-        #expect(source["commit"]?.string == "aa56c49f48bcf8321e873942e1a5b5ea697bdee6")
-        #expect(source["path"]?.string == "test/fixtures/annex-mobile/received-artifact-previews-v1.json")
-        #expect(source["sha256"]?.string == SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
+        #expect(source["commit"]?.string == "e96e643d9cb66cf656215793f16cf776f9735cca")
+        #expect(source["path"]?.string == "test/fixtures/annex-mobile")
+        #expect(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() == "6c39ba2cf6e5622d6d546e18afc071d7cf7c273262fc5d6180841f6b3907a270")
         let fixture = try fixture()
         guard case .object(var full) = try ContractFixtures.body("capabilities.json") else { Issue.record("Missing base capabilities"); return }
         full["richContent"] = try #require(fixture["capabilities"]?["richContent"])

@@ -38,6 +38,12 @@ struct CompanionConversationComposer: View {
     @State private var savedModelError: String?
     @State private var loadedModelSettingsKey: [String]?
     @State private var modelSettingsRetry = 0
+    @State private var savingContext = false
+    @State private var contextSaveError: String?
+    @State private var contextReceipt: CompanionAgentSettings?
+    @State private var modelSettingsIdentity: [String]?
+    @State private var modelSettingsScopeGeneration = UUID()
+    @State private var modelSettingsReadGeneration = UUID()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControlEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -210,7 +216,7 @@ struct CompanionConversationComposer: View {
         }
         // Large-text controls can extend beyond the 44pt row; retain their keyboard clearance.
         .padding(.horizontal, 16).padding(.vertical, composerVerticalPadding)
-        .frame(maxWidth: 900)
+        .frame(maxWidth: composerMaximumWidth)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("companion-composer-region")
@@ -342,52 +348,137 @@ struct CompanionConversationComposer: View {
 
     /// Keep configuration collapsed while reading as well as editing, independent of the running turn.
     @ViewBuilder private var chatControls: some View {
-        if let controls = agent.chatControls, !isAsleep {
+        if agent.chatControls != nil || isAsleep {
             let hasCurrentSettings = loadedModelSettingsKey == modelSettingsKey
-            CompanionChatControlsBar(agentName: agent.name, controls: controls, enabled: store.canChangeChatControls(target),
+            let receipt = modelSettingsIdentity == modelSettingsIdentityKey ? contextReceipt : nil
+            let settings = receipt ?? (hasCurrentSettings ? modelSettings : nil)
+            CompanionChatControlsBar(agentName: agent.name, controls: composerChatControls(settings: settings),
+                enabled: store.canChangeChatControls(target) && !isAsleep && !savingContext,
                 setLevel: { level in Task { await store.setLevel(level, target: target) } },
                 setModel: { model, effort in Task { await store.setModel(model, effort: effort, target: target) } },
                 compact: true, availableHeight: permissionMenuAvailableHeight,
                 keyboardVisible: permissionMenuKeyboardVisible, requestLevel: { pendingLevel = $0 },
-                modelDifference: agent.modelDifference(from: hasCurrentSettings ? modelSettings : nil),
+                modelDifference: agent.modelDifference(from: settings),
                 savedModelError: hasCurrentSettings ? savedModelError : nil,
-                retrySavedModel: { modelSettingsRetry += 1 })
+                retrySavedModel: { modelSettingsRetry += 1 },
+                contextWindow: settings?.contextWindow,
+                sleeping: settings?.sleeping ?? isAsleep,
+                canSetContext: !savingContext && connection.canOperate && store.host(for: target)?.canSetContextWindow == true
+                    && settings?.contextWindow?.canEdit(sleeping: settings?.sleeping ?? false) == true,
+                canResetContext: !savingContext && connection.canOperate && store.host(for: target)?.canSetContextWindow == true
+                    && settings?.contextWindow?.canReset(sleeping: settings?.sleeping ?? false) == true,
+                contextLoading: canReadModelSettings && !hasCurrentSettings && receipt == nil,
+                contextError: contextSaveError ?? (hasCurrentSettings ? savedModelError : nil),
+                setContext: { value in Task { await saveContext(value) } })
                 .equatable()
                 .task(id: modelSettingsKey) { await loadModelSettings() }
+                #if DEBUG
+                .background {
+                    if CompanionChatContextFixture.enabled {
+                        Color.clear.allowsHitTesting(false).accessibilityElement()
+                            .accessibilityLabel("Sample context command evidence")
+                            .accessibilityValue("\(CompanionChatContextFixture.commandCount): \(CompanionChatContextFixture.commandJSON); refresh failures: \(CompanionChatContextFixture.failedRefreshReads)")
+                            .accessibilityIdentifier("companion-chat-context-command")
+                    }
+                }
+                #endif
         }
     }
 
     private var canReadModelSettings: Bool {
-        guard store.canEditSettings(target), connection.canOperate, agent.isRunning, agent.isSleepingOnDesktop != true, !isAsleep,
-              let controls = agent.chatControls, controls.showsModelMenu, let model = controls.model,
-              !model.isEmpty,
-              controls.startModel?.isEmpty == false || (model != "default" && controls.models.contains(where: { $0.id == model })) else { return false }
-        return true
+        // Context belongs to the saved next-start settings, including while asleep and
+        // before a live session has reported a model. This is a read, never a launch.
+        store.canEditSettings(target) && connection.canOperate
+    }
+
+    private var modelSettingsIdentityKey: [String] {
+        // Read the current catalog even in a suspended task's older View value.
+        let current = store.agent(for: target) ?? agent
+        return [target.hostID, target.projectID, target.agentID, conversation.sessionID ?? "", current.chatControls?.model ?? "",
+                current.chatControls?.startModel ?? "", current.orchestrator ?? "", connection.label, String(canReadModelSettings),
+                String(current.status == .sleeping || current.status == .stopped), String(describing: current.isSleepingOnDesktop),
+                store.host(for: target)?.controlEpoch ?? ""]
     }
 
     private var modelSettingsKey: [String] {
-        [target.hostID, target.projectID, target.agentID, conversation.sessionID ?? "", agent.chatControls?.model ?? "",
-         agent.chatControls?.startModel ?? "",
-         agent.orchestrator ?? "", connection.label, String(canReadModelSettings), String(modelSettingsRetry),
-         store.settingsRevisions[target]?.uuidString ?? ""]
+        modelSettingsIdentityKey + [String(modelSettingsRetry), store.settingsRevisions[target]?.uuidString ?? ""]
     }
 
     private func loadModelSettings() async {
+        let identity = modelSettingsIdentityKey
+        if modelSettingsIdentity != identity {
+            modelSettingsIdentity = identity
+            modelSettingsScopeGeneration = UUID()
+            contextReceipt = nil
+        }
+        let generation = UUID()
+        modelSettingsReadGeneration = generation
         modelSettings = nil
         savedModelError = nil
+        contextSaveError = nil
         loadedModelSettingsKey = nil
         guard canReadModelSettings else { return }
         let key = modelSettingsKey
         do {
             let settings = try await store.settings(for: target)
-            guard !Task.isCancelled, key == modelSettingsKey else { return }
+            guard !Task.isCancelled, key == modelSettingsKey, generation == modelSettingsReadGeneration else { return }
             modelSettings = settings
+            contextReceipt = nil
             loadedModelSettingsKey = key
         } catch is CancellationError {
         } catch {
-            guard !Task.isCancelled, key == modelSettingsKey else { return }
-            savedModelError = error.localizedDescription
+            guard !Task.isCancelled, key == modelSettingsKey, generation == modelSettingsReadGeneration else { return }
+            // A failed refresh cannot retract a confirmed save receipt. Keep its
+            // authoritative value; a successful later read will reconcile it.
+            if contextReceipt == nil { savedModelError = error.localizedDescription }
             loadedModelSettingsKey = key
+        }
+    }
+
+    private func composerChatControls(settings: CompanionAgentSettings?) -> CompanionChatControls {
+        var controls = agent.chatControls ?? .init()
+        if agent.chatControls == nil {
+            controls.level = agent.displayedChatAccess
+            controls.effort = agent.session?.effort
+            controls.effortReported = agent.session?.effort != nil
+        }
+        if isAsleep, let settings {
+            controls.model = settings.model.value
+            controls.models = settings.options.models(for: settings.resolvedOrchestrator).map { .init(id: $0.id, label: $0.label) }
+            controls.level = settings.access?.value ?? agent.displayedChatAccess
+        }
+        return controls
+    }
+
+    private var composerMaximumWidth: CGFloat {
+        #if DEBUG
+        CompanionChatContextFixture.maximumWidth
+        #else
+        900
+        #endif
+    }
+
+    private func saveContext(_ value: String?) async {
+        guard !savingContext else { return }
+        savingContext = true
+        contextSaveError = nil
+        let identity = modelSettingsIdentityKey
+        let scopeGeneration = modelSettingsScopeGeneration
+        defer { savingContext = false }
+        do {
+            let receipt = try await store.setChatContextWindow(value, target: target)
+            guard identity == modelSettingsIdentityKey, scopeGeneration == modelSettingsScopeGeneration else { return }
+            // The receipt, not the requested choice, is authoritative. Fence any
+            // read started by settingsRevisions before installing it, then refresh.
+            modelSettingsReadGeneration = UUID()
+            contextReceipt = receipt
+            modelSettings = receipt
+            savedModelError = nil
+            loadedModelSettingsKey = modelSettingsKey
+            modelSettingsRetry += 1
+        } catch {
+            guard identity == modelSettingsIdentityKey, scopeGeneration == modelSettingsScopeGeneration else { return }
+            contextSaveError = error.localizedDescription
         }
     }
 

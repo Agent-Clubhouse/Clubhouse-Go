@@ -26,9 +26,8 @@ import Testing
         }
         let unavailable = try #require(CompanionContextWindow(json: cases["unavailableWithSavedChoice"]))
         #expect(unavailable.value == "long_context" && unavailable.isSavedNotApplied && unavailable.notice == nil)
-        #expect(unavailable.canReset(sleeping: true, isDispatcher: false))
-        #expect(!unavailable.canReset(sleeping: false, isDispatcher: false))
-        #expect(unavailable.canReset(sleeping: false, isDispatcher: true))
+        #expect(unavailable.canReset(sleeping: true))
+        #expect(!unavailable.canReset(sleeping: false), "Reset follows editable metadata, not Dispatcher identity")
         let dispatcher = try #require(CompanionContextWindow(json: cases["dispatcher"]))
         #expect(dispatcher.canEdit(sleeping: false))
         var tier = try #require(CompanionContextWindow(json: cases["tier"]))
