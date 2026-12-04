@@ -180,6 +180,7 @@ nonisolated private final class FullViewConnections: @unchecked Sendable {
         for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
             if let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController { walk(root, 0) }
         }
-        logger.notice("HTML_PRESENTATION_DIAGNOSTIC \(lines.joined(separator: " | "), privacy: .public)")
+        let line = lines.joined(separator: " | ")
+        logger.notice("HTML_PRESENTATION_DIAGNOSTIC \(line, privacy: .public)")
     }
 }
