@@ -137,4 +137,15 @@ import Testing
         #expect(await h.transport.executed.isEmpty)
     }
 
+    @Test func pollingTheSameRevisionDoesNotRevokeAHandoffIDAlreadyUnderReview() async throws {
+        let h = try await harness(); defer { h.stop() }
+        let underReview = try await h.store.handoffs(for: target)
+        let polled = try await h.store.handoffs(for: target)
+        #expect(underReview.page.revision == polled.page.revision)
+        await h.transport.enqueue(.completed(tool("Declined", isError: false)))
+        let intent = AnnexHandoffIntent.respond(id: incoming, accept: false)
+        _ = try await h.store.performHandoff(intent, target: target, list: underReview, choices: nil)
+        #expect(await h.transport.executed.map(\.kind) == [.handoff(agentID: target.agentID, intent: intent)])
+    }
+
 }
