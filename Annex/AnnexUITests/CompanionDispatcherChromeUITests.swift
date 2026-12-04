@@ -17,8 +17,11 @@ import XCTest
             XCTAssertLessThanOrEqual(identity.frame.maxY, chip.frame.minY,
                                      "The principal must clear each Dispatcher chip")
         }
-        for id in ["companion-context-usage", "conversation-actions-menu", "companion-level-menu", "companion-attach", "companion-send"] {
-            let control = element(app, id)
+        // The ring's identifier distinguishes a known reading from unknown usage;
+        // its native button label stays the same in both states.
+        let controls = [("context", app.buttons["Context and plan limits"])]
+            + ["conversation-actions-menu", "companion-level-menu", "companion-attach", "companion-send"].map { ($0, element(app, $0)) }
+        for (id, control) in controls {
             XCTAssertTrue(control.exists && control.isHittable, id)
             XCTAssertTrue(app.frame.contains(control.frame), id)
             XCTAssertGreaterThanOrEqual(control.frame.width.nextUp, 44, id)
