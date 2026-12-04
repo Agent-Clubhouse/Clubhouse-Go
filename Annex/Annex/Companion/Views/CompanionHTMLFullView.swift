@@ -26,27 +26,78 @@ struct CompanionHTMLFullViewButton: View {
             }.disabled(preparing).accessibilityIdentifier("companion-html-full-view")
             if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
         }
-        .sheet(item: $session, onDismiss: { session?.close(); session = nil }) { session in
-            CompanionHTMLSafari(url: session.url) {
-                session.close(); self.session = nil
+        .background {
+            if let session {
+                CompanionHTMLSafari(url: session.url, done: {
+                    session.close(); self.session = nil
+                }, failed: {
+                    session.close(); self.session = nil
+                    error = "The browser couldn't be opened. Source remains available."
+                })
+                .frame(width: 0, height: 0).accessibilityHidden(true)
             }
         }
     }
 }
 
+/// UIKit owns the browser modal directly. Embedding Safari inside another SwiftUI sheet lets
+/// Safari's automatic Done dismissal and the item-binding dismissal also remove the file sheet.
 private struct CompanionHTMLSafari: UIViewControllerRepresentable {
     let url: URL
     let done: @MainActor () -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(done: done) }
-    func makeUIViewController(context: Context) -> SFSafariViewController {
-        let view = SFSafariViewController(url: url)
-        view.delegate = context.coordinator; return view
+    let failed: @MainActor () -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(done: done, failed: failed) }
+    func makeUIViewController(context: Context) -> UIViewController { UIViewController() }
+    func updateUIViewController(_ anchor: UIViewController, context: Context) {
+        context.coordinator.present(url, from: anchor)
     }
-    func updateUIViewController(_ view: SFSafariViewController, context: Context) {}
-    @MainActor final class Coordinator: NSObject, SFSafariViewControllerDelegate {
+    static func dismantleUIViewController(_ anchor: UIViewController, coordinator: Coordinator) { coordinator.close() }
+    @MainActor final class Coordinator: NSObject, SFSafariViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
         let done: @MainActor () -> Void
-        init(done: @escaping @MainActor () -> Void) { self.done = done }
-        func safariViewControllerDidFinish(_ controller: SFSafariViewController) { done() }
+        let failed: @MainActor () -> Void
+        private weak var safari: SFSafariViewController?
+        private var presentation: Task<Void, Never>?
+        private var finished = false
+        init(done: @escaping @MainActor () -> Void, failed: @escaping @MainActor () -> Void) {
+            self.done = done; self.failed = failed
+        }
+        func present(_ url: URL, from anchor: UIViewController) {
+            guard !finished, safari == nil, presentation == nil else { return }
+            presentation = Task { [weak self, weak anchor] in
+                // The invisible anchor must first join its own window; never choose another scene's presenter.
+                for _ in 0..<40 {
+                    guard !Task.isCancelled, let self, !self.finished, let anchor else { return }
+                    if let root = anchor.viewIfLoaded?.window?.rootViewController {
+                        var presenter = root
+                        while let next = presenter.presentedViewController, !next.isBeingDismissed { presenter = next }
+                        if presenter.presentedViewController == nil, !presenter.isBeingDismissed, !presenter.isBeingPresented {
+                            let browser = SFSafariViewController(url: url)
+                            browser.modalPresentationStyle = .pageSheet
+                            browser.delegate = self
+                            self.safari = browser
+                            browser.presentationController?.delegate = self
+                            presenter.present(browser, animated: true) { [weak self, weak browser] in
+                                browser?.presentationController?.delegate = self
+                            }
+                            self.presentation = nil
+                            return
+                        }
+                    }
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                }
+                guard let self, !self.finished else { return }
+                self.finished = true; self.presentation = nil; self.failed()
+            }
+        }
+        func safariViewControllerDidFinish(_ controller: SFSafariViewController) { finish() }
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { finish() }
+        private func finish() { guard !finished else { return }; finished = true; done() }
+        func close() {
+            finished = true; presentation?.cancel(); presentation = nil
+            safari?.delegate = nil; safari?.presentationController?.delegate = nil
+            // Dismiss only the browser we own, never its presenting file sheet.
+            safari?.dismiss(animated: false); safari = nil
+        }
     }
 }
 
