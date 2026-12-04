@@ -113,7 +113,8 @@ struct CompanionColdAppearanceFixture: View {
     func connect() {
         connected = true
         let host = freshHost
-        cache.remember(hostID: host.id, theme: host.theme, icons: .init(agents: icon.map { [$0.id: $0] } ?? [:]))
+        guard let theme = host.theme else { return }
+        cache.remember(hostID: host.id, theme: theme, icons: .init(agents: icon.map { [$0.id: $0] } ?? [:]))
         continuation?.yield(.hosts([host]))
     }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {

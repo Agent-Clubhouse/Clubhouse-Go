@@ -64,7 +64,8 @@ import Testing
         let snapshot = AnnexEnvelope(type: "snapshot", payload: try #require(ContractFixtures.json("snapshot-icon-refs.json")["value"]))
         let catalog = await CompanionIconCatalog().applyingSnapshot(snapshot, usesReferences: true, host: "sample", store: writer)
         let key = try #require(catalog.agents["durable_chat"])
-        let data = try #require(Data(base64Encoded: try #require(ContractFixtures.json("icon-route.json")["imageBase64"]?.string)))
+        let base64 = try #require(ContractFixtures.json("icon-route.json")["imageBase64"]?.string)
+        let data = try #require(Data(base64Encoded: base64))
         #expect(await writer.insert(data, for: key))
         let relaunched = CompanionIconStore(directory: directory)
         await relaunched.setFetcher(for: "sample") { _, _ in
@@ -94,7 +95,7 @@ import Testing
         await service.suspend()
         await service.register(.init(host: try LiveServiceHarness.trustedHost(), alias: "Sample desktop", transport: transport))
         try await h.waitUntil { h.host?.connection == .offline }
-        #expect(h.host?.theme.id == "sample-last-theme")
+        #expect(h.host?.theme?.id == "sample-last-theme")
         #expect(h.host?.projects.isEmpty == true, "Appearance cache must never fabricate an agent/catalog")
         #expect(await transport.connectCount == 0)
         await service.resume()
