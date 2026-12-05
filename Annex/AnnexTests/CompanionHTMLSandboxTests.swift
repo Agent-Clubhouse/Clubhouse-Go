@@ -17,6 +17,41 @@ import WebKit
             downstream.webView(webView, decidePolicyFor: action, decisionHandler: decisionHandler)
         }
     }
+    /// Observes actual engine completion while forwarding all admission/lifecycle decisions unchanged.
+    @MainActor private final class NativeNavigationProbe: NSObject, WKNavigationDelegate {
+        let downstream: CompanionHTMLSandbox.Coordinator
+        let initialFinish: XCTestExpectation
+        var finishedURL: URL?
+        var finishCount = 0
+        var failures: [String] = []
+        init(downstream: CompanionHTMLSandbox.Coordinator, initialFinish: XCTestExpectation) {
+            self.downstream = downstream; self.initialFinish = initialFinish
+        }
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            downstream.webView(webView, decidePolicyFor: action, decisionHandler: decisionHandler)
+        }
+        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            downstream.webView(webView, decidePolicyFor: response, decisionHandler: decisionHandler)
+        }
+        func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            downstream.webView(webView, didReceive: challenge, completionHandler: completionHandler)
+        }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { downstream.webView(webView, didCommit: navigation) }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            downstream.webView(webView, didFinish: navigation)
+            finishCount += 1
+            if finishCount == 1 { finishedURL = webView.url; initialFinish.fulfill() }
+        }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+            let error = error as NSError
+            failures.append("\(error.domain):\(error.code)")
+            downstream.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
+        }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            failures.append("WebContent terminated")
+            downstream.webViewWebContentProcessDidTerminate(webView)
+        }
+    }
     private func start(_ source: String, remote: Bool = false, stopped: @escaping @MainActor (String) -> Void = { _ in }) -> WKWebView {
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: stopped)
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
@@ -199,16 +234,31 @@ import WebKit
     }
 
     func testNativeNavigationGuardRejectsAllSubsequentLoads() async throws {
-        let view = start("<h1>Initial file</h1>")
-        let ready = await waitUntil { self.coordinator?.allowedInitial == nil && view.url != nil }
-        XCTAssertTrue(ready)
-        let original = view.url
+        var stopped: String?
+        let view = start("<h1>Initial file</h1>", stopped: { stopped = $0 })
+        let coordinator = try XCTUnwrap(self.coordinator)
+        let finished = expectation(description: "Initial isolated document finished in WebKit")
+        let probe = NativeNavigationProbe(downstream: coordinator, initialFinish: finished)
+        view.navigationDelegate = probe
+        defer { withExtendedLifetime(probe) {} } // WKWebView keeps its delegate weakly.
+        // allowedInitial is consumed before commit, and view.url may be provisional.
+        // Do not replace that in-flight load with the very navigation this test rejects.
+        await fulfillment(of: [finished], timeout: 15)
+        let original = try XCTUnwrap(probe.finishedURL, "Native failures: \(probe.failures); stopped: \(stopped ?? "none")")
+        XCTAssertEqual(original, coordinator.document.url)
+        XCTAssertEqual(view.url, original)
+        XCTAssertNil(coordinator.allowedInitial)
+        XCTAssertFalse(coordinator.retired)
         _ = try? await view.evaluateJavaScript("location.href='data:text/html,escaped'")
         try? await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(view.url, original)
+        XCTAssertEqual(probe.finishCount, 1)
+        let scriptDenials = coordinator.deniedNavigations
         view.load(URLRequest(url: URL(string: "https://navigation.html-preview-test.invalid/never-opened")!))
-        let blocked = await waitUntil { (self.coordinator?.deniedNavigations ?? 0) > 0 }
-        XCTAssertTrue(blocked)
-        if coordinator?.retired != true { XCTAssertNotNil(view.uiDelegate) }
+        let blocked = await waitUntil { coordinator.deniedNavigations > scriptDenials }
+        XCTAssertTrue(blocked, "The direct load must receive its own native denial")
+        XCTAssertEqual(view.url, original)
+        XCTAssertEqual(probe.finishCount, 1)
+        if !coordinator.retired { XCTAssertNotNil(view.uiDelegate) }
     }
 }
