@@ -418,21 +418,6 @@ import XCTest
         }
     }
 
-    /// D2: both wrong states fail the shared assertion, deterministically and without the app; correct states pass.
-    func testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays() {
-        let fits = FitMetrics(natural: 100, offered: 140, caption: 20, measured: true, raw: "synthetic: rows fit")
-        let tooTall = FitMetrics(natural: 120, offered: 117.33, caption: 20, measured: true, raw: "synthetic: rows don't fit")
-        XCTAssertTrue(Self.fitInvariantFailures(reviewOnly: false, fits).isEmpty, "Full rows that fit pass")
-        XCTAssertTrue(Self.fitInvariantFailures(reviewOnly: true, tooTall).isEmpty, "Review-only for rows that don't fit passes")
-        let strict = XCTExpectedFailure.Options()
-        strict.isStrict = true
-        XCTExpectFailure("A wrongly collapsed tray must fail the invariant", options: strict) {
-            assertFitInvariant(reviewOnly: true, fits, state: "synthetic wrongly collapsed")
-        }
-        XCTExpectFailure("A wrongly full tray must fail the invariant", options: strict) {
-            assertFitInvariant(reviewOnly: false, tooTall, state: "synthetic wrongly full")
-        }
-    }
 
     /// D1 + independence: in the typed-focused AX state, force each tray state (DEBUG launch arguments; measurement is
     /// unaffected). The forced state that contradicts the measured fit must fail the invariant (strict expected failure);

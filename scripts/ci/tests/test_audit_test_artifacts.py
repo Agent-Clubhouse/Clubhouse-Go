@@ -21,6 +21,17 @@ class ArtifactAuditTests(unittest.TestCase):
             self.assertIn('Tests/Fixtures/AnnexContract/unused.json', report['unloaded_fixtures'])
             self.assertNotIn('Tests/Fixtures/AnnexContract/kept.json', report['unloaded_fixtures'])
 
+    def test_ci_parser_fixture_files_are_included_without_counting_comments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); tests=root/'scripts/ci/tests'; tests.mkdir(parents=True)
+            fixtures=tests/'fixtures'; fixtures.mkdir()
+            (fixtures/'loaded.json').write_text('{}'); (fixtures/'unused.json').write_text('{}')
+            (tests/'test_example.py').write_text('read("loaded.json")\n# read("unused.json")\n')
+            self.assertEqual(audit.inspect(root)['unloaded_fixtures'], ['scripts/ci/tests/fixtures/unused.json'])
+            workflows=root/'.github/workflows'; workflows.mkdir(parents=True)
+            (workflows/'test.yml').write_text('run: command --input scripts/ci/tests/fixtures/unused.json\n')
+            self.assertEqual(audit.inspect(root)['unloaded_fixtures'], [])
+
     def test_bundle_stems_are_references_but_new_test_trees_and_unset_opt_in_flags_are_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); tests=root/'Tests/ClubhouseTransportTests'; tests.mkdir(parents=True)

@@ -3,18 +3,11 @@ import Testing
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
-/// Original c4cdbacc fixtures stay frozen. These scenario replies echo ONLY dynamic
+/// Synced desktop fixtures stay unchanged on disk. These scenario replies echo ONLY dynamic
 /// request IDs/epoch, and Start's already-reviewed expected state; no real network.
-private func providerV2Fixtures() throws -> AnnexJSON {
-    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("ClubhouseTransportTests/Fixtures/ProviderControlV2/provider-control-v2.json")
-    return try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: path))
-}
+private func providerV2Fixtures() throws -> AnnexJSON { try ContractFixtures.json("provider-control-v2.json") }
 private func providerV2Caps(_ epoch: String = "00000000-0000-4000-8000-000000000001") throws -> AnnexJSON {
-    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("ClubhouseTransportTests/Fixtures/ProviderControlV2/capabilities.json")
-    let original = try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: path))
-    let body = try #require(original["response"]?["body"])
+    let body = try ContractFixtures.body("capabilities.json")
     let keys = ["version", "controlAuth", "controlAvailable", "commands", "idempotency", "providerControl", "providerControlV2", "providerStartV2", "agentSettings"]
     var fields = Dictionary(uniqueKeysWithValues: keys.compactMap { key in body[key].map { (key, $0) } })
     fields["epoch"] = .string(epoch)

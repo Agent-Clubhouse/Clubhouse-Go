@@ -2,5 +2,23 @@
   "commit": "3d00d9edfef89e709eadb9aa3f1a0583b05fffa6",
   "path": "test/fixtures/annex-mobile",
   "ref": "3d00d9edfef89e709eadb9aa3f1a0583b05fffa6",
-  "repository": "Agent-Clubhouse/Clubhouse"
+  "repository": "Agent-Clubhouse/Clubhouse",
+  "excludedFiles": [
+    "canvas-route.json",
+    "chat-snapshot-errors.json",
+    "commands/agent.deleteWithPatch.json",
+    "commands/agent.restart.json",
+    "commands/dispatcher.restart.json",
+    "delete-with-patch-dark.json",
+    "dispatcher-requests.json",
+    "file-attachments-v1.json",
+    "helper-follow-ups.json",
+    "paired-computer-controls-v1.json",
+    "pairing-revoke.json",
+    "pairing.json",
+    "project-files-v1.json",
+    "project-maintenance-v1.json",
+    "project-management-v1.json",
+    "reviewed-grant-answers.json"
+  ]
 }

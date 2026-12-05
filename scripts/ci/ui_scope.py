@@ -87,8 +87,8 @@ JOURNEYS = {
                  ["CompanionUnicodeFocusUITests/testUserTapAndSendPreserveUnicodeBytes",
                   "CompanionCompactComposerUITests/testIdleControlsStayCollapsedBeforeAndAfterTyping",
                   "CompanionCompactComposerUITests/testWorkingInterruptIsBesideSendAndOnlyRequestsConfirmation",
-                  "CompanionCompactComposerUITests/testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays"], False,
-                 "CompanionCompactComposerUITests/testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays"),
+                  "CompanionCompactComposerUITests/testForcedTrayStatesAreCaughtAndFitMetricsMatchRenderedGeometry"], False,
+                 "CompanionCompactComposerUITests/testForcedTrayStatesAreCaughtAndFitMetricsMatchRenderedGeometry"),
     "reading": (["Reading", "Conversation", "Timeline", "Transcript", "Latest", "Scroll", "Message"],
                 ["CompanionReadingUITests/testStreamingKeepsFollowingWhenNobodyScrolls",
                  "CompanionReadingUITests/testUserPositionedReplyStaysWhileStreaming"], False,
@@ -185,7 +185,10 @@ class Inventory:
                 self.methods.setdefault(classes[0], set()).update(methods)
                 self.files[str(path.relative_to(root))] = (classes[0], len(TOP_LEVEL_TYPE.findall(text)) == 1 and len(classes) == 1)
         timings = root / "scripts/ci/ui_timings.json"
-        self.timings = json.loads(timings.read_text())["methods"] if timings.exists() else {}
+        shared = json.loads(timings.read_text())["methods"] if timings.exists() else {}
+        # The advisory lane also retains single samples. Required UI planning keeps its original n>=2 table.
+        self.timings = {cls: {method: row for method, row in methods.items() if row[1] >= 2}
+                        for cls, methods in shared.items()}
 
     def exists(self, selector):
         cls, _, method = selector.partition("/")

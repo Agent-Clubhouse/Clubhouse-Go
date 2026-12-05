@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "policy": "../../docs/html-preview-policy.md",
+  "policy": "html-preview-policy.md",
   "data": "Synthetic fixtures only. Reading or copying these files executes nothing. Render hostile cases only inside the policy-v2 isolated harness.",
   "remoteDependencies": {
     "chartJs": "https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js",
@@ -231,5 +231,6 @@
       "isolationRequired": true
     }
   ],
-  "actualObservations": "CI writes expected-versus-actual JSON/Markdown and screenshot artifacts. No local E2E run or successful engine enforcement is claimed by this manifest."
+  "actualObservations": "CI writes expected-versus-actual JSON/Markdown and screenshot artifacts. No local E2E run or successful engine enforcement is claimed by this manifest.",
+  "fixtureRoot": "../Tests/Fixtures/HTMLPreview"
 }

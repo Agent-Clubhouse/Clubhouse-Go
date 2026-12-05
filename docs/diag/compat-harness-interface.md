@@ -1,8 +1,7 @@
 # Compatibility harness: what it consumes from the desktop
 
 This note is for the owner of the desktop fixtures. It says which routes and frames the Go compatibility harness
-(`Tests/CompanionDomainTests/CompatHarness*.swift`) reads from a host fixture. A beta.N variant must supply all of them
-in the same shapes.
+(`Tests/CompanionDomainTests/CompatHarness*.swift`) reads from its retained host capture. This is a diagnostic fixture, not a supported older-desktop protocol matrix.
 
 The harness drives the real `AnnexTransport`, `CompanionLiveService` and `CompanionStore` through a fake `AnnexIO`
 (`CompatIO`), on an `AnnexManualClock`. The selection is set through `store.selection`, as RootView sets it.
@@ -20,9 +19,9 @@ The file is one JSON object, `version: 1`:
 | `expectedVisibleReply` | String | The text that must appear exactly once, after the user's prompt and before the routed update. |
 | `desktopCommit`, `inputSHA256` | provenance | Recorded only. |
 
-Each file's SHA-256 is pinned in `CompatFixture.sha256`, and loading fails on a mismatch. The acceptance pair is
-`v2-beta7` / `v2-beta8` (host commit 48c08c27, `capabilities.dispatcher.enabled = true`). The original pair, with
-`enabled = false`, is kept only as `negctl-dispatcher-disabled-*`.
+The retained `v2-beta8` capture (host commit 48c08c27, `capabilities.dispatcher.enabled = true`) is pinned in
+`CompatFixture.sha256`; loading fails on a mismatch. It drives the current `chat_read_changed` regressions.
+The unused beta.7 and disabled-Dispatcher captures were removed by #845.
 
 ## Routes read, in client order
 
@@ -52,10 +51,10 @@ request carried `Authorization: Bearer`.
 - **Event frame:** `{type, seq, payload}`. `chat:event` carries `payload.agentId` and `payload.event`, which is a chat event
   with `sessionId`, `seq`, `type` and `data`. The client ignores `permission:request` frames, but they advance the cursor.
 - **beta.8 refresh churn:** one `permission:request` (seq+1) plus one snapshot refresh on create, and one snapshot
-  refresh on withdraw. beta.7 sends only the `permission:request`. Each refresh snapshot is the fixture snapshot at the
+  refresh on withdraw. Each refresh snapshot is the fixture snapshot at the
   current `lastSeq`.
 
-## What a beta.N variant must keep
+## Capture invariants
 
 The paths and status codes; `selectedAgent` present in `snapshot.dispatcher.agent` or in a project's agents; the chat
 body's `sessionId` matching the `chatFrames`' `event.sessionId`; and contiguous `chatFrames` seqs. To exercise
