@@ -2034,7 +2034,7 @@ import Observation
                 throw CompanionServiceError.rejected("The desktop connection changed. Open the confirmation again.")
             }
             guard let prompt else {
-                dispatcherResetNotices[hostID] = "This desktop didn't offer a confirmation for \(reset.action)."
+                dispatcherResetNotices[hostID] = "This desktop didn't offer a confirmation for \(reset.action). Try again."
                 return
             }
             guard !forgetTokenWasSubmitted(prompt, epoch: epoch) else {

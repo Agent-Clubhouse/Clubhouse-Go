@@ -546,7 +546,9 @@ import Testing
     func offWithoutConfirmationAndForbiddenReadsCannotAsk(null: Bool) async throws {
         let h = try await start(enabled: false); defer { h.stop() }
         let hostID = LiveServiceHarness.hostID
-        var off = try forgetOffBody("off")
+        // The contract's not-created body has no confirmation. The official "off" fixture
+        // already has a Dispatcher, so it correctly offers a token and is not an absence case.
+        var off: AnnexJSON = .object(["error": .string("dispatcher_off")])
         if null { off = .object(["error": .string("dispatcher_off"), "forgetEverything": .object(["expectedState": .null])]) }
         await h.transport.setRead("dispatcherSettings", off)
         await h.store.askDispatcherReset(.forgetEverything, hostID: hostID)
