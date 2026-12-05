@@ -1,0 +1,14 @@
+{
+  "repository": "Agent-Clubhouse/Clubhouse",
+  "commit": "4f05387a7fe770f628ba8ffd0f9633c2203ccaac",
+  "files": {
+    "dispatcher-settings.json": {
+      "path": "test/fixtures/annex-mobile/dispatcher-settings.json",
+      "sha256": "873b53665f1d72ce73c8abe1ad0ec934acc4c5b5bb963f4ea3efd9ff047224e2"
+    },
+    "dispatcher.forgetEverything.json": {
+      "path": "test/fixtures/annex-mobile/commands/dispatcher.forgetEverything.json",
+      "sha256": "bc90f1c2699ab5ef0e9f263a5a9b7a2617008d448479a6295b1e5bb9c99ab66a"
+    }
+  }
+}

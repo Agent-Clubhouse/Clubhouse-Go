@@ -10,19 +10,19 @@ import Testing
                                    "dispatcher.clearChat", "dispatcher.forgetEverything"]
 
     /// The capabilities fixture's `dispatcher` block, on, with its settings route.
-    private func start(settings: Bool = true) async throws -> LiveServiceHarness {
+    private func start(settings: Bool = true, enabled: Bool = true) async throws -> LiveServiceHarness {
         guard case .object(var feature)? = try ContractFixtures.body("capabilities.json")["dispatcher"] else {
             Issue.record("No dispatcher capability"); throw AnnexTransportError.malformedResponse
         }
-        feature["enabled"] = .bool(true); feature["flagOn"] = .bool(true)
+        feature["enabled"] = .bool(enabled); feature["flagOn"] = .bool(true)
         if !settings { feature["settings"] = nil }
-        let enabled = feature
+        let dispatcherFeature = feature
         let harness = try await LiveServiceHarness.start(configure: { transport in
-            await transport.setFeature("dispatcher", .object(enabled))
+            await transport.setFeature("dispatcher", .object(dispatcherFeature))
             await transport.addCommands(Self.commands)
             await transport.setRead("dispatcherSettings", try! ContractFixtures.body("dispatcher-settings.json", "on"))
         })
-        try await harness.waitUntil { harness.host?.dispatcher?.enabled == true }
+        try await harness.waitUntil { harness.host?.dispatcher?.enabled == enabled }
         return harness
     }
     private func settingsReads(_ harness: LiveServiceHarness) async -> Int {
@@ -458,6 +458,198 @@ import Testing
         #expect(harness.store.dispatcherResetPrompt == nil, "Only a stale confirmation asks again")
         #expect(harness.store.dispatcherResetNotices[hostID] == "The Dispatcher is turned off on the desktop. Turn it on first.")
         #expect(await harness.transport.executed.count == 1)
+    }
+
+    @Test func forgetRequiresTheCurrentPhoneConfirmationEvenAfterCancellation() async throws {
+        let harness = try await start(); defer { harness.stop() }
+        let hostID = LiveServiceHarness.hostID
+        let settings = try CompanionDispatcherSettings(json: ContractFixtures.body("dispatcher-settings.json", "on"))
+        let unasked = try #require(CompanionDispatcherResetPrompt(.forgetEverything, settings: settings, hostID: hostID))
+        await harness.store.confirmDispatcherReset(unasked)
+        #expect(await harness.transport.executed.isEmpty, "Constructing a prompt is not human confirmation")
+        await harness.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        let canceled = try #require(harness.store.dispatcherResetPrompt)
+        harness.store.cancelDispatcherReset()
+        await harness.store.confirmDispatcherReset(canceled)
+        #expect(await harness.transport.executed.isEmpty, "A canceled confirmation cannot authorize a command")
+    }
+
+    @Test func forgetConfirmationIsConsumedBeforeSendingAndCannotReplay() async throws {
+        let harness = try await start(); defer { harness.stop() }
+        let hostID = LiveServiceHarness.hostID
+        await harness.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        let prompt = try #require(harness.store.dispatcherResetPrompt)
+        await harness.transport.enqueue(.completed(.object(["removed": .integer(1), "heldNews": .integer(0)])))
+        await harness.store.confirmDispatcherReset(prompt)
+        await harness.store.confirmDispatcherReset(prompt)
+        #expect(await harness.transport.executed.count == 1, "The same phone confirmation is single-use")
+    }
+
+    @Test func forgetCancellationDuringFreshReadCannotPresentOrSendLater() async throws {
+        let harness = try await start(); defer { harness.stop() }
+        await harness.transport.pauseNextRead("dispatcherSettings")
+        let asking = Task { await harness.store.askDispatcherReset(.forgetEverything, hostID: LiveServiceHarness.hostID) }
+        try await harness.waitUntil { await harness.transport.isReadPaused("dispatcherSettings") }
+        harness.store.cancelDispatcherReset()
+        await harness.transport.resumeRead("dispatcherSettings")
+        await asking.value
+        #expect(harness.store.dispatcherResetPrompt == nil, "A late read cannot recreate a dismissed confirmation")
+        #expect(await harness.transport.executed.isEmpty)
+    }
+
+    private func forgetOffBody(_ name: String = "offWithMemory") throws -> AnnexJSON {
+        let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/DispatcherForget/dispatcher-settings.json")
+        let fixture = try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: path))
+        return try #require(fixture[name]?["response"]?["body"])
+    }
+    @Test func forgetIsHiddenWithoutANonemptyOfferedToken() throws {
+        var settings = CompanionPreviewService.previewDispatcherSettings
+        let states: [String?] = [nil, "", "opaque-synthetic"]
+        for state in states {
+            settings.forgetEverything.expectedState = state
+            #expect(settings.canForgetEverything == (state == "opaque-synthetic"))
+            #expect((CompanionDispatcherResetPrompt(.forgetEverything, settings: settings, hostID: "synthetic") != nil) == settings.canForgetEverything)
+            #expect((CompanionDispatcherResetPrompt(forgetExpectedState: state, hostID: "synthetic") != nil) == settings.canForgetEverything)
+        }
+        let prompt = try #require(CompanionDispatcherResetPrompt(forgetExpectedState: "opaque-synthetic", hostID: "synthetic"))
+        #expect(prompt.message.contains("notes on your agents and your work") && prompt.message.contains("timeline"))
+        #expect(prompt.message.contains("news waiting for the next check-in") && prompt.message.contains("can’t be undone"))
+        #expect(prompt.message.contains("Your agents, connections, Actions and its chat stay."))
+    }
+    @Test func off404OffersForgetOnlyAndRefreshesBeforeAsking() async throws {
+        let h = try await start(enabled: false); defer { h.stop() }
+        let hostID = LiveServiceHarness.hostID
+        let off = try forgetOffBody()
+        await h.transport.setRead("dispatcherSettings", off)
+        await #expect { _ = try await h.store.loadDispatcherSettings(hostID: hostID) } throws: {
+            ($0 as? CompanionDispatcherSettingsError) == .off(expectedState: off["forgetEverything"]?["expectedState"]?.string)
+        }
+        #expect(!h.store.canEditDispatcherSettings(hostID: hostID) && h.store.dispatcherSettings(hostID: hostID) == nil)
+        await h.store.askDispatcherReset(.clearChat, hostID: hostID)
+        #expect(h.store.dispatcherResetPrompt == nil)
+        // A new state replaces the earlier GET, immediately before asking the person.
+        await h.transport.setRead("dispatcherSettings", .object(["error": .string("dispatcher_off"), "forgetEverything": .object(["expectedState": .string("fresh-off-state")])]))
+        await h.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        let prompt = try #require(h.store.dispatcherResetPrompt)
+        #expect(prompt.expectedState == "fresh-off-state" && prompt.reset == .forgetEverything)
+        #expect(await h.transport.executed.isEmpty, "Reading and asking cannot perform the action")
+        let claim = try #require(h.store.claimDispatcherReset(prompt))
+        h.store.cancelDispatcherReset() // Native alert dismissal after the explicit confirm tap.
+        await h.transport.enqueue(.completed(.object(["removed": .integer(2), "heldNews": .integer(1)])))
+        await h.store.confirmDispatcherReset(claim: claim)
+        await h.store.confirmDispatcherReset(claim: claim)
+        #expect(await h.transport.executed.map(\.kind) == [.forgetDispatcherEverything(expectedState: "fresh-off-state")])
+        #expect(h.store.dispatcherResetNotices[hostID]?.contains("2 removed, 1 held news dropped") == true)
+    }
+    @Test(arguments: [false, true])
+    func offWithoutConfirmationAndForbiddenReadsCannotAsk(null: Bool) async throws {
+        let h = try await start(enabled: false); defer { h.stop() }
+        let hostID = LiveServiceHarness.hostID
+        // The contract's not-created body has no confirmation. The official "off" fixture
+        // already has a Dispatcher, so it correctly offers a token and is not an absence case.
+        var off: AnnexJSON = .object(["error": .string("dispatcher_off")])
+        if null { off = .object(["error": .string("dispatcher_off"), "forgetEverything": .object(["expectedState": .null])]) }
+        await h.transport.setRead("dispatcherSettings", off)
+        await h.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        #expect(h.store.dispatcherResetPrompt == nil)
+        #expect(h.store.dispatcherResetNotices[hostID]?.contains("didn't offer a confirmation") == true)
+        await h.transport.failRead("dispatcherSettings", .forbidden)
+        await h.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        #expect(h.store.dispatcherResetPrompt == nil)
+        #expect(h.store.dispatcherResetNotices[hostID]?.contains("has not granted mobile control") == true)
+        #expect(await h.transport.executed.isEmpty)
+    }
+    @Test func forgetUnknownOutcomeConsumesTheReviewAndNeverResendsItsToken() async throws {
+        let h = try await start(); defer { h.stop() }
+        let hostID = LiveServiceHarness.hostID
+        await h.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        let prompt = try #require(h.store.dispatcherResetPrompt)
+        await h.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "synthetic-unknown")))
+        await h.store.confirmDispatcherReset(prompt)
+        #expect(h.store.dispatcherResetPrompt == nil && !h.store.dispatcherResetting.contains(hostID))
+        #expect(h.store.dispatcherResetNotices[hostID]?.contains("reply was lost") == true)
+        await h.store.confirmDispatcherReset(prompt)
+        _ = try await h.store.loadDispatcherSettings(hostID: hostID)
+        await h.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        #expect(h.store.dispatcherResetPrompt == nil, "A fresh GET cannot re-arm an already submitted token")
+        #expect(h.store.dispatcherResetNotices[hostID]?.contains("won't be sent again") == true)
+        #expect(await h.transport.executed.count == 1)
+    }
+    @Test func forgetCannotTransferToAChangedPromptOrAnotherHost() async throws {
+        let h = try await start(); defer { h.stop() }
+        let hostID = LiveServiceHarness.hostID
+        await h.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        let prompt = try #require(h.store.dispatcherResetPrompt)
+        let settings = try CompanionDispatcherSettings(json: ContractFixtures.body("dispatcher-settings.json", "on"))
+        let forgedReview = try #require(CompanionDispatcherResetPrompt(.forgetEverything, settings: settings, hostID: hostID))
+        #expect(forgedReview.expectedState == prompt.expectedState && forgedReview.id != prompt.id)
+        await h.store.confirmDispatcherReset(forgedReview)
+        var changed = prompt; changed.expectedState = "changed"
+        await h.store.confirmDispatcherReset(changed)
+        changed = prompt; changed.hostID = "different-synthetic-host"
+        await h.store.confirmDispatcherReset(changed)
+        changed = prompt; changed.reset = .clearChat
+        await h.store.confirmDispatcherReset(changed)
+        #expect(h.store.dispatcherResetPrompt == prompt)
+        #expect(await h.transport.executed.isEmpty)
+        await h.transport.enqueue(.thrown(.forbidden))
+        await h.store.confirmDispatcherReset(prompt)
+        #expect(h.store.dispatcherResetNotices[hostID]?.contains("has not granted mobile control") == true)
+        #expect(await h.transport.executed.count == 1 && h.store.dispatcherResetPrompt == nil)
+    }
+    @Test func staleOffTokenIsNotRetriedAndANewQuestionNeedsAnotherConfirmation() async throws {
+        let h = try await start(enabled: false); defer { h.stop() }
+        let hostID = LiveServiceHarness.hostID
+        await h.transport.setRead("dispatcherSettings", try forgetOffBody())
+        await h.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        let first = try #require(h.store.dispatcherResetPrompt)
+        await h.transport.setRead("dispatcherSettings", .object(["error": .string("dispatcher_off"), "forgetEverything": .object(["expectedState": .string("changed-off-state")])]))
+        await h.transport.enqueue(.rejected(code: "stale_state", message: "This changed since you were asked. Check again and confirm."))
+        await h.store.confirmDispatcherReset(first)
+        let again = try #require(h.store.dispatcherResetPrompt)
+        #expect(again.id != first.id && again.expectedState == "changed-off-state")
+        #expect(again.message.contains("changed since you were asked"))
+        #expect(await h.transport.executed.count == 1)
+        await h.store.confirmDispatcherReset(first)
+        #expect(await h.transport.executed.count == 1, "The old question cannot submit the replacement")
+        h.store.cancelDispatcherReset()
+        await h.store.confirmDispatcherReset(again)
+        #expect(await h.transport.executed.count == 1)
+    }
+    @Test func endedPhoneSessionCannotDispatchAnAlreadyClaimedReset() async throws {
+        let h = try await start(); defer { h.stop() }
+        await h.store.askDispatcherReset(.forgetEverything, hostID: LiveServiceHarness.hostID)
+        let prompt = try #require(h.store.dispatcherResetPrompt)
+        let claim = try #require(h.store.claimDispatcherReset(prompt))
+        h.store.shutdown()
+        await h.store.confirmDispatcherReset(claim: claim)
+        await h.store.askDispatcherReset(.forgetEverything, hostID: LiveServiceHarness.hostID)
+        #expect(await h.transport.executed.isEmpty)
+        #expect(h.store.dispatcherResetPrompt == nil && h.store.dispatcherResetting.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func changedDesktopEpochCannotTransferAFreshReadOrClaim(afterClaim: Bool) async throws {
+        let h = try await start(); defer { h.stop() }
+        let hostID = LiveServiceHarness.hostID
+        var claim: UUID?
+        var asking: Task<Void, Never>?
+        if afterClaim {
+            await h.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+            let prompt = try #require(h.store.dispatcherResetPrompt)
+            claim = try #require(h.store.claimDispatcherReset(prompt))
+        } else {
+            await h.transport.pauseNextRead("dispatcherSettings")
+            asking = Task { await h.store.askDispatcherReset(.forgetEverything, hostID: hostID) }
+            try await h.waitUntil { await h.transport.isReadPaused("dispatcherSettings") }
+        }
+        await h.transport.setEpoch("changed-synthetic-epoch")
+        try await h.refreshCatalog()
+        if let claim { await h.store.confirmDispatcherReset(claim: claim) }
+        else { await h.transport.resumeRead("dispatcherSettings"); await asking?.value }
+        #expect(h.store.dispatcherResetPrompt == nil && !h.store.dispatcherResetting.contains(hostID))
+        #expect(await h.transport.executed.isEmpty)
     }
 
     // MARK: Live changes
