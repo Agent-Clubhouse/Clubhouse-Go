@@ -68,6 +68,30 @@ import UIKit
         #expect(input.selectedRange == NSRange(location: 4, length: 0), "Retire, rather than defer, the superseded bookmark")
     }
 
+    @Test func repeatedNativeUpdatesReuseDiscoveryAndReplacementFindsTheNewField() throws {
+        let (window, previous, container, input, hook, coordinator) = try selectionFixture()
+        defer {
+            withExtendedLifetime(coordinator) {}
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
+        }
+        let searches = hook.textViewSearchCount
+        for _ in 0..<50 {
+            input.text += "🙂"
+            hook.attach()
+            hook.setNeedsLayout(); hook.layoutIfNeeded()
+        }
+        #expect(hook.textViewSearchCount == searches, "Typing/layout must not walk the UIKit subtree again")
+        input.removeFromSuperview()
+        let replacement = UITextView(frame: input.frame)
+        replacement.text = "New field"
+        container.addSubview(replacement)
+        hook.attach()
+        #expect(hook.textViewSearchCount == searches + 1)
+        #expect(replacement.pasteDelegate === coordinator)
+        hook.attach()
+        #expect(hook.textViewSearchCount == searches + 1)
+    }
+
     @Test func delayedRestorationNeverMovesMarkedTextOrReplaysAfterComposition() throws {
         let (window, previous, _, input, hook, coordinator) = try selectionFixture(
             text: "a\u{4E2D}\u{6587}b", selection: NSRange(location: 3, length: 0))
@@ -113,6 +137,33 @@ import UIKit
         container.addSubview(hook)
         hook.attach()
         #expect(original.selectedRange == originalSelection, "Moving back must not replay the stale bookmark")
+    }
+
+    @Test func reparentedHookDiscoversTheNearerEditorWhileTheOldEditorStaysAlive() throws {
+        let (window, previous, root, original, hook, coordinator) = try selectionFixture()
+        defer {
+            withExtendedLifetime(coordinator) {}
+            window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
+        }
+        // Initially the nearest editor lives at the common root, outside the hook's own container.
+        let a = UIView(frame: root.bounds), b = UIView(frame: root.bounds)
+        root.addSubview(a); root.addSubview(b)
+        a.addSubview(hook)
+        hook.attach()
+        #expect(original.pasteDelegate === coordinator)
+        let before = hook.textViewSearchCount
+        let replacement = UITextView(frame: original.frame)
+        replacement.text = "New owner"
+        b.addSubview(replacement)
+        b.addSubview(hook)
+        hook.attach()
+        #expect(original.window === window, "The original overlapping editor must remain alive in the same window/root")
+        #expect(original.frame == replacement.frame)
+        #expect(replacement.pasteDelegate === coordinator, "Paste and hardware Return must follow the new nearest native owner")
+        #expect(hook.textViewSearchCount > before)
+        let after = hook.textViewSearchCount
+        hook.attach()
+        #expect(hook.textViewSearchCount == after, "The new owner is cached after re-discovery")
     }
 
     @Test func offersPasteForImagesOnlyInTheHookedComposer() throws {

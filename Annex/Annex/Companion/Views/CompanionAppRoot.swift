@@ -413,6 +413,7 @@ struct CompanionAppRoot: View {
                     #endif
                     runtime.lifecycle.update(.active)
                 case .background:
+                    runtime.store.flushDrafts()
                     #if DEBUG
                     AnnexTelemetry.shared.record(.background, event: .scenePhaseObserved)
                     #endif

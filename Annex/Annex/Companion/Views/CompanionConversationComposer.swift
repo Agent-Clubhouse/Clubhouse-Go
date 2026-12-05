@@ -30,6 +30,7 @@ struct CompanionConversationComposer: View {
     @State private var selectionRestoration: CompanionComposerPasteHook.SelectionRestoration?
     @State private var slashHighlight = 0
     @State private var slashDismissedAt: Int?
+    @State private var slashTokenCache = CompanionSlashTokenCache()
     @Binding var confirmCancel: Bool
     let dismissals: Int
     @State private var showRefreshing = false
@@ -68,7 +69,7 @@ struct CompanionConversationComposer: View {
     }
     private var sendEnabled: Bool { store.canSend(target) && hasMessage }
     private var draft: Binding<String> {
-        Binding(get: { store.drafts[target] ?? "" }, set: { store.drafts[target] = $0 })
+        Binding(get: { store.drafts[target] ?? "" }, set: { store.setDraft($0, for: target) })
     }
     /// Text edits, including undo/redo, always preserve their literal text. Return completion is an input action.
     private var composerText: Binding<String> {
@@ -98,7 +99,10 @@ struct CompanionConversationComposer: View {
     }
 
     var body: some View {
-        composerLayout {
+        let caretToken = caretSlashToken
+        let matches = slashMatches(for: composerFocused ? caretToken : nil)
+        let layout = composerLayout(showsSlashMenu: !matches.isEmpty)
+        layout {
             if isAsleep {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(agent.hasSession == false ? "\(agent.name) is sleeping. Start a new session, or send a message to start one."
@@ -117,8 +121,8 @@ struct CompanionConversationComposer: View {
                 .accessibilityElement(children: .contain)
             }
             CompanionAttachmentStrip(store: store, target: target)
-            if !slashMatches.isEmpty {
-                CompanionSlashMenuView(commands: slashMatches, highlighted: min(slashHighlight, slashMatches.count - 1), pick: pickSlashCommand)
+            if !matches.isEmpty {
+                CompanionSlashMenuView(commands: matches, highlighted: min(slashHighlight, matches.count - 1), pick: pickSlashCommand)
                     .layoutValue(key: CompanionComposerFlexibleHeight.self, value: true)
             }
             HStack(alignment: .bottom, spacing: 4) {
@@ -252,6 +256,7 @@ struct CompanionConversationComposer: View {
             memory.selectionDraft = nil
         }
         .onDisappear {
+            store.flushDrafts()
             #if DEBUG
             CompanionComposerFocusProbe.record?(.disappeared, target, composerFocused)
             #endif
@@ -295,10 +300,10 @@ struct CompanionConversationComposer: View {
             }
             composerFocused = false
         }
-        .onChange(of: caretSlashToken?.start) { _, start in if start != slashDismissedAt { slashDismissedAt = nil } }
-        .onChange(of: slashMatches.map(\.name)) { slashHighlight = 0 }
+        .onChange(of: caretToken?.start) { _, start in if start != slashDismissedAt { slashDismissedAt = nil } }
+        .onChange(of: matches.map(\.name)) { slashHighlight = 0 }
         .onChange(of: draft.wrappedValue) { selectionRestoration = nil }
-        .onChange(of: restoredSelectionDraft == nil ? nil : Array(draft.wrappedValue.utf8)) { _, _ in
+        .onChange(of: restoredSelectionDraft == nil ? nil : CompanionComposerText(text: draft.wrappedValue)) { _, _ in
             guard let restoredSelectionDraft, !restoredSelectionDraft.utf8.elementsEqual(draft.wrappedValue.utf8) else { return }
             composerSelection = TextSelection(insertionPoint: draft.wrappedValue.endIndex)
             self.restoredSelectionDraft = nil
@@ -309,7 +314,7 @@ struct CompanionConversationComposer: View {
             guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
             showRefreshing = true
         }
-        .layoutValue(key: CompanionComposerFlexibleHeight.self, value: !slashMatches.isEmpty || fitsGrantFooter)
+        .layoutValue(key: CompanionComposerFlexibleHeight.self, value: !matches.isEmpty || fitsGrantFooter)
     }
 
     /// Keep the full-width draft above one action row at every text size and focus state.
@@ -319,8 +324,8 @@ struct CompanionConversationComposer: View {
         AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
     }
 
-    private var composerLayout: AnyLayout {
-        slashMatches.isEmpty
+    private func composerLayout(showsSlashMenu: Bool) -> AnyLayout {
+        !showsSlashMenu
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: compactHeight ? 8 : 10))
             : AnyLayout(CompanionComposerLayout(spacing: compactHeight ? 8 : 10))
     }
@@ -558,22 +563,24 @@ struct CompanionConversationComposer: View {
     private var caretSlashToken: CompanionSlashToken? {
         guard let commands = agent.slashCommands, !commands.isEmpty else { return nil }
         let text = draft.wrappedValue
-        var caret = text.count
+        let caret: CompanionSlashTokenCache.Caret
         if case .selection(let range)? = composerSelection?.indices {
-            guard range.isEmpty, range.lowerBound <= text.endIndex, let index = String.Index(range.lowerBound, within: text) else { return nil }
-            caret = text.distance(from: text.startIndex, to: index)
-        } else if composerSelection != nil { return nil }
-        return CompanionSlashMenu.token(in: text, caret: caret)
+            caret = .selection(range)
+        } else { caret = composerSelection == nil ? .end : .unavailable }
+        return slashTokenCache.token(in: text, caret: caret)
     }
 
-    private var slashMatches: [CompanionSlashCommand] {
-        guard let token = slashToken, token.start != slashDismissedAt, let commands = agent.slashCommands else { return [] }
+    private var slashMatches: [CompanionSlashCommand] { slashMatches(for: slashToken) }
+
+    private func slashMatches(for token: CompanionSlashToken?) -> [CompanionSlashCommand] {
+        guard let token, token.start != slashDismissedAt, let commands = agent.slashCommands else { return [] }
         return CompanionSlashMenu.matches(commands, text: draft.wrappedValue, token: token)
     }
 
     private var returnSlashCommand: CompanionSlashCommand? {
-        guard let token = slashToken, !slashMatches.isEmpty else { return nil }
-        let command = slashMatches[min(slashHighlight, slashMatches.count - 1)]
+        let matches = slashMatches
+        guard let token = slashToken, !matches.isEmpty else { return nil }
+        let command = matches[min(slashHighlight, matches.count - 1)]
         return CompanionSlashMenu.returnPicks(token, highlighted: command) ? command : nil
     }
 
