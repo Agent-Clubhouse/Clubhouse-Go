@@ -180,8 +180,56 @@ import Testing
         try await harness.waitUntil { cache.read()[hostID]?.theme.accent == CompanionRGB(hex: "#008855") }
         preferences.refreshAppearanceCache()
         #expect(!preferences.clearedAppearanceHostIDs.contains(hostID))
-        preferences.dispatcherDesktops = [desktop, other]
-        #expect(CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone").dispatcherDesktops?.first?.icon == icon)
+        #expect(preferences.dispatcherDesktops?.first { $0.id == hostID }?.icon == nil)
+    }
+
+    @Test func rePairClearsLiveSourceFacesThroughRESTRefreshAndThemeOnlyReport() async throws {
+        let defaults = self.defaults()
+        let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = await ScriptedAnnexTransport()
+        await transport.setFeature("dispatcher", .object(["version": .integer(1), "enabled": .bool(true), "flagOn": .bool(true), "projectId": .string("__dispatcher__"), "snapshotField": .string("dispatcher")]))
+        let service = CompanionLiveService(iconStore: CompanionIconStore(directory: directory), appearanceCache: preferences.appearanceCache)
+        let store = CompanionStore(service: service)
+        let h = LiveServiceHarness(transport: transport, service: service, store: store)
+        defer { h.stop() }
+        store.start()
+        let registration = AnnexTransportRegistry.Registration(host: try LiveServiceHarness.trustedHost(), alias: "Sample desktop", transport: transport)
+        await service.register(registration)
+        try await h.waitUntil { h.host?.connection == .connected }
+        let dispatcher: AnnexJSON = .object(["enabled": .bool(true), "flagOn": .bool(true), "projectId": .string("__dispatcher__"), "agent": .object(["id": .string("sample-dispatcher"), "name": .string("Sample Dispatcher"), "status": .string("idle"), "color": .string("cyan"), "emoji": .string("🌱")])])
+        await transport.emit(h.snapshotEvent(["dispatcher": dispatcher, "quickAgents": .object(["project": .array([.object(["id": .string("quick"), "name": .string("Sample quick"), "kind": .string("quick"), "status": .string("running"), "color": .string("blue"), "emoji": .string("🌱")])])])]))
+        try await h.waitUntil { h.host?.dispatcherAgent?.emoji == "🌱" && h.host?.allAgents.contains(where: { $0.id.agentID == "quick" && $0.emoji == "🌱" }) == true }
+        let desktop = try #require(h.host.flatMap(CompanionDispatcherDesktop.init(host:)))
+        preferences.dispatcherDesktops = [desktop]
+        var navigation = CompanionNavigation(lastTab: .dispatcher, cached: [desktop], lastHostID: desktop.id, lastDispatcherHostID: desktop.id)
+        service.clearAppearance(hostID: desktop.id); preferences.clearAppearance(hostID: desktop.id)
+        navigation.clearAppearance(on: preferences.clearedAppearanceHostIDs)
+        await service.register(registration)
+        try await h.refreshCatalog()
+        await transport.emit(.message(.init(type: "theme:changed", payload: .object(["base": .string("#172020"), "text": .string("#ffffff"), "accent": .string("#008855")]))))
+        try await h.waitUntil { preferences.appearanceCache.read()[desktop.id]?.theme.accent == CompanionRGB(hex: "#008855") }
+        preferences.refreshAppearanceCache()
+        navigation.update(hosts: store.hosts)
+        preferences.dispatcherDesktops = navigation.dispatcherDesktops
+        let face = try #require(h.host?.dispatcherAgent)
+        let quick = try #require(h.host?.allAgents.first { $0.id.agentID == "quick" })
+        #expect(face.color == nil && face.emoji == nil && face.icon == nil)
+        #expect(quick.color == nil && quick.emoji == nil && quick.icon == nil)
+        #expect(face.id == desktop.target && face.displayName == desktop.displayName)
+        #expect(quick.name == "Sample quick")
+        #expect(navigation.dispatcherDesktops.first?.emoji == nil)
+        let cold = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
+        #expect(cold.dispatcherDesktops?.first?.emoji == nil && cold.dispatcherDesktops?.first?.color == nil)
+        // A genuinely new identity report, rather than the pre-pair object, is allowed through.
+        guard case .object(var fresh) = dispatcher, case .object(var agent)? = fresh["agent"] else { Issue.record("Invalid sample dispatcher"); return }
+        agent["color"] = .string("green"); agent["emoji"] = .string("⭐️")
+        fresh["agent"] = .object(agent)
+        await transport.emit(h.snapshotEvent(["dispatcher": .object(fresh)]))
+        try await h.waitUntil { h.host?.dispatcherAgent?.emoji == "⭐️" }
+        navigation.update(hosts: store.hosts); preferences.dispatcherDesktops = navigation.dispatcherDesktops
+        #expect(CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone").dispatcherDesktops?.first?.emoji == "⭐️")
     }
 
     @Test func unknownReferenceIconMapsPreserveCacheButExplicitEmptyMapsClearIt() async {
