@@ -216,4 +216,76 @@ import ObjectiveC
         retainedAll = retainedAll && store.drafts[target] == "Still here"
         print("COMPOSER_LOAD paced=\(text.utf16.count) rapidBatches=10 rapidCharacters=100 focusLosses=\(diagnostics.focusLosses) focusLossMetric=failedSamples retainedAll=\(retainedAll) retainedIdentity=\(retainedIdentity)")
     }
+
+    /// Diagnose the keyboard handoff seen in #692 without changing the original streaming proof.
+    /// UIKit can finish delivering an already queued native edit while the remote keyboard reconnects.
+    /// A deliberate focus cycle is setup here, not a focus rescue in the streaming test above.
+    func testSelectionRecoveryAcrossNativeKeyboardHandoffAndQueuedInput() async throws {
+        let store = CompanionStore(service: CompanionPreviewService(showsLongReply: true))
+        let target = CompanionPreviewService.target
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        store.apply(.hosts(hosts)); await store.load(target)
+        let agent = try XCTUnwrap(hosts.flatMap(\.allAgents).first { $0.id == target })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let originalKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent)
+        })
+        window.makeKeyAndVisible()
+        let diagnostics = FocusDiagnostics(window: window)
+        defer {
+            diagnostics.stop()
+            window.isHidden = true; window.rootViewController = nil
+            originalKeyWindow?.makeKey()
+            store.shutdown()
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        func find(_ view: UIView) -> UITextView? { (view as? UITextView) ?? view.subviews.lazy.compactMap(find).first }
+        let input = try XCTUnwrap(find(window))
+        diagnostics.input = input
+        diagnostics.traceNativeMutations(of: input)
+        for queuedInput in [false, true] {
+            store.drafts[target] = ""
+            XCTAssertTrue(input.becomeFirstResponder())
+            try await Task.sleep(for: .milliseconds(150))
+            input.insertText("Stil")
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(input.selectedRange, NSRange(location: 4, length: 0))
+            XCTAssertEqual(store.drafts[target], "Stil")
+            diagnostics.stage = "handoff-\(queuedInput)-resign"
+            XCTAssertTrue(input.resignFirstResponder())
+            try await Task.sleep(for: .milliseconds(50))
+            var expected = "Stil"
+            for (index, character) in "l here\nStrea".enumerated() {
+                diagnostics.stage = "handoff-\(queuedInput)-gap-\(index)"
+                store.apply(.upsert(target, .message(.init(id: "handoff-stream", role: .assistant,
+                    text: "Handoff chunk \(index)", isStreaming: true)), sequence: 2_000 + index))
+                if queuedInput { input.insertText(String(character)); expected.append(character) }
+                window.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(17))
+                XCTAssertEqual(input.text, expected)
+                XCTAssertEqual(store.drafts[target], expected)
+            }
+            let beforeReturn = input.selectedRange
+            diagnostics.stage = "handoff-\(queuedInput)-return"
+            XCTAssertTrue(input.becomeFirstResponder())
+            try await Task.sleep(for: .milliseconds(100))
+            print("COMPOSER_HANDOFF queued=\(queuedInput) before=\(beforeReturn) after=\(input.selectedRange) expectedLength=\(expected.utf16.count)")
+            XCTAssertEqual(input.selectedRange, beforeReturn, "Returning to the same editor must retain the latest native caret")
+            for (index, character) in "ming characters 👩🏽‍💻 é".enumerated() {
+                diagnostics.stage = "handoff-\(queuedInput)-typing-\(index)"
+                input.insertText(String(character)); expected.append(character)
+                window.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(17))
+                XCTAssertEqual(input.text, expected, "Every resumed character must append at the retained caret")
+                XCTAssertEqual(store.drafts[target], expected)
+                XCTAssertTrue(input.isFirstResponder)
+                XCTAssertTrue(find(window) === input)
+            }
+        }
+        input.resignFirstResponder()
+    }
+
 }
