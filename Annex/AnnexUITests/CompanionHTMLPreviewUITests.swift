@@ -17,8 +17,13 @@ import CryptoKit
     func testCompactPreviewAreaAndAccessibleInfo() {
         XCUIDevice.shared.orientation = .portrait
         for extra in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
-            let app = launchApp(["--companion-preview", "--companion-preview-html-sandbox", "--companion-preview-html-gallery"] + extra, attempts: 1)
-            open("c-inline-report.html", app: app)
+            let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-html-chat", "--companion-preview-html-sandbox"] + extra, attempts: 1)
+            let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
+            XCTAssertTrue(river.waitForExistence(timeout: 15)); XCTAssertTrue(scrollTo(river, in: app))
+            waitAndTap(river, until: app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch)
+            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", "c-inline-report.html")).firstMatch
+            XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(chip, in: app))
+            waitAndTap(chip, until: app.navigationBars["c-inline-report.html"])
             let page = app.webViews.firstMatch
             XCTAssertTrue(page.waitForExistence(timeout: 10))
             let info = app.buttons["companion-html-info"]
@@ -26,7 +31,7 @@ import CryptoKit
             XCTAssertEqual(info.label, "HTML preview information and actions")
             XCTAssertGreaterThanOrEqual(info.frame.width, 44)
             XCTAssertGreaterThanOrEqual(info.frame.height, 44)
-            let contentHeight = app.windows.firstMatch.frame.maxY - app.navigationBars.firstMatch.frame.maxY - 34
+            let contentHeight = app.windows.firstMatch.frame.maxY - app.navigationBars["c-inline-report.html"].frame.maxY - 34
             XCTAssertGreaterThanOrEqual(page.frame.height / contentHeight, 0.85)
             capture(app, name: "Compact HTML preview \(extra.isEmpty ? "default" : "XXXL")")
             info.tap()
