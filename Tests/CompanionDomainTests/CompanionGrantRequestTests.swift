@@ -54,7 +54,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
     var host = CompanionHost(id: "mac", name: "MacBook", endpoint: "", connection: connection, projects: [.init(id: "p1", name: "P1", agents: agents)])
     host.canAnswerGrantRequests = capable
     host.grantRequests = requests
-    if let dispatcher { host.dispatcher = .init(enabled: true, flagOn: true, agent: dispatcher) }
+    if let dispatcher { host.dispatcher = .init(enabled: true, agent: dispatcher) }
     store.apply(.hosts([host]))
     return (store, service)
 }
