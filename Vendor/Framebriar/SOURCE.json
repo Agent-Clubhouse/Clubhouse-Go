@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/masra91/framebriar",
-  "commit": "7b7de7ddeb1d232859ba91d6e690ae45cfd07f2c",
+  "commit": "4899ae437e59598465fd81683a87737664facd48",
   "subdirectory": "adapters/swift",
   "files": {
     ".gitignore": "acc718146d21aae829cba1761475e05de39d73209d83af2ab8487a74843cead0",
@@ -21,8 +21,8 @@
     "Sources/Framebriar/Models.swift": "7ce88fc0ff70b29ad88670aea6a7acff78e199dc82288584e5d9e70fa269bdf3",
     "Sources/Framebriar/Session.swift": "e60f03ec834f72f8fdc1fe2db1bd62612f4355f7b4f04132daab109b41c2cbd4",
     "Sources/Framebriar/Storage.swift": "a4ada8dce69780550b16034805eb04937d5a6161365755301db4dd2fb2a331f6",
-    "Sources/Framebriar/Telemetry.swift": "d80dc7dcfdd9c5611ca13114b9ea13ef7967f01936607dfc291110d05a12f436",
-    "Sources/Framebriar/TelemetryValues.swift": "4d5649fa6dd0fcb793919a02284516d33d682235ae6e43a4ff117ceee4f45300",
+    "Sources/Framebriar/Telemetry.swift": "e0333233e103e8e557324afa3af05e785b7ead1f999988d5742e7647c0b30399",
+    "Sources/Framebriar/TelemetryValues.swift": "6bab1ada47176b9fefba29b916a59127873cd4a785da0b8cd05d2de2c579cad2",
     "Sources/Framebriar/Transport.swift": "91905f111b1111ad980c42755ea419c249798c833aac7e2f7bd4d948424d8249",
     "Sources/FramebriarUI/FeedbackDisclosure.swift": "fc2499d26921180fb498c2a96905249a221129e81727590b7b652fc4c6514b64",
     "Sources/FramebriarUI/FeedbackModel.swift": "bfac4cb88c952fb86527b5f9cee4ba73fb487fa4c34a55e5fa1de1ac92a0c9d1",
@@ -50,6 +50,11 @@
     "Tests/FramebriarTests/ShakeFeedbackTests.swift": "eb2941674c0ba45e101268fb245dd0e6a84908e49f3d18bf77b8cc08cbcaa9b4",
     "Tests/FramebriarTests/ShakeScreenshotTests.swift": "4c0e2b2e451af3fec2e541ce8c14aeb67bb09c22e22c7485bbdd7cc80508ad92",
     "Tests/FramebriarTests/TelemetryInstanceCountTests.swift": "89dee0eead249bf16badbbdabfd944bb5a5b4b5c642a2fbf2a34119c61815b3a",
-    "Tests/FramebriarTests/TelemetryTests.swift": "4b2755b77f3d9a8662c7843d463497526c74d99e9d051dda7d06c3a4e0aa9e8f"
+    "Tests/FramebriarTests/TelemetryTests.swift": "7c4618293821cd85927b5d5a6fa2be1aa3ae4234e0eb2f35bd7e4d2ba0072ae3"
+  },
+  "tag": "v0.10.0",
+  "releaseManifest": {
+    "url": "https://github.com/masra91/framebriar/releases/download/v0.10.0/framebriar-swift-0.10.0.sha256",
+    "sha256": "66abc7a5cb6b97c21c1d07e239904183bd57c1e2d79dcad011b5265367dbda69"
   }
 }
