@@ -92,7 +92,9 @@ import Testing
         let decision = try #require(CompanionHelperRoutingDecision(json: raw))
         let buckets = try #require(decision.quota["antigravity-cli"]).buckets
         #expect(buckets.count == 2 && buckets.map(\.bucket) == ["Same", "Same"])
-        #expect(buckets[0].remainingText(locale: locale) == "90% remaining")
-        #expect(buckets[1].remainingText(locale: locale) == "Unknown")
+        let first = try #require(buckets.first)
+        let second = try #require(buckets.dropFirst().first)
+        #expect(first.remainingText(locale: locale) == "90% remaining")
+        #expect(second.remainingText(locale: locale) == "Unknown")
     }
 }
