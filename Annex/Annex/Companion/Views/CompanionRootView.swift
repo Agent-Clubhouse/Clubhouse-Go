@@ -148,6 +148,8 @@ struct CompanionRootView: View {
             preferences.pruneRecentAgents(hosts: hosts)
         }
         .onChange(of: preferences.clearedAppearanceHostIDs, initial: true) { _, ids in
+            // A fresh report also releases the invalidation marker: restore its new identity now.
+            navigation.update(hosts: store.hosts)
             navigation.clearAppearance(on: ids)
         }
         .onChange(of: store.selection) { _, target in
