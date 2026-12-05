@@ -30,6 +30,7 @@ import CryptoKit
             waitAndTap(chip, until: app.navigationBars["c-inline-report.html"])
             let page = app.webViews.firstMatch
             XCTAssertTrue(page.waitForExistence(timeout: 10))
+            XCTAssertTrue(page.staticTexts["Self-contained report"].waitForExistence(timeout: 15))
             let info = app.buttons["companion-html-info"]
             XCTAssertTrue(info.exists)
             XCTAssertEqual(info.label, "HTML preview information and actions")
