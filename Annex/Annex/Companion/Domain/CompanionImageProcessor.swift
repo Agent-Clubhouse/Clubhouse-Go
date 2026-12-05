@@ -51,7 +51,7 @@ enum CompanionImageProcessor {
             ] as CFDictionary) else { throw Failure.unreadable }
             let encoded = try encode(image, mimeType: mimeType, quality: quality)
             if encoded.count <= limits.maxImageBytes {
-                return .init(bytes: .init(encoded), mimeType: mimeType, width: image.width, height: image.height)
+                return CompanionImageAttachment(bytes: CompanionImageBytes(encoded), mimeType: mimeType, width: image.width, height: image.height)
             }
             // Over the desktop's limit: lower JPEG quality a little first, then shrink.
             if mimeType == "image/jpeg", quality > 0.55 { quality -= 0.1; continue }
