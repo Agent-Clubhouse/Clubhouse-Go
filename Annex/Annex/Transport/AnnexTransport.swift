@@ -214,7 +214,8 @@ public actor AnnexTransport: AnnexTransporting {
     public func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer {
         guard !agentID.isEmpty else { throw AnnexTransportError.invalidEndpoint }
         let current = generation
-        let request = try await authorizedRequest(path: ["api", "v1", "agents", agentID, "buffer"])
+        var request = try await authorizedRequest(path: ["api", "v1", "agents", agentID, "buffer"])
+        request.timeoutInterval = 10
         let response = try await io.perform(request, maximumBytes: AnnexAgentBuffer.maximumBytes)
         try Task.checkCancellation()
         guard generation == current else { throw AnnexTransportError.disconnected }

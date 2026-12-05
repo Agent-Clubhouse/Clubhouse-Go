@@ -33,7 +33,8 @@ private actor BufferIO: AnnexIO {
         let request = try #require(await io.requests.first)
         #expect(request.httpMethod == "GET" || request.httpMethod == nil)
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sample-token")
-        #expect(URLComponents(url: try #require(request.url), resolvingAgainstBaseURL: false)?.percentEncodedPath == "/api/v1/agents/agent%2Fid/buffer")
+        let url = try #require(request.url)
+        #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath == "/api/v1/agents/agent%2Fid/buffer")
     }
 
     @Test func malformedAndOversizedBuffersNeverBecomeAnEmptyScreen() {
