@@ -101,11 +101,18 @@ private struct CompanionContentPreviews: ViewModifier {
                     let result = try? await store.content(reference, target: target, contentRoots: archiveRoots)
                     guard epoch == detailsEpoch, revision == htmlRevision else { return nil }
                     let admitted = result.flatMap { value -> CompanionContent? in
-                        guard !value.truncated, !value.tooLarge, let text = value.text,
+                        guard !value.truncated, !value.tooLarge, CompanionHTMLPreviewPolicy.isHTML(value),
+                              value.permitsScriptedHTML, let text = value.text,
+                              (value.size ?? text.utf8.count) <= CompanionHTMLThumbnail.maximumSourceBytes,
                               text.utf8.count <= CompanionHTMLThumbnail.maximumSourceBytes else { return nil }
-                        return value
+                        return CompanionContent(kind: value.kind, name: value.name, mimeType: value.mimeType,
+                                                size: value.size, text: text)
                     }
                     htmlReads[reference.id] = HTMLRead(content: admitted)
+                    if let result {
+                        if details.count >= 24 { details.removeAll() }
+                        details[reference.id] = .init(type: result.typeLabel, status: result.sizeLabel)
+                    }
                     return admitted
                 }, htmlRevision: htmlRevision, computerName: store.host(for: target)?.name ?? "Desktop",
                                                              loadImage: { await store.imageData($0, target: target) }))
