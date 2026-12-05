@@ -65,4 +65,20 @@ import Testing
         await #expect(throws: AnnexTransportError.self) { try await transport.read(.handoffs(agentID: "durable_sleepy", epoch: epoch)) }
         #expect(await io.requests.count == 1)
     }
+    @Test(arguments: [URLError.Code.cannotFindHost, .cannotConnectToHost, .notConnectedToInternet, .timedOut, .networkConnectionLost, .cancelled, .secureConnectionFailed])
+    func roleWritesDistinguishOnlyProvenPreConnectionFailures(code: URLError.Code) async throws {
+        let io = AnnexContractIO([try AnnexContract.response(try AnnexContract.json("capabilities.json")["response"])])
+        let transport = try await annexContractTransport(io)
+        _ = try await transport.read(.capabilities)
+        await io.failNextPost(code)
+        let change = AnnexGroupRoleChange(operation: "00000000-0000-4000-8000-000000000001", groupID: "phone_roles",
+            agentID: "durable_sleepy", role: .lead, mode: .ask, revision: String(repeating: "a", count: 64))
+        do { try await transport.submitGroupRole(change, epoch: epoch); Issue.record("The role POST failed") }
+        catch {
+            if [URLError.Code.cannotFindHost, .cannotConnectToHost, .notConnectedToInternet].contains(code) { #expect(error as? AnnexTransportError == .commandNotSent) }
+            else { #expect((error as? URLError)?.code == code, "Timeout, connection loss, cancellation and TLS failures stay ambiguous") }
+        }
+        #expect(await io.requests.map { $0.httpMethod ?? "GET" } == ["GET", "POST"], "No automatic role POST retry or invented receipt lookup")
+    }
+
 }

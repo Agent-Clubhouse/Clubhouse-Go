@@ -186,4 +186,15 @@ import Testing
         #expect(await replacement.readRoutes.filter { $0.name == "groupRoles" }.isEmpty)
     }
 
+    @Test func aTypedNotSentRoleRefusalRetiresItsReservationWithoutAReceiptRead() async throws {
+        let h = try await harness(); defer { h.stop() }
+        let read = try await h.store.groupRoles(for: group)
+        await h.transport.failNextGroupRolePost(.commandNotSent)
+        let before = await h.transport.readRoutes.count
+        #expect(await serviceErrorKind { _ = try await h.store.changeGroupRole(.lead, mode: .ask, agentID: "durable_sleepy", using: read) } == .rejected)
+        #expect(!h.store.hasPendingRemoteWorkflow(.groupRole(group)))
+        #expect(await h.transport.readRoutes.count == before)
+        #expect(await h.transport.groupRolePosts.count == 1)
+    }
+
 }

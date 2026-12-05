@@ -38,9 +38,12 @@ extension Optional where Wrapped == AnnexJSON {
 actor AnnexContractIO {
     private var responses: [AnnexHTTPResponse]
     private(set) var requests: [URLRequest] = []
+    private var nextPostError: URLError.Code?
+    func failNextPost(_ code: URLError.Code) { nextPostError = code }
     init(_ responses: [AnnexHTTPResponse]) { self.responses = responses }
     func perform(_ request: URLRequest) throws -> AnnexHTTPResponse {
         requests.append(request)
+        if request.httpMethod == "POST", let code = nextPostError { nextPostError = nil; throw URLError(code) }
         guard !responses.isEmpty else { throw URLError(.networkConnectionLost) }
         return responses.removeFirst()
     }

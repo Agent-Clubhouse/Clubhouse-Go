@@ -108,7 +108,7 @@ import Testing
         #expect(await h.transport.recovered.isEmpty)
     }
 
-    @Test(arguments: [AnnexTransportError.credentialMissing, .unsupportedCapability("groupCreate"), .commandTooLarge, .invalidEndpoint])
+    @Test(arguments: [AnnexTransportError.commandNotSent, .credentialMissing, .unsupportedCapability("groupCreate"), .commandTooLarge, .invalidEndpoint])
     func aProvenLocalRefusalRetiresTheUnsentCreateReservation(error: AnnexTransportError) async throws {
         let h = try await harness(); defer { h.stop() }
         await h.transport.enqueue(.thrown(error))
