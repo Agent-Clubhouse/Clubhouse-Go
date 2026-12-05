@@ -66,6 +66,13 @@ import ClubhouseTransport
     }
     private struct PolicyReadKey: Hashable { let target: CompanionTarget; let handle: String }
     private var policyReads: [PolicyReadKey: PolicyRead] = [:]
+    private struct QuickSpawnRead {
+        var options: CompanionCreateOptions
+        var epoch: String
+        var transportID: UUID
+    }
+    private var quickSpawnReads: [CompanionProjectTarget: QuickSpawnRead] = [:]
+    private var quickSpawnReadGenerations: [CompanionProjectTarget: UUID] = [:]
     private var policyCommandOwners: [CompanionCommandKey: UUID] = [:]
     /// Value-only v2 receipts and mutation tombstones survive reconnect; never a retry queue.
     private var providerV2CapabilityRevisions: [String: UUID] = [:]
@@ -130,6 +137,8 @@ import ClubhouseTransport
         guard !Task.isCancelled, registrationIntents[id] == intent else { return }
         invalidateEvents(hostID: id)
         policyReads = policyReads.filter { $0.key.target.hostID != id }
+        quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != id }
+        quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != id }
         transports[id] = registration.transport
         registeredTransportIDs[id] = registration.transportID
         let endpoint = registration.host.endpoint
@@ -560,7 +569,30 @@ import ClubhouseTransport
         _ = try await execute(.question(agentID: target.agentID, sessionID: try session(for: target), requestID: questionID, answers: values), id: clientCommandID, hostID: target.hostID)
     }
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt {
-        let receipt = try await execute(.spawn(projectID: request.project.projectID, prompt: request.prompt, model: request.model, orchestrator: request.provider), id: request.clientCommandID, hostID: request.project.hostID)
+        let hostID = request.project.hostID
+        let spawnKey = CompanionCommandKey(hostID: hostID, commandID: request.clientCommandID)
+        let existingRequest = savedCommands[spawnKey] != nil || expiredCommandIDs.contains(spawnKey)
+        if !existingRequest && (request.contractVersion != nil || request.access != nil || request.parentAgentID != nil) {
+            guard request.contractVersion == 2, let read = quickSpawnReads[request.project], read.options.supportsQuickSpawnV2,
+                  read.transportID == registeredTransportIDs[hostID], read.epoch == capabilities[hostID]?.epoch else {
+                throw CompanionServiceError.rejected("Reload new agent options before choosing quick-agent Access or a parent.")
+            }
+            let parent = request.parentAgentID.flatMap { id in hosts[hostID]?.projects.first(where: { $0.id == request.project.projectID })?.agents.first(where: {
+                $0.id.agentID == id && !$0.isQuick && !$0.isDispatcher
+            }) }
+            guard request.parentAgentID == nil || parent != nil else {
+                throw CompanionServiceError.rejected("Choose an agent in this project on the selected desktop.")
+            }
+            if let access = request.access {
+                let provider = request.provider ?? parent?.orchestrator ?? read.options.defaultOrchestrator ?? ""
+                guard read.options.accessChoices(for: provider).contains(where: { $0.id == access }) else {
+                    throw CompanionServiceError.rejected("This CLI does not offer the selected Access. Reload new agent options.")
+                }
+            }
+        }
+        let receipt = try await execute(.spawn(projectID: request.project.projectID, prompt: request.prompt, model: request.model,
+            orchestrator: request.provider, contractVersion: request.contractVersion, access: request.access?.rawValue,
+            parentAgentID: request.parentAgentID), id: request.clientCommandID, hostID: hostID)
         let agentID = receipt.result?["id"]?.string ?? receipt.result?["agentId"]?.string
         if let agentID {
             rememberQuick(.object(["id": .string(agentID), "projectId": .string(request.project.projectID), "kind": .string("quick"),
@@ -573,8 +605,22 @@ import ClubhouseTransport
         })
     }
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions {
+        // A reload immediately retires the prior authority, including while IO is suspended.
+        let generation = UUID()
+        quickSpawnReadGenerations[project] = generation
+        quickSpawnReads[project] = nil
         guard capabilities[project.hostID]?.supportsAgentCreate == true else { throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to create durable agents from your phone.") }
-        do { return try CompanionCreateOptions(json: try await transport(for: project.hostID).read(.createOptions(projectID: project.projectID))) }
+        let owner = registeredTransportIDs[project.hostID]
+        let epoch = capabilities[project.hostID]?.epoch
+        do {
+            let options = try CompanionCreateOptions(json: try await transport(for: project.hostID).read(.createOptions(projectID: project.projectID)))
+            guard quickSpawnReadGenerations[project] == generation,
+                  let owner, let epoch, owner == registeredTransportIDs[project.hostID], epoch == capabilities[project.hostID]?.epoch else {
+                throw CompanionServiceError.unavailable("The desktop connection changed. Reload new agent options.")
+            }
+            quickSpawnReads[project] = QuickSpawnRead(options: options, epoch: epoch, transportID: owner)
+            return options
+        }
         catch let error as CompanionServiceError { throw error }
         catch { throw CompanionServiceError.unavailable(Self.agentReadError(error, subject: "new agent options")) }
     }
@@ -1057,6 +1103,8 @@ import ClubhouseTransport
     func remove(hostID: String) {
         registrationIntents.removeValue(forKey: hostID)
         policyReads = policyReads.filter { $0.key.target.hostID != hostID }
+        quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != hostID }
+        quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != hostID }
         streamDiagnostics.remove(hostID: hostID)
         invalidateEvents(hostID: hostID)
         transports.removeValue(forKey: hostID)
@@ -1104,7 +1152,7 @@ import ClubhouseTransport
         registeredTransportIDs.removeAll()
         capabilities.removeAll()
         savedCommands.removeAll()
-        policyReads.removeAll(); policyCommandOwners.removeAll()
+        policyReads.removeAll(); policyCommandOwners.removeAll(); quickSpawnReads.removeAll(); quickSpawnReadGenerations.removeAll()
         expiredCommandIDs.removeAll()
         requestedUpdateVersions.removeAll()
         updateEpochChanged.removeAll()
@@ -2010,7 +2058,8 @@ import ClubhouseTransport
         let projection = projections[target]
         let name: String = value["name"]?.string ?? id
         let mission: String? = value["mission"]?.string ?? value["prompt"]?.string
-        let subtitle: String = mission ?? value["branch"]?.string ?? ""
+        let subtitle: String = isQuick && (mission?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            ? "Started on desktop" : mission ?? value["branch"]?.string ?? ""
         let detailed = value["detailedStatus"] ?? meta?["detailedStatus"]
         // Without a live chat session the chat snapshot can only say "sleeping". When the catalog says
         // the agent is running anyway (in a terminal or headless), the catalog is right.
