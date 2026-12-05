@@ -89,7 +89,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             let suffix = String(decoding: text.utf8.dropFirst(settledBytes), as: UTF8.self)
             // Reference definitions can alter ANY earlier inline; never reuse a prefix then.
             // CR/CRLF source positions and an unbounded compound tail also use the legacy parser.
-            if referenceDependent || text.contains("\r") || suffix.utf8.count > 16 * 1_024 {
+            if referenceDependent || text.utf8.contains(13) || suffix.utf8.count > 16 * 1_024 {
                 return full(text, streaming: nextStreaming)
             }
             let split = nextStreaming ? CompanionMarkdown.splitUnsettledTail(suffix) : (settled: suffix, tail: nil as String?)
