@@ -53,10 +53,7 @@ import ClubhouseTransport
             #expect(unnamed.dispatcher?.agent?.displayName == "Dispatcher")
             #expect(navigation.dispatcherTitle(hosts: [unnamed]) == "Dispatcher")
         }
-        var mcpOff = named
-        mcpOff.dispatcher?.enabled = false
-        mcpOff.dispatcher?.mcpOff = .init(json: .object(["offReason": .string("mcp_off"), "running": .bool(false)]))
-        #expect(navigation.dispatcherTitle(hosts: [mcpOff]) == "Navi", "MCP-off retains the agent's known identity")
+
     }
 
     @Test func exactControllerSnapshotNameNeedsNoSettingsToNameTheChat() throws {

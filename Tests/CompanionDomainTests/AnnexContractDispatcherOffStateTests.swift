@@ -113,6 +113,36 @@ import Testing
         await harness.store.setDispatcher(enabled: true, hostID: target.hostID)
         #expect(await harness.transport.executed.count == 1, "Classic layout does not offer enable")
     }
+    @Test func aRetainedRecordWithoutFlagsCannotTurnItselfOn() async throws {
+        let harness = try await start()
+        defer { harness.stop() }
+        try await applyFixture("switchedOff", via: .snapshot, to: harness)
+        await harness.transport.emit(harness.snapshotEvent(["dispatcher": .object([
+            "agent": .object(["id": .string(target.agentID), "name": .string("Dispatcher"), "status": .string("sleeping")]),
+        ])]))
+        try await harness.refreshCatalog()
+        #expect(harness.store.agent(for: target) == nil && harness.host?.dispatcher?.enabled == false)
+    }
+
+    @Test(arguments: Source.allCases, ["future_reason", "mcp_off"])
+    func disabledRecordsIgnoreUnknownAndRetiredOffReasons(source: Source, reason: String) async throws {
+        let harness = try await start()
+        defer { harness.stop() }
+        guard case .object(var disabled) = try fixture("switchedOff", source: .snapshot) else { throw AnnexTransportError.malformedResponse }
+        disabled["enabled"] = .bool(false)
+        disabled["offReason"] = .string(reason)
+        disabled["running"] = .bool(true)
+        disabled["commandsWhileOff"] = .array([.string("chat.send"), .string("agent.start")])
+        try await apply(.object(disabled), via: source, to: harness)
+        try await harness.refreshCatalog()
+        #expect(harness.host?.dispatcher?.enabled == false && harness.host?.dispatcher?.liveAgent == nil)
+        #expect(harness.store.agent(for: target) == nil && !harness.store.conversation(for: target).isLoaded)
+        var navigation = CompanionNavigation(lastTab: .dispatcher)
+        navigation.update(hosts: harness.store.hosts)
+        #expect(!navigation.tabs.contains(.dispatcher))
+        #expect(await harness.transport.executed.isEmpty)
+    }
+
     @Test func retiredExtraKeysDoNotChangeTheCurrentDispatcherState() async throws {
         let harness = try await start(); defer { harness.stop() }
         guard case .object(var current) = try fixture("switchedOff", source: .snapshot) else { throw AnnexTransportError.malformedResponse }
