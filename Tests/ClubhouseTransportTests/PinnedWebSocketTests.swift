@@ -318,7 +318,7 @@ private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self
         var iterator = completion.stream.makeAsyncIterator()
         let native = try #require(await iterator.next())
         let url = try #require(URL(string: "http://127.0.0.1:\(fixture.info.httpPort)/close-completion"))
-        var request = URLRequest(url: url); request.timeoutInterval = 10
+        var request = URLRequest(url: url); request.timeoutInterval = 10; request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, _) = try await URLSession.shared.data(for: request)
         let peer = try JSONDecoder().decode(AnnexJSON.self, from: data)
         let closeCode = peer["closes"].list.first?["code"]?.int
@@ -350,12 +350,46 @@ func socketCloseOrderingPreservesThePeerGoingAwayFrame(order: String) async thro
         var iterator = completion.stream.makeAsyncIterator()
         let native = try #require(await iterator.next())
         let url = try #require(URL(string: "http://127.0.0.1:\(fixture.info.httpPort)/close-completion"))
-        var request = URLRequest(url: url); request.timeoutInterval = 10
+        var request = URLRequest(url: url); request.timeoutInterval = 10; request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, _) = try await URLSession.shared.data(for: request)
         let peer = try JSONDecoder().decode(AnnexJSON.self, from: data)
         let closeCode = peer["closes"].list.first?["code"]?.int
         #expect(closeCode == 1001, "Order \(order), native \(native.failure); peer: \(String(decoding: data, as: UTF8.self))")
         #expect(native.measurements["webSocketCloseCode"] == 1001)
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) func peerCloseObservationDoesNotReuseAnInitialEmptyResponse() async throws {
+    let fixture = try await WSFixture.start()
+    try await fixture.stopping {
+        let telemetry = AnnexTelemetry(); telemetry.setEnabled(true)
+        let completion = AsyncStream<AnnexDiagnosticRecord>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let token = telemetry.observeRecords { record in
+            if record.events.contains("socketTaskCompleted") { completion.continuation.yield(record); completion.continuation.finish() }
+        }
+        defer { telemetry.removeRecordObserver(token) }
+        let io = PinnedAnnexIO(host: fixture.host, clientIdentity: try await socketIdentity.get(), telemetry: telemetry)
+        let socket = try await io.openWebSocket(fixture.webSocketRequest())
+        _ = try await socket.receive()
+        defer { withExtendedLifetime(socket) {}; withExtendedLifetime(io) {} }
+        let url = try #require(URL(string: "http://127.0.0.1:\(fixture.info.httpPort)/closes"))
+        let ordinary = URLRequest(url: url)
+        let (empty, _) = try await URLSession.shared.data(for: ordinary)
+        #expect(try JSONDecoder().decode(AnnexJSON.self, from: empty) == .array([]))
+        let cached = URLCache.shared.cachedResponse(for: ordinary) != nil
+        await socket.close()
+        var iterator = completion.stream.makeAsyncIterator()
+        _ = try #require(await iterator.next())
+        let completeURL = try #require(URL(string: "http://127.0.0.1:\(fixture.info.httpPort)/close-completion"))
+        var completed = URLRequest(url: completeURL); completed.cachePolicy = .reloadIgnoringLocalCacheData; completed.timeoutInterval = 10
+        let (peerData, _) = try await URLSession.shared.data(for: completed)
+        let (observed, _) = try await URLSession.shared.data(for: ordinary)
+        var fresh = ordinary; fresh.cachePolicy = .reloadIgnoringLocalCacheData
+        let (actual, _) = try await URLSession.shared.data(for: fresh)
+        print("Close observation probe: initial response cached=\(cached), ordinary=\(String(decoding: observed, as: UTF8.self)), fresh=\(String(decoding: actual, as: UTF8.self))")
+        #expect(observed == actual, "A cached empty poll cannot be evidence that a goingAway frame was not sent")
+        let peer = try JSONDecoder().decode(AnnexJSON.self, from: peerData)
+        #expect(peer["closes"].list.first?["code"]?.int == 1001)
     }
 }
 
