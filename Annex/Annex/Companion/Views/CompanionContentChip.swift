@@ -47,18 +47,28 @@ struct CompanionContentChip: View {
     let reference: CompanionContentReference
     let presenter: CompanionContentPresenter
     @Environment(\.colorScheme) private var colorScheme
+    private struct ThumbnailRequest: Hashable {
+        var reference: String
+        var scope: CompanionFileStatScope?
+        var visible: Bool
+        var dark: Bool
+        var revision: Int
+        var ready: Bool
+    }
+    @State private var htmlScope: CompanionFileStatScope?
     @State private var htmlThumbnail: Data?
     @State private var visible = false
     private var isHTML: Bool { ["html", "htm"].contains((reference.label as NSString).pathExtension.lowercased()) }
     @State private var requested = false
     @State private var loading = false
+    private var displayedHTMLThumbnail: Data? { htmlScope == presenter.statScope ? htmlThumbnail : nil }
     private var detail: CompanionContentChipDetails? { presenter.details[reference.id] }
     var body: some View {
         HStack(spacing: 8) {
             Button { presenter.open(reference) } label: {
                 HStack(spacing: 10) {
-                    if let bytes = htmlThumbnail ?? detail?.thumbnail, let image = UIImage(data: bytes) {
-                        Image(uiImage: image).resizable().scaledToFit().frame(width: htmlThumbnail == nil ? 48 : 120, height: htmlThumbnail == nil ? 48 : 160)
+                    if let bytes = displayedHTMLThumbnail ?? detail?.thumbnail, let image = UIImage(data: bytes) {
+                        Image(uiImage: image).resizable().scaledToFit().frame(width: displayedHTMLThumbnail == nil ? 48 : 120, height: displayedHTMLThumbnail == nil ? 48 : 160)
                             .accessibilityIdentifier("companion-content-thumbnail").accessibilityHidden(true)
                     } else {
                         Image(systemName: reference.id.hasPrefix("image:") ? "photo" : "doc.text")
@@ -68,12 +78,12 @@ struct CompanionContentChip: View {
                         Text(reference.label).font(.subheadline).lineLimit(2)
                         Text("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)) • \(detail?.status ?? "Size not loaded")")
                             .font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
-                        if htmlThumbnail != nil { Text(presenter.computerName).font(.caption).foregroundStyle(.secondary) }
+                        if displayedHTMLThumbnail != nil { Text(presenter.computerName).font(.caption).foregroundStyle(.secondary) }
                     }
                 }.frame(minHeight: 44).frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.bordered)
-            .accessibilityLabel(htmlThumbnail == nil ? reference.label : "Preview of \(reference.label)")
+            .accessibilityLabel(displayedHTMLThumbnail == nil ? reference.label : "Preview of \(reference.label)")
             .accessibilityValue("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)), \(detail?.status ?? "Size not loaded")")
             .accessibilityHint("Opens the shared file preview")
             .accessibilityIdentifier("companion-content-link")
@@ -88,15 +98,18 @@ struct CompanionContentChip: View {
             } else if !isHTML { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
         }
         .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-        .task(id: "\(visible):\(colorScheme):\(reference.id):\(presenter.htmlRevision):\(presenter.htmlReady.contains(reference.id + ":" + String(colorScheme == .dark)))") {
+        .task(id: ThumbnailRequest(reference: reference.id, scope: presenter.statScope, visible: visible,
+                                   dark: colorScheme == .dark, revision: presenter.htmlRevision,
+                                   ready: presenter.htmlReady.contains(reference.id + ":" + String(colorScheme == .dark)))) {
             guard isHTML, visible else { htmlThumbnail = nil; return }
             htmlThumbnail = nil
             let bytes = await presenter.loadHTMLThumbnail(reference, colorScheme == .dark)
             guard !Task.isCancelled else { return }
+            htmlScope = presenter.statScope
             htmlThumbnail = bytes
         }
         .onDisappear { visible = false; htmlThumbnail = nil }
-        // No automatic content fetch in the transcript's non-lazy VStack.
+        // Non-HTML detail reads still require the explicit details action.
         .task(id: requested) {
             guard requested else { return }
             loading = true
