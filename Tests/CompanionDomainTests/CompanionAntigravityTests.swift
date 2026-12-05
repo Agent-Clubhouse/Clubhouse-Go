@@ -70,6 +70,9 @@ import Testing
         await h.transport.setRead("chat", LiveServiceHarness.chatSnapshot())
         let history = try await h.service.history(for: h.target)
         #expect(!history.items.isEmpty, "Unsupported native history must not hide Clubhouse's recorded chat")
+        await h.transport.setRead("chatSessions", .object(["sessions": .array([.object(["sessionId": .string("sample-record"), "title": .string("Saved Clubhouse record")])])]))
+        let records = try await h.service.sessions(for: h.target)
+        #expect(records.map(\.id) == ["sample-record"], "Native-history support must not gate recorded chat archives")
         _ = try await h.service.send(.init(target: h.target, text: "Sample follow up", clientCommandID: "agy-chat", isSteering: false))
         let commands = await h.transport.executed
         #expect(commands.last?.kind.type == "chat.send")

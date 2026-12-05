@@ -673,7 +673,11 @@ import ClubhouseTransport
             hosts[0].dispatcher?.agent?.chatControls = controls
             hosts[0].dispatcher?.agent?.contextUsage = .init(used: 99_000, size: 300_000)
         }
+        #if DEBUG
+        return CompanionAntigravityPreview.applying(to: hosts)
+        #else
         return hosts
+        #endif
     }
     /// The Dispatcher, idle after handing River a task.
     static func dispatcher(now: Date) -> CompanionDispatcher {
