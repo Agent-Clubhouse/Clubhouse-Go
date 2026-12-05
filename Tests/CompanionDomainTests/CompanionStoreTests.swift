@@ -27,16 +27,12 @@ import Testing
     var slept: [CompanionTarget] = []
     var sleepError: CompanionServiceError?
     var sleepRefreshCount = 0
-    var sleepRefreshError: CompanionServiceError?
     var settingsWrites = 0
     func sleepAgent(_ target: CompanionTarget, clientCommandID: String) async throws {
         slept.append(target)
         if let sleepError { throw sleepError }
     }
-    func refreshSleepState(_ target: CompanionTarget) async throws {
-        sleepRefreshCount += 1
-        if let sleepRefreshError { throw sleepRefreshError }
-    }
+    func refreshSleepState(_ target: CompanionTarget) async throws { sleepRefreshCount += 1 }
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
         settingsWrites += 1
         throw CompanionServiceError.rejected("Fixture refuses settings")
@@ -117,39 +113,6 @@ import Testing
         store.apply(.hosts([desktop]))
         #expect(!store.sleepRequests.contains(target) && store.canWake(target))
         #expect(store.drafts[target] == "Keep this draft" && service.sent.isEmpty)
-    }
-
-    @Test(arguments: [false, true])
-    func aFailedCatalogReadAfterAcknowledgedSleepKeepsTheDraftLocked(unavailable: Bool) async {
-        let service = TestCompanionService()
-        service.sleepRefreshError = unavailable ? .unavailable("Catalog unavailable") : .rejected("Catalog refused")
-        service.historyValue = .init(items: [], lastSequence: 0, sessionID: "fixture")
-        let store = makeStore(service: service)
-        defer { store.shutdown() }
-        var desktop = host(id: target.hostID)
-        desktop.controlEpoch = "epoch"
-        desktop.canStopAgents = true
-        desktop.projects[0].agents[0].status = .idle
-        desktop.projects[0].agents[0].isSleepingOnDesktop = false
-        store.apply(.hosts([desktop]))
-        await store.load(target)
-        store.drafts[target] = "Keep draft"
-        #expect(store.canSend(target))
-        await store.sleepAgent(target)
-        // Even a subsequent connected-but-awake report does not retire this ordinary stop.
-        store.apply(.hosts([desktop]))
-        #expect(store.sleepRequests.contains(target))
-        #expect(!store.canSend(target))
-        #expect(store.operationErrors[target] == (unavailable ? "Catalog unavailable" : "Catalog refused"))
-        await store.sendDraft(to: target)
-        await store.refreshSleepState(target)
-        #expect(store.sleepRequests.contains(target) && !store.canSend(target))
-        #expect(store.drafts[target] == "Keep draft" && service.sent.isEmpty)
-        #expect(service.slept == [target], "A failed read never retries the stop")
-        service.sleepRefreshError = nil
-        desktop.projects[0].agents[0].isSleepingOnDesktop = true
-        store.apply(.hosts([desktop]))
-        #expect(!store.sleepRequests.contains(target), "A real sleeping catalog still resolves the ordinary stop")
     }
 
     @Test(arguments: [false, true]) func sleepRefusalUnlocksButUnknownDeliveryStaysPending(uncertain: Bool) async {

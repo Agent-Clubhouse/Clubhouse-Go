@@ -924,11 +924,6 @@ struct CompanionCommandReceipt: Sendable {
     var agentTarget: CompanionTarget?
 }
 
-/// The old stop can no longer be queried; fresh catalog state must confirm Sleep instead.
-struct CompanionSleepConfirmationExpired: Error, LocalizedError, Sendable {
-    var errorDescription: String? { "The original Sleep result can no longer be recovered. Check the desktop's current state." }
-}
-
 enum CompanionServiceError: Error, LocalizedError, Sendable {
     case unavailable(String)
     case rejected(String)
