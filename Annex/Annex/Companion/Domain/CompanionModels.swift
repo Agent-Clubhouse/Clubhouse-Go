@@ -865,7 +865,12 @@ struct CompanionConversation: Equatable, Sendable {
     var itemsRevision = UUID()
     /// A full history replacement has its own layout boundary; streamed items do not advance it.
     var historyRevision = UUID()
-    var items: [CompanionTimelineItem] = [] { didSet { itemsRevision = UUID() } }
+    var items: [CompanionTimelineItem] = [] {
+        didSet {
+            itemsRevision = UUID()
+            if !editingIndexedMessage { rebuildMessageIndices() }
+        }
+    }
     var isLoading = false
     var isLoaded = false
     var error: String?
@@ -873,6 +878,67 @@ struct CompanionConversation: Equatable, Sendable {
     var lastSequence: Int?
     var requiresResync = false
     var sessionID: String?
+    // Both ends preserve the existing first-match delta / last-match assistant-upsert semantics.
+    // This is derived value storage; immutable public snapshots retain their own array and index.
+    private var messageIndices: [String: (first: Int, last: Int)] = [:]
+    private var editingIndexedMessage = false
+
+    init(itemsRevision: UUID = UUID(), historyRevision: UUID = UUID(), items: [CompanionTimelineItem] = [],
+         isLoading: Bool = false, isLoaded: Bool = false, error: String? = nil,
+         hasEarlierMessages: Bool = false, lastSequence: Int? = nil, requiresResync: Bool = false, sessionID: String? = nil) {
+        self.itemsRevision = itemsRevision; self.historyRevision = historyRevision; self.items = items
+        self.isLoading = isLoading; self.isLoaded = isLoaded; self.error = error
+        self.hasEarlierMessages = hasEarlierMessages; self.lastSequence = lastSequence
+        self.requiresResync = requiresResync; self.sessionID = sessionID
+        rebuildMessageIndices()
+    }
+
+    private mutating func rebuildMessageIndices() {
+        messageIndices = [:]
+        for (index, item) in items.enumerated() {
+            if case .message(let message) = item {
+                CompanionStreamWork.record?(.messageIDComparison)
+                let first = messageIndices[message.id]?.first ?? index
+                messageIndices[message.id] = (first, index)
+            }
+        }
+    }
+
+    mutating func appendTextDelta(messageID: String, text: String) {
+        editingIndexedMessage = true
+        defer { editingIndexedMessage = false }
+        if let index = messageIndices[messageID]?.first, case .message(var message) = items[index] {
+            CompanionStreamWork.record?(.messageIDComparison)
+            precondition(message.id == messageID)
+            message.text += text; message.isStreaming = true
+            items[index] = .message(message)
+        } else {
+            let index = items.count
+            items.append(.message(.init(id: messageID, role: .assistant, text: text, isStreaming: true)))
+            messageIndices[messageID] = (index, index)
+        }
+    }
+
+    mutating func finishStream(messageID: String) {
+        guard let index = messageIndices[messageID]?.first, case .message(var message) = items[index] else { return }
+        CompanionStreamWork.record?(.messageIDComparison)
+        precondition(message.id == messageID)
+        editingIndexedMessage = true
+        defer { editingIndexedMessage = false }
+        message.isStreaming = false
+        items[index] = .message(message)
+    }
+
+    mutating func upsertAssistant(_ message: CompanionMessage) {
+        editingIndexedMessage = true
+        defer { editingIndexedMessage = false }
+        if let index = messageIndices[message.id]?.last { items[index] = .message(message) }
+        else {
+            let index = items.count
+            items.append(.message(message))
+            messageIndices[message.id] = (index, index)
+        }
+    }
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.items == rhs.items && lhs.isLoading == rhs.isLoading && lhs.isLoaded == rhs.isLoaded
             && lhs.error == rhs.error && lhs.hasEarlierMessages == rhs.hasEarlierMessages

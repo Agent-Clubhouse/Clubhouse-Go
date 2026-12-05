@@ -583,21 +583,6 @@
         "storageMacros": []
       }
     },
-    "CompanionMessageSlices.Box": {
-      "policy": "arc_only",
-      "source": "Annex/Annex/Companion/Domain/CompanionMessageSlices.swift",
-      "reason": "Immutable array of message-slice values; NSObject cache wrapper has no UI fields.",
-      "surface": {
-        "bases": [
-          "NSObject"
-        ],
-        "nestedValueProperties": {},
-        "properties": {
-          "slices": "[ CompanionMessageSlice ]"
-        },
-        "storageMacros": []
-      }
-    },
     "CompanionPartExpansion": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionMessageRouting.swift",
@@ -1278,6 +1263,38 @@
           "computationCount": "Int",
           "text": "CompanionComposerText ?",
           "value": "CompanionSlashToken ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionStreamingRenderCache": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionStreamingRenderCache.swift",
+      "reason": "Reviewed replacement for CompanionMessageSlices.Box: NSLock plus String-keyed Entry value storage, String LRU order and Int bounds/costs. Entry owns only source String, Bool/Int options and existing Sendable markdown/slice value graphs (AttributedString, URL/String, arrays and enums). No Markup AST, view, callback, task, service or transport is retained. Every access is locked; empty nonisolated deinit performs no cleanup or actor work. Constructors accept only Int limits. Store conversation values add a String-to-(Int,Int) index and Bool edit fence; these add no reference owner or teardown work.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {
+          "CompanionStreamingRenderCache.Entry": {
+            "budget": "Int ?",
+            "cost": "Int",
+            "document": "CompanionMarkdownDocument",
+            "referenceDependent": "Bool",
+            "settled": "[ CompanionMarkdownBlock ]",
+            "settledBytes": "Int",
+            "slices": "[ CompanionMessageSlice ]",
+            "source": "String",
+            "streaming": "Bool ?"
+          }
+        },
+        "properties": {
+          "entries": "[ String : Entry ]",
+          "lock": "NSLock",
+          "maxBytes": "Int",
+          "maxEntries": "Int",
+          "order": "[ String ]",
+          "retainedBytes": "Int"
         },
         "storageMacros": []
       }

@@ -101,6 +101,40 @@ import Testing
         }
     }
 
+    @Test func globalAndUnboundedFallbacksAreExercisedAndStayByteIdentical() throws {
+        for (name, source) in [
+            ("reference", "Intro.\n\nUse [later].\n\n[later]: https://example.com\n"),
+            ("unbounded", String(repeating: "Open **compound** paragraph. ", count: 650)),
+            ("crlf", "First.\r\n\r\nSecond.")
+        ] {
+            let counter = StreamWorkCounter()
+            for prefix in prefixes(source, chunk: 127) { try check(prefix, id: "fallback-\(name)", streaming: true, counter: counter) }
+            try check(source, id: "fallback-\(name)", streaming: false, counter: counter)
+            print("STREAM_FALLBACK_BENCH kind=\(name) L=\(source.utf8.count) requests=\(prefixes(source, chunk: 127).count + 1) parsed=\(counter.snapshot.parsed) fallbacks=\(counter.snapshot.fallbacks)")
+            #expect(counter.snapshot.fallbacks > 0)
+        }
+    }
+
+    @Test func cacheKeepsOnePrefixPerIDWithByteAndEntryLimitsAndHonoursBudgetChanges() {
+        let cache = CompanionStreamingRenderCache(maxBytes: 16_384, maxEntries: 2)
+        for i in 1...30 {
+            let source = "Paragraph.\n\n" + String(repeating: "x", count: i)
+            #expect(cache.document(messageID: "same", text: source, streaming: true) == CompanionMarkdown.parse(source, streaming: true))
+            #expect(cache.storage.entries == 1)
+            #expect(cache.storage.bytes <= 16_384)
+        }
+        for id in ["two", "three"] { _ = cache.document(messageID: id, text: "Another.", streaming: false) }
+        #expect(cache.storage.entries == 2)
+        let oversized = String(repeating: "x", count: 2_000)
+        #expect(cache.document(messageID: "large", text: oversized, streaming: false) == CompanionMarkdown.parse(oversized))
+        #expect(cache.storage.bytes <= 16_384 && cache.storage.entries <= 2)
+        let source = String(repeating: "Paragraph of **formatted** text.\n\n", count: 5)
+        let narrow = cache.slices(messageID: "budgets", text: source, streaming: false, budget: 100)
+        let wide = cache.slices(messageID: "budgets", text: source, streaming: false, budget: 1_200)
+        #expect(narrow.count > wide.count)
+        #expect(narrow.flatMap(\.blocks) == wide.flatMap(\.blocks))
+    }
+
     @Test func deltasInFiveThousandItemsUseConstantIDWorkAndKeepOldSnapshots() {
         let target = CompanionTarget(hostID: "host", projectID: "project", agentID: "agent")
         let store = CompanionStore(service: CompanionPreviewService())

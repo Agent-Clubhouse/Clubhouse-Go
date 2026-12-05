@@ -1,0 +1,161 @@
+import Foundation
+import Markdown
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
+
+/// One current source per message, with an explicit cost/entry budget. The lock protects only
+/// value storage; it does not retain a view, callback or service. Equal IDs from different sessions
+/// are safe: exact UTF-8 append validation is required before any settled prefix can be reused.
+nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
+    nonisolated deinit {}
+    private let lock: NSLock = NSLock()
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = []
+    private var retainedBytes = 0
+    private let maxBytes: Int
+    private let maxEntries: Int
+
+    init(maxBytes: Int = 8 * 1_024 * 1_024, maxEntries: Int = 32) {
+        self.maxBytes = max(0, maxBytes); self.maxEntries = max(0, maxEntries)
+    }
+
+    var storage: (entries: Int, bytes: Int) { lock.withLock { (entries.count, retainedBytes) } }
+
+    func document(messageID: String, text: String, streaming: Bool) -> CompanionMarkdownDocument {
+        access(messageID) { $0.render(text, streaming: streaming) }
+    }
+
+    func slices(messageID: String, text: String, streaming: Bool, budget: Int) -> [CompanionMessageSlice] {
+        access(messageID) { entry in
+            let document = entry.render(text, streaming: streaming)
+            if entry.budget != budget {
+                let groups = CompanionMessageSlices.split(document.blocks, budget: budget)
+                entry.slices = groups.enumerated().map { index, group in
+                    CompanionMessageSlice(id: index == 0 ? messageID : "\(messageID)#\(index)", index: index,
+                        isLast: index == groups.count - 1, continuesBlock: group.continuesBlock, blocks: group.blocks)
+                }
+                entry.budget = budget
+            }
+            return entry.slices
+        }
+    }
+
+    private func access<Result>(_ id: String, body: (inout Entry) -> Result) -> Result {
+        lock.withLock {
+            var entry = entries.removeValue(forKey: id) ?? Entry()
+            retainedBytes -= entry.cost
+            order.removeAll { $0 == id }
+            let result = body(&entry)
+            // The multiplier charges source plus rendered strings/attributes and slice copies;
+            // explicit per-block overhead also bounds a source containing many tiny blocks.
+            entry.cost = (id.utf8.count + entry.source.utf8.count) * 16
+                + (entry.document.blocks.count + entry.settled.count + entry.slices.count) * 128
+            if entry.cost <= maxBytes && maxEntries > 0 {
+                while !order.isEmpty && (entries.count >= maxEntries || retainedBytes + entry.cost > maxBytes) {
+                    let oldest = order.removeFirst()
+                    retainedBytes -= entries.removeValue(forKey: oldest)?.cost ?? 0
+                }
+                entries[id] = entry; order.append(id); retainedBytes += entry.cost
+            }
+            return result
+        }
+    }
+
+    private struct Entry {
+        var source: String = ""
+        var streaming: Bool?
+        var settled: [CompanionMarkdownBlock] = []
+        var settledBytes: Int = 0
+        var document: CompanionMarkdownDocument = .init(blocks: [])
+        var budget: Int?
+        var slices: [CompanionMessageSlice] = []
+        var referenceDependent: Bool = false
+        var cost: Int = 0
+
+        mutating func render(_ text: String, streaming nextStreaming: Bool) -> CompanionMarkdownDocument {
+            if streaming == nextStreaming && source.utf8.elementsEqual(text.utf8) { return document }
+            let appending = text.utf8.count >= source.utf8.count && text.utf8.starts(with: source.utf8)
+            if !appending {
+                settled = []; settledBytes = 0; referenceDependent = false
+            }
+            let suffix = String(decoding: text.utf8.dropFirst(settledBytes), as: UTF8.self)
+            // Reference definitions can alter ANY earlier inline; never reuse a prefix then.
+            // CR/CRLF source positions and an unbounded compound tail also use the legacy parser.
+            if referenceDependent || text.contains("\r") || suffix.utf8.count > 16 * 1_024 {
+                return full(text, streaming: nextStreaming)
+            }
+            let split = nextStreaming ? CompanionMarkdown.splitUnsettledTail(suffix) : (settled: suffix, tail: nil as String?)
+            let markup = AnnexTelemetry.shared.measurePerformance(.markdownParse, textBytes: split.settled.utf8.count) {
+                CompanionMarkdown.markup(split.settled)
+            }
+            let children = Array(markup.children)
+            if suffix.contains("]:") || children.contains(where: Self.hasUnresolvedReference)
+                || split.tail?.contains("[") == true {
+                referenceDependent = true
+                return full(text, streaming: nextStreaming)
+            }
+            let perChild = children.map { CompanionMarkdown.blocks(from: $0, imagesAsPlaceholders: false) }
+            var blocks = settled + perChild.flatMap { $0 }
+            if let tail = split.tail { blocks.append(.plain(tail)) }
+            document = .init(blocks: blocks)
+            if nextStreaming {
+                let boundary = Self.boundary(in: suffix, children: children)
+                if boundary.bytes > 0 {
+                    settled.append(contentsOf: perChild.prefix(boundary.children).flatMap { $0 })
+                    settledBytes += boundary.bytes
+                }
+            }
+            source = text; streaming = nextStreaming; budget = nil; slices = []
+            return document
+        }
+
+        private mutating func full(_ text: String, streaming nextStreaming: Bool) -> CompanionMarkdownDocument {
+            CompanionStreamWork.record?(.fallback)
+            settled = []; settledBytes = 0
+            document = AnnexTelemetry.shared.measurePerformance(.markdownParse, textBytes: text.utf8.count) {
+                CompanionMarkdown.parse(text, streaming: nextStreaming)
+            }
+            source = text; streaming = nextStreaming; budget = nil; slices = []
+            return document
+        }
+
+        private static func hasUnresolvedReference(_ node: Markup) -> Bool {
+            switch node {
+            case is CodeBlock, is InlineCode, is HTMLBlock, is InlineHTML, is Markdown.Link, is Markdown.Image:
+                return false
+            case let text as Markdown.Text: return text.string.contains("[")
+            default: return node.children.contains(where: hasUnresolvedReference)
+            }
+        }
+
+        /// Only freeze top-level blocks across a complete blank line. Lists and quotes can
+        /// continue across blanks, so retain them until a distinct next block's first line
+        /// is complete. A partial `1` / `-` must never prematurely settle the preceding list.
+        /// Keeping the suffix on this same blank-line boundary also preserves the legacy
+        /// splitUnsettledTail behavior (including its deliberately plain table/underline tail).
+        private static func boundary(in source: String, children: [Markup]) -> (bytes: Int, children: Int) {
+            let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+            var starts = [0]
+            for line in lines.dropLast() { starts.append(starts.last! + line.utf8.count + 1) }
+            var result = (bytes: 0, children: 0)
+            for (index, node) in children.enumerated() {
+                guard let end = node.range?.upperBound.line, end > 0 else { continue }
+                let next = index + 1 < children.count ? children[index + 1] : nil
+                let nextLine = next?.range?.lowerBound.line ?? (lines.count + 1)
+                if node is OrderedList || node is UnorderedList || node is BlockQuote {
+                    guard next != nil, nextLine < lines.count else { continue }
+                }
+                guard end < nextLine, end < lines.count else { continue }
+                // Source locations are 1-based; `end` therefore indexes the following line.
+                // A final empty EOF fragment is not a completed blank line.
+                for blank in end..<min(nextLine - 1, lines.count - 1) where lines[blank].allSatisfy(\.isWhitespace) {
+                    var cut = blank + 1
+                    while cut < lines.count - 1 && lines[cut].allSatisfy(\.isWhitespace) { cut += 1 }
+                    result = (starts[cut], index + 1)
+                }
+            }
+            return result
+        }
+    }
+}

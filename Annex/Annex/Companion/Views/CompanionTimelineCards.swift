@@ -69,7 +69,7 @@ struct CompanionMessageView: View, Equatable {
         if let slice {
             CompanionMarkdownBlocks(blocks: slice.blocks, depth: 0).frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            CompanionRichText(text: message.text, isStreaming: message.isStreaming)
+            CompanionRichText(text: message.text, isStreaming: message.isStreaming, messageID: "message:\(message.id)")
         }
     }
 
@@ -293,8 +293,9 @@ extension CompanionTimelineEntry {
 struct CompanionRichText: View {
     let text: String
     var isStreaming = false
+    var messageID: String?
     var body: some View {
-        CompanionMarkdownBlocks(blocks: CompanionMarkdown.document(text, streaming: isStreaming).blocks, depth: 0)
+        CompanionMarkdownBlocks(blocks: CompanionMarkdown.document(text, streaming: isStreaming, messageID: messageID).blocks, depth: 0)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
