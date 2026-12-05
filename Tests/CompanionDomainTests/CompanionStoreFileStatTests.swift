@@ -42,6 +42,35 @@ import Testing
         store.shutdown()
     }
 
+    @Test(arguments: [false, true])
+    func toolCompletionDoesNotAbandonAnotherVisibleRowsHeldStat(_ cachedMissing: Bool) async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "created.md", other = "existing.md"
+        var tool = CompanionTool(id: "write", name: "apply_patch", summary: "Create file", output: nil,
+                                 state: .running, images: [.file(path)])
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        if cachedMissing {
+            service.missingPaths.insert(path)
+            await store.requestFileStats([path], in: scope)
+            service.missingPaths.remove(path)
+        }
+        service.suspended = true
+        let writingRow = cachedMissing ? nil : Task { await store.requestFileStats([path], in: scope) }
+        let unchangedRow = Task { await store.requestFileStats([other], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        #expect(service.requests.last?.contains(other) == true)
+        tool.state = .completed
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = false
+        service.reply?.resume(returning: [other]); service.reply = nil
+        await unchangedRow.value
+        await writingRow?.value
+        #expect(store.confirmedFilePaths(in: scope).contains(other), "B's existing view lease must finish without another request or remount")
+        #expect(service.requests.filter { $0.contains(other) }.count == 1)
+        store.shutdown()
+    }
+
     @Test func completionFencesAnEarlierInflightMissingReply() async throws {
         let (store, service, target) = await fixture()
         let scope = try #require(store.fileStatScope(for: target))
