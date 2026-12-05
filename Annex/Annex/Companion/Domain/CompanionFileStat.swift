@@ -20,6 +20,13 @@ struct CompanionFileStatCache: Sendable {
     var confirmedPaths: Set<String> { Set(answers.compactMap { $0.value ? $0.key : nil }) }
     func hasAnswer(_ path: String) -> Bool { answers[path] != nil }
     func isConfirmed(_ path: String) -> Bool { answers[path] == true }
+    /// A completed file-producing tool can make an earlier missing path exist. Preserve successes.
+    /// Retire pending replies too: a pre-completion lookup must not reintroduce a stale negative.
+    mutating func invalidateMissing(_ paths: Set<String>) -> UUID? {
+        guard paths.contains(where: { answers[$0] == false || pending.contains($0) }) else { return nil }
+        answers = answers.filter { $0.value || !paths.contains($0.key) }
+        return begin()
+    }
     mutating func nextBatch(_ paths: [String], generation token: UUID) -> [String] {
         guard token == generation else { return [] }
         var batch: [String] = []

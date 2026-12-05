@@ -13,13 +13,14 @@ import Testing
         return (store, service, target)
     }
 
-    @Test func completedWriteRechecksAnEarlierMissingPathOnItsLaterMention() async throws {
+    @Test(arguments: ["Write", "apply_patch", "NotebookEdit"])
+    func completedWriteRechecksAnEarlierMissingPathOnItsLaterMention(_ toolName: String) async throws {
         let (store, service, target) = await fixture()
         let path = "/Volumes/Sample/Workspace/.clubhouse/agents/Sample-Helper/sample-page.html"
         service.roots = .init(anyPath: true)
-        await store.load(target)
+        await store.load(target, force: true)
         let scope = try #require(store.fileStatScope(for: target))
-        var write = CompanionTool(id: "write", name: "Write", summary: "Create sample page", output: nil, state: .running,
+        var write = CompanionTool(id: "write", name: toolName, summary: "Create sample page", output: nil, state: .running,
                                   images: [.file(path)], kind: .edit)
         store.apply(.upsert(target, .tool(write), sequence: nil))
         service.missingPaths.insert(path)

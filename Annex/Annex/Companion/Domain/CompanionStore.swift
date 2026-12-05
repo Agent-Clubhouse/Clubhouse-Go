@@ -467,6 +467,15 @@ import Observation
         }
         releaseFileStatLease(lease, in: scope)
     }
+    private func invalidateMissingFileStats(_ paths: Set<String>, target: CompanionTarget) {
+        guard !paths.isEmpty else { return }
+        for scope in Array(fileStatWork.keys) where scope.target == target {
+            guard let generation = fileStatWork[scope]?.cache.invalidateMissing(paths) else { continue }
+            fileStatWork[scope]?.worker?.cancel()
+            fileStatWork[scope]?.worker = nil
+            fileStatWork[scope]?.generation = generation
+        }
+    }
     private func releaseFileStatLease(_ lease: UUID, in scope: CompanionFileStatScope) {
         guard fileStatWork[scope]?.requests.removeValue(forKey: lease) != nil else { return }
         if fileStatWork[scope]?.requests.isEmpty == true {
@@ -2307,8 +2316,21 @@ import Observation
             default: nil
             }
             let previousRevision = (assistant ?? tool).flatMap { conversations[$0.0]?.itemsRevision }
+            let completedFiles: (CompanionTarget, Set<String>)? = {
+                guard case .upsert(let target, .tool(let incoming), _) = event, incoming.state == .completed,
+                      !conversation(for: target).items.contains(where: {
+                          if case .tool(let old) = $0 { return old.id == incoming.id && old.state == .completed }
+                          return false
+                      }) else { return nil }
+                let paths = CompanionContentReference.references(in: .tool(incoming)).flatMap { reference -> [String] in
+                    guard case .file = reference else { return [] }
+                    return reference.statPaths()
+                }
+                return (target, Set(paths))
+            }()
             let selectedHostBefore: CompanionHost?? = if case .hosts = event { .some(selection.flatMap(host(for:))) } else { nil }
             applyEvent(event)
+            if let (target, paths) = completedFiles { invalidateMissingFileStats(paths, target: target) }
             if case .some(let before) = selectedHostBefore, let after = selection.flatMap(host(for:)),
                (after.canReadHistory && before?.canReadHistory != true) || (after.connection.canOperate && before?.connection.canOperate != true) {
                 reloadSelectionIfStale()
