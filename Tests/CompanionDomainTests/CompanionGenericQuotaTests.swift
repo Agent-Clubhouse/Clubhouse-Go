@@ -59,8 +59,26 @@ import Testing
             #expect(b.remainingText(locale: locale) == expected)
             #expect(b.resetText(locale: locale, timeZone: zone) == "Resets Jan 15, 2027 at 8:00 AM")
         }
+        for used in [-1.0, 101, .infinity, .nan] {
+            let invalid = CompanionHelperQuota.Bucket(reading: .init(usedPercent: used))
+            #expect(invalid.remainingPercent == nil && invalid.remainingText(locale: locale) == "Unknown")
+        }
         let blank = CompanionHelperQuota.Bucket(group: " \n", bucket: "", window: "\t", reading: .init())
         #expect(blank.groupText == "Unknown group" && blank.bucketText == "Unknown bucket" && blank.windowText == "Unknown window")
+    }
+
+    @Test func unreadableResetTypesAndNonfiniteDatesStayUnknown() throws {
+        for value: AnnexJSON in [.null, .bool(false), .integer(1_800_000_000_000), .number(.infinity), .object([:]), .string("bad date")] {
+            let raw: AnnexJSON = .object(["state": .string("known"), "buckets": .array([
+                .object(["usedPercent": .integer(50), "resetsAt": value])
+            ])])
+            let bucket = try #require(CompanionHelperQuota(json: raw)?.buckets.first)
+            #expect(bucket.reading.resetsAt == nil)
+            #expect(bucket.remainingText(locale: locale) == "50% remaining")
+            #expect(bucket.resetText(locale: locale, timeZone: zone) == "Reset time unknown")
+        }
+        let nonfinite = CompanionHelperQuota.Bucket(reading: .init(resetsAt: Date(timeIntervalSince1970: .infinity)))
+        #expect(nonfinite.resetText(locale: locale, timeZone: zone) == "Reset time unknown")
     }
 
     @Test func unknownFieldsDuplicateNamesAndSavedDecisionsDoNotLoseBuckets() throws {

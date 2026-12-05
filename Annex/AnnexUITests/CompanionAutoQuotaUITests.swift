@@ -57,6 +57,57 @@ import XCTest
     private func capture(_ app: XCUIApplication, _ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
+    func testGenericCLIsWithoutPresetsShowAllQuotaGroupsAndUnknownMeasurements() {
+        let app = launchApp(["--companion-preview", "--companion-preview-auto-quota", "--companion-preview-generic-quotas"])
+        let link = element(app, "helper-presets-preview-studio")
+        waitAndTap(app.buttons["Settings"], until: link)
+        let antigravity = element(app, "helper-quota-antigravity-cli")
+        waitAndTap(link, until: antigravity)
+        antigravity.tap()
+        let weekly = element(app, "quota-bucket-0-0")
+        XCTAssertTrue(scrollUntilExists(weekly, in: app) && scrollTo(weekly, in: app))
+        XCTAssertTrue(weekly.label.contains("Gemini limit (weekly)") && weekly.label.contains("96% remaining"), weekly.label)
+        XCTAssertTrue(weekly.label.contains("Resets"))
+        let hourly = element(app, "quota-bucket-0-2")
+        XCTAssertTrue(scrollUntilExists(hourly, in: app) && scrollTo(hourly, in: app))
+        XCTAssertTrue(hourly.label.contains("Hourly limit (hourly)") && hourly.label.contains("Unknown"), hourly.label)
+        XCTAssertTrue(hourly.label.contains("Reset time unknown"))
+        XCTAssertFalse(hourly.label.contains("0%") || hourly.label.contains("100%"))
+        let other = element(app, "quota-bucket-1-0")
+        XCTAssertTrue(scrollUntilExists(other, in: app) && scrollTo(other, in: app))
+        XCTAssertTrue(app.staticTexts["Other Models"].exists)
+        XCTAssertTrue(other.label.contains("Other limit (rolling_moon)") && other.label.contains("0% remaining"), other.label)
+        let future = element(app, "helper-quota-future-cli")
+        XCTAssertTrue(scrollUntilExists(future, in: app) && scrollTo(future, in: app))
+        future.tap()
+        let futureWindow = app.staticTexts["Future group"]
+        XCTAssertTrue(scrollUntilExists(futureWindow, in: app) && scrollTo(futureWindow, in: app))
+        let futureBucket = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "quota-bucket-0-0", "Future limit (new_window)")).firstMatch
+        XCTAssertTrue(scrollUntilExists(futureBucket, in: app) && scrollTo(futureBucket, in: app))
+        XCTAssertTrue(futureBucket.label.contains("62.5% remaining") && futureBucket.label.contains("Reset time unknown"), futureBucket.label)
+        let missing = element(app, "helper-quota-unknown-cli")
+        XCTAssertTrue(scrollUntilExists(missing, in: app) && scrollTo(missing, in: app))
+        XCTAssertTrue(missing.label.contains("Unknown"))
+        XCTAssertFalse(missing.label.contains("0%") || missing.label.contains("100%"))
+    }
+
+    func testPlanLimitsIncludesGenericQuotaGroupsForCLIsWithoutPresets() {
+        let app = launchApp(["--companion-preview", "--companion-preview-auto-quota", "--companion-preview-generic-quotas"])
+        let link = element(app, "settings-plan-limits")
+        waitAndTap(app.buttons["Settings"], until: link)
+        let antigravity = element(app, "plan-limits-preview-studio-antigravity-cli")
+        waitAndTap(link, until: antigravity)
+        for text in ["Gemini Models", "Gemini limit (weekly)", "Daily limit (daily)", "Hourly limit (hourly)",
+                     "Other Models", "Other limit (rolling_moon)", "96% remaining", "75% remaining", "Unknown", "Resets", "Reset time unknown"] {
+            XCTAssertTrue(antigravity.label.contains(text), "Plan limits must retain \(text): \(antigravity.label)")
+        }
+        let missing = element(app, "plan-limits-preview-studio-unknown-cli")
+        XCTAssertTrue(scrollUntilExists(missing, in: app) && scrollTo(missing, in: app))
+        XCTAssertTrue(missing.label.contains("Unknown"))
+        XCTAssertFalse(missing.label.contains("0%") || missing.label.contains("100%"))
+    }
+
     func testAutoAppScopeAndQuotaKeepDesktopWordsAndRefusedEdit() {
         let app = launchApp(["--companion-preview", "--companion-preview-auto-quota"])
         openPresets(app)

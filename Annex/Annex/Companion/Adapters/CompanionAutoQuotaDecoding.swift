@@ -27,8 +27,16 @@ extension CompanionHelperQuota.Window {
     nonisolated init?(json: AnnexJSON?) {
         guard let json, case .object = json else { return nil }
         let percent: Double? = switch json["usedPercent"] { case .integer(let value)?: Double(value); case .number(let value)?: value; default: nil }
-        self.init(usedPercent: percent.flatMap { $0.isFinite && $0 >= 0 && $0 <= 100 ? $0 : nil }, resetsAt: json["resetsAt"].flatMap(CompanionLiveService.date(from:)),
+        self.init(usedPercent: percent.flatMap { $0.isFinite && $0 >= 0 && $0 <= 100 ? $0 : nil }, resetsAt: json["resetsAt"]?.string.flatMap { try? Date($0, strategy: .iso8601) },
                   limitReached: json["limitReached"]?.boolOrNil)
+    }
+}
+extension CompanionHelperQuota.Bucket {
+    /// The desktop has already normalized CLI-specific groups and measurements.
+    /// Keep malformed entries as unknown rows rather than silently dropping a limit.
+    nonisolated init(json: AnnexJSON) {
+        self.init(group: json["group"]?.string, bucket: json["bucket"]?.string, window: json["window"]?.string,
+                  reading: CompanionHelperQuota.Window(json: json) ?? .init())
     }
 }
 extension CompanionHelperQuota {
@@ -42,7 +50,7 @@ extension CompanionHelperQuota {
                   modelWindows: json["modelWindows"].arrayValue.compactMap { raw in
                       guard let name = raw["name"]?.string, let window = Window(json: raw) else { return nil }
                       return .init(name: name, window: window)
-                  }, refreshAfterSeconds: delay)
+                  }, buckets: json["buckets"].arrayValue.map { .init(json: $0) }, refreshAfterSeconds: delay)
     }
 }
 extension CompanionHelperStartWarning {

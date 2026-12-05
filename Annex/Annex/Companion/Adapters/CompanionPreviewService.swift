@@ -1411,6 +1411,9 @@ import ClubhouseTransport
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting {
         guard showsHelperPresets else { throw previewError }
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-generic-quotas"), hostID == Self.target.hostID {
+            return try Self.genericQuotaPage()
+        }
         if ProcessInfo.processInfo.arguments.contains("--companion-context-sheet-fixture"), hostID == Self.target.hostID {
             return Self.planLimitsPage
         }
