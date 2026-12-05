@@ -156,7 +156,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     let monitor: AsyncThrowingStream<AnnexTransportEvent, Error>
     var host: CompanionHost? { store.hosts.first }
     static func start(liveClock: Bool = false, oversizeWindow: TimeInterval? = nil, terminalAckBytes: Int? = nil,
-                      beforeInitialHistory: ((Self) async throws -> Void)? = nil) async throws -> Self {
+                      beforeInitialHistory: (@MainActor (Self) async throws -> Void)? = nil) async throws -> Self {
         let io = RecoveryIO(), clock = AnnexManualClock()
         if let oversizeWindow { await io.simulateOversizeWindow(seconds: oversizeWindow) }
         if let terminalAckBytes {
