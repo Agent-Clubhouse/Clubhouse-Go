@@ -13,6 +13,88 @@ import Testing
         return (store, service, target)
     }
 
+    @Test(arguments: ["Write", "apply_patch", "NotebookEdit"])
+    func completedWriteRechecksAnEarlierMissingPathOnItsLaterMention(_ toolName: String) async throws {
+        let (store, service, target) = await fixture()
+        let path = "/Volumes/Sample/Workspace/.clubhouse/agents/Sample-Helper/sample-page.html"
+        service.roots = .init(anyPath: true)
+        await store.load(target, force: true)
+        let scope = try #require(store.fileStatScope(for: target))
+        var write = CompanionTool(id: "write", name: toolName, summary: "Create sample page", output: nil, state: .running,
+                                  images: [.file(path)], kind: .edit)
+        store.apply(.upsert(target, .tool(write), sequence: nil))
+        service.missingPaths.insert(path)
+        await store.requestFileStats([path, "sample.md"], in: scope)
+        #expect(!store.confirmedFilePaths(in: scope).contains(path))
+        #expect(store.confirmedFilePaths(in: scope).contains("sample.md"))
+        service.missingPaths.remove(path)
+        write.state = .completed
+        store.apply(.upsert(target, .tool(write), sequence: nil))
+        let message = CompanionMessage(id: "later", role: .assistant, text: "Here is the file:\n\n\(path)")
+        store.apply(.upsert(target, .message(message), sequence: nil))
+        let references = CompanionContentReference.references(in: .message(message))
+        await store.requestFileStats(references.flatMap { $0.statPaths() }, in: scope)
+        #expect(store.confirmedFilePaths(in: scope).contains(path))
+        #expect(service.requests.count == 2)
+        #expect(service.requests.last == [path], "Already confirmed files must not be fetched again")
+        await store.requestFileStats([path], in: scope)
+        #expect(service.requests.count == 2, "Re-rendering and scrolling must still reuse answers")
+        store.shutdown()
+    }
+
+    @Test(arguments: [false, true])
+    func toolCompletionDoesNotAbandonAnotherVisibleRowsHeldStat(_ cachedMissing: Bool) async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "created.md", other = "existing.md"
+        var tool = CompanionTool(id: "write", name: "apply_patch", summary: "Create file", output: nil,
+                                 state: .running, images: [.file(path)])
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        if cachedMissing {
+            service.missingPaths.insert(path)
+            await store.requestFileStats([path], in: scope)
+            service.missingPaths.remove(path)
+        }
+        service.suspended = true
+        let writingRow = cachedMissing ? nil : Task { await store.requestFileStats([path], in: scope) }
+        let unchangedRow = Task { await store.requestFileStats([other], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        #expect(service.requests.last?.contains(other) == true)
+        tool.state = .completed
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = false
+        service.reply?.resume(returning: [other]); service.reply = nil
+        await unchangedRow.value
+        await writingRow?.value
+        #expect(store.confirmedFilePaths(in: scope).contains(other), "B's existing view lease must finish without another request or remount")
+        #expect(service.requests.filter { $0.contains(other) }.count == 1)
+        store.shutdown()
+    }
+
+    @Test func completionFencesAnEarlierInflightMissingReply() async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        var tool = CompanionTool(id: "patch", name: "apply_patch", summary: "Create sample", output: nil,
+                                 state: .running, images: [.file("sample.md")])
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = true
+        let earlier = Task { await store.requestFileStats(["sample.md"], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        tool.state = .completed
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = false
+        await store.requestFileStats(["sample.md"], in: scope)
+        #expect(store.confirmedFilePaths(in: scope) == ["sample.md"])
+        service.reply?.resume(returning: []); service.reply = nil
+        await earlier.value
+        #expect(store.confirmedFilePaths(in: scope) == ["sample.md"], "The pre-write reply cannot replace the fresh result")
+        let count = service.requests.count
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        await store.requestFileStats(["sample.md"], in: scope)
+        #expect(service.requests.count == count, "Repeated completion must not re-stat confirmed files")
+        store.shutdown()
+    }
+
     @Test func returningToConversationReusesConfirmedAndMissingResults() async throws {
         let (store, service, target) = await fixture()
         let scope = try #require(store.fileStatScope(for: target))
@@ -164,13 +246,14 @@ import Testing
     var sessionID = "sample-session"
     var requests: [[String]] = []
     var suspended = false
+    var missingPaths = Set<String>()
     var reply: CheckedContinuation<Set<String>, Never>?
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: [], sessionID: sessionID, contentRoots: roots) }
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
         requests.append(paths)
         if suspended { return await withCheckedContinuation { reply = $0 } }
-        return Set(paths.filter { $0 != "missing.md" })
+        return Set(paths.filter { $0 != "missing.md" && !missingPaths.contains($0) })
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}

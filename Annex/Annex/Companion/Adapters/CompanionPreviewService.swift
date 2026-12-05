@@ -942,7 +942,8 @@ import ClubhouseTransport
         if CompanionContentAcceptanceFixture.enabled {
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
                 while !CompanionContentAcceptanceFixture.statReleased { try await Task.sleep(for: .milliseconds(20)) }
-                return Set(paths.filter { $0 == "sample.md" })
+                return Set(paths.filter { $0 == "sample.md" ||
+                    (ProcessInfo.processInfo.arguments.contains("--companion-preview-bare-file-stat") && $0 == CompanionContentAcceptanceFixture.barePath) })
             }
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-local-links") {
                 // Legacy preview cases model a positive file stat followed by a move, permission change,
