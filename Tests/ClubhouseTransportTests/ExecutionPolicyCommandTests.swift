@@ -6,7 +6,7 @@ import Testing
     @Test func clearingAnAxisMatchesTheCurrentDesktopContract() throws {
         let expected = try #require(try AnnexContract.json("execution-policy-v1.json")["clear"]?["request"]?["body"])
         let command = AnnexCommand(commandID: try #require(expected["commandId"]?.string), epoch: try #require(expected["epoch"]?.string),
-            kind: .update(.init(agentID: "durable_policy_fixture", name: "phone-policy-name", access: "ask",
+            kind: .update(.init(agentID: "durable_policy_fixture", name: "phone-policy-name", access: "full_access",
                 approvalPolicy: .clear, expectedState: String(repeating: "0", count: 47) + "1")))
         let encoded = try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())
         #expect(encoded == expected)

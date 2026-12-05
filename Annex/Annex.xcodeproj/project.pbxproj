@@ -27,6 +27,7 @@
                 Transport/AnnexDispatcherSettings.swift,
                 Transport/AnnexProviderControl.swift,
                 Transport/AnnexProviderControlV2.swift,
+                Transport/AnnexRemoteWorkflows.swift,
 				Transport/AnnexCredentials.swift,
 				Transport/AnnexDiscovery.swift,
 				Transport/AnnexEndpoint.swift,
