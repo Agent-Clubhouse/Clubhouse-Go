@@ -13,16 +13,16 @@ extension CompanionPreviewService {
     private static let genericQuotaSample = #"""
     {
       "revision": "generic-quota-sample",
-      "labels": {"quota": {"known": "Limits available", "unknown": "Unknown"}, "unknown": {"not_read": "Not checked"}},
+      "labels": {"quota": {"known": "Limit available", "near_limit": "Close to the limit", "unknown": "Unknown"}, "unknown": {"not_read": "Not checked"}},
       "providers": {
         "antigravity-cli": {
           "autoEligible": false, "cells": {}, "quota": {
-            "state": "known", "source": "cli_query", "asOf": "2027-01-15T08:00:00Z", "future": true,
+            "state": "near_limit", "source": "cli_query", "asOf": "2027-01-14T08:00:00.000Z", "future": true,
             "buckets": [
-              {"group": "Gemini Models", "bucket": "Gemini limit", "window": "weekly", "usedPercent": 4, "resetsAt": "2027-01-15T08:00:00Z"},
+              {"group": "Gemini Models", "bucket": "Gemini limit", "window": "weekly", "usedPercent": 4, "resetsAt": "2027-01-15T08:00:00.000Z"},
               {"group": "Gemini Models", "bucket": "Daily limit", "window": "daily", "usedPercent": 25, "resetsAt": null},
               {"group": "Gemini Models", "bucket": "Hourly limit", "window": "hourly", "usedPercent": null, "resetsAt": null},
-              {"group": "Other Models", "bucket": "Other limit", "window": "rolling_moon", "usedPercent": 100, "resetsAt": "2027-01-15T09:00:00Z", "unknownField": 7}
+              {"group": "Other Models", "bucket": "Other limit", "window": "rolling_moon", "usedPercent": 100, "resetsAt": "2027-01-15T09:00:00.000Z", "unknownField": 7}
             ]
           }
         },

@@ -3,6 +3,13 @@ import Foundation
 import ClubhouseTransport
 #endif
 
+/// Current QuotaView dates are ISO strings. Probe timestamps and invalid numeric values are not readings.
+private nonisolated func quotaDate(_ value: AnnexJSON?) -> Date? {
+    guard let text = value?.string else { return nil }
+    return (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+        ?? (try? Date(text, strategy: .iso8601))
+}
+
 extension CompanionHelperAuto.Value {
     nonisolated init?(json: AnnexJSON?) {
         switch json {
@@ -27,7 +34,7 @@ extension CompanionHelperQuota.Window {
     nonisolated init?(json: AnnexJSON?) {
         guard let json, case .object = json else { return nil }
         let percent: Double? = switch json["usedPercent"] { case .integer(let value)?: Double(value); case .number(let value)?: value; default: nil }
-        self.init(usedPercent: percent.flatMap { $0.isFinite && $0 >= 0 && $0 <= 100 ? $0 : nil }, resetsAt: json["resetsAt"]?.string.flatMap { try? Date($0, strategy: .iso8601) },
+        self.init(usedPercent: percent.flatMap { $0.isFinite && $0 >= 0 && $0 <= 100 ? $0 : nil }, resetsAt: quotaDate(json["resetsAt"]),
                   limitReached: json["limitReached"]?.boolOrNil)
     }
 }
@@ -43,8 +50,8 @@ extension CompanionHelperQuota {
     nonisolated init?(json: AnnexJSON?) {
         guard let json, let state = json["state"]?.string else { return nil }
         let delay: Double? = switch json["refreshAfterSeconds"] { case .integer(let value)?: Double(value); case .number(let value)?: value; default: nil }
-        self.init(state: state, unknownReason: json["unknownReason"]?.string, asOf: json["asOf"].flatMap(CompanionLiveService.date(from:)),
-                  limitingWindow: json["limitingWindow"]?.string, resetsAt: json["resetsAt"].flatMap(CompanionLiveService.date(from:)),
+        self.init(state: state, unknownReason: json["unknownReason"]?.string, asOf: quotaDate(json["asOf"]),
+                  limitingWindow: json["limitingWindow"]?.string, resetsAt: quotaDate(json["resetsAt"]),
                   weekly: .init(json: json["weekly"]), fiveHour: .init(json: json["fiveHour"]),
                   unreadableWindows: json["unreadableWindows"].arrayValue.compactMap(\.string),
                   modelWindows: json["modelWindows"].arrayValue.compactMap { raw in

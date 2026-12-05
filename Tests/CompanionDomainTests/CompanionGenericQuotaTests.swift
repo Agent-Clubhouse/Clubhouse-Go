@@ -67,6 +67,20 @@ import Testing
         #expect(blank.groupText == "Unknown group" && blank.bucketText == "Unknown bucket" && blank.windowText == "Unknown window")
     }
 
+    @Test func normalizedISOTimestampsKeepWholeAndFractionalSeconds() throws {
+        for (text, interval) in [("2027-01-15T08:00:00Z", 1_800_000_000.0),
+                                 ("2027-01-15T08:00:00.000Z", 1_800_000_000.0),
+                                 ("2027-01-15T08:00:00.250Z", 1_800_000_000.25)] {
+            let raw: AnnexJSON = .object(["state": .string("known"), "asOf": .string(text), "resetsAt": .string(text),
+                "buckets": .array([.object(["usedPercent": .integer(4), "resetsAt": .string(text)])])])
+            let quota = try #require(CompanionHelperQuota(json: raw))
+            let bucket = try #require(quota.buckets.first)
+            #expect(quota.asOf == Date(timeIntervalSince1970: interval))
+            #expect(quota.resetsAt == Date(timeIntervalSince1970: interval))
+            #expect(bucket.reading.resetsAt == Date(timeIntervalSince1970: interval))
+        }
+    }
+
     @Test func unreadableResetTypesAndNonfiniteDatesStayUnknown() throws {
         for value: AnnexJSON in [.null, .bool(false), .integer(1_800_000_000_000), .number(.infinity), .object([:]), .string("bad date")] {
             let raw: AnnexJSON = .object(["state": .string("known"), "buckets": .array([
