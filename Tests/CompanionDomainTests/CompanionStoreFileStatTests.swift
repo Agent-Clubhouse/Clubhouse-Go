@@ -13,6 +13,34 @@ import Testing
         return (store, service, target)
     }
 
+    @Test func completedWriteRechecksAnEarlierMissingPathOnItsLaterMention() async throws {
+        let (store, service, target) = await fixture()
+        let path = "/Volumes/Sample/Workspace/.clubhouse/agents/Sample-Helper/sample-page.html"
+        service.roots = .init(anyPath: true)
+        await store.load(target)
+        let scope = try #require(store.fileStatScope(for: target))
+        var write = CompanionTool(id: "write", name: "Write", summary: "Create sample page", output: nil, state: .running,
+                                  images: [.file(path)], kind: .edit)
+        store.apply(.upsert(target, .tool(write), sequence: nil))
+        service.missingPaths.insert(path)
+        await store.requestFileStats([path, "sample.md"], in: scope)
+        #expect(!store.confirmedFilePaths(in: scope).contains(path))
+        #expect(store.confirmedFilePaths(in: scope).contains("sample.md"))
+        service.missingPaths.remove(path)
+        write.state = .completed
+        store.apply(.upsert(target, .tool(write), sequence: nil))
+        let message = CompanionMessage(id: "later", role: .assistant, text: "Here is the file:\n\n\(path)")
+        store.apply(.upsert(target, .message(message), sequence: nil))
+        let references = CompanionContentReference.references(in: .message(message))
+        await store.requestFileStats(references.flatMap { $0.statPaths() }, in: scope)
+        #expect(store.confirmedFilePaths(in: scope).contains(path))
+        #expect(service.requests.count == 2)
+        #expect(service.requests.last == [path], "Already confirmed files must not be fetched again")
+        await store.requestFileStats([path], in: scope)
+        #expect(service.requests.count == 2, "Re-rendering and scrolling must still reuse answers")
+        store.shutdown()
+    }
+
     @Test func returningToConversationReusesConfirmedAndMissingResults() async throws {
         let (store, service, target) = await fixture()
         let scope = try #require(store.fileStatScope(for: target))
@@ -164,13 +192,14 @@ import Testing
     var sessionID = "sample-session"
     var requests: [[String]] = []
     var suspended = false
+    var missingPaths = Set<String>()
     var reply: CheckedContinuation<Set<String>, Never>?
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: [], sessionID: sessionID, contentRoots: roots) }
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
         requests.append(paths)
         if suspended { return await withCheckedContinuation { reply = $0 } }
-        return Set(paths.filter { $0 != "missing.md" })
+        return Set(paths.filter { $0 != "missing.md" && !missingPaths.contains($0) })
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
