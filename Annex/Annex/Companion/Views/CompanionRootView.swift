@@ -58,7 +58,7 @@ struct CompanionRootView: View {
         })
     }
 
-    var body: some View {
+    private var presentedTabs: some View {
         TabView(selection: Binding(get: { navigation.tab }, set: {
             if let action = navigation.selectFromTabBar($0) {
                 CompanionUIActions.record(action.control, on: action.screen)
@@ -132,6 +132,10 @@ struct CompanionRootView: View {
             }
             .companionTheme(preferences.sharedTheme(hosts: store.hosts))
         }
+    }
+
+    var body: some View {
+        presentedTabs
         .onChange(of: CompanionDispatcherLaunchInbox.shared.pending, initial: true) { _, _ in handleDispatcherLaunch() }
         .onChange(of: externalLaunchReady) { _, _ in handleDispatcherLaunch() }
         .onChange(of: navigation.dispatcherDesktops) { _, _ in handleDispatcherLaunch() }
