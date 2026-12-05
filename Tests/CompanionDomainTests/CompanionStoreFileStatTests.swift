@@ -42,6 +42,36 @@ import Testing
         store.shutdown()
     }
 
+    @Test(arguments: ["history", "timeline", "reset"])
+    func authoritativeRecoveryRechecksPendingWriteWithoutItsCompletionEvent(_ recovery: String) async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "created-after-stat.md"
+        var tool = CompanionTool(id: "lost-completion", name: "apply_patch", summary: "Create file", output: nil,
+                                 state: .running, images: [.file(path)])
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.missingPaths.insert(path)
+        await store.requestFileStats([path], in: scope)
+        #expect(!store.confirmedFilePaths(in: scope).contains(path))
+        await store.requestFileStats([path], in: scope)
+        #expect(service.requests.count == 1, "Pending writes must not trigger retries on render")
+        service.missingPaths.remove(path)
+        tool.state = .completed
+        let items: [CompanionTimelineItem] = [.tool(tool), .message(.init(id: "later", role: .assistant, text: path))]
+        // Deliberately never deliver a completed-tool upsert.
+        if recovery == "history" {
+            service.items = items
+            await store.load(target, force: true)
+        } else {
+            store.apply(.timeline(target, items: items, sequence: 10, reset: recovery == "reset", sessionID: service.sessionID))
+        }
+        #expect(store.fileStatScope(for: target) == scope, "Recovery must exercise the same-session cache")
+        await store.requestFileStats([path], in: scope)
+        #expect(store.confirmedFilePaths(in: scope).contains(path), "Authoritative recovery must retire the pre-write missing result")
+        #expect(service.requests.count == 2)
+        store.shutdown()
+    }
+
     @Test(arguments: [false, true])
     func toolCompletionDoesNotAbandonAnotherVisibleRowsHeldStat(_ cachedMissing: Bool) async throws {
         let (store, service, target) = await fixture()
@@ -49,12 +79,14 @@ import Testing
         let path = "created.md", other = "existing.md"
         var tool = CompanionTool(id: "write", name: "apply_patch", summary: "Create file", output: nil,
                                  state: .running, images: [.file(path)])
-        store.apply(.upsert(target, .tool(tool), sequence: nil))
         if cachedMissing {
             service.missingPaths.insert(path)
             await store.requestFileStats([path], in: scope)
             service.missingPaths.remove(path)
         }
+        // This durable negative predates the running tool; a pending write's
+        // own negative is provisional and covered by the recovery regression.
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
         service.suspended = true
         let writingRow = cachedMissing ? nil : Task { await store.requestFileStats([path], in: scope) }
         let unchangedRow = Task { await store.requestFileStats([other], in: scope) }
@@ -242,12 +274,13 @@ import Testing
 @MainActor private final class StatService: CompanionService {
     var roots = CompanionContentRoots()
     var sessionID = "sample-session"
+    var items: [CompanionTimelineItem] = []
     var requests: [[String]] = []
     var suspended = false
     var missingPaths = Set<String>()
     var reply: CheckedContinuation<Set<String>, Never>?
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: [], sessionID: sessionID, contentRoots: roots) }
+    func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: items, sessionID: sessionID, contentRoots: roots) }
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
         requests.append(paths)
         if suspended { return await withCheckedContinuation { reply = $0 } }
