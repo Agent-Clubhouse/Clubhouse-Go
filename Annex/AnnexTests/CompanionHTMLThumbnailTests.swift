@@ -26,6 +26,11 @@ import WebKit
         for index in 0..<100 { CompanionHTMLThumbnail.remember(Data([1]), for: String(index)) }
         XCTAssertLessThanOrEqual(CompanionHTMLThumbnail.cache.count, 24)
         XCTAssertEqual(CompanionHTMLThumbnail.cache["99"], Data([1]))
+        CompanionHTMLThumbnail.remember(Data([1]), for: "76")
+        CompanionHTMLThumbnail.remember(Data([2]), for: "new")
+        XCTAssertNotNil(CompanionHTMLThumbnail.cache["76"])
+        XCTAssertNil(CompanionHTMLThumbnail.cache["77"])
+        XCTAssertEqual(CompanionHTMLThumbnail.cache.count, 24)
     }
     func testRenderBlocksNetworkAndInlineScripts() async throws {
         let trap = try CompanionHTMLNetworkTrap()
