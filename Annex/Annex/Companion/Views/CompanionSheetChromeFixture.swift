@@ -18,11 +18,15 @@ struct CompanionSheetChromeFixture: View {
 
     var body: some View {
         NavigationStack {
-            List(Sample.allCases) { sample in
-                Button(sample.rawValue) { selected = sample }
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("sheet-fixture-" + sample.rawValue)
-                    .disabled(store.agent(for: target) == nil)
+            List {
+                Section("Open a sample sheet") {
+                    ForEach(Sample.allCases) { sample in
+                        Button(sample.rawValue) { selected = sample }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("sheet-fixture-" + sample.rawValue)
+                            .disabled(store.agent(for: target) == nil)
+                    }
+                }
             }
             .navigationTitle("Sample sheets")
             .companionBackground()

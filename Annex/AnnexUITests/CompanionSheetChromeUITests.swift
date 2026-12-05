@@ -30,7 +30,7 @@ import XCTest
         XCTAssertTrue(scrollTo(button, in: app, maxSwipes: 8), "Sample entry \(sample) is reachable")
         // A native List button can be hittable while its center is below the
         // window. Touch only after the full launcher row clears both edges.
-        XCTAssertTrue(scrollToWholeRow(button, in: app), "Sample entry \(sample) is wholly visible before tapping")
+        XCTAssertTrue(scrollToWholeRow(button, in: app), "Sample entry \(sample) is wholly visible before tapping: row=\(button.frame), navigation=\(app.navigationBars.firstMatch.frame), bottom=\(rowContentBottom(in: app))")
         XCTAssertTrue(waitFor(button, NSPredicate(format: "enabled == true"), timeout: 10))
         button.tap()
         return button
@@ -86,6 +86,12 @@ import XCTest
 
     func testShortSheetsStartAtMediumAndCanExpandToLarge() {
         let app = launchSheets()
+        // Start away from the first row so this also proves bounded travel back
+        // through the full sample list before the unchanged visibility check.
+        let lastEntry = app.buttons["sheet-fixture-share"]
+        XCTAssertTrue(scrollTo(lastEntry, in: app, maxSwipes: 8))
+        XCTAssertTrue(scrollToWholeRow(lastEntry, in: app))
+        XCTAssertTrue(scrollTo(app.buttons["sheet-fixture-agentDetails"], in: app, up: false, maxSwipes: 8))
         for sample in ["agentDetails", "projectInfo", "messageDispatcher"] {
             let entry = open(sample, in: app)
             let close = checkDismiss(app, named: "Close")
