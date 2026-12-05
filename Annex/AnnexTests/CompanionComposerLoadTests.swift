@@ -18,6 +18,8 @@ import ObjectiveC
         private var mutationPatches: [(Method, IMP, IMP)] = []
         private var mutationSamples = 0
         private var reportedBackwardSelection = false
+        private var focusTransitionSamples = 0
+        private var caretMismatchSamples = 0
 
         init(window: UIWindow) {
             self.window = window
@@ -82,6 +84,30 @@ import ObjectiveC
                 }
                 return imp_implementationWithBlock(block)
             }
+            for name in ["becomeFirstResponder", "resignFirstResponder"] {
+                install(name) { selector, original in
+                    let call = unsafeBitCast(original, to: (@convention(c) (AnyObject, Selector) -> Bool).self)
+                    let block: @convention(block) (AnyObject) -> Bool = { [weak self] object in
+                        MainActor.assumeIsolated {
+                            guard let self, let view = object as? UITextView, view === self.input else {
+                                return call(object, selector)
+                            }
+                            let before = view.selectedRange
+                            let length = view.text.utf16.count
+                            let result = call(object, selector)
+                            if self.focusTransitionSamples < 16 {
+                                self.focusTransitionSamples += 1
+                                print("COMPOSER_SELECTION focus=\(name) stage=\(self.stage) before=\(before) after=\(view.selectedRange) oldLength=\(length) length=\(view.text.utf16.count) result=\(result)")
+                                if before != view.selectedRange {
+                                    print("COMPOSER_SELECTION focusMutationStack=\(Thread.callStackSymbols.prefix(20).joined(separator: " | "))")
+                                }
+                            }
+                            return result
+                        }
+                    }
+                    return imp_implementationWithBlock(block)
+                }
+            }
         }
 
         private func mutation(_ name: String, before: NSRange?, previousLength: Int, view: UITextView) {
@@ -95,6 +121,13 @@ import ObjectiveC
                 reportedBackwardSelection = true
                 print("COMPOSER_SELECTION firstBackwardStack=\(Thread.callStackSymbols.prefix(18).joined(separator: " | "))")
             }
+        }
+
+        func observeCaret(expectedLength: Int) {
+            guard let input, caretMismatchSamples < 24,
+                  input.selectedRange != NSRange(location: expectedLength, length: 0) || !input.isFirstResponder else { return }
+            caretMismatchSamples += 1
+            print("COMPOSER_SELECTION observed stage=\(stage) range=\(input.selectedRange) length=\(input.text.utf16.count) expectedLength=\(expectedLength) focused=\(input.isFirstResponder)")
         }
 
         @objc private func notified(_ note: Notification) {
@@ -117,7 +150,7 @@ import ObjectiveC
             let current = scene?.windows.lazy.compactMap { responder(in: $0) }.first
             let elapsed = started.duration(to: .now).components
             let milliseconds = elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
-            print("COMPOSER_FOCUS event=\(event) elapsedMs=\(milliseconds) nativeFocused=\(input?.isFirstResponder ?? false) inputInFixture=\(input?.window === window) inputHasSuperview=\(input?.superview != nil) fixtureKey=\(window.isKeyWindow) fixtureHidden=\(window.isHidden) rootMounted=\(window.rootViewController?.viewIfLoaded?.window === window) sceneState=\(scene?.activationState.rawValue ?? -1) applicationState=\(UIApplication.shared.applicationState.rawValue) visibleWindows=\(scene?.windows.filter { !$0.isHidden }.count ?? 0) keyWindows=\(scene?.windows.filter(\.isKeyWindow).count ?? 0) responderIsInput=\(input != nil && current === input) responderClass=\(current.map { String(describing: type(of: $0)) } ?? "none") eventIsFixtureWindow=\(eventIsFixtureWindow)")
+            print("COMPOSER_FOCUS event=\(event) elapsedMs=\(milliseconds) nativeFocused=\(input?.isFirstResponder ?? false) selectedRange=\(String(describing: input?.selectedRange)) length=\(input?.text.utf16.count ?? 0) inputInFixture=\(input?.window === window) inputHasSuperview=\(input?.superview != nil) fixtureKey=\(window.isKeyWindow) fixtureHidden=\(window.isHidden) rootMounted=\(window.rootViewController?.viewIfLoaded?.window === window) sceneState=\(scene?.activationState.rawValue ?? -1) applicationState=\(UIApplication.shared.applicationState.rawValue) visibleWindows=\(scene?.windows.filter { !$0.isHidden }.count ?? 0) keyWindows=\(scene?.windows.filter(\.isKeyWindow).count ?? 0) responderIsInput=\(input != nil && current === input) responderClass=\(current.map { String(describing: type(of: $0)) } ?? "none") eventIsFixtureWindow=\(eventIsFixtureWindow)")
         }
 
         func observeFocus(_ focused: Bool, stage: String) {
@@ -182,6 +215,7 @@ import ObjectiveC
             try await Task.sleep(for: .milliseconds(17))
             let focused = input.isFirstResponder
             diagnostics.observeFocus(focused, stage: "paced-\(index)")
+            diagnostics.observeCaret(expectedLength: expected.utf16.count)
             retainedAll = retainedAll && input.text == expected && store.drafts[target] == expected
             XCTAssertTrue(focused, "Input focus must survive each streamed update")
             XCTAssertEqual(input.text, expected, "UIKit retains every delivered character")
@@ -218,7 +252,7 @@ import ObjectiveC
     }
 
     /// Diagnose the keyboard handoff seen in #692 without changing the original streaming proof.
-    /// UIKit can finish delivering an already queued native edit while the remote keyboard reconnects.
+    /// Models the queued `insertText` calls observed in the failing hosted trace's keyboard gap.
     /// A deliberate focus cycle is setup here, not a focus rescue in the streaming test above.
     func testSelectionRecoveryAcrossNativeKeyboardHandoffAndQueuedInput() async throws {
         let store = CompanionStore(service: CompanionPreviewService(showsLongReply: true))
