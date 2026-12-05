@@ -102,7 +102,7 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
     @MainActor func testTelemetryEnabledOrdinaryButtonShakeAndScreenshotNeverCaptureOrAttachDiagnostics() throws {
         let app = launch()
         settings(app); ordinaryButton(app)
-        _ = revealComposerElement(app.images["framebriar-attachment"], in: app)
+        _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)
         note("ordinary button", in: app)
         toggle(app); toggle(app) // OFF stays OFF under either switch position.
         sendAndClose(app); closeSettings(app)
@@ -114,7 +114,7 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         _ = app.navigationBars["Send feedback"].waitForExistence(timeout: 2.5)
         app.buttons["fixture-shake"].tap()
         XCTAssertTrue(app.navigationBars["Send feedback"].waitForExistence(timeout: 5))
-        _ = revealComposerElement(app.images["framebriar-attachment"], in: app)
+        _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)
         note("ordinary shake", in: app); toggle(app)
         sendAndClose(app)
         snapshot = try wire(app)
@@ -126,7 +126,7 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         XCTAssertTrue(scrollTo(screenshot, in: app, maxSwipes: 3)); screenshot.tap()
         let prompt = app.buttons["screenshot-feedback-prompt"]
         XCTAssertTrue(prompt.waitForExistence(timeout: 5)); prompt.tap()
-        _ = revealComposerElement(app.images["framebriar-attachment"], in: app)
+        _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)
         note("ordinary screenshot", in: app)
         sendAndClose(app)
         snapshot = try wire(app)
@@ -152,7 +152,8 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         let reason = app.staticTexts["framebriar-screenshot-unavailable"]
         XCTAssertTrue(scrollTo(reason, in: app, maxSwipes: 6))
         XCTAssertTrue(reason.label.contains("couldn't be captured"))
-        XCTAssertFalse(app.images["framebriar-attachment"].exists)
+        materializeFeedbackAttachmentRegion(in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["framebriar-attachment"].exists)
         XCTAssertTrue(app.buttons["Add screenshot"].exists)
         note("screenshot capture failed", in: app)
         sendAndClose(app)
@@ -169,7 +170,8 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
     @MainActor func testOneLabeledDraftCancelDoesNotCarryAndFrozenFailuresDoNotDuplicateExcerpt() throws {
         let app = launch()
         settings(app); testDraft(app)
-        XCTAssertFalse(app.images["framebriar-attachment"].exists, "The scoped diagnostics test must not inherit Settings' screen")
+        materializeFeedbackAttachmentRegion(in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["framebriar-attachment"].exists, "The scoped diagnostics test must not inherit Settings' screen")
         XCTAssertFalse(app.staticTexts["framebriar-screenshot-unavailable"].exists, "This route never expected a capture")
         XCTAssertTrue(app.staticTexts["framebriar-included"].label.contains("recent diagnostics (2 events)"))
         app.buttons["Cancel"].tap()
@@ -206,7 +208,7 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
     @MainActor func testEnrollmentChangeKeepsNotesAndImageButNewSendUsesOffAndFreshIncidentBytes() throws {
         let app = launch(image: true)
         settings(app); testDraft(app)
-        _ = revealComposerElement(app.images["framebriar-attachment"], in: app)
+        _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)
         note("Diagnostics test enrollment race", in: app)
         app.buttons["Change fixture enrollment"].tap()
         let banner = app.staticTexts["feedback-diagnostics-test-banner"]
@@ -353,7 +355,7 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         let marker = app.otherElements["fixture-screen-marker"].firstMatch
         let markerFrame = marker.frame, screen = app.frame
         menu(app)
-        _ = revealComposerElement(app.images["framebriar-attachment"], in: app)
+        _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)
         XCTAssertTrue(app.buttons["Replace screenshot"].exists)
         app.buttons["Cancel"].tap()
         var snapshot = try wire(app)
@@ -371,7 +373,8 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         menu(app)
         let remove = app.buttons["Remove"]
         XCTAssertTrue(scrollTo(remove, in: app, maxSwipes: 4)); remove.tap()
-        XCTAssertFalse(app.images["framebriar-attachment"].exists)
+        materializeFeedbackAttachmentRegion(in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["framebriar-attachment"].exists)
         let photos = app.buttons["Add screenshot"]
         XCTAssertTrue(photos.exists); photos.tap()
         let picker = app.navigationBars["Photos"]
@@ -410,7 +413,7 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
             expectState("Pending: false · Alive: false · Encodes: 0")
         }
         menu(app)
-        _ = revealComposerElement(app.images["framebriar-attachment"], in: app)
+        _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)
         app.buttons["Cancel"].tap()
         expectState("Pending: false · Alive: false · Encodes: 1")
         XCTAssertEqual((try wire(app)["reports"] as? [Any])?.count, 0)
@@ -420,7 +423,8 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         let app = launchApp(["--framebriar-shake-ui-testing", "--framebriar-wire-ui-testing", "--feedback-early-highlight-end"])
         XCTAssertTrue(app.buttons["fixture-feedback-menu"].waitForExistence(timeout: 10))
         menu(app)
-        XCTAssertFalse(app.images["framebriar-attachment"].exists)
+        materializeFeedbackAttachmentRegion(in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["framebriar-attachment"].exists)
         XCTAssertTrue(app.buttons["Add screenshot"].exists)
         XCTAssertFalse(app.staticTexts["framebriar-screenshot-unavailable"].exists, "Early cleanup is not a capture failure")
         note("early menu dismissal", in: app)
@@ -437,7 +441,7 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         expectation(for: NSPredicate(format: "label == 'Pending: false · Alive: false · Encodes: 0'"), evaluatedWith: state)
         waitForExpectations(timeout: 5)
         settings(app); ordinaryButton(app)
-        _ = revealComposerElement(app.images["framebriar-attachment"], in: app)
+        _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)
         app.buttons["Cancel"].tap(); closeSettings(app)
         expectation(for: NSPredicate(format: "label == 'Pending: false · Alive: false · Encodes: 1'"), evaluatedWith: state)
         waitForExpectations(timeout: 5)
@@ -450,7 +454,7 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         let back = app.buttons["Return to Settings"]
         XCTAssertTrue(back.waitForExistence(timeout: 5)); back.tap()
         ordinaryButton(app)
-        _ = revealComposerElement(app.images["framebriar-attachment"], in: app)
+        _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)
         XCTAssertTrue(app.buttons["Replace screenshot"].exists)
         // Back navigation is hidden even before any note/edit: leaving a draft is explicit.
         let navigation = app.navigationBars["Send feedback"]
@@ -465,7 +469,8 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
 
         // The cancelled capture cannot silently reappear in a second draft in this Settings visit.
         ordinaryButton(app)
-        XCTAssertFalse(app.images["framebriar-attachment"].exists)
+        materializeFeedbackAttachmentRegion(in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["framebriar-attachment"].exists)
         let add = app.buttons["Add screenshot"]
         revealComposerElement(add, in: app).tap()
         let photos = app.navigationBars["Photos"]
@@ -485,12 +490,12 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         let app = launch()
         let activate = app.buttons["fixture-activate-feedback-menu"]
         XCTAssertTrue(scrollTo(activate, in: app, maxSwipes: 4)); activate.tap()
-        _ = revealComposerElement(app.images["framebriar-attachment"], in: app)
+        _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)
         app.buttons["Cancel"].tap()
         let send = app.buttons["Send feedback"]
         app.buttons["fixture-feedback-menu"].press(forDuration: 1.2)
         XCTAssertTrue(send.waitForExistence(timeout: 5)); send.tap()
-        _ = revealComposerElement(app.images["framebriar-attachment"], in: app)
+        _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)
         app.buttons["Cancel"].tap()
         XCTAssertEqual((try wire(app)["reports"] as? [Any])?.count, 0)
     }
@@ -510,7 +515,7 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         if toggle.switches.firstMatch.exists { toggle.switches.firstMatch.tap() }
         else { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
         ordinaryButton(app)
-        _ = revealComposerElement(app.images["framebriar-attachment"], in: app)
+        _ = revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app)
         note("settings underlying screen", in: app)
         sendAndClose(app); closeSettings(app)
         let snapshot = try wire(app)
@@ -525,7 +530,8 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         XCTAssertTrue(scrollTo(password, in: app, maxSwipes: 4)); password.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         menu(app)
-        XCTAssertFalse(app.images["framebriar-attachment"].exists)
+        materializeFeedbackAttachmentRegion(in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["framebriar-attachment"].exists)
         XCTAssertTrue(app.buttons["Add screenshot"].exists)
         XCTAssertTrue(app.staticTexts["framebriar-screenshot-unavailable"].label.contains("secure text field"))
         note("secure field menu", in: app)
@@ -537,7 +543,8 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         app = launchApp(["--framebriar-shake-ui-testing", "--framebriar-wire-ui-testing", "--feedback-capture-failure"])
         XCTAssertTrue(app.buttons["fixture-feedback-menu"].waitForExistence(timeout: 10))
         menu(app)
-        XCTAssertFalse(app.images["framebriar-attachment"].exists)
+        materializeFeedbackAttachmentRegion(in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["framebriar-attachment"].exists)
         XCTAssertTrue(app.buttons["Add screenshot"].exists)
         XCTAssertFalse(app.staticTexts["framebriar-error"].exists)
         XCTAssertTrue(app.staticTexts["framebriar-screenshot-unavailable"].label.contains("couldn't be captured"))
@@ -553,7 +560,8 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         XCTAssertTrue(app.buttons["fixture-shake"].waitForExistence(timeout: 10))
         for route in ["menu", "settings"] {
             if route == "menu" { menu(app) } else { settings(app); ordinaryButton(app) }
-            XCTAssertFalse(app.images["framebriar-attachment"].exists)
+            materializeFeedbackAttachmentRegion(in: app)
+            XCTAssertFalse(app.descendants(matching: .any)["framebriar-attachment"].exists)
             let reason = app.staticTexts["framebriar-screenshot-unavailable"]
             XCTAssertTrue(scrollTo(reason, in: app, maxSwipes: 6))
             XCTAssertTrue(reason.label.contains("couldn't be captured"))
@@ -581,7 +589,8 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
             let reason = app.staticTexts["framebriar-screenshot-unavailable"]
             XCTAssertTrue(scrollTo(reason, in: app, maxSwipes: 6))
             XCTAssertTrue(reason.label.contains(secure ? "secure text field" : "couldn't be captured"))
-            XCTAssertFalse(app.images["framebriar-attachment"].exists)
+            materializeFeedbackAttachmentRegion(in: app)
+            XCTAssertFalse(app.descendants(matching: .any)["framebriar-attachment"].exists)
             note(secure ? "settings secure input" : "settings renderer failure", in: app)
             sendAndClose(app); closeSettings(app)
             let snapshot = try wire(app)
@@ -628,7 +637,9 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
             }
             let explanation = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Start your note with ‘Diagnostics test’")).firstMatch
             if explanation.exists { top = max(top, explanation.frame.maxY) }
-            let bottom = app.staticTexts["framebriar-included"].frame.minY
+            let pinsSummary = !app.launchArguments.contains(where: { $0.hasPrefix("UICTContentSizeCategoryAccessibility") }) && app.frame.height > app.frame.width
+            let keyboardTop = app.keyboards.firstMatch.exists ? app.keyboards.firstMatch.frame.minY - 44 : app.windows.firstMatch.frame.maxY
+            let bottom = pinsSummary ? min(keyboardTop, app.staticTexts["framebriar-included"].frame.minY) : keyboardTop
             if element.exists, element.frame.midY > top + 10, element.frame.midY < bottom - 10 { break }
             let form = app.collectionViews.element(boundBy: app.collectionViews.count - 1)
             let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: form.frame.maxX - 12, dy: (top + bottom) / 2))
@@ -639,7 +650,7 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         return element
     }
     @MainActor private func editor(_ app: XCUIApplication) -> XCUIElement {
-        revealComposerElement(app.images["framebriar-attachment"], in: app).tap()
+        revealComposerElement(app.descendants(matching: .any)["framebriar-attachment"], in: app).tap()
         let canvas = app.descendants(matching: .any)["framebriar-editor-canvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 5))
         return canvas
@@ -787,6 +798,9 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
     @MainActor func testExcludeEditedScreenshotSendsNoMediaAndReincludeKeepsImage() throws {
         let app = launch(image: true)
         settings(app); testDraft(app)
+        let attachment = app.descendants(matching: .any)["framebriar-attachment"]
+        _ = revealComposerElement(attachment, in: app)
+        XCTAssertEqual(attachment.elementType, .button, "An included attachment exposes the editor action")
         let canvas = editor(app)
         app.buttons["Redact"].tap()
         mark(canvas, from: CGPoint(x: 0.2, y: 0.2), to: CGPoint(x: 0.8, y: 0.8))
@@ -799,7 +813,12 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         }
         toggleScreenshot()
         XCTAssertTrue(app.staticTexts["framebriar-included"].label.contains("screenshot left out"))
+        _ = revealComposerElement(attachment, in: app)
+        XCTAssertEqual(attachment.elementType, .image, "A left-out screenshot remains present as a non-editable image")
+        XCTAssertFalse(app.buttons["framebriar-attachment"].exists)
         toggleScreenshot()
+        _ = revealComposerElement(attachment, in: app)
+        XCTAssertEqual(attachment.elementType, .button, "Reincluding the screenshot restores its editor action")
         XCTAssertTrue(app.staticTexts["framebriar-edited-note"].exists, "Reinclude retains the edit")
         toggleScreenshot()
         note("deliberately text only", in: app)
@@ -840,19 +859,18 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
         let app = launchApp(["--framebriar-shake-ui-testing", "--framebriar-wire-ui-testing", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         XCTAssertTrue(app.buttons["fixture-feedback-menu"].waitForExistence(timeout: 10))
         menu(app)
-        let image = app.images["framebriar-attachment"]
+        let image = app.descendants(matching: .any)["framebriar-attachment"]
         let canvas = app.descendants(matching: .any)["framebriar-editor-canvas"]
         var tapPoint: CGPoint?
         for _ in 0..<16 {
             let navigation = app.navigationBars["Send feedback"]
             guard navigation.exists else { XCTFail("Composer must stay open while revealing its attachment"); return }
             let top = navigation.frame.maxY + 8
-            let bottom = app.staticTexts["framebriar-included"].frame.minY - 8
+            // At accessibility sizes the SDK summary is the first form section, not a pinned footer.
+            let bottom = (app.keyboards.firstMatch.exists ? app.keyboards.firstMatch.frame.minY - 44 : app.windows.firstMatch.frame.maxY) - 8
             let visible = image.exists ? image.frame.intersection(CGRect(x: 0, y: top, width: app.frame.width, height: max(0, bottom - top))) : .null
             if !visible.isNull, visible.width >= 44, visible.height >= 44 {
-                // On 26.5 the AX image frame spans the cell, but the portrait
-                // thumbnail is aspect-fit at its leading edge. Its midpoint is
-                // blank space. Tap the visible thumbnail, above the pinned summary.
+                // The SDK's editable accessibility row spans the cell; tap a visible point in it.
                 tapPoint = CGPoint(x: visible.minX + 40, y: visible.midY)
                 break
             }
