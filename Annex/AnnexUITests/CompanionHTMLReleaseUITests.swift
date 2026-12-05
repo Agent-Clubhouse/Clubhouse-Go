@@ -34,6 +34,7 @@ import CryptoKit
                 XCTAssertTrue(page.staticTexts["2 example tasks"].waitForExistence(timeout: 5))
             }
             app.buttons["companion-html-info"].tap()
+        XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["Open in browser (leaves the sandbox)"].exists)
             XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
             for identifier in ["companion-html-remote", "companion-html-remember"] {
@@ -56,6 +57,7 @@ import CryptoKit
         XCTAssertTrue(chip.isHittable); chip.tap()
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10))
         app.buttons["companion-html-info"].tap()
+        XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].waitForExistence(timeout: 5))
         app.buttons["Open in browser (leaves the sandbox)"].tap()
         let close = app.buttons.matching(NSPredicate(format: "label == %@", "Close")).firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 15))
@@ -78,6 +80,7 @@ import CryptoKit
         XCTAssertTrue(chip.isHittable); chip.tap()
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10))
         app.buttons["companion-html-info"].tap()
+        XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].waitForExistence(timeout: 5))
         app.buttons["Open in browser (leaves the sandbox)"].tap()
         let close = app.buttons.matching(NSPredicate(format: "label == %@", "Close")).firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 15))
@@ -91,6 +94,7 @@ import CryptoKit
         capture.name = "Release exact Source after native Safari swipe dismissal"; capture.lifetime = .keepAlways; add(capture)
         // A completed presentation must release its state so the same file can open a fresh owned session.
         app.buttons["companion-html-info"].tap()
+        XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].waitForExistence(timeout: 5))
         app.buttons["Open in browser (leaves the sandbox)"].tap()
         XCTAssertTrue(close.waitForExistence(timeout: 15))
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 15))
