@@ -38,7 +38,7 @@ import SwiftUI
         }
         CompanionConversationBuildProbe.recordMessage = { counts[$0, default: 0] += 1 }
         window.rootViewController = UIHostingController(rootView: NavigationStack {
-            CompanionConversationView(store: store, agent: agent).equatable()
+            CompanionConversationView(store: store, agent: agent)
         }.environment(\.scenePhase, .active))
         window.makeKeyAndVisible()
         defer {
@@ -55,7 +55,7 @@ import SwiftUI
                 try await Task.sleep(for: .milliseconds(20))
                 if last == counts { quiet += 1 } else { quiet = 0 }
                 last = counts
-                if quiet >= 5 { return }
+                if quiet >= 20 { return }
             }
             XCTFail("Mounted fixture never reached a quiet rendering boundary")
         }
@@ -68,13 +68,25 @@ import SwiftUI
             store.apply(.textDelta(b, messageID: "b-stream", text: " x", sequence: seq))
             try await settle()
         }
+        print("OBSERVATION_BODY_COUNTS phase=other-agent \(counts.sorted { $0.key < $1.key })")
         XCTAssertTrue(counts.isEmpty, "Another agent's stream must do zero transcript, composer, header or row body work: \(counts)")
+        counts = [:]
         store.apply(.textDelta(a, messageID: "a-stream", text: " text", sequence: 5_001))
         try await settle()
+        print("OBSERVATION_BODY_COUNTS phase=own-delta \(counts.sorted { $0.key < $1.key })")
         XCTAssertGreaterThan(counts["timeline", default: 0], 0, "The selected transcript's tail bookkeeping remains live")
         XCTAssertGreaterThan(counts["a-stream", default: 0], 0, "The changed row must render")
         for key in ["parent", "header", "composer"] + (0..<8).map({ "settled-\($0)" }) {
             XCTAssertEqual(counts[key, default: 0], 0, "A text chunk must not rebuild \(key)")
+        }
+        counts = [:]
+        store.apply(.upsert(a, .message(.init(id: "a-stream", role: .assistant,
+            text: "Streaming text snapshot", isStreaming: true)), sequence: 5_002))
+        try await settle()
+        print("OBSERVATION_BODY_COUNTS phase=own-upsert \(counts.sorted { $0.key < $1.key })")
+        XCTAssertGreaterThan(counts["a-stream", default: 0], 0, "Snapshot-style stream updates must still render")
+        for key in ["parent", "header", "composer"] + (0..<8).map({ "settled-\($0)" }) {
+            XCTAssertEqual(counts[key, default: 0], 0, "A text-only snapshot must not rebuild \(key)")
         }
     }
 }
