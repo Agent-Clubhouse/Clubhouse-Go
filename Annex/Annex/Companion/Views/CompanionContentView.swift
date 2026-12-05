@@ -91,37 +91,18 @@ private struct CompanionContentPreviews: ViewModifier {
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
                                                              loadHTMLThumbnail: { reference, dark in
-                    guard let scope, store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope,
-                          store.richContentAvailable(for: target) else { return nil }
-                    htmlState.activate(AnyHashable(scope))
-                    let key = reference.id + ":" + String(dark)
-                    if let result = htmlState.cached(key) { return result.snapshot }
-                    guard let operation = htmlState.begin(key) else { return nil }
-                    defer { htmlState.abandon(operation) }
                     let epoch = detailsEpoch
-                    let content = try? await store.content(reference, target: target, contentRoots: archiveRoots)
-                    guard !Task.isCancelled, epoch == detailsEpoch, htmlState.owns(operation),
-                          store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope else { return nil }
-                    var result = CompanionHTMLThumbnailState.Result(status: .failed)
-                    if let content {
-                        if details.count >= 24 { details.removeAll() }
-                        details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
-                        if let source = content.text {
-                            result.hash = CompanionHTMLThumbnail.key(path: reference.id, source: source, dark: dark)
-                            if (content.size ?? source.utf8.count) > CompanionHTMLThumbnail.maximumSourceBytes || source.utf8.count > CompanionHTMLThumbnail.maximumSourceBytes {
-                                result.status = .overCap
-                            } else if content.truncated || content.tooLarge || !content.permitsScriptedHTML || !CompanionHTMLPreviewPolicy.isHTML(content) {
-                                result.status = .rejected
-                            } else {
-                                result.snapshot = await CompanionHTMLThumbnail.render(path: reference.id, source: source, dark: dark)
-                                result.status = result.snapshot == nil ? .failed : .rendered
-                            }
-                        }
-                    }
-                    guard !Task.isCancelled, epoch == detailsEpoch, htmlState.owns(operation),
-                          store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope else { return nil }
-                    htmlState.finish(operation, result: result)
-                    return result.snapshot
+                    return await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
+                        scope: scope.map(AnyHashable.init), state: $htmlState,
+                        isCurrent: {
+                            epoch == detailsEpoch && store.richContentAvailable(for: target) &&
+                            store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope
+                        }, read: {
+                            try? await store.content(reference, target: target, contentRoots: archiveRoots)
+                        }, didRead: { content in
+                            if details.count >= 24 { details.removeAll() }
+                            details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
+                        })
                 }, htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: store.host(for: target)?.name ?? "Desktop",
                                                              loadImage: { await store.imageData($0, target: target) }))
             #if DEBUG
@@ -134,8 +115,8 @@ private struct CompanionContentPreviews: ViewModifier {
             #endif
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
             .onChange(of: roots) { _, _ in invalidateDetails() }
+            .companionHTMLThumbnailScope(scope.map(AnyHashable.init), state: $htmlState)
             .onChange(of: scope) { previous, current in
-                htmlState.activate(current.map(AnyHashable.init))
                 // Navigation keeps cached sessions. Only replacing this snapshot's roots retires it.
                 guard let previous, let current, previous.target == current.target,
                       previous.sessionID == current.sessionID, previous.roots != current.roots else { return }

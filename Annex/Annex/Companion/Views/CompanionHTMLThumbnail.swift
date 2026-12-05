@@ -27,7 +27,8 @@ import CryptoKit
         cache[key] = bytes
     }
     static func render(path: String, source: String, dark: Bool, timeout: TimeInterval = 4,
-                       afterAdmission: @MainActor (CompanionHTMLSandbox.Coordinator) async -> Void = { _ in }) async -> Data? {
+                       afterAdmission: @MainActor (CompanionHTMLSandbox.Coordinator) async -> Void = { _ in },
+                       afterSnapshot: @MainActor () async -> Void = {}) async -> Data? {
         guard source.utf8.count <= maximumSourceBytes, timeout > 0 else { return nil }
         let key = key(path: path, source: source, dark: dark)
         if let hit = cache[key] { remember(hit, for: key); return hit }
@@ -67,6 +68,7 @@ import CryptoKit
             guard !Task.isCancelled, active == token, !coordinator.retired, Date() < deadline else { return nil }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
+        await afterSnapshot()
         guard let bytes = snapshot, bytes.count <= 64 * 1024 else { return nil }
         remember(bytes, for: key)
         return bytes
