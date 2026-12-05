@@ -244,7 +244,7 @@ struct CompanionThemeTests {
 @MainActor struct CompanionDecisionQueueTests {
     private func pending(_ id: String) -> CompanionDecisionQueue.Pending {
         let approval = approval(id, deadline: nil)
-        return .init(approval: approval, option: approval.options[0], target: .init(hostID: "mac", projectID: "p1", agentID: "a"), agentName: "a")
+        return .init(approval: approval, option: approval.options[0], target: .init(hostID: "mac", projectID: "p1", agentID: "a"), agentName: "a", epoch: nil, sessionID: nil)
     }
 
     @Test func undoStopsTheDecision() async throws {

@@ -21,8 +21,10 @@ import WebKit
         view.frame = controller.view.bounds; view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         controller.view.addSubview(view)
         defer { coordinator.retire(); view.removeFromSuperview(); window.isHidden = true; window.rootViewController = nil; previousKey?.makeKeyAndVisible() }
+        let warmup = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
+        defer { withExtendedLifetime(warmup) {} }
         coordinator.update(source: "<p>Native measurement warmup</p>", remote: false)
-        try await waitForDocument(coordinator, differentFrom: nil)
+        try await warmup.waitForFinish()
         try await Task.sleep(for: .seconds(3)) // Let the external observer discover the actual owned WebKit processes.
         let names = ["a-cdn-chart", "b-web-font-image", "c-inline-report", "d-agent-dashboard", "escape-origin", "meta-refresh", "base-href", "nested-srcdoc", "data-navigation", "blob-navigation", "form-action", "dns-prefetch", "webrtc", "window-open-top"]
         var observations: [[String: Any]] = []
@@ -32,11 +34,15 @@ import WebKit
                 let source = try XCTUnwrap(CompanionHTMLTestFixtures.sources[name + ".html"])
                 let previousURL = coordinator.document.url
                 let fixtureStart = Date().timeIntervalSince1970
+                let loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
+                defer { withExtendedLifetime(loadProbe) {} }
                 coordinator.update(source: source, remote: remote)
-                try await waitForDocument(coordinator, differentFrom: previousURL)
+                try await loadProbe.waitForFinish()
+                XCTAssertNotEqual(coordinator.document.url, previousURL)
                 try await Task.sleep(for: .seconds(2))
                 XCTAssertNil(reason, name); XCTAssertFalse(coordinator.retired, name)
                 XCTAssertEqual(view.url, coordinator.document.url, name)
+                XCTAssertEqual(loadProbe.finishCount, 1, name)
                 let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
                     view.configuration.websiteDataStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
                 }
@@ -57,14 +63,6 @@ import WebKit
         let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys]), uniformTypeIdentifier: "public.json")
         attachment.name = "Release native process measurement windows"; attachment.lifetime = .keepAlways; add(attachment)
     }
-    private func waitForDocument(_ coordinator: CompanionHTMLSandbox.Coordinator, differentFrom previous: URL?) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
-        while ContinuousClock.now < deadline {
-            if coordinator.document.served && coordinator.document.url != previous { return }
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTFail("The Release fixture did not reach the native document handler")
-        throw URLError(.timedOut)
-    }
+
 }
 #endif

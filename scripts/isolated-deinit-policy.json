@@ -513,7 +513,7 @@
     "CompanionDecisionQueue": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionDecisionQueue.swift",
-      "reason": "Values/tasks plus commit closure. Reviewed production construction captures only CompanionStore, whose reviewed concrete service/persistence graph is UI-free; no raw UI capture permitted.",
+      "reason": "Values/tasks plus commit closure. Reviewed production construction captures only CompanionStore, whose reviewed concrete service/persistence graph is UI-free; no raw UI capture permitted. Pending presentation witnesses add only optional epoch/session Strings; no new ownership or cleanup.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {
@@ -521,7 +521,9 @@
             "agentName": "String",
             "approval": "CompanionApproval",
             "option": "CompanionApprovalOption",
-            "target": "CompanionTarget"
+            "target": "CompanionTarget",
+            "epoch": "String ?",
+            "sessionID": "String ?"
           }
         },
         "properties": {
@@ -1378,7 +1380,7 @@
     "Annex/Annex/Companion/Views/CompanionRootView.swift": {
       "constructor:CompanionDecisionQueue": [
         {
-          "expression": "CompanionDecisionQueue { decision in await store . respond ( decision . approval , option : decision . option , target : decision . target ) }",
+          "expression": "CompanionDecisionQueue { decision in await store . respond ( decision . presentation , option : decision . option ) }",
           "producers": {
             "store": "CompanionStore"
           }
@@ -1386,7 +1388,7 @@
       ],
       "constructor:CompanionStateLifetime": [
         {
-          "expression": "CompanionStateLifetime { [ store ] in CompanionDecisionQueue { decision in await store . respond ( decision . approval , option : decision . option , target : decision . target ) } }",
+          "expression": "CompanionStateLifetime { [ store ] in CompanionDecisionQueue { decision in await store . respond ( decision . presentation , option : decision . option ) } }",
           "producers": {
             "store": "CompanionStore"
           }
