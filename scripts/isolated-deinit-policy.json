@@ -1365,7 +1365,7 @@
         {
           "expression": "CompanionStateLifetime { if ! testMode { CompanionInstallReset . clearLeftoversIfFreshInstall ( ) } return CompanionRuntime ( registry : testMode ? AnnexTransportRegistry ( ) : AnnexTransportRegistry ( pairings : KeychainAnnexPairingStore ( ) ) , persistsDrafts : ! testMode ) }",
           "producers": {
-            "testMode": "Self . unitTestHost || ProcessInfo . processInfo . environment [ \" CLUBHOUSE_COMPANION_TEST_INVITATION \" ] != nil || ( ProcessInfo . processInfo . arguments . contains ( \" --scene-runtime-testing \" ) || ProcessInfo . processInfo . arguments . contains ( \" --companion-root-ui-testing \" ) )"
+            "testMode": "ProcessInfo . processInfo . arguments . contains ( \" --pairing-review-ui-testing \" ) || Self . unitTestHost || ProcessInfo . processInfo . environment [ \" CLUBHOUSE_COMPANION_TEST_INVITATION \" ] != nil || ( ProcessInfo . processInfo . arguments . contains ( \" --scene-runtime-testing \" ) || ProcessInfo . processInfo . arguments . contains ( \" --companion-root-ui-testing \" ) )"
           }
         }
       ]
