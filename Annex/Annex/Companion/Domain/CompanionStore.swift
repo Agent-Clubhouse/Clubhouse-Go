@@ -1466,9 +1466,9 @@ import Observation
     }
     /// Cross-entry mutation admission, independent of whether chat has loaded.
     /// Reading settings and reviewing held provider evidence keep their own authority.
-    private func hasRecoveryOrSettingsMutation(_ target: CompanionTarget) -> Bool {
+    private func hasRecoveryOrSettingsMutation(_ target: CompanionTarget, ignoringDispatcherReset: Bool = false) -> Bool {
         settingsMutationOwners[target] != nil || hasPendingExecutionPolicyUpdate(target) || dispatcherRecoveryUnknown.contains(target) || dispatcherRecoveryPreparing.contains(target)
-            || (isDispatcher(target) && (pendingCommands.contains(target) || dispatcherResetting.contains(target.hostID)))
+            || (isDispatcher(target) && (pendingCommands.contains(target) || (!ignoringDispatcherReset && dispatcherResetting.contains(target.hostID))))
     }
     private static let mutationPending = "The previous action is still pending or its outcome is unknown. Review it on the desktop before making another change."
     func providerFlow(for target: CompanionTarget) -> CompanionProviderFlow {
@@ -1982,11 +1982,12 @@ import Observation
     }
     private func requireDispatcherConnection(_ hostID: String, reset: CompanionDispatcherReset? = nil, ownsReset: Bool = false) throws {
         guard !isShutDown else { throw CompanionServiceError.unavailable("This phone session has ended.") }
-        let offered = reset == .forgetEverything ? canReadDispatcherSettings(hostID: hostID) : canEditDispatcherSettings(hostID: hostID)
+        let offered = (reset == .forgetEverything ? canReadDispatcherSettings(hostID: hostID) : canEditDispatcherSettings(hostID: hostID))
+            && !dispatcherRecoveryUnknown.contains(where: { $0.hostID == hostID })
         guard offered else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
         guard ownsReset || !dispatcherResetting.contains(hostID) else { throw CompanionServiceError.rejected(Self.mutationPending) }
         if let target = hosts.first(where: { $0.id == hostID })?.dispatcher?.agent?.id {
-            guard !hasRecoveryOrSettingsMutation(target), !hasPendingProviderAction(target), !sleepRequests.contains(target) else {
+            guard !hasRecoveryOrSettingsMutation(target, ignoringDispatcherReset: ownsReset), !hasPendingProviderAction(target), !sleepRequests.contains(target) else {
                 throw CompanionServiceError.rejected(Self.mutationPending)
             }
         }
