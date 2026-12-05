@@ -134,16 +134,19 @@ nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDele
     /// responses are surfaced to the caller; credentials never follow redirects.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        socketOwner?.complete()
         #if DEBUG
+        // Publish the completion diagnostic after retiring the lease, so observers
+        // can check owner release without racing the remainder of this callback.
         if let socket = task as? URLSessionWebSocketTask {
             let trace = telemetry.begin(.websocket, parent: diagnostic)
             trace.event(.socketTaskCompleted)
             trace.number(.webSocketCloseCode, Double(socket.closeCode.rawValue))
+            trace.number(.webSocketTaskState, Double(socket.state.rawValue))
             if let error { trace.fail(error) }
             trace.end()
         }
         #endif
-        socketOwner?.complete()
     }
 }
 
@@ -324,11 +327,14 @@ nonisolated private final class URLSessionAnnexWebSocket: AnnexWebSocket, Sendab
     }
     func close() {
         #if DEBUG
-        telemetry.record(.websocket, event: .socketCancelStarted)
+        let trace = telemetry.begin(.websocket)
+        trace.event(.socketCancelStarted)
         #endif
         task.cancel(with: .goingAway, reason: nil)
         #if DEBUG
-        telemetry.record(.websocket, event: .socketCancelCompleted)
+        trace.event(.socketCancelCompleted)
+        trace.number(.webSocketTaskState, Double(task.state.rawValue))
+        trace.end()
         #endif
     }
 }

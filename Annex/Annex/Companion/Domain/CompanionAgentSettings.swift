@@ -236,6 +236,8 @@ nonisolated struct CompanionCreateOptions: Sendable, Equatable {
     /// Kept only for decoding the legacy wire contract; the UI uses saved Access.
     var freeAgentModeAllowed = false
     var defaultAccess: CompanionPermissionLevel?
+    var quickSpawnContractVersion: Int?
+    var supportsQuickSpawnV2: Bool { (quickSpawnContractVersion ?? 0) >= 2 }
 
     func accessChoices(for orchestrator: String) -> [CompanionAccessChoice] {
         let allowed = options.orchestrator(orchestrator)?.accessLevels ?? []

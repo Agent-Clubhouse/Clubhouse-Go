@@ -8,6 +8,45 @@ import Darwin
 
 /// All reports, enrollment, defaults and desktop traffic are synthetic and local to this test.
 @MainActor final class CompanionSceneOwnershipTests: XCTestCase {
+    func testBackgroundFlushesTheLatestDraftBeforeSuspensionAndReload() async throws {
+        let suite = "go-draft-background-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let clock = ClubhouseGo.AnnexManualClock(origin: Date(timeIntervalSince1970: 0))
+        let persistence = SceneDraftPersistence()
+        let store = CompanionStore(service: CompanionPreviewService(), draftPersistence: persistence, clock: clock.clock)
+        let preferences = CompanionPreferences(defaults: defaults)
+        CompanionSceneTestSupport.makeStoreAndPreferences = { (store, preferences) }
+        var restoredRegistrations = false
+        CompanionSceneTestSupport.restoreRegistrations = { restoredRegistrations = true; return [] }
+        let owner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false) }
+        let runtime = owner.value
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIHostingController(rootView: CompanionAppRoot(runtimeLifetime: owner).environment(\.scenePhase, .active))
+        window.rootViewController = controller; window.makeKeyAndVisible()
+        defer {
+            window.rootViewController = nil; window.isHidden = true; previous?.makeKey()
+            store.stop()
+            CompanionSceneTestSupport.makeStoreAndPreferences = nil
+            CompanionSceneTestSupport.restoreRegistrations = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+        try await wait { restoredRegistrations && !runtime.isRestoring }
+        await runtime.lifecycle.settle()
+        let target = CompanionTarget(hostID: "synthetic", projectID: "draft", agentID: "worker")
+        let exact = "e\u{301} 👩🏽‍💻\nLast edit before background  "
+        store.drafts[target] = exact
+        await clock.waitForSleepers()
+        XCTAssertEqual(persistence.saveCount, 0)
+        controller.rootView = CompanionAppRoot(runtimeLifetime: owner).environment(\.scenePhase, .background)
+        try await wait { persistence.saveCount == 1 }
+        XCTAssertEqual(clock.now, Date(timeIntervalSince1970: 0), "The debounce clock never advanced")
+        let restored = CompanionStore(service: CompanionPreviewService(), draftPersistence: persistence)
+        defer { restored.stop() }
+        XCTAssertTrue(restored.drafts[target]?.utf8.elementsEqual(exact.utf8) == true)
+    }
+
     func testLiveConnectionTraceReservesBoundedLifecycleEvidenceWithoutIdentifiers() async throws {
         let source = AnnexTelemetry()
         source.setEnabled(true)
@@ -847,6 +886,14 @@ private extension Array where Element == SceneTransport {
 }
 
 nonisolated private enum SceneFixtureValues { static let expiry = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 86400) }
+
+@MainActor private final class SceneDraftPersistence: CompanionDraftPersistence {
+    var values: [CompanionTarget: String] = [:]
+    var saveCount = 0
+    func load() -> [CompanionTarget: String] { values }
+    func record(_ text: String?, for target: CompanionTarget) { values[target] = text }
+    func save(_ drafts: [CompanionTarget: String]) { saveCount += 1; values = drafts }
+}
 
 @MainActor private final class WeakSceneObject<Value: AnyObject> {
     nonisolated deinit {}
