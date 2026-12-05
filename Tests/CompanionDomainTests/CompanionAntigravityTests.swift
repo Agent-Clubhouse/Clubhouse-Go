@@ -24,4 +24,23 @@ import Testing
         let details = CompanionAgentDetails(agent: agent)
         #expect(details.runsOn == "Antigravity CLI")
     }
+    @Test func nativeSessionHistorySupportOverridesOnlyTheProviderFallback() {
+        var agent = CompanionPreviewService.hosts(now: .now)[0].projects[0].agents[0]
+        agent.orchestrator = "antigravity-cli"
+        #expect(agent.nativeSessionHistoryUnavailable)
+        #expect(agent.nativeSessionHistoryMessage?.contains("Clubhouse chat records") == true)
+        agent.sessionHistory = .supported
+        #expect(!agent.nativeSessionHistoryUnavailable)
+        agent.orchestrator = "sample-provider"
+        agent.sessionHistory = .unsupported
+        #expect(agent.nativeSessionHistoryUnavailable)
+        agent.sessionHistory = nil
+        #expect(!agent.nativeSessionHistoryUnavailable)
+    }
+
+    @Test func desktopCustomLabelsStillWinAndUnknownChoicesSurvive() {
+        #expect(CompanionProviderIdentity.label("antigravity-cli", reported: "Other") == "Antigravity CLI")
+        #expect(CompanionProviderIdentity.label("antigravity-cli", reported: "Sample agy install") == "Sample agy install")
+        #expect(CompanionProviderIdentity.label("sample-provider", reported: "Sample custom CLI") == "Sample custom CLI")
+    }
 }

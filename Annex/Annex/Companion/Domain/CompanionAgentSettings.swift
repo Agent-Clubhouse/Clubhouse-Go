@@ -345,7 +345,7 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
     var autoSleepSummary: String { idleSleep.value.summary(appMinutes: appIdleMinutes) }
     var orchestratorName: String {
         let id = orchestrator.value ?? resolvedOrchestrator
-        return options.orchestrator(id)?.displayName ?? id
+        return CompanionProviderIdentity.label(id, reported: options.orchestrator(id)?.displayName)
     }
     var modelLabel: String {
         options.models(for: orchestrator.value ?? resolvedOrchestrator, keeping: model.value).first { $0.id == model.value }?.label ?? model.value

@@ -2087,7 +2087,7 @@ import ClubhouseTransport
         host.dispatcher = dispatcherState(hostID: hostID, icons: agentIcons, meta: payload["agentsMeta"])
         if case .object(let orchestrators)? = payload["orchestrators"] {
             host.providers = orchestrators.map { id, value in
-                CompanionProvider(id: id, name: value["displayName"]?.string ?? value["shortName"]?.string ?? id)
+                CompanionProvider(id: id, name: CompanionProviderIdentity.label(id, reported: value["displayName"]?.string ?? value["shortName"]?.string))
             }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
         hosts[hostID] = host
@@ -2133,6 +2133,7 @@ import ClubhouseTransport
         if case .bool(let has)? = value["hasSession"] { agent.hasSession = has }
         agent.branch = value["branch"]?.string
         agent.orchestrator = value["orchestrator"]?.string
+        agent.sessionHistory = (value["sessionHistory"] ?? meta?["sessionHistory"])?.string.flatMap(CompanionSessionHistorySupport.init(rawValue:))
         agent.routing = capabilities[target.hostID]?.supportsHelperRouting == true ? CompanionHelperRoutingDecision(json: value["routing"]) : nil
         if !isQuick { agent.parentAgentID = value["parentAgentId"]?.string }
         agent.session = projection.map(\.session)

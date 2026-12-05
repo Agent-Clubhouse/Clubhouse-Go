@@ -513,6 +513,7 @@ struct CompanionAgent: Identifiable, Sendable, Equatable {
     /// The snapshot's branch and CLI id, for Agent details.
     var branch: String? = nil
     var orchestrator: String? = nil
+    var sessionHistory: CompanionSessionHistorySupport? = nil
     /// What the agent's chat session reported about itself. Nil without one.
     var session: CompanionSessionFacts? = nil
     /// Model, effort and permission level, while a live session runs on a desktop that offers them. Nil hides the controls.
