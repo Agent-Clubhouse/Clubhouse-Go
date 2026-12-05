@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import UIKit
+import ObjectiveC
 @testable import ClubhouseGo
 
 /// Uses UIKit input directly to distinguish composer/binding loss from synthesized keyboard delivery.
@@ -13,6 +14,10 @@ import UIKit
         private var reportedLoss = false
         private var reportedEndEditing = false
         var focusLosses = 0
+        var stage = "setup"
+        private var mutationPatches: [(Method, IMP, IMP)] = []
+        private var mutationSamples = 0
+        private var reportedBackwardSelection = false
 
         init(window: UIWindow) {
             self.window = window
@@ -25,7 +30,72 @@ import UIKit
             }
         }
 
-        func stop() { NotificationCenter.default.removeObserver(self) }
+        func stop() {
+            NotificationCenter.default.removeObserver(self)
+            for (method, original, replacement) in mutationPatches.reversed() {
+                method_setImplementation(method, original)
+                imp_removeBlock(replacement)
+            }
+            mutationPatches = []
+        }
+
+        /// Diagnostic-only forwarding overrides. No refocus, selection, text or delegate writes.
+        func traceNativeMutations(of input: UITextView) {
+            let type: AnyClass = object_getClass(input) ?? UITextView.self
+            func install(_ name: String, make: (Selector, IMP) -> IMP) {
+                let selector = NSSelectorFromString(name)
+                guard let inherited = class_getInstanceMethod(type, selector) else { return }
+                let original = method_getImplementation(inherited)
+                let replacement = make(selector, original)
+                if !class_addMethod(type, selector, replacement, method_getTypeEncoding(inherited)) {
+                    method_setImplementation(inherited, replacement)
+                }
+                if let installed = class_getInstanceMethod(type, selector) {
+                    mutationPatches.append((installed, original, replacement))
+                }
+            }
+            for name in ["setText:", "setAttributedText:", "setSelectedTextRange:"] {
+                install(name) { selector, original in
+                    let call = unsafeBitCast(original, to: (@convention(c) (AnyObject, Selector, AnyObject?) -> Void).self)
+                    let block: @convention(block) (AnyObject, AnyObject?) -> Void = { [weak self] object, value in
+                        MainActor.assumeIsolated {
+                            let view = object as? UITextView
+                            let before = view?.selectedRange
+                            let length = view?.text.utf16.count ?? 0
+                            call(object, selector, value)
+                            if let view, view === self?.input { self?.mutation(name, before: before, previousLength: length, view: view) }
+                        }
+                    }
+                    return imp_implementationWithBlock(block)
+                }
+            }
+            install("setSelectedRange:") { selector, original in
+                let call = unsafeBitCast(original, to: (@convention(c) (AnyObject, Selector, NSRange) -> Void).self)
+                let block: @convention(block) (AnyObject, NSRange) -> Void = { [weak self] object, range in
+                    MainActor.assumeIsolated {
+                        let view = object as? UITextView
+                        let before = view?.selectedRange
+                        let length = view?.text.utf16.count ?? 0
+                        call(object, selector, range)
+                        if let view, view === self?.input { self?.mutation("setSelectedRange:", before: before, previousLength: length, view: view) }
+                    }
+                }
+                return imp_implementationWithBlock(block)
+            }
+        }
+
+        private func mutation(_ name: String, before: NSRange?, previousLength: Int, view: UITextView) {
+            guard let before, before != view.selectedRange else { return }
+            let backward = view.text.utf16.count >= previousLength && view.selectedRange.location < before.location
+            if mutationSamples < 24 || (backward && !reportedBackwardSelection) {
+                mutationSamples += 1
+                print("COMPOSER_SELECTION event=\(name) stage=\(stage) before=\(before) after=\(view.selectedRange) oldLength=\(previousLength) length=\(view.text.utf16.count) focused=\(view.isFirstResponder)")
+            }
+            if backward && !reportedBackwardSelection {
+                reportedBackwardSelection = true
+                print("COMPOSER_SELECTION firstBackwardStack=\(Thread.callStackSymbols.prefix(18).joined(separator: " | "))")
+            }
+        }
 
         @objc private func notified(_ note: Notification) {
             if let textView = note.object as? UITextView, textView !== input { return }
@@ -92,6 +162,7 @@ import UIKit
         func find(_ view: UIView) -> UITextView? { (view as? UITextView) ?? view.subviews.lazy.compactMap(find).first }
         let input = try XCTUnwrap(find(window))
         diagnostics.input = input
+        diagnostics.traceNativeMutations(of: input)
         diagnostics.snapshot("before-native-focus")
         XCTAssertTrue(input.becomeFirstResponder())
         try await Task.sleep(for: .milliseconds(400))
@@ -100,10 +171,14 @@ import UIKit
         var expected = ""
         var retainedAll = true
         for (index, character) in text.enumerated() {
+            diagnostics.stage = "stream-\(index)"
             store.apply(.upsert(target, .message(.init(id: "typing-stream", role: .assistant,
                 text: String(repeating: "Stream **chunk**. ", count: index + 1), isStreaming: true)), sequence: 100 + index))
+            diagnostics.stage = "insert-\(index)"
             input.insertText(String(character)); expected.append(character)
+            diagnostics.stage = "layout-\(index)"
             window.layoutIfNeeded()
+            diagnostics.stage = "settle-\(index)"
             try await Task.sleep(for: .milliseconds(17))
             let focused = input.isFirstResponder
             diagnostics.observeFocus(focused, stage: "paced-\(index)")
