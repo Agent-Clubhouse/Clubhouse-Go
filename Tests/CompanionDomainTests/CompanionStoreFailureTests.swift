@@ -216,6 +216,73 @@ import Testing
         return value.resolution
     }
 
+    @Test(arguments: ["session", "epoch", "resolved"])
+    func queuedDenyCannotAnswerThePreviousPresentation(_ replacement: String) async throws {
+        let service = ScriptedCompanionService()
+        let store = makeStore(service, host: host { $0.controlEpoch = "before" })
+        let deny = CompanionApprovalOption(id: "deny", label: "Deny", kind: .rejectOnce)
+        var approval = self.approval
+        approval.options.append(deny)
+        store.apply(.timeline(target, items: [.approval(approval)], sequence: 1, reset: true, sessionID: "before"))
+        let queue = CompanionDecisionQueue(delay: .seconds(60)) { decision in
+            await store.respond(decision.presentation, option: decision.option)
+        }
+        queue.schedule(.init(approval: approval, option: deny, target: target, agentName: "Agent", epoch: "before", sessionID: "before"))
+        if replacement == "epoch" {
+            store.apply(.hosts([host { $0.controlEpoch = "after" }]))
+        } else {
+            var current = approval
+            if replacement == "resolved" { current.resolution = .allowed }
+            store.apply(.timeline(target, items: [.approval(current)], sequence: 2, reset: true,
+                                  sessionID: replacement == "session" ? "after" : "before"))
+        }
+        let current = store.conversation(for: target).items
+        await queue.send(approval.id)
+        #expect(service.responses.isEmpty)
+        #expect(store.conversation(for: target).items == current)
+        #expect(queue.pending.isEmpty)
+    }
+
+    @Test(arguments: ["resolved", "removed", "replaced"])
+    func staleApprovalCopiesCannotSendEvenDeny(_ replacement: String) async {
+        var approval = self.approval
+        approval.options.append(.init(id: "deny", label: "Deny", kind: .rejectOnce))
+        let service = ScriptedCompanionService()
+        let store = makeStore(service)
+        store.apply(.upsert(target, .approval(approval), sequence: 1))
+        var current = approval
+        switch replacement {
+        case "resolved": current.resolution = .allowed
+        case "replaced": current.summary = "Replacement with the same request id"
+        default: break
+        }
+        let items: [CompanionTimelineItem] = replacement == "removed" ? [] : [.approval(current)]
+        store.apply(.timeline(target, items: items, sequence: 2, reset: true, sessionID: "current"))
+        for option in approval.options {
+            await store.respond(approval, option: option, target: target)
+        }
+        #expect(service.responses.isEmpty)
+        #expect(store.conversation(for: target).items == items)
+    }
+
+    @Test(arguments: ["resolved", "removed", "replaced"])
+    func staleQuestionCopiesCannotSendOrResurrect(_ replacement: String) async {
+        let service = ScriptedCompanionService()
+        let store = makeStore(service)
+        store.apply(.upsert(target, .question(question), sequence: 1))
+        var current = question
+        switch replacement {
+        case "resolved": current.resolution = .answered
+        case "replaced": current.prompts[0].text = "Replacement with the same question id"
+        default: break
+        }
+        let items: [CompanionTimelineItem] = replacement == "removed" ? [] : [.question(current)]
+        store.apply(.timeline(target, items: items, sequence: 2, reset: true, sessionID: "current"))
+        await store.answer(question, answers: ["color": .choices(["red"])], target: target)
+        #expect(service.answered.isEmpty)
+        #expect(store.conversation(for: target).items == items)
+    }
+
     @Test func pinnedDecisionQueueIsChronologicalBoundedAndKeepsSubmitting() {
         var second = approval; second.id = "second"; second.resolution = .submitting
         var expired = approval; expired.id = "expired"; expired.deadline = .distantPast

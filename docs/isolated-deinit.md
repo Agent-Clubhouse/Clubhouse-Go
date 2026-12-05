@@ -272,3 +272,5 @@ explicitly on MainActor; Store's empty ARC-only deinit and concrete constructors
 Trust UUIDs are host-keyed. A String host-ID set blocks new stat leases while replacement
 pairing credentials are being registered; completing registration rotates that host's UUID
 again. Pairing or epoch changes leave unrelated hosts' metadata intact.
+
+For #821, `CompanionDecisionQueue.Pending` retains optional String epoch/session witnesses. Its production commit still captures only the reviewed UI-free Store, and passes a value presentation. No UI owner or teardown effect is added.
