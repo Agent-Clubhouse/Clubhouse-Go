@@ -47,7 +47,9 @@ struct CompanionMarkdownTable: Equatable, Sendable {
 
 enum CompanionMarkdown {
     nonisolated static func markup(_ text: String) -> Document {
-        Document(parsing: CompanionTextLinks.markdownSource(text))
+        let source = CompanionTextLinks.markdownSource(text)
+        CompanionStreamWork.record?(.parsedBytes(source.utf8.count))
+        return Document(parsing: source)
     }
 
     /// Plain message bodies share the bounded parse cache but retain their original visible source.

@@ -1,0 +1,152 @@
+import Foundation
+import Testing
+@testable import CompanionDomain
+
+@Suite(.serialized) @MainActor struct CompanionStreamingWorkTests {
+    private func prefixes(_ source: String, chunk: Int) -> [String] {
+        let bytes = Array(source.utf8)
+        var end = 0, result: [String] = []
+        while end < bytes.count {
+            var next = min(end + chunk, bytes.count)
+            while next < bytes.count && bytes[next] & 0xc0 == 0x80 { next -= 1 }
+            if next == end { next = min(end + 4, bytes.count); while next < bytes.count && bytes[next] & 0xc0 == 0x80 { next += 1 } }
+            result.append(String(decoding: bytes.prefix(next), as: UTF8.self)); end = next
+        }
+        return result
+    }
+
+    /// An independent byte signature supplements Equatable, whose Strings allow canonical equivalence.
+    private func bytes(_ blocks: [CompanionMarkdownBlock]) throws -> Data {
+        func runs(_ value: AttributedString) -> [[Any]] {
+            value.runs.map { [String(value[$0.range].characters), $0.inlinePresentationIntent?.rawValue ?? 0, $0.link?.absoluteString ?? ""] }
+        }
+        func block(_ value: CompanionMarkdownBlock) -> [Any] {
+            switch value {
+            case .paragraph(let text): ["p", runs(text)]
+            case .heading(let level, let text): ["h", level, runs(text)]
+            case .plain(let source): ["raw", source]
+            case .rule: ["hr"]
+            case .code(let language, let code): ["code", language ?? "", code]
+            case .quote(let children): ["quote", children.map(block)]
+            case .list(let list): ["list", list.start ?? -1, list.items.map { [$0.checkbox.map { $0 == .checked ? "checked" : "unchecked" } ?? "", $0.blocks.map(block)] as [Any] }]
+            case .table(let table): ["table", table.markdown, table.alignments.map { String(describing: $0) }, table.header.map(runs), table.rows.map { $0.map(runs) }]
+            }
+        }
+        return try JSONSerialization.data(withJSONObject: blocks.map(block), options: [.sortedKeys])
+    }
+
+    private func check(_ source: String, id: String, streaming: Bool, counter: StreamWorkCounter? = nil) throws {
+        let actual = CompanionStreamWork.$record.withValue(counter.map { count in { count.record($0) } }) {
+            CompanionMessageSlices.slices(messageID: id, text: source, streaming: streaming, budget: 350)
+        }
+        let oracle = CompanionMarkdown.parse(source, streaming: streaming)
+        let groups = CompanionMessageSlices.split(oracle.blocks, budget: 350)
+        let expected = groups.enumerated().map { index, group in
+            CompanionMessageSlice(id: index == 0 ? id : "\(id)#\(index)", index: index, isLast: index == groups.count - 1,
+                                  continuesBlock: group.continuesBlock, blocks: group.blocks)
+        }
+        #expect(actual == expected)
+        #expect(try bytes(actual.flatMap(\.blocks)) == bytes(expected.flatMap(\.blocks)))
+    }
+
+    @Test func boundedStructuredStreamsParseAtMostThreeTimesTheirFinalBytes() throws {
+        // Explicit bounded benchmark contract: 128/256/512-byte transport chunks; short settled
+        // paragraphs, four-item lists and closed fenced code. Unbounded blocks/reference syntax
+        // have separate correctness/fallback coverage, not a universal linear-parse claim.
+        for chunk in [128, 256, 512] {
+            let paragraphs = (0..<480).map { "Paragraph \($0) for chunk \(chunk): **Keep** the café and e\u{301} text exact while the next short sentence arrives.\n\n" }.joined()
+            let structured = (0..<300).map { "Section \($0), chunk \(chunk).\n\n- first small item\n- second **bold** item\n- third `code` item\n- fourth item\n\nNext paragraph.\n\n```swift\nlet count = \($0)\nprint(count)\n```\n\n" }.joined()
+            for (name, source) in [("paragraphs", paragraphs), ("structured", structured)] {
+                let counter = StreamWorkCounter(), id = "work-\(name)-\(chunk)"
+                let chunks = prefixes(source, chunk: chunk)
+                for prefix in chunks { try check(prefix, id: id, streaming: true, counter: counter) }
+                try check(source, id: id, streaming: false, counter: counter)
+                let work = counter.snapshot
+                print("STREAM_PARSE_BENCH kind=\(name) chunk=\(chunk) L=\(source.utf8.count) requests=\(chunks.count + 1) parsed=\(work.parsed) fallbacks=\(work.fallbacks)")
+                #expect(work.parsed > 0)
+                #expect(work.parsed <= 3 * source.utf8.count)
+            }
+        }
+    }
+
+    @Test func everyIntermediateRenderMatchesAFullParseAcrossAmbiguousBoundaries() throws {
+        let sources = [
+            "Intro **bold**.\n\nTitle\n---\n\n| a | b |\n|---|---|\n| é | x |\n\nAfter.",
+            "- one\n\n- two\n\n1. three\n\n1. four\n\n1\n. five\n\nEnd.",
+            "- one\n\n1" + ". two\n\n> quote\n>\n> continued\n\n    code\n\nNext.",
+            "Paragraph\n\n```swift\n\n| not a table |\nlet values = [1, 2]\n```\n\nAfter.",
+            "Intro\n\n```\nx\n```\n| table |\n|---|\n| y |\n\nDone.",
+            "Use [later] and ![image][later].\n\nText.\n\n[later]: https://example.com \"Title\"\n",
+            "First.\n\n> [id]: /path\n\nUse [id].\n\nLast.",
+            "A <details>\n\n<details>\n<summary>More</summary>\n\ninside\n\n</details>\n\nAfter.",
+            "É e\u{301} 👩🏽‍💻 **format**.\r\n\r\nNext _paragraph_ https://example.com/a?x=1&y=2.\r\n",
+            "Links https://example.com/path_(one), **https://example.com/q**.\n\nNext.\n\nEnd.",
+            String(repeating: "A long **open** paragraph without a block boundary. ", count: 380)
+        ]
+        for (index, source) in sources.enumerated() {
+            for chunk in [1, 7, 127] {
+                // The large unbounded fallback uses realistic chunks rather than a quadratic test workload.
+                if source.utf8.count > 4_000 && chunk < 127 { continue }
+                let id = "correct-\(index)-\(chunk)"
+                for prefix in prefixes(source, chunk: chunk) { try check(prefix, id: id, streaming: true) }
+                try check(source, id: id, streaming: false)
+            }
+        }
+    }
+
+    @Test func replacementShorteningAndCanonicalButByteDifferentSourceDoNotReuseStaleBlocks() throws {
+        for source in ["Original.\n\nTail", "Different.\n\nTail", "Short", "é\n\nTail", "e\u{301}\n\nTail", "e\u{301}\n\nTail appended", ""] {
+            try check(source, id: "reused-session-id", streaming: true)
+            try check(source, id: "reused-session-id", streaming: false)
+        }
+    }
+
+    @Test func deltasInFiveThousandItemsUseConstantIDWorkAndKeepOldSnapshots() {
+        let target = CompanionTarget(hostID: "host", projectID: "project", agentID: "agent")
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let items: [CompanionTimelineItem] = (0..<5_000).map { .message(.init(id: "m\($0)", role: .assistant, text: "Original", isStreaming: $0 == 4_999)) }
+        store.apply(.timeline(target, items: items, sequence: 1, reset: true, sessionID: "session"))
+        let frozen = store.conversation(for: target)
+        let counter = StreamWorkCounter()
+        CompanionStreamWork.$record.withValue({ counter.record($0) }) {
+            for seq in 2...101 { store.apply(.textDelta(target, messageID: "m4999", text: " x", sequence: seq)) }
+            store.apply(.streamFinished(target, messageID: "m4999", sequence: 102))
+        }
+        print("STREAM_ID_BENCH items=5000 updates=101 comparisons=\(counter.snapshot.comparisons)")
+        #expect(counter.snapshot.comparisons <= 101)
+        guard case .message(let old) = frozen.items[4_999], case .message(let current) = store.conversation(for: target).items[4_999] else { Issue.record("Missing reply"); return }
+        #expect(old.text == "Original")
+        #expect(current.text == "Original" + String(repeating: " x", count: 100))
+        #expect(!current.isStreaming)
+    }
+
+    @Test func messageIndexPreservesFirstDeltaLastUpsertAndRebuildsAfterHistoryReplacement() {
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        store.apply(.timeline(target, items: [.message(.init(id: "same", role: .assistant, text: "first")), .message(.init(id: "same", role: .assistant, text: "last"))], sequence: 1, reset: true, sessionID: "old"))
+        store.apply(.textDelta(target, messageID: "same", text: " delta", sequence: 2))
+        store.apply(.upsert(target, .message(.init(id: "same", role: .assistant, text: "upsert")), sequence: 3))
+        let texts = store.conversation(for: target).items.compactMap { if case .message(let m) = $0 { m.text } else { nil } }
+        #expect(texts == ["first delta", "upsert"])
+        store.apply(.timeline(target, items: [.message(.init(id: "different", role: .assistant, text: "new"))], sequence: 4, reset: true, sessionID: "new"))
+        store.apply(.textDelta(target, messageID: "same", text: "created", sequence: 5))
+        store.apply(.streamFinished(target, messageID: "same", sequence: 6))
+        #expect(store.conversation(for: target).items.count == 2)
+        guard case .message(let last) = store.conversation(for: target).items.last else { Issue.record("Missing appended reply"); return }
+        #expect(last.text == "created" && !last.isStreaming)
+    }
+}
+
+private final class StreamWorkCounter: @unchecked Sendable {
+    struct Counts { var parsed = 0; var comparisons = 0; var fallbacks = 0 }
+    private let lock = NSLock()
+    private var counts = Counts()
+    func record(_ event: CompanionStreamWork.Event) {
+        lock.withLock {
+            switch event { case .parsedBytes(let n): counts.parsed += n; case .messageIDComparison: counts.comparisons += 1; case .fallback: counts.fallbacks += 1 }
+        }
+    }
+    var snapshot: Counts { lock.withLock { counts } }
+}

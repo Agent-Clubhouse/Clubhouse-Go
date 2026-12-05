@@ -2474,7 +2474,7 @@ import Observation
         case .textDelta(let target, let messageID, let text, let sequence):
             guard accept(sequence, for: target) else { return }
             var items = conversation(for: target).items
-            if let index = items.firstIndex(where: { $0.id == "message:\(messageID)" }), case .message(var message) = items[index] {
+            if let index = items.firstIndex(where: { CompanionStreamWork.record?(.messageIDComparison); return $0.id == "message:\(messageID)" }), case .message(var message) = items[index] {
                 message.text += text
                 message.isStreaming = true
                 items[index] = .message(message)
@@ -2485,7 +2485,7 @@ import Observation
         case .streamFinished(let target, let messageID, let sequence):
             guard accept(sequence, for: target) else { return }
             var items = conversation(for: target).items
-            if let index = items.firstIndex(where: { $0.id == "message:\(messageID)" }), case .message(var message) = items[index] {
+            if let index = items.firstIndex(where: { CompanionStreamWork.record?(.messageIDComparison); return $0.id == "message:\(messageID)" }), case .message(var message) = items[index] {
                 message.isStreaming = false
                 items[index] = .message(message)
                 conversations[target, default: .init()].items = items
