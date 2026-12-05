@@ -42,28 +42,30 @@ import Testing
         store.shutdown()
     }
 
-    @Test(arguments: ["history", "timeline", "reset"])
-    func authoritativeRecoveryRechecksPendingWriteWithoutItsCompletionEvent(_ recovery: String) async throws {
+    @Test(arguments: ["history", "timeline", "reset", "reset-without-tool"], [false, true])
+    func authoritativeRecoveryRechecksPendingWriteWithoutItsCompletionEvent(_ recovery: String, _ missingPredatesTool: Bool) async throws {
         let (store, service, target) = await fixture()
         let scope = try #require(store.fileStatScope(for: target))
         let path = "created-after-stat.md"
         var tool = CompanionTool(id: "lost-completion", name: "apply_patch", summary: "Create file", output: nil,
                                  state: .running, images: [.file(path)])
-        store.apply(.upsert(target, .tool(tool), sequence: nil))
         service.missingPaths.insert(path)
+        if missingPredatesTool { await store.requestFileStats([path], in: scope) }
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
         await store.requestFileStats([path], in: scope)
         #expect(!store.confirmedFilePaths(in: scope).contains(path))
         await store.requestFileStats([path], in: scope)
         #expect(service.requests.count == 1, "Pending writes must not trigger retries on render")
         service.missingPaths.remove(path)
         tool.state = .completed
-        let items: [CompanionTimelineItem] = [.tool(tool), .message(.init(id: "later", role: .assistant, text: path))]
+        let mention = CompanionTimelineItem.message(.init(id: "later", role: .assistant, text: path))
+        let items: [CompanionTimelineItem] = recovery == "reset-without-tool" && !missingPredatesTool ? [mention] : [.tool(tool), mention]
         // Deliberately never deliver a completed-tool upsert.
         if recovery == "history" {
             service.items = items
             await store.load(target, force: true)
         } else {
-            store.apply(.timeline(target, items: items, sequence: 10, reset: recovery == "reset", sessionID: service.sessionID))
+            store.apply(.timeline(target, items: items, sequence: 10, reset: recovery.hasPrefix("reset"), sessionID: service.sessionID))
         }
         #expect(store.fileStatScope(for: target) == scope, "Recovery must exercise the same-session cache")
         await store.requestFileStats([path], in: scope)

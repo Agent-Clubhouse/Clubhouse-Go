@@ -473,6 +473,29 @@ import Observation
             fileStatWork[scope]?.cache.invalidateMissing(paths)
         }
     }
+    private static func filePaths(in items: [CompanionTimelineItem], completed: Bool) -> Set<String> {
+        Set(items.flatMap { item -> [String] in
+            guard case .tool(let tool) = item,
+                  completed ? tool.state == .completed : tool.state == .running else { return [] }
+            return CompanionContentReference.references(in: item).flatMap { reference -> [String] in
+                guard case .file = reference else { return [] }
+                return reference.statPaths()
+            }
+        })
+    }
+    private func reconcileFileStatsAfterHistory(_ previous: [CompanionTimelineItem], target: CompanionTarget) {
+        let items = conversation(for: target).items
+        let previouslyCompleted = Set(previous.compactMap { item -> String? in
+            guard case .tool(let tool) = item, tool.state == .completed else { return nil }
+            return item.id
+        })
+        let newlyCompleted = items.filter { !previouslyCompleted.contains($0.id) }
+        let paths = Self.filePaths(in: newlyCompleted, completed: true)
+        for scope in Array(fileStatWork.keys) where scope.target == target {
+            fileStatWork[scope]?.cache.invalidateProvisionalMissing()
+            fileStatWork[scope]?.cache.invalidateMissing(paths)
+        }
+    }
     private func releaseFileStatLease(_ lease: UUID, in scope: CompanionFileStatScope) {
         guard fileStatWork[scope]?.requests.removeValue(forKey: lease) != nil else { return }
         if fileStatWork[scope]?.requests.isEmpty == true {
@@ -498,7 +521,10 @@ import Observation
             do { confirmed = try await service.statFiles(batch, target: scope.target) }
             catch { confirmed = [] } // unavailable remains plain text, without retry storms
             guard !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation else { return }
-            fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation, authority: authority)
+            let current = conversation(for: scope.target)
+            let pendingWrites = scope.sessionID == current.sessionID ? Self.filePaths(in: current.items, completed: false) : []
+            fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation, authority: authority,
+                                               provisional: pendingWrites)
             let next = fileStatWork[scope]?.cache.confirmedPaths ?? []
             if (confirmedFileStats[scope] ?? []) != next { confirmedFileStats[scope] = next }
         }
@@ -660,6 +686,7 @@ import Observation
             var history = try await service.history(for: target)
             guard historyGenerations[target] == generation else { return }
             var current = conversation(for: target)
+            let previousItems = current.items
             if current.sessionID != history.sessionID { clearFullReviews(target) }
             contentRoots[target] = history.contentRoots
             if let capabilities = history.capabilities { setCapabilities(capabilities, for: target) }
@@ -693,6 +720,7 @@ import Observation
             }
             current.historyRevision = UUID()
             conversations[target] = current
+            reconcileFileStatsAfterHistory(previousItems, target: target)
             refreshHomeDecisionItems(current.items, for: target)
             reconcileDecisionNotices(authoritativeTarget: replacesHistory ? target : nil)
         } catch {
@@ -2470,7 +2498,9 @@ import Observation
                 }
                 return item
             }
+            let previousItems = conversation(for: target).items
             conversations[target, default: .init()].items = merged + local
+            reconcileFileStatsAfterHistory(previousItems, target: target)
             refreshHomeDecisionItems(merged + local, for: target)
             conversations[target, default: .init()].historyRevision = UUID()
             conversations[target, default: .init()].lastSequence = sequence

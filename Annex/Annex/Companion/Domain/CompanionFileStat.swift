@@ -9,6 +9,7 @@ struct CompanionFileStatCache: Sendable {
     static let capacity = 2_000
     private var answers: [String: Bool] = [:]
     private var pending: [String: UUID] = [:]
+    private var provisionalMissing: Set<String> = []
     private var generation = UUID()
     mutating func begin() -> UUID {
         pending.removeAll(); generation = UUID(); return generation
@@ -24,10 +25,16 @@ struct CompanionFileStatCache: Sendable {
     @discardableResult mutating func invalidateMissing(_ paths: Set<String>) -> Bool {
         var changed = false
         for path in paths {
+            provisionalMissing.remove(path)
             if answers[path] == false { answers[path] = nil; changed = true }
             if pending.removeValue(forKey: path) != nil { changed = true }
         }
         return changed
+    }
+    /// Keep a pending write's missing answer render-stable, but never durable
+    /// across an authoritative history refresh that may replace its lost completion.
+    mutating func invalidateProvisionalMissing() {
+        invalidateMissing(provisionalMissing)
     }
     func authority(for paths: [String]) -> [String: UUID] {
         pending.filter { paths.contains($0.key) }
@@ -41,12 +48,14 @@ struct CompanionFileStatCache: Sendable {
         }
         return batch
     }
-    mutating func complete(_ paths: [String], confirmed: Set<String>, generation token: UUID, authority: [String: UUID]? = nil) {
+    mutating func complete(_ paths: [String], confirmed: Set<String>, generation token: UUID, authority: [String: UUID]? = nil, provisional pathsBeingWritten: Set<String> = []) {
         guard token == generation else { return }
         for path in paths {
             guard let pendingToken = pending[path], authority == nil || authority?[path] == pendingToken else { continue }
             pending[path] = nil
             answers[path] = confirmed.contains(path)
+            if !confirmed.contains(path), pathsBeingWritten.contains(path) { provisionalMissing.insert(path) }
+            else { provisionalMissing.remove(path) }
         }
     }
 }

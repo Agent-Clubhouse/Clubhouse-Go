@@ -147,3 +147,23 @@ import Testing
     cache.complete(next, confirmed: Set(next), generation: generation, authority: current)
     #expect(cache.isConfirmed("written.md") && cache.isConfirmed("other.md"))
 }
+
+@Test func provisionalMissingAnswersWaitForRecoveryWithoutRetryingOnRender() {
+    var cache = CompanionFileStatCache()
+    let generation = cache.begin()
+    let paths = cache.nextBatch(["writing.md", "absent.md", "exists.md"], generation: generation)
+    cache.complete(paths, confirmed: ["exists.md"], generation: generation, provisional: ["writing.md"])
+    #expect(cache.hasAnswer("writing.md"))
+    #expect(!cache.isConfirmed("writing.md"))
+    let renderBatch = cache.nextBatch(paths, generation: generation)
+    #expect(renderBatch.isEmpty, "Provisional must not mean a per-render retry")
+    cache.invalidateProvisionalMissing()
+    #expect(!cache.hasAnswer("writing.md"))
+    #expect(cache.hasAnswer("absent.md"), "Unrelated missing answers remain durable")
+    #expect(cache.isConfirmed("exists.md"))
+    let recoveryBatch = cache.nextBatch(paths, generation: generation)
+    #expect(recoveryBatch == ["writing.md"])
+    cache.complete(recoveryBatch, confirmed: ["writing.md"], generation: generation)
+    cache.invalidateProvisionalMissing()
+    #expect(cache.isConfirmed("writing.md"))
+}
