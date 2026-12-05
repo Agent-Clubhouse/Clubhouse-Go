@@ -252,7 +252,7 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
         return agent
     }
     var dispatcherDisplayName: String { dispatcherAgent?.displayName ?? CompanionDispatcher.name }
-    /// Every listed agent, including a Dispatcher retained under the MCP-off contract.
+    /// Every listed agent, including the enabled Dispatcher.
     var allAgents: [CompanionAgent] { projects.flatMap(\.agents) + (dispatcherAgent.map { [$0] } ?? []) }
     /// The agent behind a target: in its project, or the Dispatcher.
     func agent(for target: CompanionTarget) -> CompanionAgent? {

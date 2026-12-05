@@ -117,7 +117,6 @@ extension CompanionPreviewService {
       ],
       "reasons": [
         "explicit_request",
-        "persona_pinned",
         "preset_on_cli",
         "only_candidate",
         "lower_pressure",

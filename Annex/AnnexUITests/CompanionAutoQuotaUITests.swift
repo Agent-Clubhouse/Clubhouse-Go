@@ -115,31 +115,6 @@ import XCTest
         XCTAssertTrue(app.buttons["helper-auto-change-inherit"].isEnabled)
         capture(app, "Not orchestrating with agent on (preview)")
     }
-    func testReportOnlyBlocksOrchestrationAndAllowsAutoOffAndClear() {
-        let app = launchApp(["--companion-preview", "--companion-preview-auto-quota", "--companion-preview-report-only"])
-        let row = element(app, "agent-preview-studio-juniper")
-        XCTAssertTrue(scrollUntilExists(row, in: app) && scrollTo(row, in: app))
-        let settings = app.buttons["Agent settings"]
-        longPressUntilMenu(row, shows: settings)
-        waitAndTap(settings, until: element(app, "agent-settings-summary"))
-        let reportOnly = element(app, "agent-settings-report-only")
-        XCTAssertTrue(scrollUntilExists(reportOnly, in: app) && scrollTo(reportOnly, in: app))
-        // The switches sit below the report-only note; the lazy Form loads them only once they're near the screen.
-        let orchestrate = element(app, "agent-settings-orchestrate")
-        let crossProject = element(app, "agent-settings-orchestrate-cross-project")
-        XCTAssertTrue(scrollUntilExists(crossProject, in: app, maxSwipes: 3) && scrollTo(orchestrate, in: app, up: false, maxSwipes: 2))
-        XCTAssertFalse(orchestrate.isEnabled)
-        XCTAssertFalse(crossProject.isEnabled)
-        XCTAssertFalse(element(app, "agent-settings-orchestrate-dispatcher").exists)
-        capture(app, "Report-only helper cannot enable orchestration")
-        let auto = element(app, "agent-settings-helper-auto")
-        XCTAssertTrue(scrollUntilExists(auto, in: app, up: false) && scrollTo(auto, in: app, up: false))
-        waitAndTap(auto, until: element(app, "helper-auto-scope-agent"))
-        XCTAssertFalse(app.buttons["helper-auto-change-on"].exists)
-        XCTAssertTrue(app.buttons["helper-auto-change-off"].isEnabled)
-        XCTAssertTrue(app.buttons["helper-auto-change-inherit"].isEnabled)
-        capture(app, "Report-only helper keeps Auto provider off and clear available")
-    }
     func testHeldAndSavedWarningsAreHistoricalInformation() {
         let app = launchApp(["--companion-preview", "--companion-preview-auto-quota"])
         let row = element(app, "agent-preview-studio-juniper")

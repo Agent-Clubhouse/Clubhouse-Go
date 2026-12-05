@@ -36,10 +36,9 @@ import ClubhouseTransport
     private var buffers: [CompanionTarget: [AnnexJSON]] = [:]
     private var historyGenerations: [CompanionTarget: UUID] = [:]
     private var quickCatalog: [String: AnnexJSON] = [:]
-    /// The snapshot's Dispatcher record, retained for MCP-off and catalog refreshes; REST catalogs never list it.
+    /// The snapshot's Dispatcher record, retained for catalog refreshes; REST catalogs never list it.
     private var dispatcherCatalog: [String: AnnexJSON] = [:]
-    /// Recognized MCP-off metadata, from the snapshot, change event or capability refresh.
-    /// The Dispatcher's on/off and flag per host, from capabilities and each `dispatcher:changed`.
+    /// The Dispatcher's enabled state per host, from capabilities and each `dispatcher:changed`.
     private var dispatcherEnabled: [String: Bool] = [:]
     /// Hosts whose snapshot says `ptyHost.platform == "win32"`, for matching content roots.
     private var windowsHosts: Set<String> = []
@@ -1411,7 +1410,6 @@ import ClubhouseTransport
         let agent = agentID.flatMap { id in other?.allAgents.first { $0.id.agentID == id } }
         return .wrongMachine(.init(machine: machine, machineName: other?.name, agentName: agent?.name, target: agent?.id))
     }
-    /// The off-state allowlist never authorizes a start, a wake, settings changes or enable=true.
 
     /// What a receipt means for the user: nil when the command was dispatched. Image refusals keep their own recovery.
     nonisolated static func receiptError(_ receipt: AnnexCommandReceipt, attachmentCount: Int = 0) -> Error? {
@@ -2896,7 +2894,7 @@ import ClubhouseTransport
         dispatcher["agent"] = .object(agent)
         dispatcherCatalog[hostID] = .object(dispatcher)
     }
-    /// Change events and receipts preserve MCP-off records; legacy turn-off still removes their caches.
+    /// Change events and receipts retain enabled identity; switching off removes its caches.
     private func applyDispatcherChange(enabled: Bool, agentID: String?, agent: AnnexJSON? = nil, hostID: String) {
         guard capabilities[hostID]?.supportsDispatcher == true || !knownCapabilities.contains(hostID) else { return }
         dispatcherEnabled[hostID] = enabled
