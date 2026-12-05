@@ -1502,6 +1502,14 @@
           "producers": {}
         }
       ]
+    },
+    "Annex/Annex/Companion/Adapters/CompanionAntigravityPreview.swift": {
+      "constructor:CompanionArchiveReader": [
+        {
+          "expression": "CompanionArchiveReader ( transport : CompanionAntigravityArchiveTransport ( ) , target : target , sessionID : sessionID )",
+          "producers": {}
+        }
+      ]
     }
   }
 }

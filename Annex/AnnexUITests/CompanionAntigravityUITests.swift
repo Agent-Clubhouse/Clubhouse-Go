@@ -16,6 +16,10 @@ import XCTest
         app.buttons["Conversation archive"].tap()
         XCTAssertTrue(app.staticTexts["native-history-unavailable"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["No saved sessions"].exists)
+        let record = app.staticTexts["Saved Clubhouse chat record"]
+        XCTAssertTrue(record.waitForExistence(timeout: 10))
+        record.tap()
+        XCTAssertTrue(app.staticTexts["Saved sample Antigravity chat."].waitForExistence(timeout: 10))
         capture(app, "ACP recorded chat remains separate from unavailable native history")
     }
     func testCLIShowsReadOnlyDesktopBuffer() {
