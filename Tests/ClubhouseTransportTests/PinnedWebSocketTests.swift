@@ -327,6 +327,38 @@ private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self
     }
 }
 
+@Test(.timeLimit(.minutes(1)), arguments: ["lateReceive", "afterReceiveClose", "afterReceiveRelease", "wrapperRelease"])
+func socketCloseOrderingPreservesThePeerGoingAwayFrame(order: String) async throws {
+    let fixture = try await WSFixture.start()
+    try await fixture.stopping {
+        let telemetry = AnnexTelemetry(); telemetry.setEnabled(true)
+        let completion = AsyncStream<AnnexDiagnosticRecord>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let token = telemetry.observeRecords { record in
+            if record.events.contains("socketTaskCompleted") { completion.continuation.yield(record); completion.continuation.finish() }
+        }
+        defer { telemetry.removeRecordObserver(token) }
+        let io = PinnedAnnexIO(host: fixture.host, clientIdentity: try await socketIdentity.get(), telemetry: telemetry)
+        var socket: (any AnnexWebSocket)? = try await io.openWebSocket(fixture.webSocketRequest())
+        _ = try await socket!.receive()
+        defer { withExtendedLifetime(io) {}; withExtendedLifetime(socket) {} }
+        await socket!.close()
+        if order != "wrapperRelease" {
+            await #expect(throws: (any Error).self) { try await socket!.receive() }
+        }
+        if order == "afterReceiveClose" { await socket!.close() }
+        if order == "afterReceiveRelease" || order == "wrapperRelease" { socket = nil }
+        var iterator = completion.stream.makeAsyncIterator()
+        let native = try #require(await iterator.next())
+        let url = try #require(URL(string: "http://127.0.0.1:\(fixture.info.httpPort)/close-completion"))
+        var request = URLRequest(url: url); request.timeoutInterval = 10
+        let (data, _) = try await URLSession.shared.data(for: request)
+        let peer = try JSONDecoder().decode(AnnexJSON.self, from: data)
+        let closeCode = peer["closes"].list.first?["code"]?.int
+        #expect(closeCode == 1001, "Order \(order), native \(native.failure); peer: \(String(decoding: data, as: UTF8.self))")
+        #expect(native.measurements["webSocketCloseCode"] == 1001)
+    }
+}
+
 @Test(.timeLimit(.minutes(1))) func webSocketWithoutClientIdentityOrWithWrongPinNeverConnects() async throws {
     let fixture = try await WSFixture.start()
     try await fixture.stopping {
