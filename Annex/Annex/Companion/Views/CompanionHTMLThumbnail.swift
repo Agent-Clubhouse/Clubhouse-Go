@@ -8,13 +8,12 @@ import CryptoKit
     private(set) static var cache: [String: Data] = [:]
     private static var order: [String] = []
     private static var active: UUID?
-    private static var snapshot: Data?
     private static weak var thumbnailCoordinator: CompanionHTMLSandbox.Coordinator?
     private static weak var foregroundCoordinator: CompanionHTMLSandbox.Coordinator?
     /// Foreground admission wins synchronously, before its coordinator reaches the single-owner gate.
     static func admitForeground(_ coordinator: CompanionHTMLSandbox.Coordinator) {
         thumbnailCoordinator?.retire()
-        thumbnailCoordinator = nil; active = nil; snapshot = nil
+        thumbnailCoordinator = nil; active = nil
         foregroundCoordinator = coordinator
     }
     static func key(path: String, source: String, dark: Bool) -> String {
@@ -37,10 +36,11 @@ import CryptoKit
             guard !Task.isCancelled, Date() < deadline else { return nil }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
-        guard !Task.isCancelled, foregroundCoordinator?.retired != false else { return nil }
+        guard !Task.isCancelled, Date() < deadline, foregroundCoordinator?.retired != false else { return nil }
         // Recheck after admission: another visible card may have populated this entry.
         if let hit = cache[key] { remember(hit, for: key); return hit }
-        let token = UUID(); active = token; snapshot = nil
+        let token = UUID(); active = token
+        var snapshot: Data?
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
         thumbnailCoordinator = coordinator
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator, scripts: false)
@@ -48,7 +48,7 @@ import CryptoKit
         view.overrideUserInterfaceStyle = dark ? .dark : .light
         defer {
             coordinator.retire()
-            if active == token { active = nil; snapshot = nil; thumbnailCoordinator = nil }
+            if active == token { active = nil; thumbnailCoordinator = nil }
         }
         coordinator.update(source: source, remote: false)
         await afterAdmission(coordinator)
@@ -57,11 +57,12 @@ import CryptoKit
             guard !Task.isCancelled, active == token, !coordinator.retired, Date() < deadline else { return nil }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
+        guard !Task.isCancelled, active == token, !coordinator.retired, Date() < deadline else { return nil }
         let configuration = WKSnapshotConfiguration()
         configuration.rect = view.bounds
         configuration.snapshotWidth = 195
         view.takeSnapshot(with: configuration) { image, _ in
-            guard active == token else { return }
+            guard active == token, !coordinator.retired, Date() < deadline else { return }
             snapshot = image?.jpegData(compressionQuality: 0.65)
         }
         while snapshot == nil {
@@ -69,6 +70,7 @@ import CryptoKit
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
         await afterSnapshot()
+        guard !Task.isCancelled, active == token, !coordinator.retired, Date() < deadline else { return nil }
         guard let bytes = snapshot, bytes.count <= 64 * 1024 else { return nil }
         remember(bytes, for: key)
         return bytes

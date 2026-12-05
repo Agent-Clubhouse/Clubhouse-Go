@@ -20,6 +20,7 @@ struct CompanionHTMLThumbnailState {
     private var pending: [String: Operation] = [:]
     private(set) var revision = 0
     var ready: Set<String> { Set(results.keys) }
+    func accepts(_ candidate: AnyHashable) -> Bool { scope == candidate }
     mutating func activate(_ next: AnyHashable?) {
         guard scope != next else { return }
         scope = next; reset()
@@ -54,7 +55,10 @@ struct CompanionHTMLThumbnailState {
         return true
     }
     mutating func invalidate(_ keys: [String]) {
-        for key in keys { results.removeValue(forKey: key); pending.removeValue(forKey: key) }
+        for key in keys { results.removeValue(forKey: key) }
+        // Every chip task observes the global revision. Release every cancelled request's lease,
+        // including unrelated held reads/renders, before replacement tasks can begin.
+        pending.removeAll()
         order.removeAll { keys.contains($0) }; revision += 1
     }
     static func completedPaths(in items: [CompanionTimelineItem]) -> [String: [String]] {

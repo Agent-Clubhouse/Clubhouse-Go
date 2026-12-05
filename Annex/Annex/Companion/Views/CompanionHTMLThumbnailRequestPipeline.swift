@@ -10,8 +10,8 @@ import SwiftUI
                      render: @MainActor (String, String, Bool) async -> Data? = {
                          await CompanionHTMLThumbnail.render(path: $0, source: $1, dark: $2)
                      }) async -> Data? {
-        guard let scope, isCurrent() else { return nil }
-        state.wrappedValue.activate(scope)
+        // Scope changes publish task identity before any request acquires pending ownership.
+        guard let scope, isCurrent(), state.wrappedValue.accepts(scope) else { return nil }
         let key = reference.id + ":" + String(dark)
         if let result = state.wrappedValue.cached(key) { return result.snapshot }
         guard let operation = state.wrappedValue.begin(key) else { return nil }
@@ -41,6 +41,6 @@ import SwiftUI
 
 extension View {
     func companionHTMLThumbnailScope(_ scope: AnyHashable?, state: Binding<CompanionHTMLThumbnailState>) -> some View {
-        onChange(of: scope) { _, current in state.wrappedValue.activate(current) }
+        onChange(of: scope, initial: true) { _, current in state.wrappedValue.activate(current) }
     }
 }
