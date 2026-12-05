@@ -127,11 +127,12 @@ import Testing
     }
 
     @Test func unknownDispatcherRefusalsKeepTheDesktopsPlainMessage() {
+        let code = "future_dispatcher_refusal"
         let message = "This Dispatcher action isn't available on this desktop."
-        #expect(CompanionAgentCommandError.message(code: "future_dispatcher_refusal", message: message) == message)
-        let fallback = CompanionAgentCommandError.message(code: "future_dispatcher_refusal", message: nil)
-        #expect(fallback == nil, "An unknown code without readable desktop text falls through to the generic receipt error")
-        #expect(CompanionAgentCommandError.message(code: "future_dispatcher_refusal", message: "") == fallback)
+        #expect(CompanionLiveService.rejectionMessage(.init(code: code, message: message)) == message)
+        #expect(CompanionLiveService.rejectionMessage(nil) == "The desktop rejected this command.")
+        #expect(CompanionLiveService.rejectionMessage(.init(code: code, message: "")) == "The desktop rejected this command (future_dispatcher_refusal).")
+        #expect(CompanionLiveService.rejectionMessage(.init(code: code, message: code)) == "The desktop rejected this command (future_dispatcher_refusal).")
     }
 
     @Test func dispatcherSettingsOfferOnlyWhatTheDesktopAllows() throws {
