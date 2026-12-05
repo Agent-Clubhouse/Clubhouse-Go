@@ -1,8 +1,9 @@
 import Foundation
+import ClubhouseTransport
 
 /// A pairing invitation from the QR code in the desktop's Annex settings (contract v1):
 /// `clubhousego://pair?v=1&host=<ip>&host=<ip2>&port=<main TLS port>&id=<identity fingerprint>&cert=<TLS SHA-256>&pin=<PIN>&name=<alias>`
-/// Scanning it proves the desktop's identity and certificate, so there are no fingerprints to compare by eye.
+/// Its fields describe a proposed identity. The app records how the invitation arrived separately.
 struct CompanionPairingLink: Equatable, Sendable {
     static let scheme = "clubhousego"
     /// Addresses in the desktop's order of preference: LAN first, then Tailscale.
@@ -62,4 +63,37 @@ struct CompanionPairingNames: Equatable, Sendable {
 
     /// A QR or `clubhousego://pair` invitation: its `name` is the desktop's.
     init(deviceName: String, link: CompanionPairingLink) { self.init(deviceName: deviceName, desktopName: link.name) }
+}
+
+/// App-owned presentation state; URL query fields never select its origin or confirmation.
+struct CompanionPairingInvitation: Identifiable, Sendable {
+    enum Origin: Sendable { case camera, externalLink }
+    let id = UUID()
+    let link: CompanionPairingLink
+    let origin: Origin
+    private(set) var comparisonConfirmed = false
+    private(set) var cancelled = false
+    private(set) var confirmation: AnnexPairingConfirmation?
+    var rememberByDefault: Bool { origin == .camera }
+    var canPair: Bool { !cancelled && (origin == .camera || comparisonConfirmed) }
+    var identityFingerprint: String { link.identity }
+    var certificateFingerprint: String { link.certificate }
+    mutating func setComparison(_ value: Bool) {
+        confirmation?.cancel(); confirmation = nil
+        comparisonConfirmed = value
+    }
+    mutating func cancel() {
+        cancelled = true; comparisonConfirmed = false
+        confirmation?.cancel(); confirmation = nil
+    }
+    mutating func authorize() throws -> AnnexPairingConfirmation {
+        guard canPair else { throw AnnexTransportError.trustRequired }
+        confirmation?.cancel()
+        let pin = try AnnexCertificatePin(sha256: link.certificate)
+        let routes = link.hosts.compactMap { try? AnnexEndpoint.advertised(host: $0, port: link.port) }
+        guard !routes.isEmpty else { throw AnnexTransportError.trustRequired }
+        let decision = AnnexPairingConfirmation(hostID: link.identity, certificatePin: pin, routes: routes)
+        confirmation = decision
+        return decision
+    }
 }

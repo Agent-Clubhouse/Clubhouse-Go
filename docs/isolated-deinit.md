@@ -259,3 +259,5 @@ explicitly on MainActor; Store's empty ARC-only deinit and concrete constructors
 Trust UUIDs are host-keyed. A String host-ID set blocks new stat leases while replacement
 pairing credentials are being registered; completing registration rotates that host's UUID
 again. Pairing or epoch changes leave unrelated hosts' metadata intact.
+
+The Runtime pairing invitation is a Sendable value with an in-memory confirmation handle. The handle owns only a lock, immutable target values and two locked Booleans; it has no UIKit, callback or actor-bound teardown. Runtime keeps its existing deferred MainActor teardown.

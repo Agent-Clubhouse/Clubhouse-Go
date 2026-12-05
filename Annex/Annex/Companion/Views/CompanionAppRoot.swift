@@ -31,6 +31,19 @@ import ClubhouseTransport
     let registry: AnnexTransportRegistry
     let lifecycle: CompanionLifecycle
     let preferences: CompanionPreferences
+    var pairingInvitation: CompanionPairingInvitation?
+    func receiveInvitation(_ link: CompanionPairingLink, origin: CompanionPairingInvitation.Origin) {
+        pairingInvitation?.cancel()
+        pairingInvitation = CompanionPairingInvitation(link: link, origin: origin)
+    }
+    func cancelInvitation(_ id: UUID? = nil) {
+        guard id == nil || pairingInvitation?.id == id else { return }
+        pairingInvitation?.cancel(); pairingInvitation = nil
+    }
+    func compareInvitation(_ id: UUID, confirmed: Bool) {
+        guard pairingInvitation?.id == id else { return }
+        pairingInvitation?.setComparison(confirmed)
+    }
     var restoreError: String?
     var isRestoring = false
     private(set) var sessionHosts: Set<String> = []
@@ -211,9 +224,17 @@ import ClubhouseTransport
     func pair(host: TrustedAnnexHost, pin: String, name: String?, remember: Bool) async throws {
         try await pair(host: host, pin: pin, names: CompanionPairingNames(deviceName: preferences.pairingAlias, desktopName: name), remember: remember)
     }
-    private func pair(host: TrustedAnnexHost, pin: String, names: CompanionPairingNames, routes: [AnnexEndpoint] = [], remember: Bool) async throws {
+    private func pair(host: TrustedAnnexHost, pin: String, names: CompanionPairingNames, routes: [AnnexEndpoint] = [], remember: Bool, confirmation: AnnexPairingConfirmation? = nil, invitationID: UUID? = nil) async throws {
         let registration = try await registry.pair(host: host, pin: pin, alias: names.alias, label: names.desktopLabel, routes: routes,
-                                                   persistence: remember ? .persistent : .sessionOnly)
+                                                   persistence: remember ? .persistent : .sessionOnly, confirmation: confirmation)
+        try confirmation?.check(host)
+        try Task.checkCancellation()
+        if let confirmation {
+            guard pairingInvitation?.id == invitationID else { throw CancellationError() }
+            try confirmation.complete(host)
+            pairingInvitation = nil
+            try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: confirmation)
+        }
         store.invalidateFileStatsForPairing(hostID: host.hostID, inProgress: true)
         defer { store.invalidateFileStatsForPairing(hostID: host.hostID) }
         preferences.saveDeviceName()
@@ -225,21 +246,38 @@ import ClubhouseTransport
         restoredHostIDs?.insert(host.hostID)
         await service.register(registration)
     }
-    /// Pairs from a scanned or opened QR invitation. Tries each advertised address in order and only pairs
-    /// with one whose TLS certificate is the one in the code; the identity is checked during pairing.
-    func pair(link: CompanionPairingLink, remember: Bool) async throws {
+    /// Uses only the currently presented, app-owned invitation decision.
+    func pair(invitationID: UUID, remember: Bool) async throws {
+        guard pairingInvitation?.id == invitationID, pairingInvitation?.canPair == true else { throw AnnexTransportError.trustRequired }
+        let link = pairingInvitation!.link
+        let confirmation = try pairingInvitation!.authorize()
         let pin = try AnnexCertificatePin(sha256: link.certificate)
         let routes = link.hosts.compactMap { try? AnnexEndpoint.advertised(host: $0, port: link.port) }
-        guard let first = routes.first else { throw CompanionServiceError.unavailable("This pairing code has no address. Show a new code on your desktop.") }
+        guard let first = routes.first else { throw AnnexTransportError.trustRequired }
         let candidate = try TrustedAnnexHost(endpoint: first, verifiedHostID: link.identity, verifiedCertificatePin: pin)
-        // Every address in the code at once (home Wi-Fi, Tailscale): only one serving the code's certificate counts.
-        guard let endpoint = await AnnexRediscovery.firstAnswering(candidate, routes: routes, timeout: .seconds(10), probe: {
-            try await AnnexTrustProbe.inspect(endpoint: $0)
-        }) else {
-            throw CompanionServiceError.unavailable("Couldn't reach the desktop that showed this code. Check that this phone is on the same Wi-Fi, or on Tailscale.")
+        do {
+            try confirmation.check(candidate)
+            guard let endpoint = await AnnexRediscovery.firstAnswering(candidate, routes: routes, timeout: .seconds(10), probe: {
+                try await AnnexTrustProbe.inspect(endpoint: $0)
+            }) else { throw CompanionServiceError.unavailable("Couldn't reach this desktop. Check its address and your connection.") }
+            let host = try TrustedAnnexHost(endpoint: endpoint, verifiedHostID: link.identity, verifiedCertificatePin: pin)
+            try confirmation.check(host)
+            try Task.checkCancellation()
+            try await pair(host: host, pin: link.pin, names: CompanionPairingNames(deviceName: preferences.pairingAlias, link: link), routes: routes, remember: remember, confirmation: confirmation, invitationID: invitationID)
+            try confirmation.check(host)
+        } catch {
+            if confirmation.cancel() {
+                do { try await registry.cancelInvitationPairing(hostID: link.identity, confirmation: confirmation) }
+                catch {
+                    let message = "Couldn't finish removing this pairing on this phone. Try again."
+                    restoreError = message
+                    throw CompanionServiceError.unavailable(message)
+                }
+            } else {
+                restoreError = "Couldn't finish saving this pairing on this phone. Try again."
+            }
+            throw error
         }
-        let host = try TrustedAnnexHost(endpoint: endpoint, verifiedHostID: link.identity, verifiedCertificatePin: pin)
-        try await pair(host: host, pin: link.pin, names: CompanionPairingNames(deviceName: preferences.pairingAlias, link: link), routes: routes, remember: remember)
     }
     /// A paired desktop stopped answering at its saved address, e.g. the Mac was renamed on the network.
     /// Look for it nearby for a few seconds, at most once a minute; it moves only to an address that
@@ -293,8 +331,6 @@ struct CompanionAppRoot: View {
     let runtimeLifetime: CompanionStateLifetime<CompanionRuntime>
     private var runtime: CompanionRuntime { runtimeLifetime.value }
     @State private var showPairing = false
-    /// A pairing invitation opened from the iPhone Camera (`clubhousego://pair?...`).
-    @State private var openedLink: CompanionPairingLink?
     @State private var settingsCapture: CompanionFeedbackSettingsCapture?
     @State private var diagnostics = AnnexDiagnosticSettings.shared
     @AppStorage(CompanionFeedback.shakePreferenceKey) private var shakeFeedbackEnabled = true
@@ -314,7 +350,7 @@ struct CompanionAppRoot: View {
     init(runtimeLifetime: CompanionStateLifetime<CompanionRuntime>) {
         self.runtimeLifetime = runtimeLifetime
         #if DEBUG
-        let testMode = ProcessInfo.processInfo.environment["CLUBHOUSE_COMPANION_TEST_INVITATION"] != nil || (ProcessInfo.processInfo.arguments.contains("--scene-runtime-testing") || ProcessInfo.processInfo.arguments.contains("--companion-root-ui-testing"))
+        let testMode = ProcessInfo.processInfo.arguments.contains("--pairing-review-ui-testing") || ProcessInfo.processInfo.environment["CLUBHOUSE_COMPANION_TEST_INVITATION"] != nil || (ProcessInfo.processInfo.arguments.contains("--scene-runtime-testing") || ProcessInfo.processInfo.arguments.contains("--companion-root-ui-testing"))
         showsWelcome = !testMode
         #endif
     }
@@ -340,8 +376,8 @@ struct CompanionAppRoot: View {
                 CompanionDemoView(onPair: { showDemo = false; welcomeDone = true; showPairing = true }, onClose: { showDemo = false })
                     .companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
-            .sheet(isPresented: $showPairing, onDismiss: { openedLink = nil; externalLaunchDismissal = false }) {
-                CompanionPairingSheet(runtime: runtime, link: openedLink).companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
+            .sheet(isPresented: $showPairing, onDismiss: { runtime.cancelInvitation(); externalLaunchDismissal = false }) {
+                CompanionPairingSheet(runtime: runtime).companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
             .onChange(of: CompanionDispatcherLaunchInbox.shared.pending, initial: true) { _, pending in
                 guard pending != nil else { return }
@@ -353,7 +389,7 @@ struct CompanionAppRoot: View {
             .onOpenURL { url in
                 guard let link = CompanionPairingLink(url: url) else { return }
                 $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil
-                openedLink = link
+                runtime.receiveInvitation(link, origin: .externalLink)
                 showPairing = true
             }
             .sheet(item: $settingsCapture.releasingFeedbackScreenshot, onDismiss: { externalLaunchDismissal = false }) { capture in
@@ -372,6 +408,13 @@ struct CompanionAppRoot: View {
             .task {
                 await runtime.start()
                 #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--pairing-review-ui-testing"),
+                   ProcessInfo.processInfo.arguments.contains("--pairing-review-camera"),
+                   let source = ProcessInfo.processInfo.environment["PAIRING_REVIEW_SAMPLE"],
+                   let link = CompanionPairingLink(string: source) {
+                    runtime.receiveInvitation(link, origin: .camera)
+                    showPairing = true
+                }
                 await bootstrapIntegrationIfRequested()
                 #endif
             }
