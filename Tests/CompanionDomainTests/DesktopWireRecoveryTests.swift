@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Observation
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
@@ -178,9 +179,27 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         let result = Self(io: io, transport: transport, service: service, store: store, target: .init(hostID: id, projectID: "project", agentID: "agent"), clock: clock, monitor: monitor)
         try await result.wait { await io.sockets.count == 1 }
         try await beforeInitialHistory?(result)
+        if terminalAckBytes != nil { try await result.waitForInitialCatalog() }
         await store.load(result.target)
         #expect(store.conversation(for: result.target).lastSequence == 7)
         return result
+    }
+    /// Terminal fixtures queue a first snapshot themselves. Socket allocation
+    /// precedes both that snapshot and the store consuming its catalog report.
+    /// Other recovery scenarios deliberately start before their first snapshot.
+    private func waitForInitialCatalog() async throws {
+        let (changes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { wake.finish() }
+        var iterator = changes.makeAsyncIterator()
+        while true {
+            let ready = withObservationTracking {
+                host?.connection == .connected && host?.hasLoadedCatalog == true && host?.agent(for: target) != nil
+            } onChange: { wake.yield(()) }
+            if ready { return }
+            // AsyncStream cancellation ends the wait; no polling budget or sleep
+            // stands in for the connected catalog the history load depends on.
+            guard await iterator.next() != nil else { throw CancellationError() }
+        }
     }
     func wait(_ predicate: () async -> Bool) async throws {
         for _ in 0..<1000 { if await predicate() { return }; try await Task.sleep(for: .milliseconds(5)) }
