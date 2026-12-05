@@ -270,6 +270,20 @@ import ClubhouseTransport
         }
     }
 
+    func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer {
+        guard hosts[target.hostID]?.connection.canOperate == true,
+              hosts[target.hostID]?.agent(for: target)?.executionMode == "pty" else {
+            throw CompanionServiceError.unavailable("Reconnect to the agent's terminal on your desktop.")
+        }
+        let identity = registeredTransportIDs[target.hostID]
+        let epoch = hosts[target.hostID]?.controlEpoch
+        let buffer = try await transport(for: target.hostID).agentBuffer(agentID: target.agentID)
+        guard registeredTransportIDs[target.hostID] == identity, hosts[target.hostID]?.controlEpoch == epoch,
+              hosts[target.hostID]?.connection.canOperate == true,
+              hosts[target.hostID]?.agent(for: target)?.executionMode == "pty" else { throw CancellationError() }
+        return buffer
+    }
+
     func sessions(for target: CompanionTarget) async throws -> [CompanionSessionSummary] {
         return try await AnnexTelemetry.shared.measure(.archive) {
             let value: AnnexJSON

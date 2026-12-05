@@ -211,6 +211,16 @@ public actor AnnexTransport: AnnexTransporting {
         return try await io.perform(request, maximumBytes: 72 * 1024)
     }
 
+    public func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer {
+        guard !agentID.isEmpty else { throw AnnexTransportError.invalidEndpoint }
+        let current = generation
+        let request = try await authorizedRequest(path: ["api", "v1", "agents", agentID, "buffer"])
+        let response = try await io.perform(request, maximumBytes: AnnexAgentBuffer.maximumBytes)
+        try Task.checkCancellation()
+        guard generation == current else { throw AnnexTransportError.disconnected }
+        return try AnnexAgentBuffer(response: response)
+    }
+
     public func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent {
         guard let capabilities, capabilities.controlAvailable == true, capabilities.supportsFullEvents,
               let feature = capabilities.fullEvents else { throw AnnexTransportError.unsupportedCapability("fullEvents") }
