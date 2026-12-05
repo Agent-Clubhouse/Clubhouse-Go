@@ -92,6 +92,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
     private(set) var bufferReads: [String] = []
     func agentBuffer(agentID: String) throws -> AnnexAgentBuffer {
         bufferReads.append(agentID)
+        if let error = nextReadErrors.removeValue(forKey: "agentBuffer") { throw error }
         var response = AnnexHTTPResponse(status: 200, data: Data("Sample Antigravity terminal\r\n".utf8), contentType: "text/plain")
         response.outputSequence = 7; response.ptyColumns = 80; response.ptyRows = 24
         return try AnnexAgentBuffer(response: response)

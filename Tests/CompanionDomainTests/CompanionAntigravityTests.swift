@@ -42,6 +42,8 @@ import Testing
         #expect(CompanionProviderIdentity.label("antigravity-cli", reported: "Other") == "Antigravity CLI")
         #expect(CompanionProviderIdentity.label("antigravity-cli", reported: "Sample agy install") == "Sample agy install")
         #expect(CompanionProviderIdentity.label("sample-provider", reported: "Sample custom CLI") == "Sample custom CLI")
+        #expect(CompanionProviderIdentity.label("sample-provider", reported: "  \n\t ") == "sample-provider")
+        #expect(CompanionProviderIdentity.label("sample-provider", reported: "") == "sample-provider")
     }
     @Test func autoRoutingKeepsResolvedAntigravityModelAndEffort() throws {
         let route = try #require(CompanionHelperRoutingDecision(json: .object([
@@ -120,6 +122,24 @@ import Testing
             #expect(agent.sessionHistory?.rawValue == row["sessionHistory"]?.string)
             #expect(agent.orchestrator == row["orchestrator"]?.string)
         }
+    }
+
+    @Test func terminalBufferFailuresHaveReadableRecoveryMessages() async throws {
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setAgents(.array([.object(["id": .string("agent"), "name": .string("Sample Antigravity"),
+                "status": .string("running"), "executionMode": .string("pty"), "orchestrator": .string("antigravity-cli")])]))
+        })
+        defer { h.stop() }
+        await h.transport.failNextRead("agentBuffer", .disconnected)
+        do {
+            _ = try await h.store.agentBuffer(for: h.target)
+            Issue.record("A failed buffer read must throw a readable error")
+        } catch CompanionServiceError.unavailable(let message) {
+            #expect(message == "The desktop is offline. Reconnect to continue.")
+        } catch {
+            Issue.record("Expected CompanionServiceError.unavailable, got \(error)")
+        }
+        #expect(await h.transport.bufferReads == [h.target.agentID])
     }
 
     @Test func terminalReadsTheExistingBufferAndACPDoesNot() async throws {

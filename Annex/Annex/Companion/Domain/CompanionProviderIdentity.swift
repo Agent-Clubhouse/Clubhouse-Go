@@ -10,7 +10,7 @@ nonisolated enum CompanionProviderIdentity {
         case "codex-cli": return short ? "Codex" : "Codex CLI"
         case "copilot-cli": return short ? "Copilot" : "Copilot CLI"
         case "antigravity-cli": return short ? "Antigravity" : "Antigravity CLI"
-        default: return reported ?? id
+        default: return reported.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? id
         }
     }
 }
