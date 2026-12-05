@@ -138,6 +138,12 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
             var starts = [0]
             for line in lines.dropLast() { starts.append(starts.last! + line.utf8.count + 1) }
+            var fence: Substring?
+            var closedFenceBefore = [true]
+            for line in lines.dropLast() {
+                _ = CompanionMarkdown.advanceStreamingFence(line, fence: &fence)
+                closedFenceBefore.append(fence == nil)
+            }
             var result = (bytes: 0, children: 0)
             for (index, node) in children.enumerated() {
                 guard let end = node.range?.upperBound.line, end > 0 else { continue }
@@ -152,6 +158,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                 for blank in end..<min(nextLine - 1, lines.count - 1) where lines[blank].allSatisfy(\.isWhitespace) {
                     var cut = blank + 1
                     while cut < lines.count - 1 && lines[cut].allSatisfy(\.isWhitespace) { cut += 1 }
+                    guard closedFenceBefore[cut] else { continue }
                     result = (starts[cut], index + 1)
                 }
             }

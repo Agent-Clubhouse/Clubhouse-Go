@@ -95,12 +95,7 @@ nonisolated enum CompanionMarkdown {
         var fence: Substring?
         var tailStart = 0
         for (index, line) in lines.enumerated() {
-            let trimmed = line.drop { $0 == " " }
-            if let open = fence {
-                if trimmed.hasPrefix(open) && trimmed.drop(while: { $0 == open.first }).allSatisfy(\.isWhitespace) { fence = nil }
-            } else if let marker = fenceMarker(trimmed) {
-                fence = marker
-            } else if trimmed.allSatisfy(\.isWhitespace) {
+            if !advanceStreamingFence(line, fence: &fence), line.allSatisfy(\.isWhitespace) {
                 tailStart = index + 1
             }
         }
@@ -113,6 +108,18 @@ nonisolated enum CompanionMarkdown {
         let mayBecomeUnderline = !last.isEmpty && last.allSatisfy { "-=*_ ".contains($0) }
         guard isTable || mayBecomeUnderline else { return (text, nil) }
         return (lines[..<tailStart].joined(separator: "\n"), tail)
+    }
+
+    /// Shared with incremental prefix admission: preserve this legacy raw-fence state even
+    /// where cmark treats the same marker as indented code or HTML rather than a code fence.
+    static func advanceStreamingFence(_ line: Substring, fence: inout Substring?) -> Bool {
+        let trimmed = line.drop { $0 == " " }
+        if let open = fence {
+            if trimmed.hasPrefix(open) && trimmed.drop(while: { $0 == open.first }).allSatisfy(\.isWhitespace) { fence = nil }
+            return true
+        }
+        if let marker = fenceMarker(trimmed) { fence = marker; return true }
+        return false
     }
 
     private static func fenceMarker(_ line: Substring) -> Substring? {

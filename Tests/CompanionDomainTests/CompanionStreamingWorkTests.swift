@@ -79,6 +79,9 @@ import Testing
             "Use [later] and ![image][later].\n\nText.\n\n[later]: https://example.com \"Title\"\n",
             "First.\n\n> [id]: /path\n\nUse [id].\n\nLast.",
             "A <details>\n\n<details>\n<summary>More</summary>\n\ninside\n\n</details>\n\nAfter.",
+            "    ```\n\nParagraph.\n\n| a | b |\n|---|---|\n| x | y |\n\nDone.",
+            "<pre>\n```\n</pre>\n\nParagraph.\n\n| a |\n|---|\n| b |\n\nDone.",
+            "    ```\n\nParagraph.\n\n```\n\n| a |\n|---|\n| b |\n\nDone.",
             "É e\u{301} 👩🏽‍💻 **format**.\r\n\r\nNext _paragraph_ https://example.com/a?x=1&y=2.\r\n",
             "Links https://example.com/path_(one), **https://example.com/q**.\n\nNext.\n\nEnd.",
             String(repeating: "A long **open** paragraph without a block boundary. ", count: 380)
