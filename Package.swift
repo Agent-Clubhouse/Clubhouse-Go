@@ -6,6 +6,8 @@ let package = Package(
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [.library(name: "ClubhouseTransport", targets: ["ClubhouseTransport"])],
     dependencies: [
+        // Consumer adoption checks only; production keeps its existing local SDK dependency.
+        .package(name: "Framebriar", path: "Vendor/Framebriar"),
         .package(url: "https://github.com/open-telemetry/opentelemetry-swift-core.git", exact: "2.6.0"),
         // cmark-gfm block parsing (tables, task lists) for agent replies; see CompanionMarkdown.swift.
         .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0")
@@ -13,6 +15,7 @@ let package = Package(
     targets: [
         .target(name: "ClubhouseTransport", dependencies: [.product(name: "OpenTelemetryApi", package: "opentelemetry-swift-core"), .product(name: "OpenTelemetrySdk", package: "opentelemetry-swift-core")], path: "Annex/Annex/Transport"),
         .target(name: "CompanionDomain", dependencies: ["ClubhouseTransport", .product(name: "Markdown", package: "swift-markdown")], path: "Annex/Annex/Companion", exclude: ["Views"], sources: ["Domain", "Adapters"]),
+        .testTarget(name: "FramebriarAdoptionTests", dependencies: [.product(name: "Framebriar", package: "Framebriar")], path: "Tests/FramebriarAdoption/Tests/AdoptionTests"),
         .testTarget(name: "CompanionDomainTests", dependencies: ["CompanionDomain", "ClubhouseTransport"], path: "Tests/CompanionDomainTests"),
         .testTarget(name: "ClubhouseTransportTests", dependencies: ["ClubhouseTransport"], path: "Tests/ClubhouseTransportTests", resources: [.copy("Fixtures")])
     ]
