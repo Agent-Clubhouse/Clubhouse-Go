@@ -1,5 +1,12 @@
 import Foundation
 
+/// Swift String equality folds canonical Unicode equivalents. Editor bookmarks and memoized
+/// character offsets belong to the exact bytes instead, without allocating an array each edit.
+struct CompanionComposerText: Equatable, Sendable {
+    let text: String
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.text.utf8.elementsEqual(rhs.text.utf8) }
+}
+
 /// A selection bookmark can outlive the text it came from. Keep offsets, never old String indices.
 struct CompanionComposerSelection: Equatable, Sendable {
     let lowerUTF16: Int

@@ -47,7 +47,7 @@ nonisolated public enum AnnexDiagnosticNumber: String, Codable, Sendable {
     case headerBarWidth, headerLeadingOrigin, headerTrailingInset, headerLeadingReservation, headerPrincipalWidth
     case headerTrailingReservation, headerOverflow, headerSampleAgeMs, headerStateBarWidth
     #if DEBUG
-    case webSocketCloseCode
+    case webSocketCloseCode, webSocketTaskState
     #endif
 }
 nonisolated public enum AnnexDiagnosticFailure: String, Codable, CaseIterable, Sendable {
@@ -234,7 +234,7 @@ nonisolated private extension AnnexDiagnosticNumber {
             .headerBarWidth, .headerLeadingOrigin, .headerTrailingInset, .headerLeadingReservation, .headerPrincipalWidth,
             .headerTrailingReservation, .headerOverflow, .headerSampleAgeMs, .headerStateBarWidth]
         #if DEBUG
-        keys.append(.webSocketCloseCode)
+        keys += [.webSocketCloseCode, .webSocketTaskState]
         #endif
         return keys
     }()

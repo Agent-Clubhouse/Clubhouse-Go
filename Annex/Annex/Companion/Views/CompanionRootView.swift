@@ -52,7 +52,7 @@ struct CompanionRootView: View {
         _navigation = State(initialValue: navigation)
         _decisionsLifetime = State(initialValue: CompanionStateLifetime { [store] in
             CompanionDecisionQueue { decision in
-                await store.respond(decision.approval, option: decision.option, target: decision.target)
+                await store.respond(decision.presentation, option: decision.option)
             }
         })
     }
@@ -1686,7 +1686,9 @@ struct CompanionNeedsYouView: View {
 
     private func schedule(_ item: CompanionAttentionItem, _ option: CompanionApprovalOption) {
         guard case .approval(let approval) = item.kind else { return }
-        decisions.schedule(.init(approval: approval, option: option, target: item.agent.id, agentName: item.agent.name))
+        decisions.schedule(.init(approval: approval, option: option, target: item.agent.id, agentName: item.agent.name,
+                                 epoch: store.host(for: item.agent.id)?.controlEpoch,
+                                 sessionID: store.conversation(for: item.agent.id).sessionID))
     }
 }
 
