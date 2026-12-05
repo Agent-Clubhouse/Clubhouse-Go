@@ -68,7 +68,11 @@ final class CompanionImageAttachmentUITests: ReliableUITestCase {
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
         }
         XCTAssertTrue(done.waitForExistence(timeout: 5), "Tapping the image opens the preview")
-        XCTAssertTrue(app.images["Image you sent"].waitForExistence(timeout: 5), "The phone's own copy shows without a desktop")
+        let sentImageRegion = app.scrollViews["Image you sent"]
+        XCTAssertTrue(sentImageRegion.waitForExistence(timeout: 5), "The phone's own copy shows without a desktop")
+        let previewImage = sentImageRegion.images.firstMatch
+        XCTAssertTrue(previewImage.exists, "The labelled region must contain the actual sent image")
+        XCTAssertTrue(previewImage.isHittable, "The sent image must be visible in its preview")
         waitAndTap(done, untilGone: done)
     }
 
