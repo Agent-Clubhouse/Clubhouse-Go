@@ -17,6 +17,7 @@ struct CompanionContentPresenter {
     var loadDetails: @MainActor (CompanionContentReference) async -> Void = { _ in }
     /// The bytes for an image in a user message, for its inline thumbnail.
     var loadHTML: @MainActor (CompanionContentReference) async -> CompanionContent? = { _ in nil }
+    var htmlReady = Set<String>()
     var htmlRevision = 0
     var computerName: String = "Desktop"
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
@@ -50,7 +51,7 @@ private struct CompanionContentPreviews: ViewModifier {
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
-    private struct HTMLRead { var content: CompanionContent? }
+    private struct HTMLRead { var content: CompanionContent?; var finished = false }
     @State private var htmlReads: [String: HTMLRead] = [:]
     @State private var htmlRevision = 0
     @State private var detailsLoading = false
@@ -108,13 +109,13 @@ private struct CompanionContentPreviews: ViewModifier {
                         return CompanionContent(kind: value.kind, name: value.name, mimeType: value.mimeType,
                                                 size: value.size, text: text)
                     }
-                    htmlReads[reference.id] = HTMLRead(content: admitted)
+                    htmlReads[reference.id] = HTMLRead(content: admitted, finished: true)
                     if let result {
                         if details.count >= 24 { details.removeAll() }
                         details[reference.id] = .init(type: result.typeLabel, status: result.sizeLabel)
                     }
                     return admitted
-                }, htmlRevision: htmlRevision, computerName: store.host(for: target)?.name ?? "Desktop",
+                }, htmlReady: Set(htmlReads.filter { $0.value.finished }.keys), htmlRevision: htmlRevision, computerName: store.host(for: target)?.name ?? "Desktop",
                                                              loadImage: { await store.imageData($0, target: target) }))
             #if DEBUG
             .overlay(alignment: .topTrailing) {

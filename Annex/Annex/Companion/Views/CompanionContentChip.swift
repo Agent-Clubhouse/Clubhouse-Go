@@ -96,7 +96,7 @@ struct CompanionContentChip: View {
                     }
             }
         }
-        .task(id: "\(visible):\(colorScheme):\(reference.id):\(presenter.htmlRevision)") {
+        .task(id: "\(visible):\(colorScheme):\(reference.id):\(presenter.htmlRevision):\(presenter.htmlReady.contains(reference.id))") {
             guard isHTML, visible else { return }
             htmlThumbnail = nil
             guard let content = await presenter.loadHTML(reference), !Task.isCancelled,
