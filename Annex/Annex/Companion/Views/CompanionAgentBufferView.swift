@@ -4,6 +4,7 @@ import SwiftUI
 struct CompanionAgentBufferView: View {
     @Bindable var store: CompanionStore
     let target: CompanionTarget
+    var embedded = false
     @Environment(\.dismiss) private var dismiss
     @State private var snapshot: CompanionAgentBufferPresentation?
     @State private var error: String?
@@ -22,35 +23,44 @@ struct CompanionAgentBufferView: View {
               mode: store.agent(for: target)?.executionMode, refresh: refresh)
     }
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Read-only CLI snapshot from your desktop. Refresh to see new output.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if loading { ProgressView("Reading terminal…") }
-                if let error { Text(error).foregroundStyle(.secondary) }
-                if let snapshot {
-                    ScrollView([.vertical, .horizontal]) {
-                        Text(snapshot.text.isEmpty ? "The terminal buffer has no output yet." : snapshot.text)
-                            .font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-                            .accessibilityIdentifier("agent-buffer-output")
+        Group {
+            if embedded { content }
+            else {
+                NavigationStack {
+                    content.toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close", systemImage: "xmark") { dismiss() }.companionToolbarClose()
+                        }
                     }
-                }
-            }
-            .padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .companionBackground()
-            .navigationTitle(store.agent(for: target)?.name ?? "CLI screen")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") { dismiss() }.companionToolbarClose()
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Refresh", systemImage: "arrow.clockwise") { refresh = UUID() }
-                        .disabled(loading).accessibilityIdentifier("agent-buffer-refresh")
                 }
             }
         }
         .task(id: readID) { await load(readID) }
+    }
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Read-only CLI snapshot from your desktop. Refresh to see new output.")
+                .font(.caption).foregroundStyle(.secondary)
+            if loading { ProgressView("Reading terminal…") }
+            if let error { Text(error).foregroundStyle(.secondary) }
+            if let snapshot {
+                ScrollView([.vertical, .horizontal]) {
+                    Text(snapshot.text.isEmpty ? "The terminal buffer has no output yet." : snapshot.text)
+                        .font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                        .accessibilityIdentifier("agent-buffer-output")
+                }
+            }
+        }
+        .padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .companionBackground()
+        .navigationTitle(store.agent(for: target)?.name ?? "CLI screen")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Refresh", systemImage: "arrow.clockwise") { refresh = UUID() }
+                    .disabled(loading).accessibilityIdentifier("agent-buffer-refresh")
+            }
+        }
     }
     private func load(_ id: ReadID) async {
         snapshot = nil; error = nil; loading = true
