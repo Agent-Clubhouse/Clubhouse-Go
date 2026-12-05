@@ -110,3 +110,19 @@ import Testing
         }
     }
 }
+
+@Test func fileCompletionInvalidatesOnlyItsMissingAnswers() throws {
+    var cache = CompanionFileStatCache()
+    let generation = cache.begin()
+    let paths = cache.nextBatch(["created.md", "unrelated.md", "confirmed.md"], generation: generation)
+    cache.complete(paths, confirmed: ["confirmed.md"], generation: generation)
+    let fresh = try #require(cache.invalidateMissing(["created.md"]))
+    #expect(cache.isConfirmed("confirmed.md"))
+    #expect(cache.hasAnswer("unrelated.md"))
+    #expect(!cache.hasAnswer("created.md"))
+    #expect(cache.nextBatch(paths, generation: fresh) == ["created.md"])
+    cache.complete(["created.md"], confirmed: [], generation: generation)
+    cache.complete(["created.md"], confirmed: ["created.md"], generation: fresh)
+    #expect(cache.isConfirmed("created.md"))
+    #expect(cache.invalidateMissing(["confirmed.md"]) == nil)
+}

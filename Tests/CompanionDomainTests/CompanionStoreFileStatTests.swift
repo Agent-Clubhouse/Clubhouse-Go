@@ -42,6 +42,30 @@ import Testing
         store.shutdown()
     }
 
+    @Test func completionFencesAnEarlierInflightMissingReply() async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        var tool = CompanionTool(id: "patch", name: "apply_patch", summary: "Create sample", output: nil,
+                                 state: .running, images: [.file("sample.md")])
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = true
+        let earlier = Task { await store.requestFileStats(["sample.md"], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        tool.state = .completed
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = false
+        await store.requestFileStats(["sample.md"], in: scope)
+        #expect(store.confirmedFilePaths(in: scope) == ["sample.md"])
+        service.reply?.resume(returning: []); service.reply = nil
+        await earlier.value
+        #expect(store.confirmedFilePaths(in: scope) == ["sample.md"], "The pre-write reply cannot replace the fresh result")
+        let count = service.requests.count
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        await store.requestFileStats(["sample.md"], in: scope)
+        #expect(service.requests.count == count, "Repeated completion must not re-stat confirmed files")
+        store.shutdown()
+    }
+
     @Test func returningToConversationReusesConfirmedAndMissingResults() async throws {
         let (store, service, target) = await fixture()
         let scope = try #require(store.fileStatScope(for: target))
