@@ -1,8 +1,8 @@
 # Framebriar integration handoff
 
-The Companion interface uses the complete native SDK from `masra91/framebriar` release tag **`v0.5.0`**, commit `4905102899ee20db0c436716f4783f6ba9827c5d`, subdirectory `adapters/swift`. All 26 upstream files are vendored unchanged; `Vendor/Framebriar/SOURCE.json` records the tag, commit and every file's SHA-256. There are no local SDK patches. The package remains local because the upstream repository root is not a Swift package.
+The Companion interface uses the complete native SDK from `masra91/framebriar`, commit **`7b7de7ddeb1d232859ba91d6e690ae45cfd07f2c`**, subdirectory `adapters/swift` (tree `5fbdfec500afbe90dc4718bbd66d92e9b2f99daf`). All 48 upstream files are vendored unchanged; `Vendor/Framebriar/SOURCE.json` records the immutable commit and every file’s SHA-256. There are no local SDK patches. The package remains local because the upstream repository root is not a Swift package.
 
-`scripts/verify-framebriar-vendor.sh` checks every vendored file against SOURCE.json and reports changed, missing and added files; CI's Swift packages lane runs it on any change under `Vendor/Framebriar`. To update, re-vendor the whole directory from a tag: `scripts/verify-framebriar-vendor.sh --refresh <tag>` (add `--from <framebriar checkout>` to use a local clone).
+`scripts/verify-framebriar-vendor.sh` checks every vendored file against SOURCE.json and reports changed, missing and added files; CI's Swift packages lane runs it on any change under `Vendor/Framebriar`. To update, re-vendor the whole directory from a tag or full commit SHA: `scripts/verify-framebriar-vendor.sh --refresh <tag-or-commit>` (add `--from <framebriar checkout>` to use a local clone).
 
 ## What changed
 
