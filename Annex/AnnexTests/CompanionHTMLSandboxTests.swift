@@ -33,6 +33,9 @@ import WebKit
         func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
             downstream.webView(webView, decidePolicyFor: response, decisionHandler: decisionHandler)
         }
+        func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            downstream.webView(webView, didReceive: challenge, completionHandler: completionHandler)
+        }
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { downstream.webView(webView, didCommit: navigation) }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             downstream.webView(webView, didFinish: navigation)
