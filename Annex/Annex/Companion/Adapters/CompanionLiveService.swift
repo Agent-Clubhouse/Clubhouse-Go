@@ -2144,6 +2144,8 @@ import ClubhouseTransport
         hosts[hostID]?.allAgents.first { $0.id.agentID == agentID }?.id
     }
     private func project(_ event: AnnexJSON, target: CompanionTarget) {
+        // Live events leave the saved transcript era, even when the session id is unchanged.
+        projections[target, default: .init()].allowsHistoricalQueueInference = false
         let oldSession = projections[target]?.sessionID
         let oldSequence = projections[target]?.lastSequence ?? 0
         AnnexTelemetry.shared.measurePerformance(.projectorApply, messageCount: projections[target]?.items.count ?? 0) {

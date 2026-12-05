@@ -53,6 +53,24 @@ import ClubhouseTransport
         #expect(messages(p).first?.queueState == (historical ? nil : .submitted))
     }
 
+    @MainActor @Test func liveEventsCannotReuseTheSavedTranscriptsQueueInference() async throws {
+        let h = try await LiveServiceHarness.start(); defer { h.stop() }
+        await h.transport.setRead("chat", LiveServiceHarness.chatSnapshot(fields: [
+            "readOnly": .bool(true), "events": .array([user("saved", 1)]),
+            "capabilities": .object([:]),
+        ]))
+        await h.store.load(h.target, force: true)
+        for event in [user("live", 2), event("turn_started", 3, ["trigger": .string("prompt")])] {
+            await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
+                "agentId": .string(h.target.agentID), "event": event,
+            ]))))
+        }
+        try await h.waitUntil { h.store.agent(for: h.target)?.status == .working }
+        let rows = h.store.conversation(for: h.target).items.compactMap { if case .message(let m) = $0 { m } else { nil } }
+        #expect(rows.first { $0.id == "live" }?.queueState == .submitted)
+        #expect(rows.first { $0.id == "saved" }?.queueState == .failed)
+    }
+
     @Test(arguments: ["stopped", "idle_timeout", "error"])
     func endingTheSessionSettlesQueuedAndSendingButKeepsDeliveredRows(reason: String) {
         var p = CompanionChatProjector(); mixedQueue().forEach { p.apply($0) }
