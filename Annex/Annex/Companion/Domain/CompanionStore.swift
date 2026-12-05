@@ -922,7 +922,9 @@ import Observation
     }
 
     func respond(_ approval: CompanionApproval, option: CompanionApprovalOption, target: CompanionTarget) async {
-        guard !isShutDown else { return }
+        guard !isShutDown,
+              conversation(for: target).items.contains(.approval(approval)),
+              approval.eventReference.map({ $0.sessionID == conversation(for: target).sessionID }) ?? true else { return }
         let action = CompanionDecisionNotice.Action.approval(approval.id)
         if blockDecisionWhileReconnecting(action, hostID: target.hostID, target: target,
                                           label: "\(option.label) for \(agent(for: target)?.displayName ?? target.agentID)") { return }
@@ -1303,7 +1305,7 @@ import Observation
     }
 
     func answer(_ question: CompanionQuestion, answers: [String: CompanionAnswer], target: CompanionTarget) async {
-        guard !isShutDown else { return }
+        guard !isShutDown, conversation(for: target).items.contains(.question(question)) else { return }
         let action = CompanionDecisionNotice.Action.question(question.id)
         if blockDecisionWhileReconnecting(action, hostID: target.hostID, target: target,
                                           label: "Answer for \(agent(for: target)?.displayName ?? target.agentID)") { return }

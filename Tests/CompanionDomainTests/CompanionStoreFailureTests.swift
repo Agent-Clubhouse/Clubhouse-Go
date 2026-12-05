@@ -216,6 +216,31 @@ import Testing
         return value.resolution
     }
 
+    @Test(arguments: ["session", "epoch", "resolved"])
+    func queuedDenyCannotAnswerThePreviousPresentation(_ replacement: String) async throws {
+        let service = ScriptedCompanionService()
+        let store = makeStore(service, host: host { $0.controlEpoch = "before" })
+        let deny = try #require(approval.options.first { !$0.allows })
+        store.apply(.timeline(target, items: [.approval(approval)], sequence: 1, reset: true, sessionID: "before"))
+        let queue = CompanionDecisionQueue(delay: .seconds(60)) { decision in
+            await store.respond(decision.presentation, option: decision.option)
+        }
+        queue.schedule(.init(approval: approval, option: deny, target: target, agentName: "Agent", epoch: "before", sessionID: "before"))
+        if replacement == "epoch" {
+            store.apply(.hosts([host { $0.controlEpoch = "after" }]))
+        } else {
+            var current = approval
+            if replacement == "resolved" { current.resolution = .allowed }
+            store.apply(.timeline(target, items: [.approval(current)], sequence: 2, reset: true,
+                                  sessionID: replacement == "session" ? "after" : "before"))
+        }
+        let current = store.conversation(for: target).items
+        await queue.send(approval.id)
+        #expect(service.responses.isEmpty)
+        #expect(store.conversation(for: target).items == current)
+        #expect(queue.pending.isEmpty)
+    }
+
     @Test(arguments: ["resolved", "removed", "replaced"])
     func staleApprovalCopiesCannotSendEvenDeny(_ replacement: String) async {
         let service = ScriptedCompanionService()

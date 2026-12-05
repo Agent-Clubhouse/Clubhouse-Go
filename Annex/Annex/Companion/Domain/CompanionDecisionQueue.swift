@@ -11,6 +11,11 @@ import Observation
         var option: CompanionApprovalOption
         var target: CompanionTarget
         var agentName: String
+        var epoch: String?
+        var sessionID: String?
+        var presentation: CompanionDecisionPresentation {
+            .init(target: target, epoch: epoch, sessionID: sessionID, decision: .approval(approval))
+        }
         var id: String { approval.id }
         var allows: Bool { option.kind == .allowOnce }
     }
