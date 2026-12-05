@@ -1,6 +1,15 @@
 import XCTest
 
 @MainActor final class CompanionDispatcherForgetUITests: ReliableUITestCase {
+    private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+    private func screenshot(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
     private func settings(withConfirmation: Bool) -> XCUIApplication {
         var arguments = ["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home"]
         arguments.append(withConfirmation ? "--companion-preview-dispatcher-settings" : "--companion-preview-app-update")
