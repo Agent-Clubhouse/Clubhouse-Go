@@ -220,6 +220,10 @@ private struct CompanionContentPage: View {
     @State private var saving = false
     @State private var exportError: String?
 
+    private var compactHTML: Bool {
+        guard let content else { return false }
+        return content.permitsScriptedHTML && CompanionHTMLPreviewPolicy.enabled && CompanionHTMLPreviewPolicy.isHTML(content)
+    }
     var body: some View {
         GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 16) {
@@ -236,7 +240,7 @@ private struct CompanionContentPage: View {
                             .accessibilityIdentifier("companion-link-not-allowed")
                     }
                 }
-                if let content {
+                if let content, !compactHTML {
                     Text("\(content.typeLabel) • \(content.sizeLabel)")
                         .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("companion-content-metadata")
@@ -280,7 +284,7 @@ private struct CompanionContentPage: View {
                         } else if content.permitsScriptedHTML, CompanionHTMLPreviewPolicy.enabled, CompanionHTMLPreviewPolicy.isHTML(content) {
                             CompanionHTMLFileView(content: content, identity: store.host(for: target)?.contentPermissionScope.map {
                                 .init(hostID: target.hostID, pairingScope: $0, projectID: target.projectID, desktopPath: content.desktopPath)
-                            })
+                            }, origin: "\(store.host(for: target)?.name ?? "Desktop") • \(store.agent(for: target)?.name ?? target.agentID)")
                         } else if CompanionSyntaxPreview.extensions.contains((content.name as NSString).pathExtension.lowercased()) || (content.name as NSString).pathExtension.lowercased() == "csv" {
                             CompanionStructuredFileView(content: content)
                         } else {
@@ -307,7 +311,7 @@ private struct CompanionContentPage: View {
                         }
                     }
                 }
-            }.padding(20).frame(maxWidth: 900).frame(maxWidth: .infinity).frame(height: geometry.size.height)
+            }.padding(compactHTML ? 0 : 20).frame(maxWidth: 900).frame(maxWidth: .infinity).frame(height: geometry.size.height)
         }
         .privacySensitive()
         .navigationTitle(content?.name ?? "Desktop preview")
