@@ -100,6 +100,7 @@ nonisolated struct CompanionDispatcherSettings: Sendable, Equatable {
     var usage: Usage?
     /// Rows of its raw agent settings that Settings > Dispatcher doesn't offer, to hide.
     var notHonored: Set<String> = []
+    var canForgetEverything: Bool { forgetEverything.expectedState.map { !$0.isEmpty } ?? false }
     var clearChat: Confirmation
     var forgetEverything: Confirmation
 
@@ -163,7 +164,7 @@ nonisolated struct CompanionDispatcherResetPrompt: Sendable, Equatable, Identifi
     var applies: String?
     /// Set when an earlier confirmation went stale: what changed since the person was asked.
     var changed: String?
-    var id: String { "\(hostID)|\(reset.rawValue)|\(expectedState)" }
+    let id = UUID() // A new phone review, even if the desktop returns the same opaque state.
     var title: String { reset.title }
     var message: String {
         var text = reset.message(name: name)
@@ -176,6 +177,13 @@ nonisolated struct CompanionDispatcherResetPrompt: Sendable, Equatable, Identifi
         guard let state = reset.confirmation(in: settings).expectedState, !state.isEmpty else { return nil }
         self.reset = reset; self.hostID = hostID; self.expectedState = state
         name = settings.identity.name; applies = reset.confirmation(in: settings).applies; self.changed = changed
+    }
+
+    /// The off response intentionally contains no agent settings or identity fields.
+    init?(forgetExpectedState: String?, hostID: String, changed: String? = nil) {
+        guard let state = forgetExpectedState, !state.isEmpty else { return nil }
+        reset = .forgetEverything; self.hostID = hostID; expectedState = state
+        name = CompanionDispatcher.name; applies = nil; self.changed = changed
     }
 
     /// What a stale confirmation means to the person, from the settings it was asked with and the fresh ones.
@@ -213,5 +221,12 @@ nonisolated enum CompanionDispatcherResetOutcome: Sendable, Equatable {
 nonisolated enum CompanionDispatcherSettingsError: LocalizedError, Equatable {
     /// The confirmation went stale. Nothing happened; the fresh settings are attached so the person can be asked again.
     case stale(CompanionDispatcherSettings)
-    var errorDescription: String? { "This changed since you were asked. Check again and confirm." }
+    /// The route's 404 body can offer Forget alone, without inventing settings while off.
+    case off(expectedState: String?)
+    var errorDescription: String? {
+        switch self {
+        case .stale: "This changed since you were asked. Check again and confirm."
+        case .off: "The Dispatcher is turned off on the desktop. Its memory is kept."
+        }
+    }
 }

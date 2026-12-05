@@ -46,6 +46,9 @@ struct CompanionSettingsSections: View {
                 CompanionDispatcherSwitch(store: store, hostID: host.id,
                     label: hosts.count > 1 || store.hosts.count > 1 ? "\(host.dispatcherDisplayName) on \(host.name)" : nil,
                     settingsRow: true)
+                if host.dispatcher?.enabled == false, host.canEditDispatcherSettings {
+                    CompanionDispatcherForgetSection(store: store, hostID: host.id, desktopName: host.name)
+                }
             }
             if store.hosts.isEmpty { Text("Pair a desktop to manage agents.").foregroundStyle(.secondary) }
         }
