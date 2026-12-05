@@ -99,6 +99,9 @@ struct CompanionConversationComposer: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordChrome?(.composer, target)
+        #endif
         let caretToken = caretSlashToken
         let matches = slashMatches(for: composerFocused ? caretToken : nil)
         let layout = composerLayout(showsSlashMenu: !matches.isEmpty)
