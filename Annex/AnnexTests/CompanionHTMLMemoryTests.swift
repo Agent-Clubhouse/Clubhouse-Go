@@ -27,9 +27,14 @@ import UIKit
                 XCTAssertFalse(view.bounds.isEmpty)
             }
             defer { coordinator.retire(); view?.removeFromSuperview(); view = nil }
+            let loadProbe = CompanionHTMLNativeLoadProbe(view: try XCTUnwrap(view), coordinator: coordinator)
+            defer { withExtendedLifetime(loadProbe) {} }
             coordinator.update(source: source, remote: remote)
+            // This budget fixture can retire during execution. First prove native commit,
+            // then keep the entire original nine-second observation window.
+            try await loadProbe.waitForCommit(requireActive: false)
             let clock = ContinuousClock(), started = clock.now
-            var previous = started, maximumGap = Duration.zero, heartbeats = 0
+            var previous = started, maximumGap = loadProbe.maximumReadinessGap, heartbeats = loadProbe.readinessTicks
             while started.duration(to: clock.now) < .seconds(9), reason == nil {
                 try await Task.sleep(for: .milliseconds(100))
                 let now = clock.now
@@ -43,7 +48,8 @@ import UIKit
             let observation = """
             Accepted iOS mapping; requestedRemote=\(remote); effectiveRemote=\(remote && CompanionHTMLPreviewPolicy.remoteContentEnabled)
             WKWebView was attached to the visible native test window (avoid background timer throttling).
-            Native main-actor heartbeats: \(heartbeats)
+            Native initialization: \(loadProbe.diagnostics)
+            Native main-actor heartbeats (including initialization): \(heartbeats)
             Longest native gap: \(maximumGap)
             Native retirement: \(reason ?? "none within the fixture safety window; manually retired afterward")
             Source bytes retained: \(source.utf8.count)

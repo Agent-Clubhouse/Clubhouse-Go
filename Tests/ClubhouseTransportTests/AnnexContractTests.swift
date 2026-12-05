@@ -17,8 +17,10 @@ import Testing
     ]
     // Newly advertised desktop commands stay explicit until their phone implementation lands.
     private static let deferredCommandTypes: Set<String> = [
-        "agent.restart", "dispatcher.restart", "group.create", "handoff.offer", "handoff.respond", "handoff.cancel"
+        "agent.restart", "dispatcher.restart"
     ]
+    // Dedicated encoders and original-GET routes are asserted by RemoteWorkflowContractTests.
+    private static let workflowCommandTypes: Set<String> = ["group.create", "handoff.offer", "handoff.respond", "handoff.cancel"]
     private static var commandTypes: [String] {
         commandFiles.map { String($0.dropFirst("commands/".count).dropLast(".json".count)) }
     }
@@ -43,9 +45,10 @@ import Testing
     @Test func capabilitiesDecodeWithEveryFeatureTheDesktopAdvertises() throws {
         let caps = try capabilities()
         #expect(caps.version == 1 && caps.controlAuth == "mtls-pinned-client" && caps.controlAvailable == true)
-        #expect(Set(caps.commands) == Set(Self.commandTypes).union(Self.deferredCommandTypes))
+        #expect(Set(caps.commands) == Set(Self.commandTypes).union(Self.workflowCommandTypes).union(Self.deferredCommandTypes))
         #expect(caps.supportsDispatcherSettings && caps.dispatcher?.settings?.path == "/api/v1/mobile/dispatcher/settings")
         #expect(caps.supportsGrantRequests)
+        #expect(caps.supportsHandoffs && caps.supportsGroupCreate && caps.supportsGroupRoles)
         #expect(caps.grantRequests == .init(version: 1, snapshotField: "grantRequests", answers: ["allow_once", "allow_lasting", "decline"], commands: ["grant.answer"]))
         #expect(Set(caps.grantRequests?.answers ?? []) == Set(AnnexCommand.GrantAnswer.allCases.map(\.rawValue)))
         #expect(caps.supportsAgentCreate && caps.supportsAgentSettings && caps.supportsModelSwitch && caps.supportsLevelSwitch)
@@ -72,7 +75,7 @@ import Testing
     /// The desktop's field list for every command is what the phone checks its encoder against.
     @Test func everySupportedCommandHasAPhoneEncodingWithinTheDesktopsFields() throws {
         let schema = try AnnexContract.json("commands/_fields.json")
-        #expect(Optional(schema["commands"] ?? .null).keys == Set(Self.commandTypes).union(Self.deferredCommandTypes).union(["agent.deleteWithPatch"]))
+        #expect(Optional(schema["commands"] ?? .null).keys == Set(Self.commandTypes).union(Self.workflowCommandTypes).union(Self.deferredCommandTypes).union(["agent.deleteWithPatch"]))
         for command in Self.maximalCommands() {
             let encoded = try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())
             let entry = schema["commands"]?[command.type]

@@ -336,6 +336,13 @@ struct CompanionAgentSettingsForm: View {
                 } else {
                     ProgressView("Loading settings…").frame(maxWidth: .infinity)
                 }
+                if store.host(for: target)?.canReadHandoffs == true, agent?.isQuick == false {
+                    Section {
+                        NavigationLink { CompanionHandoffsPage(store: store, target: target) } label: {
+                            Label("Handoffs", systemImage: "arrow.triangle.swap")
+                        }.accessibilityIdentifier("agent-handoffs")
+                    }
+                }
                 if store.canSleep(target) || store.sleepRequests.contains(target) {
                     Section {
                         CompanionSleepControl(store: store, target: target)
