@@ -533,6 +533,8 @@ private actor DurableTransport: AnnexTransporting {
     @Test func allCreateErrorsHavePersonFacingMessages() throws {
         let fixture = try ContractFixtures.json("commands/agent.create.json")
         for item in fixture["cases"].arrayValue {
+            // Boolean-write vectors remain only for older phones; this phone cannot build those requests.
+            if item["request"]?["freeAgentMode"] != nil { continue }
             guard let error = item["response"]?["body"]?["error"], let code = error["code"]?.string else { continue }
             let message = try #require(CompanionAgentCommandError.message(code: code, message: error["message"]?.string), "Missing mapping: \(code)")
             #expect(!message.isEmpty && message != code)
