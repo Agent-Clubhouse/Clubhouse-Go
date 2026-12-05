@@ -155,7 +155,9 @@ import XCTest
     /// outside while the real in-app Safari is up over the terminal; Safari never reports back, and Open must still
     /// work afterwards, in a fresh shell.
     func testClearingPresentationsFromOutsideLeavesOpenWorkingAndClosesTheOldShell() {
-        let app = launchApp(["--companion-preview"], attempts: 1)
+        // Two app sessions, two in-app Safari presentations and a real SpringBoard quick action. On hosted
+        // runners XCTest alone can spend 60 s per SpringBoard idle wait, so 240 s is not enough.
+        let app = launchApp(["--companion-preview"], allowance: 420, attempts: 1)
         var output = openProjectTerminal(app)
         XCTAssertTrue(waitFor(output, NSPredicate(format: "value CONTAINS %@", "clubhouse %"), timeout: 10))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
