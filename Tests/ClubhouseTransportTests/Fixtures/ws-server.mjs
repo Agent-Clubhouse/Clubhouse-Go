@@ -42,9 +42,10 @@ const closes = [];
 const endings = [];
 const closeWaiters = new Set();
 function publishPeerCompletion() {
-  if (!endings.some(e => e.event === 'close')) return;
-  for (const complete of closeWaiters) complete();
-  closeWaiters.clear();
+  const ended = endings.filter(e => e.event === 'close').length;
+  for (const waiter of closeWaiters) {
+    if (ended > waiter.after) { closeWaiters.delete(waiter); waiter.complete(); }
+  }
 }
 const server = https.createServer({ cert, key, requestCert: true, rejectUnauthorized: false }, (req, res) => {
   if (req.url === '/hold-command') { req.resume(); return; }
@@ -135,11 +136,13 @@ server.on('upgrade', (req, socket, head) => {
 const collector = http.createServer((req, res) => {
   req.resume();
   req.on('end', () => {
-    switch (req.url) {
+    const url = new URL(req.url, 'http://localhost');
+    switch (url.pathname) {
       case '/close-completion': {
         const complete = () => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ closes, endings })); };
-        res.on('close', () => closeWaiters.delete(complete));
-        closeWaiters.add(complete);
+        const waiter = { after: Number(url.searchParams.get('after') ?? 0), complete };
+        res.on('close', () => closeWaiters.delete(waiter));
+        closeWaiters.add(waiter);
         publishPeerCompletion();
         break;
       }

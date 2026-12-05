@@ -393,6 +393,40 @@ func socketCloseOrderingPreservesThePeerGoingAwayFrame(order: String) async thro
     }
 }
 
+@Test(.timeLimit(.minutes(2)), arguments: [false, true])
+func pendingReceiveThenWrapperReleasePreservesPeerClose(holdWrapper: Bool) async throws {
+    let fixture = try await WSFixture.start()
+    try await fixture.stopping {
+        for iteration in 0..<32 {
+            let telemetry = AnnexTelemetry(); telemetry.setEnabled(true)
+            let completion = AsyncStream<AnnexDiagnosticRecord>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let token = telemetry.observeRecords { record in
+                if record.events.contains("socketTaskCompleted") { completion.continuation.yield(record); completion.continuation.finish() }
+            }
+            defer { telemetry.removeRecordObserver(token) }
+            let io = PinnedAnnexIO(host: fixture.host, clientIdentity: try await socketIdentity.get(), telemetry: telemetry)
+            var socket: (any AnnexWebSocket)? = try await io.openWebSocket(fixture.webSocketRequest())
+            _ = try await socket!.receive()
+            defer { withExtendedLifetime(io) {}; withExtendedLifetime(socket) {} }
+            let receive = Task { [socket = socket!] in try await socket.receive() }
+            await socket!.close()
+            await #expect(throws: (any Error).self) { try await receive.value }
+            if !holdWrapper { socket = nil }
+            var iterator = completion.stream.makeAsyncIterator()
+            let native = try #require(await iterator.next())
+            var request = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(fixture.info.httpPort)/close-completion?after=\(iteration)")))
+            request.cachePolicy = .reloadIgnoringLocalCacheData; request.timeoutInterval = 10
+            let (data, _) = try await URLSession.shared.data(for: request)
+            let peer = try JSONDecoder().decode(AnnexJSON.self, from: data)
+            let ended = peer["endings"].list.filter { $0["event"] == .string("close") }
+            #expect(ended.count == iteration + 1)
+            #expect(peer["closes"].list.count == iteration + 1, "Iteration \(iteration), hold wrapper \(holdWrapper): \(String(decoding: data, as: UTF8.self))")
+            #expect(peer["closes"].list.last?["code"]?.int == 1001)
+            #expect(native.measurements["webSocketCloseCode"] == 1001)
+        }
+    }
+}
+
 @Test(.timeLimit(.minutes(1))) func webSocketWithoutClientIdentityOrWithWrongPinNeverConnects() async throws {
     let fixture = try await WSFixture.start()
     try await fixture.stopping {
