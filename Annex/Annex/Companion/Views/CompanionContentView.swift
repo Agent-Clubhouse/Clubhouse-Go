@@ -16,7 +16,7 @@ struct CompanionContentPresenter {
     var details: [String: CompanionContentChipDetails] = [:]
     var loadDetails: @MainActor (CompanionContentReference) async -> Void = { _ in }
     /// The bytes for an image in a user message, for its inline thumbnail.
-    var loadHTML: @MainActor (CompanionContentReference) async -> CompanionContent? = { _ in nil }
+    var loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { _, _ in nil }
     var htmlReady = Set<String>()
     var htmlRevision = 0
     var computerName: String = "Desktop"
@@ -51,8 +51,15 @@ private struct CompanionContentPreviews: ViewModifier {
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
-    private struct HTMLRead { var content: CompanionContent?; var finished = false }
-    @State private var htmlReads: [String: HTMLRead] = [:]
+    private struct HTMLResult {
+        enum Status { case rendered, overCap, failed, rejected }
+        var status: Status
+        var hash: String?
+        var snapshot: Data?
+    }
+    @State private var htmlResults: [String: HTMLResult] = [:]
+    @State private var htmlOrder: [String] = []
+    @State private var htmlPending = Set<String>()
     @State private var htmlRevision = 0
     @State private var detailsLoading = false
     @State private var detailsEpoch = UUID()
@@ -92,30 +99,40 @@ private struct CompanionContentPreviews: ViewModifier {
                         if details.count >= 24 { details.removeAll() }
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
-                                                             loadHTML: { reference in
-                    if let read = htmlReads[reference.id] { return read.content }
-                    // A saturated conversation falls back without further reads. At most 12 MiB of source.
-                    guard htmlReads.count < 24 else { return nil }
-                    htmlReads[reference.id] = HTMLRead()
+                                                             loadHTMLThumbnail: { reference, dark in
+                    let key = reference.id + ":" + String(dark)
+                    if let result = htmlResults[key] {
+                        htmlOrder.removeAll { $0 == key }; htmlOrder.append(key)
+                        return result.snapshot
+                    }
+                    guard htmlPending.insert(key).inserted else { return nil }
+                    defer { htmlPending.remove(key) }
                     let epoch = detailsEpoch
                     let revision = htmlRevision
-                    let result = try? await store.content(reference, target: target, contentRoots: archiveRoots)
-                    guard epoch == detailsEpoch, revision == htmlRevision else { return nil }
-                    let admitted = result.flatMap { value -> CompanionContent? in
-                        guard !value.truncated, !value.tooLarge, CompanionHTMLPreviewPolicy.isHTML(value),
-                              value.permitsScriptedHTML, let text = value.text,
-                              (value.size ?? text.utf8.count) <= CompanionHTMLThumbnail.maximumSourceBytes,
-                              text.utf8.count <= CompanionHTMLThumbnail.maximumSourceBytes else { return nil }
-                        return CompanionContent(kind: value.kind, name: value.name, mimeType: value.mimeType,
-                                                size: value.size, text: text)
-                    }
-                    htmlReads[reference.id] = HTMLRead(content: admitted, finished: true)
-                    if let result {
+                    let content = try? await store.content(reference, target: target, contentRoots: archiveRoots)
+                    guard !Task.isCancelled, epoch == detailsEpoch, revision == htmlRevision else { return nil }
+                    var result = HTMLResult(status: .failed)
+                    if let content {
                         if details.count >= 24 { details.removeAll() }
-                        details[reference.id] = .init(type: result.typeLabel, status: result.sizeLabel)
+                        details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
+                        if let source = content.text {
+                            result.hash = CompanionHTMLThumbnail.key(path: reference.id, source: source, dark: dark)
+                            if (content.size ?? source.utf8.count) > CompanionHTMLThumbnail.maximumSourceBytes || source.utf8.count > CompanionHTMLThumbnail.maximumSourceBytes {
+                                result.status = .overCap
+                            } else if content.truncated || content.tooLarge || !content.permitsScriptedHTML || !CompanionHTMLPreviewPolicy.isHTML(content) {
+                                result.status = .rejected
+                            } else {
+                                result.snapshot = await CompanionHTMLThumbnail.render(path: reference.id, source: source, dark: dark)
+                                result.status = result.snapshot == nil ? .failed : .rendered
+                            }
+                        }
                     }
-                    return admitted
-                }, htmlReady: Set(htmlReads.filter { $0.value.finished }.keys), htmlRevision: htmlRevision, computerName: store.host(for: target)?.name ?? "Desktop",
+                    guard !Task.isCancelled, epoch == detailsEpoch, revision == htmlRevision else { return nil }
+                    htmlOrder.removeAll { $0 == key }; htmlOrder.append(key)
+                    while htmlOrder.count > 24 { htmlResults.removeValue(forKey: htmlOrder.removeFirst()) }
+                    htmlResults[key] = result
+                    return result.snapshot
+                }, htmlReady: Set(htmlResults.keys), htmlRevision: htmlRevision, computerName: store.host(for: target)?.name ?? "Desktop",
                                                              loadImage: { await store.imageData($0, target: target) }))
             #if DEBUG
             .overlay(alignment: .topTrailing) {
@@ -136,8 +153,13 @@ private struct CompanionContentPreviews: ViewModifier {
             .onChange(of: completedHTMLPaths) { previous, current in
                 for (event, paths) in current where previous[event] != paths {
                     for path in paths {
-                        htmlReads.removeValue(forKey: CompanionContentReference.file(path).id)
-                        htmlReads.removeValue(forKey: CompanionContentReference.link(path).id)
+                        for reference in [CompanionContentReference.file(path), .link(path)] {
+                            for dark in [false, true] {
+                                let key = reference.id + ":" + String(dark)
+                                htmlResults.removeValue(forKey: key)
+                                htmlOrder.removeAll { $0 == key }
+                            }
+                        }
                     }
                 }
                 htmlRevision += 1
@@ -145,7 +167,7 @@ private struct CompanionContentPreviews: ViewModifier {
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                detailsEpoch = UUID(); details.removeAll(); htmlReads.removeAll(); htmlRevision += 1
+                detailsEpoch = UUID(); details.removeAll(); htmlResults.removeAll(); htmlOrder.removeAll(); htmlRevision += 1
             }
             .sheet(item: $fullEvent) { reference in
                 CompanionFullEventReview(reference: reference, target: target, store: store)
@@ -169,7 +191,7 @@ private struct CompanionContentPreviews: ViewModifier {
         return result
     }
     private func invalidateDetails() {
-        htmlReads.removeAll(); htmlRevision += 1
+        htmlResults.removeAll(); htmlOrder.removeAll(); htmlRevision += 1
         detailsEpoch = UUID()
         details.removeAll()
         selected = nil

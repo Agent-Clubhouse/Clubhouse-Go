@@ -96,14 +96,10 @@ struct CompanionContentChip: View {
                     }
             }
         }
-        .task(id: "\(visible):\(colorScheme):\(reference.id):\(presenter.htmlRevision):\(presenter.htmlReady.contains(reference.id))") {
+        .task(id: "\(visible):\(colorScheme):\(reference.id):\(presenter.htmlRevision):\(presenter.htmlReady.contains(reference.id + ":" + String(colorScheme == .dark)))") {
             guard isHTML, visible else { return }
             htmlThumbnail = nil
-            guard let content = await presenter.loadHTML(reference), !Task.isCancelled,
-                  !content.truncated, !content.tooLarge, CompanionHTMLPreviewPolicy.isHTML(content),
-                  let source = content.text, source.utf8.count <= CompanionHTMLThumbnail.maximumSourceBytes else { return }
-            htmlSize = content.sizeLabel
-            let bytes = await CompanionHTMLThumbnail.render(path: reference.id, source: source, dark: colorScheme == .dark)
+            let bytes = await presenter.loadHTMLThumbnail(reference, colorScheme == .dark)
             guard !Task.isCancelled else { return }
             htmlThumbnail = bytes
         }

@@ -6,6 +6,7 @@ import CryptoKit
 @MainActor enum CompanionHTMLThumbnail {
     static let maximumSourceBytes = 512 * 1024
     private(set) static var cache: [String: Data] = [:]
+    private static var order: [String] = []
     private static var active: UUID?
     private static var snapshot: Data?
     static func key(path: String, source: String, dark: Bool) -> String {
@@ -13,13 +14,14 @@ import CryptoKit
     }
     static func remember(_ bytes: Data, for key: String) {
         guard bytes.count <= 64 * 1024 else { return }
-        if cache.count >= 24 { cache.removeAll(keepingCapacity: true) }
+        order.removeAll { $0 == key }; order.append(key)
+        while order.count > 24 { cache.removeValue(forKey: order.removeFirst()) }
         cache[key] = bytes
     }
     static func render(path: String, source: String, dark: Bool, timeout: TimeInterval = 4) async -> Data? {
         guard source.utf8.count <= maximumSourceBytes, timeout > 0 else { return nil }
         let key = key(path: path, source: source, dark: dark)
-        if let hit = cache[key] { return hit }
+        if let hit = cache[key] { remember(hit, for: key); return hit }
         let deadline = Date().addingTimeInterval(timeout)
         while active != nil {
             guard !Task.isCancelled, Date() < deadline else { return nil }
@@ -27,7 +29,7 @@ import CryptoKit
         }
         guard !Task.isCancelled else { return nil }
         // Recheck after admission: another visible card may have populated this entry.
-        if let hit = cache[key] { return hit }
+        if let hit = cache[key] { remember(hit, for: key); return hit }
         let token = UUID(); active = token; snapshot = nil
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator, scripts: false)
