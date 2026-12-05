@@ -1,4 +1,5 @@
 import SwiftUI
+import ClubhouseTransport
 
 /// While off, the settings route offers only this action, without inventing editable settings.
 struct CompanionDispatcherForgetSection: View {
