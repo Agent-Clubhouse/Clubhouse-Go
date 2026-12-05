@@ -52,6 +52,17 @@ import Testing
         #expect(route.selection.model == "sample-model" && route.selection.effort == "xhigh")
         #expect(route.selection.summary == "Antigravity CLI · sample-model · xhigh effort")
     }
+    @Test func sampleACPAndTerminalMetadataRemainDistinct() {
+        let hosts = CompanionPreviewService.hosts(now: .now)
+        let chat = CompanionAntigravityPreview.applying(to: hosts, enabled: true, terminal: false)
+        let terminal = CompanionAntigravityPreview.applying(to: hosts, enabled: true, terminal: true)
+        #expect(chat[0].agent(for: CompanionPreviewService.target)?.executionMode == "chat")
+        #expect(terminal[0].agent(for: CompanionPreviewService.target)?.usesReadOnlyAgentBuffer == true)
+        #expect(terminal[0].agent(for: CompanionPreviewService.target)?.nativeSessionHistoryUnavailable == true)
+        #expect(CompanionAntigravityPreview.applying(to: terminal, enabled: true, terminal: true)[0].providers.filter { $0.id == "antigravity-cli" }.count == 1)
+        #expect(hosts[0].agent(for: CompanionPreviewService.target)?.name == chat[0].agent(for: CompanionPreviewService.target)?.name)
+    }
+
 }
 
 @Suite @MainActor struct CompanionAntigravityLiveTests {
@@ -75,7 +86,7 @@ import Testing
         #expect(records.map(\.id) == ["sample-record"], "Native-history support must not gate recorded chat archives")
         _ = try await h.service.send(.init(target: h.target, text: "Sample follow up", clientCommandID: "agy-chat", isSteering: false))
         let commands = await h.transport.executed
-        #expect(commands.last?.kind.type == "chat.send")
+        #expect(commands.last?.type == "chat.send")
         #expect(await h.transport.bufferReads.isEmpty)
     }
 

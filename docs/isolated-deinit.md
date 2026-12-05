@@ -274,3 +274,5 @@ pairing credentials are being registered; completing registration rotates that h
 again. Pairing or epoch changes leave unrelated hosts' metadata intact.
 
 For #821, `CompanionDecisionQueue.Pending` retains optional String epoch/session witnesses. Its production commit still captures only the reviewed UI-free Store, and passes a value presentation. No UI owner or teardown effect is added.
+
+#910 adds only value metadata to retained graphs: optional `CompanionSessionHistorySupport` (a String enum) in an agent and optional numeric PTY snapshot headers in `AnnexHTTPResponse`. The buffer itself is a bounded Sendable String/value snapshot; no callback, UI owner or teardown effect is retained by the transport or service. New preview and presentation code uses structs/enums.

@@ -8,7 +8,7 @@ import ClubhouseTransport
 enum CompanionAntigravityPreview {
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-antigravity") }
     static var terminal: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-antigravity-terminal") }
-    static func applying(to hosts: [CompanionHost]) -> [CompanionHost] {
+    static func applying(to hosts: [CompanionHost], enabled: Bool = Self.enabled, terminal: Bool = Self.terminal) -> [CompanionHost] {
         guard enabled else { return hosts }
         return hosts.map { original in
             var host = original
