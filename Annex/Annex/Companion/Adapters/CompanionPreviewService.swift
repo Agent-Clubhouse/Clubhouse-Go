@@ -210,6 +210,11 @@ import ClubhouseTransport
                 hosts[0].canCreateManaged = true
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-context") { hosts[0].canSetContextWindow = true }
             }
+            // Material acceptance for a Dispatcher that advertises image support.
+            // The normal host limits and capability checks still own the control.
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-chrome") {
+                hosts[0].dispatcher?.agent?.capabilities.insert(.images)
+            }
             let theme = Self.appearanceTheme
             if let theme {
                 for index in hosts.indices { hosts[index].theme = theme }
@@ -1224,6 +1229,7 @@ import ClubhouseTransport
               mcpDefaults: ["github"], isGitRepo: true, suggestedName: "brave-otter", defaultOrchestrator: "claude-code",
               defaultColor: "indigo", defaultModel: "default", defaultUseWorktree: true, freeAgentModeAllowed: true, defaultAccess: .ask)
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-quick-spawn-v2") { options.quickSpawnContractVersion = 2 }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-create") ||
             ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-options-only") {
             options.managed = .init(defaultOn: true, templates: [

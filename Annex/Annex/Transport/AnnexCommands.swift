@@ -18,7 +18,7 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case providerPreviewV2(agentID: String, provider: String, selection: AnnexProviderSelectionV2)
         case providerChangeV2(agentID: String, provider: String, selection: AnnexProviderSelectionV2, expectedState: String)
         case providerStartV2(agentID: String, expected: AnnexProviderNextWakeV2, expectedState: String)
-        case spawn(projectID: String, prompt: String, model: String? = nil, orchestrator: String? = nil)
+        case spawn(projectID: String, prompt: String, model: String? = nil, orchestrator: String? = nil, contractVersion: Int? = nil, access: String? = nil, parentAgentID: String? = nil)
         case create(AnnexAgentCreate)
         case groupCreate(AnnexGroupCreate)
         case handoff(agentID: String, intent: AnnexHandoffIntent)
@@ -184,7 +184,18 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
             target(agent); v["contractVersion"] = .integer(2); v["resume"] = .bool(false)
             v["expectedProvider"] = .string(expected.provider); v["expectedNextWake"] = try expected.json
             v["expectedState"] = .string(expectedState)
-        case .spawn(let project, let prompt, let model, let orchestrator):
+        case .spawn(let project, let prompt, let model, let orchestrator, let version, let access, let parent):
+            guard version == nil || version == 2,
+                  (access == nil && parent == nil) || version == 2 else { throw AnnexTransportError.malformedResponse }
+            if let access {
+                guard Self.permissionLevels.contains(access) else { throw AnnexTransportError.malformedResponse }
+                v["access"] = .string(access)
+            }
+            if let parent {
+                guard !parent.isEmpty, parent.count <= 256 else { throw AnnexTransportError.malformedResponse }
+                v["parentAgentId"] = .string(parent)
+            }
+            if let version { v["contractVersion"] = .integer(Int64(version)) }
             v["projectId"] = .string(project); v["prompt"] = .string(prompt)
             if let model { v["model"] = .string(model) }; if let orchestrator { v["orchestrator"] = .string(orchestrator) }
         case .create(let create):

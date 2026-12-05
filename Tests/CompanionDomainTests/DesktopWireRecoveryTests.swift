@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Observation
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
@@ -155,7 +156,8 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     let clock: AnnexManualClock
     let monitor: AsyncThrowingStream<AnnexTransportEvent, Error>
     var host: CompanionHost? { store.hosts.first }
-    static func start(liveClock: Bool = false, oversizeWindow: TimeInterval? = nil, terminalAckBytes: Int? = nil) async throws -> Self {
+    static func start(liveClock: Bool = false, oversizeWindow: TimeInterval? = nil, terminalAckBytes: Int? = nil,
+                      beforeInitialHistory: (@MainActor (Self) async throws -> Void)? = nil) async throws -> Self {
         let io = RecoveryIO(), clock = AnnexManualClock()
         if let oversizeWindow { await io.simulateOversizeWindow(seconds: oversizeWindow) }
         if let terminalAckBytes {
@@ -176,9 +178,28 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         await service.register(.init(host: host, alias: "Fixture", transport: transport))
         let result = Self(io: io, transport: transport, service: service, store: store, target: .init(hostID: id, projectID: "project", agentID: "agent"), clock: clock, monitor: monitor)
         try await result.wait { await io.sockets.count == 1 }
+        try await beforeInitialHistory?(result)
+        if terminalAckBytes != nil { try await result.waitForInitialCatalog() }
         await store.load(result.target)
         #expect(store.conversation(for: result.target).lastSequence == 7)
         return result
+    }
+    /// Terminal fixtures queue a first snapshot themselves. Socket allocation
+    /// precedes both that snapshot and the store consuming its catalog report.
+    /// Other recovery scenarios deliberately start before their first snapshot.
+    private func waitForInitialCatalog() async throws {
+        let (changes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { wake.finish() }
+        var iterator = changes.makeAsyncIterator()
+        while true {
+            let ready = withObservationTracking {
+                host?.connection == .connected && host?.hasLoadedCatalog == true && host?.agent(for: target) != nil
+            } onChange: { wake.yield(()) }
+            if ready { return }
+            // AsyncStream cancellation ends the wait; no polling budget or sleep
+            // stands in for the connected catalog the history load depends on.
+            guard await iterator.next() != nil else { throw CancellationError() }
+        }
     }
     func wait(_ predicate: () async -> Bool) async throws {
         for _ in 0..<1000 { if await predicate() { return }; try await Task.sleep(for: .milliseconds(5)) }
@@ -402,6 +423,29 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
 }
 
 @Suite(.serialized) @MainActor struct TerminalBudgetEndToEndTests {
+    @Test(.timeLimit(.minutes(2)))
+    func startupHistoryWaitsForTheConnectedCatalogAfterSocketCreation() async throws {
+        let h = try await RecoveryHarness.start(terminalAckBytes: 1024) { h in
+            for await report in h.service.events() {
+                guard case .hosts(let hosts) = report,
+                      let connected = hosts.first(where: { $0.id == h.target.hostID && $0.connection == .connected }) else { continue }
+                var buffered = connected
+                buffered.connection = .offline
+                // Model a valid startup report still buffered behind socket creation.
+                // The next report restores the already-connected catalog on a later turn.
+                h.store.apply(.hosts([buffered]))
+                Task { @MainActor in
+                    await Task.yield()
+                    h.store.apply(.hosts([connected]))
+                }
+                break
+            }
+        }
+        #expect(h.store.conversation(for: h.target).lastSequence == 7)
+        #expect(await h.io.sockets.count == 1)
+        await h.stop()
+    }
+
     @Test(.timeLimit(.minutes(2)), arguments: [1_247_805, 26 * 1024 * 1024, 66 * 1024 * 1024])
     func attachedTerminalReopensAndRepeatsOversizedAck(bytes: Int) async throws {
         let h = try await RecoveryHarness.start(terminalAckBytes: bytes)
