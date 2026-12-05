@@ -33,7 +33,9 @@ import Network
     /// The positive control uses the same WebKit engine, opaque document and synthetic probes without rules.
     private func ruleProbe(_ source: String, rules remote: Bool?, servingTimeout: TimeInterval = 15) async throws {
         coordinator?.retire()
-        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in
+            XCTFail("Unexpected rule-probe retirement: \(reason)")
+        })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
         self.coordinator = coordinator; self.view = view
         let url = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
@@ -63,6 +65,37 @@ import Network
         let served = coordinator.document.served
         XCTAssertTrue(served, "The admitted document must actually reach WebKit")
         guard served else { throw URLError(.timedOut) }
+    }
+    private func requireActiveRuleProbe(file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        guard let coordinator, !coordinator.retired else {
+            XCTFail("Inactive rule-probe cannot establish host-rule denial", file: file, line: line)
+            return false
+        }
+        return true
+    }
+    func testRuleProbeRejectsProcessLossAfterNativeFinish() async throws {
+        try await ruleProbe("<p>Synthetic retirement fault control</p>", rules: false)
+        let coordinator = try XCTUnwrap(self.coordinator), view = try XCTUnwrap(self.view)
+        XCTAssertEqual(loadProbe?.finishCount, 1)
+        XCTAssertTrue(requireActiveRuleProbe())
+
+        // Only these synchronous, deliberately injected failures are expected.
+        // Readiness failures and the real transport-denial matrix remain ordinary failures.
+        let stopped = XCTExpectedFailure.Options()
+        stopped.isStrict = true
+        stopped.issueMatcher = { $0.type == .assertionFailure && $0.compactDescription.contains("Unexpected rule-probe retirement:") }
+        XCTExpectFailure("Native process loss must fail the rule-probe stop callback", options: stopped) {
+            coordinator.webViewWebContentProcessDidTerminate(view)
+        }
+        XCTAssertTrue(coordinator.retired)
+        let inactive = XCTExpectedFailure.Options()
+        inactive.isStrict = true
+        inactive.issueMatcher = { $0.type == .assertionFailure && $0.compactDescription.contains("Inactive rule-probe cannot establish host-rule denial") }
+        var accepted = true
+        XCTExpectFailure("A stopped guest must fail the same end-of-window denial fence", options: inactive) {
+            accepted = requireActiveRuleProbe()
+        }
+        XCTAssertFalse(accepted)
     }
     func testNativeTrapPositiveControlsObserveHTTPAndUDP() async throws {
         let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
@@ -102,6 +135,7 @@ import Network
             let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
             try await ruleProbe(probes(trap), rules: remote)
             try await Task.sleep(for: .seconds(2))
+            guard requireActiveRuleProbe() else { return }
             XCTAssertEqual(trap.snapshot.paths, [], "Host rules leaked HTTP/WebSocket traffic in remote=\(remote)")
             XCTAssertEqual(trap.snapshot.tcpConnections, 0, "Host rules allowed a TCP/preconnect in remote=\(remote)")
             XCTAssertEqual(trap.snapshot.datagrams, 0, "Realtime hardening leaked a datagram")
