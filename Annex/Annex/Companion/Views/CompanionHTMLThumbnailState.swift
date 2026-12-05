@@ -22,7 +22,7 @@ struct CompanionHTMLThumbnailState {
     var ready: Set<String> { Set(results.keys) }
     mutating func activate(_ next: AnyHashable?) {
         guard scope != next else { return }
-        scope = next
+        scope = next; reset()
     }
     mutating func reset() {
         generation = UUID(); results.removeAll(); order.removeAll(); pending.removeAll(); revision += 1
@@ -39,9 +39,10 @@ struct CompanionHTMLThumbnailState {
         return operation
     }
     func owns(_ operation: Operation) -> Bool {
-        pending[operation.key] != nil
+        operation.generation == generation && pending[operation.key] == operation
     }
     mutating func abandon(_ operation: Operation) {
+        guard owns(operation) else { return }
         pending.removeValue(forKey: operation.key)
     }
     @discardableResult mutating func finish(_ operation: Operation, result: Result) -> Bool {
@@ -53,14 +54,14 @@ struct CompanionHTMLThumbnailState {
         return true
     }
     mutating func invalidate(_ keys: [String]) {
-        for key in keys { results.removeValue(forKey: key) }
+        for key in keys { results.removeValue(forKey: key); pending.removeValue(forKey: key) }
         order.removeAll { keys.contains($0) }; revision += 1
     }
     static func completedPaths(in items: [CompanionTimelineItem]) -> [String: [String]] {
         var result: [String: [String]] = [:]
         for item in items {
             guard case .tool(let tool) = item, tool.state == .completed else { continue }
-            let paths = tool.images.compactMap { reference -> String? in
+            let paths = CompanionContentReference.references(in: item).compactMap { reference -> String? in
                 guard case .file(let path) = reference else { return nil }
                 return path
             }

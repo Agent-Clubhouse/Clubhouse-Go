@@ -91,15 +91,17 @@ private struct CompanionContentPreviews: ViewModifier {
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
                                                              loadHTMLThumbnail: { reference, dark in
-                    htmlState.activate(scope.map(AnyHashable.init))
+                    guard let scope, store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope,
+                          store.richContentAvailable(for: target) else { return nil }
+                    htmlState.activate(AnyHashable(scope))
                     let key = reference.id + ":" + String(dark)
                     if let result = htmlState.cached(key) { return result.snapshot }
                     guard let operation = htmlState.begin(key) else { return nil }
                     defer { htmlState.abandon(operation) }
                     let epoch = detailsEpoch
-                    let revision = htmlState.revision
                     let content = try? await store.content(reference, target: target, contentRoots: archiveRoots)
-                    guard !Task.isCancelled, epoch == detailsEpoch, revision == htmlState.revision else { return nil }
+                    guard !Task.isCancelled, epoch == detailsEpoch, htmlState.owns(operation),
+                          store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope else { return nil }
                     var result = CompanionHTMLThumbnailState.Result(status: .failed)
                     if let content {
                         if details.count >= 24 { details.removeAll() }
@@ -116,7 +118,8 @@ private struct CompanionContentPreviews: ViewModifier {
                             }
                         }
                     }
-                    guard !Task.isCancelled, epoch == detailsEpoch, revision == htmlState.revision else { return nil }
+                    guard !Task.isCancelled, epoch == detailsEpoch, htmlState.owns(operation),
+                          store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope else { return nil }
                     htmlState.finish(operation, result: result)
                     return result.snapshot
                 }, htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: store.host(for: target)?.name ?? "Desktop",
@@ -132,6 +135,7 @@ private struct CompanionContentPreviews: ViewModifier {
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
             .onChange(of: roots) { _, _ in invalidateDetails() }
             .onChange(of: scope) { previous, current in
+                htmlState.activate(current.map(AnyHashable.init))
                 // Navigation keeps cached sessions. Only replacing this snapshot's roots retires it.
                 guard let previous, let current, previous.target == current.target,
                       previous.sessionID == current.sessionID, previous.roots != current.roots else { return }

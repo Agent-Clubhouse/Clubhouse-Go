@@ -87,14 +87,7 @@ struct CompanionContentChip: View {
                 .accessibilityIdentifier("companion-content-details")
             } else if !isHTML { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
         }
-        .background {
-            GeometryReader { geometry in
-                Color.clear
-                    .onChange(of: geometry.frame(in: .global), initial: true) { _, frame in
-                        visible = frame.intersects(UIScreen.main.bounds) && !frame.isEmpty
-                    }
-            }
-        }
+        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
         .task(id: "\(visible):\(colorScheme):\(reference.id):\(presenter.htmlRevision):\(presenter.htmlReady.contains(reference.id + ":" + String(colorScheme == .dark)))") {
             guard isHTML, visible else { htmlThumbnail = nil; return }
             htmlThumbnail = nil

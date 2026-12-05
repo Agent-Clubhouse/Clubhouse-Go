@@ -9,6 +9,14 @@ import CryptoKit
     private static var order: [String] = []
     private static var active: UUID?
     private static var snapshot: Data?
+    private static weak var thumbnailCoordinator: CompanionHTMLSandbox.Coordinator?
+    private static weak var foregroundCoordinator: CompanionHTMLSandbox.Coordinator?
+    /// Foreground admission wins synchronously, before its coordinator reaches the single-owner gate.
+    static func admitForeground(_ coordinator: CompanionHTMLSandbox.Coordinator) {
+        thumbnailCoordinator?.retire()
+        thumbnailCoordinator = nil; active = nil; snapshot = nil
+        foregroundCoordinator = coordinator
+    }
     static func key(path: String, source: String, dark: Bool) -> String {
         path + ":" + String(dark) + ":" + SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -28,20 +36,24 @@ import CryptoKit
             guard !Task.isCancelled, Date() < deadline else { return nil }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled, foregroundCoordinator?.retired != false else { return nil }
         // Recheck after admission: another visible card may have populated this entry.
         if let hit = cache[key] { remember(hit, for: key); return hit }
         let token = UUID(); active = token; snapshot = nil
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
+        thumbnailCoordinator = coordinator
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator, scripts: false)
         view.frame = CGRect(x: 0, y: 0, width: 390, height: 640)
         view.overrideUserInterfaceStyle = dark ? .dark : .light
-        defer { coordinator.retire(); active = nil; snapshot = nil }
+        defer {
+            coordinator.retire()
+            if active == token { active = nil; snapshot = nil; thumbnailCoordinator = nil }
+        }
         coordinator.update(source: source, remote: false)
         await afterAdmission(coordinator)
         // The scheme handler reports receipt, then native loading must finish before snapshotting.
         while !coordinator.document.served || view.isLoading {
-            guard !Task.isCancelled, !coordinator.retired, Date() < deadline else { return nil }
+            guard !Task.isCancelled, active == token, !coordinator.retired, Date() < deadline else { return nil }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
         let configuration = WKSnapshotConfiguration()
@@ -52,7 +64,7 @@ import CryptoKit
             snapshot = image?.jpegData(compressionQuality: 0.65)
         }
         while snapshot == nil {
-            guard !Task.isCancelled, !coordinator.retired, Date() < deadline else { return nil }
+            guard !Task.isCancelled, active == token, !coordinator.retired, Date() < deadline else { return nil }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
         guard let bytes = snapshot, bytes.count <= 64 * 1024 else { return nil }

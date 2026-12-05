@@ -10,6 +10,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(ownerID: ownerID, stopped: stopped) }
     func makeUIView(context: Context) -> WKWebView { Self.makeWebView(coordinator: context.coordinator) }
     static func makeWebView(coordinator: Coordinator, scripts: Bool = true) -> WKWebView {
+        if scripts { CompanionHTMLThumbnail.admitForeground(coordinator) }
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
