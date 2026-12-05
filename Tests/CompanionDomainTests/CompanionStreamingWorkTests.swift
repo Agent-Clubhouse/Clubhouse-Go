@@ -141,6 +141,29 @@ import Testing
         #expect(narrow.flatMap(\.blocks) == wide.flatMap(\.blocks))
     }
 
+    @Test func settledTranscriptWalksDoNotEvictTheLiveParseFrontier() throws {
+        let cache = CompanionStreamingRenderCache(maxBytes: 1_048_576, maxEntries: 2)
+        let source = (0..<80).map { "Paragraph \($0) has **formatted** text and a short second sentence.\n\n" }.joined()
+        let counter = StreamWorkCounter()
+        for prefix in prefixes(source, chunk: 128) {
+            for row in 0..<20 { _ = cache.document(messageID: "settled-\(row)", text: "A settled note \(row).", streaming: false) }
+            let actual = CompanionStreamWork.$record.withValue({ counter.record($0) }) {
+                cache.document(messageID: "live", text: prefix, streaming: true)
+            }
+            #expect(try bytes(actual.blocks) == bytes(CompanionMarkdown.parse(prefix, streaming: true).blocks))
+            #expect(cache.storage.entries <= 2)
+        }
+        #expect(counter.snapshot.parsed <= 3 * source.utf8.count)
+        // A settled arrival cannot displace two active entries even when the entry limit is full.
+        _ = cache.document(messageID: "second-live", text: "Still streaming", streaming: true)
+        let before = counter.snapshot.parsed
+        _ = cache.document(messageID: "settled-arrival", text: "Finished", streaming: false)
+        _ = CompanionStreamWork.$record.withValue({ counter.record($0) }) {
+            cache.document(messageID: "live", text: source, streaming: true)
+        }
+        #expect(counter.snapshot.parsed == before)
+    }
+
     @Test func deltasInFiveThousandItemsUseConstantIDWorkAndKeepOldSnapshots() {
         let target = CompanionTarget(hostID: "host", projectID: "project", agentID: "agent")
         let store = CompanionStore(service: CompanionPreviewService())

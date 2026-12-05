@@ -16,7 +16,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
     private let maxBytes: Int
     private let maxEntries: Int
 
-    init(maxBytes: Int = 8 * 1_024 * 1_024, maxEntries: Int = 32) {
+    init(maxBytes: Int = 8 * 1_024 * 1_024, maxEntries: Int = 400) {
         self.maxBytes = max(0, maxBytes); self.maxEntries = max(0, maxEntries)
     }
 
@@ -52,11 +52,18 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             entry.cost = (id.utf8.count + entry.source.utf8.count) * 16
                 + (entry.document.blocks.count + entry.settled.count + entry.slices.count) * 128
             if entry.cost <= maxBytes && maxEntries > 0 {
+                var admitted = true
                 while !order.isEmpty && (entries.count >= maxEntries || retainedBytes + entry.cost > maxBytes) {
-                    let oldest = order.removeFirst()
+                    // A transcript walks settled rows before its live tail. Those reads must
+                    // not evict the active stream on every frame. If only streams remain,
+                    // decline a settled insertion rather than displacing a live parse frontier.
+                    let candidate = order.first { entries[$0]?.streaming != true }
+                        ?? (entry.streaming == true ? order.first : nil)
+                    guard let oldest = candidate else { admitted = false; break }
+                    order.removeAll { $0 == oldest }
                     retainedBytes -= entries.removeValue(forKey: oldest)?.cost ?? 0
                 }
-                entries[id] = entry; order.append(id); retainedBytes += entry.cost
+                if admitted { entries[id] = entry; order.append(id); retainedBytes += entry.cost }
             }
             return result
         }
