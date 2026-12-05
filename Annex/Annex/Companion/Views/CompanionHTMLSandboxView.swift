@@ -9,7 +9,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
     var ownerID = UUID()
     func makeCoordinator() -> Coordinator { Coordinator(ownerID: ownerID, stopped: stopped) }
     func makeUIView(context: Context) -> WKWebView { Self.makeWebView(coordinator: context.coordinator) }
-    static func makeWebView(coordinator: Coordinator) -> WKWebView {
+    static func makeWebView(coordinator: Coordinator, documentHandler: (any WKURLSchemeHandler)? = nil) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -22,7 +22,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController = WKUserContentController()
         configuration.userContentController.addUserScript(.init(source: CompanionHTMLPreviewPolicy.disableRealtime, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        configuration.setURLSchemeHandler(coordinator.document, forURLScheme: CompanionHTMLPreviewPolicy.scheme)
+        configuration.setURLSchemeHandler(documentHandler ?? coordinator.document, forURLScheme: CompanionHTMLPreviewPolicy.scheme)
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = coordinator; view.uiDelegate = coordinator
         view.allowsLinkPreview = false
