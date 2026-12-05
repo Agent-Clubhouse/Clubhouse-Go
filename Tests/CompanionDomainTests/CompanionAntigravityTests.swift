@@ -66,7 +66,7 @@ import Testing
 }
 
 @Suite @MainActor struct CompanionAntigravityLiveTests {
-    @Test(arguments: ["unsupported", "supported", "missing"])
+    @Test(arguments: ["unsupported", "supported", "missing", "future-value"])
     func desktopHistoryFlagAndFallbackLeaveClubhouseChatReadable(_ signal: String) async throws {
         let h = try await LiveServiceHarness.start(configure: { transport in
             var entry: [String: AnnexJSON] = ["id": .string("agent"), "name": .string("Sample Antigravity"),
@@ -77,6 +77,7 @@ import Testing
         defer { h.stop() }
         let agent = try #require(h.store.agent(for: h.target))
         #expect(agent.nativeSessionHistoryUnavailable == (signal != "supported"))
+        #expect(agent.sessionHistory?.rawValue == (["supported", "unsupported"].contains(signal) ? signal : nil))
         #expect(!agent.usesReadOnlyAgentBuffer, "ACP chat keeps its chat transport")
         await h.transport.setRead("chat", LiveServiceHarness.chatSnapshot())
         let history = try await h.service.history(for: h.target)
@@ -88,6 +89,37 @@ import Testing
         let commands = await h.transport.executed
         #expect(commands.last?.type == "chat.send")
         #expect(await h.transport.bufferReads.isEmpty)
+    }
+
+    @Test(arguments: ["snapshot", "rest"])
+    func optionalHistorySupportDecodesDesktop4696Shapes(_ source: String) async throws {
+        let directory = ContractFixtures.directory.deletingLastPathComponent().appendingPathComponent("ProviderHistoryContract")
+        let snapshot = try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: directory.appendingPathComponent("snapshot.json")))
+        let rest = try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: directory.appendingPathComponent("rest-catalog.json")))
+        let projects = try #require(rest["projects"]?["response"]?["body"])
+        let rows = try #require(rest["agents"]?["response"]?["body"])
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            if source == "rest" {
+                await transport.setProjects(projects)
+                await transport.setAgents(rows)
+            }
+        })
+        defer { h.stop() }
+        let expected: [AnnexJSON]
+        if source == "snapshot" {
+            let payload = try #require(snapshot["frame"]?["payload"])
+            await h.transport.emit(.message(.init(type: "snapshot", payload: payload)))
+            expected = payload["agents"]?["proj_app"].arrayValue ?? []
+            try await h.waitUntil { h.host?.projects.contains(where: { $0.id == "proj_app" }) == true }
+        } else { expected = Optional(rows).arrayValue }
+        #expect(!expected.isEmpty)
+        for row in expected {
+            let id = try #require(row["id"]?.string)
+            let target = CompanionTarget(hostID: LiveServiceHarness.hostID, projectID: "proj_app", agentID: id)
+            let agent = try #require(h.store.agent(for: target))
+            #expect(agent.sessionHistory?.rawValue == row["sessionHistory"]?.string)
+            #expect(agent.orchestrator == row["orchestrator"]?.string)
+        }
     }
 
     @Test func terminalReadsTheExistingBufferAndACPDoesNot() async throws {
