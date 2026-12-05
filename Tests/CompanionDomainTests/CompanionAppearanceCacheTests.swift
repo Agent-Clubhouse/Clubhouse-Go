@@ -105,7 +105,11 @@ import Testing
             "theme": .object(["base": .string("#172020"), "text": .string("#ffffff"), "accent": .string("#008855")]),
             "iconRefs": .object(["agents": .object([:]), "projects": .object([:])])
         ]))
-        try await h.waitUntil { cache.read()[hostID]?.theme.accent == CompanionRGB(hex: "#008855") && cache.read()[hostID]?.icons.agents.isEmpty == true }
+        try await h.waitUntil {
+            cache.read()[hostID]?.theme.accent == CompanionRGB(hex: "#008855")
+                && cache.read()[hostID]?.icons.agents.isEmpty == true
+                && store.agent(for: h.target)?.icon == nil
+        }
         #expect(store.agent(for: h.target)?.icon == nil)
         service.remove(hostID: hostID)
         #expect(cache.read()[hostID] == nil)
