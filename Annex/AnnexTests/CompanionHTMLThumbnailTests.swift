@@ -1,8 +1,75 @@
 import XCTest
 import WebKit
+import SwiftUI
 @testable import ClubhouseGo
 
 @MainActor final class CompanionHTMLThumbnailTests: XCTestCase {
+    func testScopeReplacementRejectsHeldOldReadAndRender() throws {
+        var state = CompanionHTMLThumbnailState()
+        state.activate("session-a:epoch-1")
+        let old = try XCTUnwrap(state.begin("page.html:false"))
+        state.activate("session-b:epoch-2")
+        let replacement = try XCTUnwrap(state.begin("page.html:false"))
+        XCTAssertFalse(state.finish(old, result: .init(status: .rendered, snapshot: Data([1]))))
+        state.abandon(old)
+        XCTAssertTrue(state.owns(replacement))
+        XCTAssertTrue(state.finish(replacement, result: .init(status: .rendered, snapshot: Data([2]))))
+        XCTAssertEqual(state.cached("page.html:false")?.snapshot, Data([2]))
+        state.activate("session-b:epoch-3")
+        XCTAssertNil(state.cached("page.html:false"))
+    }
+    func testCompletionInvalidationRestartsHeldOperationWithoutScrolling() throws {
+        var state = CompanionHTMLThumbnailState()
+        state.activate("session")
+        let old = try XCTUnwrap(state.begin("file:page.html:false"))
+        state.invalidate(["file:page.html:false"])
+        let new = try XCTUnwrap(state.begin("file:page.html:false"))
+        state.abandon(old)
+        XCTAssertTrue(state.owns(new))
+        XCTAssertFalse(state.finish(old, result: .init(status: .rendered)))
+        XCTAssertTrue(state.finish(new, result: .init(status: .rendered, snapshot: Data([2]))))
+        XCTAssertEqual(state.cached("file:page.html:false")?.snapshot, Data([2]))
+    }
+    func testCompletedOutputOnlyToolInvalidatesItsOwnFiles() {
+        let tool = CompanionTool(id: "edit", name: "Edit", summary: "done", output: "Updated `report.html`", state: .completed)
+        XCTAssertEqual(CompanionHTMLThumbnailState.completedPaths(in: [.tool(tool)])["edit"], ["report.html"])
+    }
+    func testForegroundAdmissionRetiresHeldThumbnail() async throws {
+        let admitted = expectation(description: "Thumbnail admitted")
+        var held: CheckedContinuation<Void, Never>?
+        var thumbnail: CompanionHTMLSandbox.Coordinator?
+        let task = Task {
+            await CompanionHTMLThumbnail.render(path: "held.html", source: "<p>held</p>", dark: false, afterAdmission: { coordinator in
+                thumbnail = coordinator
+                admitted.fulfill()
+                await withCheckedContinuation { held = $0 }
+            })
+        }
+        await fulfillment(of: [admitted], timeout: 5)
+        let foreground = CompanionHTMLSandbox.Coordinator(stopped: { XCTFail($0) })
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: foreground)
+        defer { foreground.retire(); held?.resume(); task.cancel() }
+        foreground.update(source: "<p>Human preview</p>", remote: false)
+        XCTAssertTrue(thumbnail?.retired == true)
+        XCTAssertFalse(foreground.retired)
+        XCTAssertNotNil(view)
+    }
+    func testClippedCardBehindComposerDoesNotRead() async {
+        var reads = 0
+        let reference = CompanionContentReference.file("page.html")
+        let presenter = CompanionContentPresenter(richContentAvailable: true, open: { _ in }, loadHTMLThumbnail: { _, _ in reads += 1; return nil })
+        let host = UIHostingController(rootView: VStack(spacing: 0) {
+            ScrollView {
+                VStack { Color.clear.frame(height: 400); CompanionContentChip(reference: reference, presenter: presenter) }
+            }.frame(height: 200).clipped()
+            Color.gray.frame(height: 400) // Composer/keyboard leaves only the scroll viewport above it.
+        })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host; window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(reads, 0)
+    }
     func testRenderedSnapshotIsReused() async throws {
         let source = "<style>body{background:white;color:black}</style><h1>Snapshot cache</h1>"
         let first = await CompanionHTMLThumbnail.render(path: "cache.html", source: source, dark: false)
