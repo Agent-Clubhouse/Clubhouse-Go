@@ -51,16 +51,7 @@ private struct CompanionContentPreviews: ViewModifier {
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
-    private struct HTMLResult {
-        enum Status { case rendered, overCap, failed, rejected }
-        var status: Status
-        var hash: String?
-        var snapshot: Data?
-    }
-    @State private var htmlResults: [String: HTMLResult] = [:]
-    @State private var htmlOrder: [String] = []
-    @State private var htmlPending = Set<String>()
-    @State private var htmlRevision = 0
+    @State private var htmlState = CompanionHTMLThumbnailState()
     @State private var detailsLoading = false
     @State private var detailsEpoch = UUID()
     @State private var fullEvent: CompanionEventReference?
@@ -100,18 +91,16 @@ private struct CompanionContentPreviews: ViewModifier {
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
                                                              loadHTMLThumbnail: { reference, dark in
+                    htmlState.activate(scope.map(AnyHashable.init))
                     let key = reference.id + ":" + String(dark)
-                    if let result = htmlResults[key] {
-                        htmlOrder.removeAll { $0 == key }; htmlOrder.append(key)
-                        return result.snapshot
-                    }
-                    guard htmlPending.insert(key).inserted else { return nil }
-                    defer { htmlPending.remove(key) }
+                    if let result = htmlState.cached(key) { return result.snapshot }
+                    guard let operation = htmlState.begin(key) else { return nil }
+                    defer { htmlState.abandon(operation) }
                     let epoch = detailsEpoch
-                    let revision = htmlRevision
+                    let revision = htmlState.revision
                     let content = try? await store.content(reference, target: target, contentRoots: archiveRoots)
-                    guard !Task.isCancelled, epoch == detailsEpoch, revision == htmlRevision else { return nil }
-                    var result = HTMLResult(status: .failed)
+                    guard !Task.isCancelled, epoch == detailsEpoch, revision == htmlState.revision else { return nil }
+                    var result = CompanionHTMLThumbnailState.Result(status: .failed)
                     if let content {
                         if details.count >= 24 { details.removeAll() }
                         details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
@@ -127,12 +116,10 @@ private struct CompanionContentPreviews: ViewModifier {
                             }
                         }
                     }
-                    guard !Task.isCancelled, epoch == detailsEpoch, revision == htmlRevision else { return nil }
-                    htmlOrder.removeAll { $0 == key }; htmlOrder.append(key)
-                    while htmlOrder.count > 24 { htmlResults.removeValue(forKey: htmlOrder.removeFirst()) }
-                    htmlResults[key] = result
+                    guard !Task.isCancelled, epoch == detailsEpoch, revision == htmlState.revision else { return nil }
+                    htmlState.finish(operation, result: result)
                     return result.snapshot
-                }, htmlReady: Set(htmlResults.keys), htmlRevision: htmlRevision, computerName: store.host(for: target)?.name ?? "Desktop",
+                }, htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: store.host(for: target)?.name ?? "Desktop",
                                                              loadImage: { await store.imageData($0, target: target) }))
             #if DEBUG
             .overlay(alignment: .topTrailing) {
@@ -156,18 +143,16 @@ private struct CompanionContentPreviews: ViewModifier {
                         for reference in [CompanionContentReference.file(path), .link(path)] {
                             for dark in [false, true] {
                                 let key = reference.id + ":" + String(dark)
-                                htmlResults.removeValue(forKey: key)
-                                htmlOrder.removeAll { $0 == key }
+                                htmlState.invalidate([key])
                             }
                         }
                     }
                 }
-                htmlRevision += 1
             }
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                detailsEpoch = UUID(); details.removeAll(); htmlResults.removeAll(); htmlOrder.removeAll(); htmlRevision += 1
+                detailsEpoch = UUID(); details.removeAll(); htmlState.reset()
             }
             .sheet(item: $fullEvent) { reference in
                 CompanionFullEventReview(reference: reference, target: target, store: store)
@@ -179,19 +164,10 @@ private struct CompanionContentPreviews: ViewModifier {
             }
     }
     private var completedHTMLPaths: [String: [String]] {
-        var result: [String: [String]] = [:]
-        for item in store.conversation(for: target).items {
-            guard case .tool(let tool) = item, tool.state == .completed else { continue }
-            let paths = tool.images.compactMap { reference -> String? in
-                guard case .file(let path) = reference else { return nil }
-                return path
-            }
-            if !paths.isEmpty { result[tool.id] = paths }
-        }
-        return result
+        CompanionHTMLThumbnailState.completedPaths(in: store.conversation(for: target).items)
     }
     private func invalidateDetails() {
-        htmlResults.removeAll(); htmlOrder.removeAll(); htmlRevision += 1
+        htmlState.reset()
         detailsEpoch = UUID()
         details.removeAll()
         selected = nil

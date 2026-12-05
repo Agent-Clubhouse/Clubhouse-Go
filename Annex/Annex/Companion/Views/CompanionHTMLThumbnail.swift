@@ -18,7 +18,8 @@ import CryptoKit
         while order.count > 24 { cache.removeValue(forKey: order.removeFirst()) }
         cache[key] = bytes
     }
-    static func render(path: String, source: String, dark: Bool, timeout: TimeInterval = 4) async -> Data? {
+    static func render(path: String, source: String, dark: Bool, timeout: TimeInterval = 4,
+                       afterAdmission: @MainActor (CompanionHTMLSandbox.Coordinator) async -> Void = { _ in }) async -> Data? {
         guard source.utf8.count <= maximumSourceBytes, timeout > 0 else { return nil }
         let key = key(path: path, source: source, dark: dark)
         if let hit = cache[key] { remember(hit, for: key); return hit }
@@ -37,6 +38,7 @@ import CryptoKit
         view.overrideUserInterfaceStyle = dark ? .dark : .light
         defer { coordinator.retire(); active = nil; snapshot = nil }
         coordinator.update(source: source, remote: false)
+        await afterAdmission(coordinator)
         // The scheme handler reports receipt, then native loading must finish before snapshotting.
         while !coordinator.document.served || view.isLoading {
             guard !Task.isCancelled, !coordinator.retired, Date() < deadline else { return nil }
