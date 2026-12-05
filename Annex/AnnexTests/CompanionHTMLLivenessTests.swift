@@ -112,6 +112,34 @@ import WebKit
         XCTAssertTrue(coordinator.retired)
         XCTAssertNil(coordinator.document.data)
     }
+    func testReconfigurationDoesNotGiveExecutingOldContentTheSetupBudget() async throws {
+        var calls = 0
+        var release: CheckedContinuation<Void, Never>?
+        var stoppedAt: ContinuousClock.Instant?
+        let stopped = expectation(description: "Old executing page retains five-second bound")
+        let compiling = expectation(description: "Replacement isolation held")
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in stoppedAt = .now; stopped.fulfill() }, compileRules: { identifier, source in
+            calls += 1
+            if calls > 1 {
+                compiling.fulfill()
+                await withCheckedContinuation { release = $0 }
+            }
+            return try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
+        })
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
+        defer { release?.resume(); coordinator.retire() }
+        coordinator.update(source: "<h1>Old committed page</h1>", remote: false)
+        try await probe.waitForFinish()
+        _ = try await view.evaluateJavaScript("true")
+        let start = ContinuousClock.now
+        view.evaluateJavaScript("while (true) {}") { _, _ in }
+        coordinator.update(source: "<h1>Replacement still configuring</h1>", remote: false)
+        await fulfillment(of: [compiling], timeout: 2)
+        await fulfillment(of: [stopped], timeout: 7)
+        XCTAssertLessThan(start.duration(to: try XCTUnwrap(stoppedAt)), .milliseconds(5750))
+        XCTAssertTrue(coordinator.retired)
+    }
     private func eventually(_ predicate: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while ContinuousClock.now < deadline {
