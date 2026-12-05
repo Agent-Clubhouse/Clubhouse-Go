@@ -44,9 +44,7 @@ struct CompanionDispatcherForgetSection: View {
                 readError = error.localizedDescription
             }
         }
-        .onDisappear {
-            if prompt != nil { store.cancelDispatcherReset() }
-        }
+        .onDisappear { store.cancelDispatcherReset() }
         .alert(prompt?.title ?? "", isPresented: Binding(get: { prompt != nil }, set: { if !$0 { store.cancelDispatcherReset() } }), presenting: prompt) { prompt in
             Button("Forget everything", role: .destructive) {
                 CompanionUIActions.record(.confirm, on: .dispatcherSettings)

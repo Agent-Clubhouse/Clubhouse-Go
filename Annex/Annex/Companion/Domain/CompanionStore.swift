@@ -2094,12 +2094,16 @@ import Observation
             invalidateDispatcherSettings(hostID: hostID)
             dispatcherResetNotices[hostID] = outcome.message
         } catch CompanionDispatcherSettingsError.stale(let fresh) {
+            guard !isShutDown, let host = hosts.first(where: { $0.id == hostID }),
+                  host.controlEpoch == claimed.epoch else { return }
             let changed = CompanionDispatcherResetPrompt.changes(prompt.reset, from: asked, to: fresh)
             if let again = CompanionDispatcherResetPrompt(prompt.reset, settings: fresh, hostID: hostID, changed: changed),
                !forgetTokenWasSubmitted(again, epoch: claimed.epoch) {
                 dispatcherResetEpoch = claimed.epoch; dispatcherResetPrompt = again
             } else { dispatcherResetNotices[hostID] = changed }
         } catch CompanionDispatcherSettingsError.off(let state) {
+            guard !isShutDown, let host = hosts.first(where: { $0.id == hostID }),
+                  host.controlEpoch == claimed.epoch else { return }
             let changed = "The Dispatcher or its memory changed since you were asked. Check again and confirm."
             if prompt.reset == .forgetEverything,
                let again = CompanionDispatcherResetPrompt(forgetExpectedState: state, hostID: hostID, changed: changed),

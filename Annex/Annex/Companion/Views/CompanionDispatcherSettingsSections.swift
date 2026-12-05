@@ -364,6 +364,7 @@ struct CompanionDispatcherSettingsSections: View {
             Text("Clear chat starts its conversation over; it keeps its memory. Forget everything clears its memory and can’t be undone; its chat stays. Each asks first.")
         }
         // On the section with the buttons: a Form doesn't keep sections scrolled out of view, nor what they present.
+        .onDisappear { store.cancelDispatcherReset() }
         .alert(prompt?.title ?? "", isPresented: Binding(get: { prompt != nil }, set: { if !$0 { store.cancelDispatcherReset() } }),
                presenting: prompt) { prompt in
             Button(prompt.reset.action, role: .destructive) {
