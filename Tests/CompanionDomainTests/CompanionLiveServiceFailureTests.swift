@@ -354,10 +354,11 @@ import Testing
 
 extension CompanionLiveServiceFailureTests {
     @Test func aStopThatNeverConnectedReportsNotSentAndDoesNotLockTheAgent() async throws {
+        let apply = try CompanionSleepConfirmationTests.capability()
         let h = try await LiveServiceHarness.start { transport in
-            await transport.setAgents(CompanionProviderFlowTests.catalog("running"))
+            await transport.setAgents(CompanionSleepConfirmationTests.catalog("running"))
             await transport.addCommands(["agent.stop", "agent.providerPreview", "agent.providerChange"])
-            await transport.setFeature("providerControl", CompanionProviderFlowTests.capability)
+            await transport.setFeature("providerControlV2", apply)
         }
         defer { h.stop() }
         await h.transport.enqueue(.thrown(.commandNotSent))

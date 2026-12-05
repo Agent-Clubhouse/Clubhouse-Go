@@ -60,7 +60,6 @@ import Testing
         #expect(caps.supportsChatLinks && caps.chatLinks?.version == 1 && caps.chatLinks?.path == "/api/v1/mobile/agents/{agentId}/link?href={href}")
         #expect(caps.supportsOrchestration && caps.orchestration?.version == 1)
         #expect(caps.supportsAccess && caps.access?.version == 1)
-        #expect(caps.supportsProviderControl)
         #expect(caps.supportsProviderApplyV2 && caps.supportsProviderStartV2)
         #expect(caps.supportsShellReattach && caps.shellReattach?.graceSeconds == 300)
         #expect(caps.attachments == .init(imageTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"], maxImageBytes: 3_932_160, maxCount: 10))
@@ -97,6 +96,9 @@ import Testing
                 // Personas and Clubhouse Mode were retired (Clubhouse #2901). The desktop still accepts `persona: null` as a
                 // no-op for older phones, but this phone never sends either field.
                 if Self.retiredUpdateFields.contains(where: { request[$0] != nil }) { continue }
+                // These compatibility recordings are for older phones. Current v2
+                // provider envelopes are pinned by ProviderControlV2CommandTests.
+                if ["agent.providerPreview", "agent.providerChange"].contains(type), request["contractVersion"] != .integer(2) { continue }
                 guard let kind = Self.kind(from: request) else { Issue.record("No phone command for \(type) \(item["name"]?.string ?? "")"); continue }
                 let command = AnnexCommand(commandID: try #require(request["commandId"]?.string), epoch: try #require(request["epoch"]?.string), kind: kind)
                 var expected = request
@@ -277,10 +279,10 @@ import Testing
         case "agent.stop": return s("agentId").map { .stop(agentID: $0, waitForStopped: b("waitForStopped")) }
         case "agent.providerPreview":
             guard let agent = s("agentId"), let provider = s("provider") else { return nil }
-            return .providerPreview(agentID: agent, provider: provider)
+            return .providerPreviewV2(agentID: agent, provider: provider, selection: .init())
         case "agent.providerChange":
             guard let agent = s("agentId"), let provider = s("provider"), let expectedState = s("expectedState") else { return nil }
-            return .providerChange(agentID: agent, provider: provider, expectedState: expectedState)
+            return .providerChangeV2(agentID: agent, provider: provider, selection: .init(), expectedState: expectedState)
         case "agent.spawn":
             guard let p = s("projectId"), let prompt = s("prompt") else { return nil }
             return .spawn(projectID: p, prompt: prompt, model: s("model"), orchestrator: s("orchestrator"))
@@ -362,8 +364,8 @@ import Testing
             .question(agentID: "a", sessionID: "s", requestID: "r", answers: ["q": .array([.string("x")])]),
             .start(agentID: "a", message: "m", resume: true, expectedProvider: "o", expectedSessionID: "native"),
             .stop(agentID: "a", waitForStopped: true),
-            .providerPreview(agentID: "a", provider: "o"),
-            .providerChange(agentID: "a", provider: "o", expectedState: "opaque"),
+            .providerPreviewV2(agentID: "a", provider: "o", selection: .init()),
+            .providerChangeV2(agentID: "a", provider: "o", selection: .init(), expectedState: "opaque"),
             .spawn(projectID: "p", prompt: "p", model: "m", orchestrator: "o"),
             .create(.init(projectID: "p", name: "n", color: "c", orchestrator: "o", model: "m", freeAgentMode: true, useWorktree: true,
                           mcpIDs: ["x"], branchName: "b", branchFrom: "main", folderName: "f", orchestration: .init(orchestrate: .set(true)))),

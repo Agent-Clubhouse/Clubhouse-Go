@@ -126,7 +126,7 @@ JOURNEYS = {
                   "CompanionSearchUITests/testOpenedAgentsAppearInRecentAndSurviveProcessRelaunch"], False, None),
     "archive": (["Archive", "Session"], ["CompanionReadingUITests/testHistoryPrependStreamingKeyboardAndReturnKeepTheReadingEntry"], False, None),
     "links": (["Link"], ["CompanionMarkdownBlockUITests/testTableAndCodeOpenFullScreenWithCopyAndShare"], False, None),
-    "provider": (["Provider"], ["CompanionPreviewSmokeTests/testProviderApplyKeepsSavedProposalAndStartSeparate"], False, None),
+    "provider": (["Provider"], ["CompanionProviderV2UITests/testProviderV2ApplyAndStartStaySeparate"], False, None),
 }
 # Hubs render or feed most screens: a change there gets the BROAD tier.
 HUBS = ("CompanionStore.swift", "CompanionModels.swift", "CompanionPreviewService.swift", "CompanionPreviewRoot.swift",

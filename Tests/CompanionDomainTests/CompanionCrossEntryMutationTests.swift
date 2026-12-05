@@ -6,7 +6,7 @@ import Testing
 /// Real Store + LiveService admission, with capable scripted desktop replies. Every
 /// denied path is paired with an unlocked dispatch control below, not an unsupported fixture.
 @MainActor @Suite struct CompanionCrossEntryMutationTests {
-    enum Provider: String, CaseIterable { case v1, v2 }
+    enum Provider: String, CaseIterable { case v2 }
     enum Recovery: String, CaseIterable { case preparing, claimed, inFlight, unknown }
     private let target = CompanionTarget(hostID: LiveServiceHarness.hostID, projectID: "__dispatcher__", agentID: "durable_term")
 
@@ -32,8 +32,7 @@ import Testing
         return try replacing(original, "notHonored", .array(original["notHonored"].arrayValue.filter { $0["setting"] != .string("model") }))
     }
     private func result(_ provider: Provider, _ key: String = "preview") throws -> AnnexJSON {
-        if provider == .v2 { return try #require(fixture("provider-control-v2.json")[key]?["body"]?["result"]) }
-        return try replacing(CompanionProviderFlowTests.result(), "agentId", .string(target.agentID))
+        return try #require(fixture("provider-control-v2.json")[key]?["body"]?["result"])
     }
     private func start(_ provider: Provider) async throws -> LiveServiceHarness {
         guard case .object(var dispatcher)? = try ContractFixtures.body("capabilities.json")["dispatcher"] else { throw CancellationError() }
@@ -44,11 +43,8 @@ import Testing
         let h = try await LiveServiceHarness.start { transport in
             await transport.setFeature("dispatcher", .object(dispatcherFeature))
             await transport.setFeature("agentSettings", .object(["version": .integer(1)]))
-            await transport.setFeature("providerControl", CompanionProviderFlowTests.capability)
-            if provider == .v2 {
-                await transport.setFeature("providerControlV2", apply)
-                await transport.setFeature("providerStartV2", start)
-            }
+            await transport.setFeature("providerControlV2", apply)
+            await transport.setFeature("providerStartV2", start)
             await transport.addCommands(["agent.update", "agent.stop", "agent.providerPreview", "agent.providerChange",
                                          "dispatcher.update", "dispatcher.setModels", "dispatcher.clearChat", "dispatcher.forgetEverything"])
             await transport.setRead("agentSettings", agentSettings)
@@ -73,15 +69,9 @@ import Testing
     }
     private func select(_ provider: Provider, _ h: LiveServiceHarness) async throws {
         await h.transport.enqueue(.completed(try result(provider)))
-        if provider == .v1 {
-            let flow = h.store.providerFlow(for: target)
-            await flow.select("codex-cli")
-            #expect(flow.canSave)
-        } else {
-            let flow = h.store.providerV2Flow(for: target, requestedRuntime: "terminal")
-            await flow.select("codex-cli")
-            #expect(flow.canApply)
-        }
+        let flow = h.store.providerV2Flow(for: target, requestedRuntime: "terminal")
+        await flow.select("codex-cli")
+        #expect(flow.canApply)
     }
     private func retain(_ stage: String, _ h: LiveServiceHarness) async throws {
         let commands = try await h.transport.executed.map { try JSONDecoder().decode(AnnexJSON.self, from: $0.encoded()) }
@@ -89,8 +79,7 @@ import Testing
         print("CROSS_ENTRY_BOUNDARY " + String(decoding: data, as: UTF8.self))
     }
     private func save(_ provider: Provider, _ h: LiveServiceHarness) async {
-        if provider == .v1 { await h.store.providerFlow(for: target).save() }
-        else { await h.store.providerV2Flow(for: target, requestedRuntime: "terminal").apply() }
+        await h.store.providerV2Flow(for: target, requestedRuntime: "terminal").apply()
     }
 
     @Test(arguments: Provider.allCases, Recovery.allCases)
@@ -125,8 +114,7 @@ import Testing
         #expect(error != .none)
         await save(provider, h)
         try await retain("recovery/\(provider)/\(recovery)/after", h)
-        if provider == .v1 { #expect(!h.store.providerFlow(for: target).canChoose) }
-        else { #expect(!h.store.providerV2Flow(for: target, requestedRuntime: "terminal").canChoose) }
+        #expect(!h.store.providerV2Flow(for: target, requestedRuntime: "terminal").canChoose)
         #expect(await h.transport.executed.map(\.commandID) == before, "Blocked paths create no additional command IDs")
         _ = try await h.store.settings(for: target)
         #expect(await serviceErrorKind { _ = try await h.store.loadDispatcherSettings(hostID: target.hostID) } == .none)
@@ -141,9 +129,9 @@ import Testing
         await task?.value
     }
 
-    @Test(arguments: ["v1-save", "v2-apply", "v2-start", "v2-in-flight"])
+    @Test(arguments: ["v2-apply", "v2-start", "v2-in-flight"])
     func providerOwnershipBlocksBothLegacyResetsAndSettingsWithoutDiscardingEvidence(scenario: String) async throws {
-        let provider: Provider = scenario == "v1-save" ? .v1 : .v2
+        let provider: Provider = .v2
         let h = try await start(provider); defer { h.stop() }
         // Both prompts were genuinely read/asked while unlocked; test confirm's own guard too.
         await h.store.askDispatcherReset(.clearChat, hostID: target.hostID)
@@ -191,7 +179,7 @@ import Testing
         #expect(await serviceErrorKind { _ = try await h.store.loadDispatcherSettings(hostID: target.hostID) } == .none)
         #expect(flow.lastApply == heldApply && flow.lastStart == heldStart && flow.conflict == heldConflict)
         #expect(h.store.hasPendingProviderAction(target))
-        if provider == .v2 && task == nil {
+        if task == nil {
             await h.transport.enqueue(.completed(try result(.v2, "savedDefaultsPreview")))
             await flow.refresh() // Its OWN read-only continuation must not self-lock.
             #expect(flow.reportedSaved?.provider == "codex-cli" && flow.blocksMutations)
@@ -275,7 +263,7 @@ import Testing
 
     @Test(arguments: [false, true])
     func settingsReadRetainsItsOwnReservationAndRejectsASecondWriter(dispatcher: Bool) async throws {
-        let h = try await start(.v1); defer { h.stop() }
+        let h = try await start(.v2); defer { h.stop() }
         let writingTarget = dispatcher ? target : h.target
         await h.transport.pauseNextRead("agentSettings")
         let saving = Task { await serviceErrorKind {
@@ -345,7 +333,7 @@ import Testing
 
     @Test(arguments: ["generic", "dispatcher", "models"])
     func oldWriterCannotReleaseANewerReservationAfterDispatcherReplacement(kind: String) async throws {
-        let h = try await start(.v1); defer { h.stop() }
+        let h = try await start(.v2); defer { h.stop() }
         let receipt = kind == "generic" ? agentSettings : try dispatcherSettings()
         await h.transport.enqueue(.heldCompleted(receipt))
         let a = Task { await settingsWrite(kind, h) }
@@ -372,7 +360,7 @@ import Testing
     }
 
     @Test func invalidatedSameProviderReadCannotForwardAWriteIntoANewerReservation() async throws {
-        let h = try await start(.v1); defer { h.stop() }
+        let h = try await start(.v2); defer { h.stop() }
         await h.transport.pauseNextRead("agentSettings")
         let a = Task { await serviceErrorKind {
             _ = try await h.store.updateSettings(.init(orchestrator: "claude-code", model: "default"), target: target)
@@ -399,7 +387,7 @@ import Testing
 
     @Test(arguments: ["same-only", "mixed", "different"])
     func storeRetainsSameProviderNoOpAndExplicitSwitchRefusal(kind: String) async throws {
-        let h = try await start(.v1); defer { h.stop() }
+        let h = try await start(.v2); defer { h.stop() }
         if kind == "same-only" {
             let saved = try await h.store.updateSettings(.init(orchestrator: "claude-code"), target: target)
             #expect(saved.name.value == "Navi" && saved.model.value == "fixture-before")
@@ -436,7 +424,7 @@ import Testing
         let held = try #require(flow.lastApply)
         let mutations = await h.transport.executed.filter { $0.type != "agent.providerPreview" }.map(\.commandID)
         #expect(h.store.hasPendingProviderV2Action(target) == lostStart)
-        #expect(!h.store.hasPendingLegacyProviderAction(target))
+        #expect(h.store.hasPendingProviderAction(target) == h.store.hasPendingProviderV2Action(target))
         #expect(h.store.providerV2Flow(for: target, requestedRuntime: "chat") === flow)
         #expect(flow.preview == nil && !flow.canApply && !flow.canStart && flow.lastApply == held)
         _ = h.store.providerV2Flow(for: target, requestedRuntime: "terminal")
@@ -451,7 +439,7 @@ import Testing
 
     @Test(arguments: ["different-agent", "missing-token"])
     func changedRecoveryReadCannotCreateAConfirmationOrMutation(change: String) async throws {
-        let h = try await start(.v1); defer { h.stop() }
+        let h = try await start(.v2); defer { h.stop() }
         await h.transport.pauseNextRead("dispatcherSettings")
         let asking = Task { await h.store.askDispatcherRecoveryNewChat(target) }
         try await h.waitUntil { await h.transport.isReadPaused("dispatcherSettings") }
@@ -479,7 +467,7 @@ import Testing
 
     @Test(arguments: [CompanionDispatcherReset.clearChat, .forgetEverything])
     func aMissingDesktopConfirmationTokenNeverAuthorizesALegacyReset(reset: CompanionDispatcherReset) async throws {
-        let h = try await start(.v1); defer { h.stop() }
+        let h = try await start(.v2); defer { h.stop() }
         let missing = try replacing(dispatcherSettings(), reset.rawValue, .object([:]))
         await h.transport.setRead("dispatcherSettings", missing)
         await h.store.askDispatcherReset(reset, hostID: target.hostID)
@@ -503,7 +491,7 @@ import Testing
     }
 
     @Test func disconnectRefusesPreviouslyCapableDispatcherWritesWithoutClaimingThem() async throws {
-        let h = try await start(.v1); defer { h.stop() }
+        let h = try await start(.v2); defer { h.stop() }
         await h.transport.enqueue(.completed(try dispatcherSettings()))
         _ = try await h.store.updateDispatcher(.init(behavior: "light"), hostID: target.hostID)
         let sent = await h.transport.executed.map(\.commandID)
@@ -520,7 +508,7 @@ import Testing
     }
 
     @Test func revokedSettingsCapabilityCannotReuseAPreviouslyValidReset() async throws {
-        let h = try await start(.v1); defer { h.stop() }
+        let h = try await start(.v2); defer { h.stop() }
         await h.store.askDispatcherReset(.clearChat, hostID: target.hostID)
         let held = try #require(h.store.dispatcherResetPrompt)
         await h.transport.enqueue(.completed(try dispatcherSettings()))

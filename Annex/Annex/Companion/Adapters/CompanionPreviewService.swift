@@ -21,12 +21,6 @@ import ClubhouseTransport
     private var providerV2FixtureAttempts: Set<String> = []
     private var providerV2FixtureStarts: Set<String> = []
     private var providerV2Fixture: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-v2") }
-    private var providerApplySaved = "claude-code"
-    private var providerApplyReceipts: [String: AnnexProviderChangeResult] = [:]
-    private var providerApplyStarts: Set<String> = []
-    private var providerApplyFixture: Bool {
-        ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-apply-fixture")
-    }
     #endif
     /// Shared synthetic desktop payloads for normal and recovery-fixture appearance evidence.
     static var appearanceTheme: CompanionDesktopTheme? {
@@ -279,7 +273,6 @@ import ClubhouseTransport
                     hosts[1].projects[0].agents[0].name = "Cached offline request"
                 }
             }
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-control") { hosts[0].canControlProvider = true }
             #if canImport(UIKit)
             if providerV2Fixture {
                 hosts[0].providerV2Advertised = true
@@ -1028,43 +1021,6 @@ import ClubhouseTransport
         throw CompanionServiceError.unavailable("Reconnect to the desktop to check whether the agent is asleep.")
     }
     func sleepAndWait(_ target: CompanionTarget, clientCommandID: String) async throws { throw previewError }
-    func changeProvider(_ target: CompanionTarget, preview: AnnexProviderPreview, clientCommandID: String) async throws -> AnnexProviderChangeResult {
-        #if DEBUG && canImport(UIKit)
-        if providerApplyFixture, target == Self.sleepingTarget {
-            if let previous = providerApplyReceipts[clientCommandID] {
-                print("PROVIDER_APPLY_FIXTURE replay change id=\(clientCommandID)")
-                return previous
-            }
-            guard preview.outcome.permitsSave, preview.outcome.agentId == target.agentID,
-                  preview.expectedState == "preview-\(providerApplySaved)" else {
-                throw CompanionServiceError.rejected(CompanionProviderReason.message("stale_state"))
-            }
-            let same = providerApplySaved == preview.outcome.provider
-            providerApplySaved = preview.outcome.provider
-            let result = try providerApplyValue(target, provider: providerApplySaved, status: same ? "already_selected" : "changed")
-                .decode(AnnexProviderChangeResult.self)
-            providerApplyReceipts[clientCommandID] = result
-            print("PROVIDER_APPLY_FIXTURE change id=\(clientCommandID) saved=\(providerApplySaved) starts=\(providerApplyStarts.count)")
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-apply-lost") {
-                throw CompanionServiceError.uncertain("Synthetic reply lost. Check the previous result.")
-            }
-            return result
-        }
-        #endif
-        throw previewError
-    }
-    func startNewProvider(_ target: CompanionTarget, provider: String, clientCommandID: String) async throws {
-        #if DEBUG && canImport(UIKit)
-        if providerApplyFixture, target == Self.sleepingTarget {
-            guard provider == providerApplySaved else { throw CompanionServiceError.rejected(CompanionProviderReason.message("stale_state")) }
-            providerApplyStarts.insert(clientCommandID)
-            print("PROVIDER_APPLY_FIXTURE start id=\(clientCommandID) expected=\(provider) starts=\(providerApplyStarts.count)")
-            // A synthetic command receipt, deliberately no running-session claim.
-            return
-        }
-        #endif
-        throw previewError
-    }
     func providerV2WitnessIsCurrent(_ witness: CompanionProviderV2Preview, starting: Bool) -> Bool {
         #if DEBUG && canImport(UIKit)
         return providerV2Fixture && witness.target == Self.sleepingTarget && witness.epoch == "synthetic-v2"
@@ -1123,47 +1079,6 @@ import ClubhouseTransport
         #endif
         throw previewError
     }
-    func providerPreview(_ target: CompanionTarget, provider: String) async throws -> AnnexProviderPreview {
-        #if DEBUG
-        #if canImport(UIKit)
-        if providerApplyFixture, target == Self.sleepingTarget {
-            print("PROVIDER_APPLY_FIXTURE preview proposed=\(provider) saved=\(providerApplySaved) starts=\(providerApplyStarts.count)")
-            return try providerApplyValue(target, provider: provider).decode(AnnexProviderPreview.self)
-        }
-        #endif
-        if ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-control") {
-            let same = provider == "claude-code"
-            return try AnnexJSON.object([
-                "agentId": .string(target.agentID), "savedProvider": .string("claude-code"), "activeProvider": .null,
-                "provider": .string(provider), "state": .string("sleeping"), "expectedState": .string("preview-only"),
-                "available": .bool(true), "availabilityMeaning": .string("local_cli_only"), "instructions": .string("equivalent"),
-                "instructionScope": .string("native_primary_only"), "targetRuntime": .string("chat"), "blocked": .null,
-                "canSave": .bool(true), "historyRetained": .bool(true), "contextTransferred": .bool(false),
-                "nextStart": .string(same ? "resume_requires_validation" : "new_session"),
-                "settingsReset": .array(same ? [] : ["model", "effort", "contextWindow", "routing", "resumePointer"].map(AnnexJSON.string)),
-            ]).decode(AnnexProviderPreview.self)
-        }
-        #endif
-        throw previewError
-    }
-    #if DEBUG && canImport(UIKit)
-    private func providerApplyValue(_ target: CompanionTarget, provider: String, status: String? = nil) -> AnnexJSON {
-        let same = provider == providerApplySaved
-        var value: [String: AnnexJSON] = [
-            "agentId": .string(target.agentID), "savedProvider": .string(providerApplySaved), "activeProvider": .null,
-            "provider": .string(provider), "state": .string("sleeping"), "available": .bool(true),
-            "availabilityMeaning": .string("local_cli_only"), "instructions": .string("equivalent"),
-            "instructionScope": .string("native_primary_only"),
-            "targetRuntime": .string(ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-apply-runtime-mismatch") ? "terminal" : "chat"),
-            "blocked": .null, "canSave": .bool(true), "historyRetained": .bool(true), "contextTransferred": .bool(false),
-            "nextStart": .string(status == "changed" || !same ? "new_session" : "resume_requires_validation"),
-            "settingsReset": .array(same && status != "changed" ? [] : ["model", "effort", "contextWindow", "routing", "resumePointer"].map(AnnexJSON.string)),
-        ]
-        if status != "changed" { value["expectedState"] = .string("preview-\(providerApplySaved)") }
-        if let status { value["status"] = .string(status) }
-        return .object(value)
-    }
-    #endif
     /// River's composer controls, matching its session: every level is live, and model and effort changes apply from the next message.
     /// River's `/` menu: the CLI's own commands (start only), a skill and a custom command.
     static let slashCommands: [CompanionSlashCommand] = [
@@ -1501,9 +1416,6 @@ import ClubhouseTransport
         #if DEBUG && canImport(UIKit)
         if sleeping, providerV2Fixture {
             result.runtime.value = "terminal"; result.resolvedRuntime = "terminal"
-        }
-        if sleeping, providerApplyFixture, ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-apply-runtime-mismatch") {
-            result.runtime.value = "chat"
         }
         #endif
         #if DEBUG && canImport(UIKit)

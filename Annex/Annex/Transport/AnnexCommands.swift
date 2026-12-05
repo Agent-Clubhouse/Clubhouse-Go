@@ -11,9 +11,6 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case question(agentID: String, sessionID: String, requestID: String, answers: [String: AnnexJSON])
         case start(agentID: String, message: String? = nil, resume: Bool? = nil, expectedProvider: String? = nil, expectedSessionID: String? = nil)
         case stop(agentID: String, waitForStopped: Bool? = nil)
-        /// providerControl v1. Callers must gate these on the advertised capability.
-        case providerPreview(agentID: String, provider: String)
-        case providerChange(agentID: String, provider: String, expectedState: String)
         /// Separately negotiated opt-in; model/effort omissions remain omissions.
         case providerPreviewV2(agentID: String, provider: String, selection: AnnexProviderSelectionV2)
         case providerChangeV2(agentID: String, provider: String, selection: AnnexProviderSelectionV2, expectedState: String)
@@ -75,8 +72,8 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
     public var agentReference: String? {
         switch kind {
         case .send(let agent, _, _, _, _), .interrupt(let agent, _), .removeQueued(let agent, _, _), .permission(let agent, _, _, _, _),
-             .question(let agent, _, _, _), .start(let agent, _, _, _, _), .stop(let agent, _), .providerPreview(let agent, _),
-             .providerChange(let agent, _, _), .providerPreviewV2(let agent, _, _),
+             .question(let agent, _, _, _), .start(let agent, _, _, _, _), .stop(let agent, _),
+             .providerPreviewV2(let agent, _, _),
              .providerChangeV2(let agent, _, _, _), .providerStartV2(let agent, _, _), .setModel(let agent, _, _, _), .setLevel(let agent, _, _), .dismissFinishedQuick(_, let agent):
             agent
         case .handoff(let agent, _): agent
@@ -96,8 +93,8 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case .question: "chat.question"
         case .start, .providerStartV2: "agent.start"
         case .stop: "agent.stop"
-        case .providerPreview, .providerPreviewV2: "agent.providerPreview"
-        case .providerChange, .providerChangeV2: "agent.providerChange"
+        case .providerPreviewV2: "agent.providerPreview"
+        case .providerChangeV2: "agent.providerChange"
         case .spawn: "agent.spawn"
         case .create: "agent.create"
         case .groupCreate: "group.create"
@@ -165,12 +162,6 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
             target(agent); if let message { v["message"] = .string(message) }; if let resume { v["resume"] = .bool(resume) }
         case .stop(let agent, let wait):
             target(agent); if let wait { v["waitForStopped"] = .bool(wait) }
-        case .providerPreview(let agent, let provider):
-            guard !provider.isEmpty, provider.count <= 256 else { throw AnnexTransportError.malformedResponse }
-            target(agent); v["provider"] = .string(provider)
-        case .providerChange(let agent, let provider, let expectedState):
-            guard !provider.isEmpty, provider.count <= 256, !expectedState.isEmpty, expectedState.count <= 256 else { throw AnnexTransportError.malformedResponse }
-            target(agent); v["provider"] = .string(provider); v["expectedState"] = .string(expectedState)
         case .providerPreviewV2(let agent, let provider, let selection):
             guard !provider.isEmpty, provider.count <= 256 else { throw AnnexTransportError.malformedResponse }
             target(agent); v["provider"] = .string(provider)
@@ -533,19 +524,15 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public let createOptions: Feature?
     public let agentSettings: Feature?
     /// Gate guided controls on this complete capability and the advertised commands.
-    public let providerControl: AnnexProviderControlCapability?
     public let providerControlV2: AnnexProviderApplyV2Capability?
     public let providerStartV2: AnnexProviderStartV2Capability?
-    /// Present-but-invalid is deliberately distinct from an old host with no v2 advertisement.
+    /// Missing and invalid advertisements cannot authorize provider actions.
     public let providerControlV2Advertised: Bool
     public var supportsProviderApplyV2: Bool {
         providerControlV2?.isSupported == true && ["agent.providerPreview", "agent.providerChange"].allSatisfy(commands.contains)
     }
     public var supportsProviderStartV2: Bool {
         providerStartV2?.isSupported == true && commands.contains("agent.start")
-    }
-    public var supportsProviderControl: Bool {
-        providerControl?.isSupported == true && ["agent.providerPreview", "agent.providerChange", "agent.stop", "agent.start"].allSatisfy(commands.contains)
     }
     /// Every agent's live state in one read (`agentState` v1). Older desktops have no bulk read.
     public let agentState: Feature?
@@ -799,7 +786,6 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         managedCreate = optional(.managedCreate)
         createOptions = optional(.createOptions)
         agentSettings = optional(.agentSettings)
-        providerControl = optional(.providerControl)
         providerControlV2 = optional(.providerControlV2)
         providerStartV2 = optional(.providerStartV2)
         providerControlV2Advertised = c.contains(.providerControlV2)
@@ -831,7 +817,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         dispatcher = optional(.dispatcher)
     }
     private enum CodingKeys: String, CodingKey {
-        case version, epoch, controlAuth, controlAvailable, commands, events, fullEvents, pairing, network, agentAddress, idempotency, routes, createOptions, agentSettings, agentState, providerControl, providerControlV2, providerStartV2
+        case version, epoch, controlAuth, controlAvailable, commands, events, fullEvents, pairing, network, agentAddress, idempotency, routes, createOptions, agentSettings, agentState, providerControlV2, providerStartV2
         case commandReceipts, iconRefs, projectState, finishedQuickAgents, chatControls, access, chatLinks, chatStat, slashCommands, permissions, helperRequests, attachments, terminal, orchestration, contextWindow, dispatcher, helperRouting, shellReattach
         case handoffs, groupCreate, groupRoles
         case richContent, client, grantRequests, appUpdate, snapshotTruncation, projectLinks, managedCreate, linkedProjectState

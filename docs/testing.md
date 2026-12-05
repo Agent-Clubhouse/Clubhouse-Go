@@ -774,7 +774,7 @@ What the script does:
    Lazy forms are opened by their summary, then scrolled to the requested row rather than waiting for an offscreen Name.
    Wait for a fresh permission's Review control before tapping it. Compare each Dispatcher change to the first
    follow-up snapshot's `enabled`, not object presence: null means off before first creation, and later off snapshots
-   retain the chat record (desktop Agent-Clubhouse/Clubhouse#3514). Guided `providerControl`
+   retain the chat record (desktop Agent-Clubhouse/Clubhouse#3514). Checked `providerControlV2`
    replaces the raw orchestrator menu with Runs on. Agent routes and locked-field refusals target the chat id from
    `GET /api/v1/mobile/dispatcher/settings`, never the desktop IPC state's hidden work-agent id; `404 agent_not_found`
    for a hidden id is not equivalent to the required `409 dispatcher_locked` for a locked chat-field write.
