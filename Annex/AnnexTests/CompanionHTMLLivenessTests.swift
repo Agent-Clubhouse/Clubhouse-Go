@@ -46,6 +46,8 @@ import WebKit
         defer { coordinator.retire() }
         coordinator.update(source: "<h1>Responsive idle page</h1>", remote: false)
         try await probe.waitForFinish()
+        // A native round trip fences didFinish's outstanding isolation check before delaying its next poll.
+        _ = try await view.evaluateJavaScript("true")
         let confirmed = await eventually { coordinator.heartbeat != nil }
         XCTAssertTrue(confirmed)
         // Simulate an idle poll whose main-actor scheduling is delayed, not an outstanding WebKit request.
@@ -87,6 +89,8 @@ import WebKit
         defer { coordinator.retire() }
         coordinator.update(source: "<h1>Committed before the hang</h1>", remote: false)
         try await probe.waitForFinish()
+        // A native round trip fences didFinish's outstanding isolation check before delaying its next poll.
+        _ = try await view.evaluateJavaScript("true")
         let confirmed = await eventually { coordinator.heartbeat != nil }
         XCTAssertTrue(confirmed)
         coordinator.heartbeat?.cancel(); coordinator.heartbeat = nil
