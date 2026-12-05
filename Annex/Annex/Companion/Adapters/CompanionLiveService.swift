@@ -2115,7 +2115,7 @@ import ClubhouseTransport
                          color: value["color"]?.string, emoji: value["emoji"]?.string,
                          icon: icon, path: value["path"]?.string)
     }
-    /// An agent's identity, Free Agent Mode and orchestration policy from its catalog entry.
+    /// An agent's identity, saved Access and orchestration policy from its catalog entry.
     nonisolated static func applyIdentity(_ value: AnnexJSON, icon: CompanionIconReference?, to agent: inout CompanionAgent) {
         agent.color = value["color"]?.string
         agent.emoji = value["emoji"]?.string

@@ -156,6 +156,7 @@ import ClubhouseTransport
         let systemIndex = try #require(events.firstIndex { $0["type"]?.string == "turn_started" && $0["data"]?["trigger"]?.string == "system" })
         let nextPrompt = try #require(events.indices.first { $0 > systemIndex && events[$0]["type"]?.string == "turn_started" && events[$0]["data"]?["trigger"]?.string == "prompt" })
         var projector = CompanionChatProjector()
+        projector.allowsHistoricalQueueInference = true // This saved fixture predates queue_state.
         for event in events.prefix(systemIndex) { projector.apply(event) }
         let queued = try #require(messages(projector).first { $0.id == rowID })
         #expect(queued.queueState == .submitted)

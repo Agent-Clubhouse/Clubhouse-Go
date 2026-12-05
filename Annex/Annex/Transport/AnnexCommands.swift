@@ -340,7 +340,6 @@ nonisolated public struct AnnexAgentCreate: Sendable, Equatable {
     public var color: String
     public var orchestrator: String?
     public var model: String?
-    /// Legacy wire compatibility only. Saved Access takes precedence when both fields are present.
     /// Saved five-level Access (`access` v1). Omitted follows the desktop's Default access.
     public var access: String?
     public var useWorktree: Bool?
