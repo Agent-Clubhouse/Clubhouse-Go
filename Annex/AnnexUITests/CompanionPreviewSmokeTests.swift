@@ -30,6 +30,9 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             // The existing no-session details proof records #247's center-press issue.
             // This provider-flow test uses the same visible-name gesture; it still
             // requires the real native menu before opening any settings screen.
+            // Hittable includes a partly clipped row. Reveal it before measuring or
+            // sending the one name press; keep the full-row preconditions below.
+            XCTAssertTrue(scrollToWholeRow(row, in: app))
             let name = row.staticTexts["Juniper"].firstMatch
             XCTAssertTrue(name.exists && name.isHittable)
             XCTAssertGreaterThanOrEqual(row.frame.minY, app.navigationBars.firstMatch.frame.maxY + 12)

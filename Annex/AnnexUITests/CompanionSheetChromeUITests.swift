@@ -28,6 +28,9 @@ import XCTest
     private func open(_ sample: String, in app: XCUIApplication) -> XCUIElement {
         let button = app.buttons["sheet-fixture-" + sample]
         XCTAssertTrue(scrollTo(button, in: app, maxSwipes: 8), "Sample entry \(sample) is reachable")
+        // A native List button can be hittable while its center is below the
+        // window. Touch only after the full launcher row clears both edges.
+        XCTAssertTrue(scrollToWholeRow(button, in: app), "Sample entry \(sample) is wholly visible before tapping")
         XCTAssertTrue(waitFor(button, NSPredicate(format: "enabled == true"), timeout: 10))
         button.tap()
         return button
