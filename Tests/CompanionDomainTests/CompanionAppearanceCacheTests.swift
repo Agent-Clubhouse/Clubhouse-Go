@@ -122,7 +122,8 @@ import Testing
         seed.dispatcher?.agent?.id = target; seed.dispatcher?.agent?.icon = icon
         seed.dispatcher?.agent?.color = "#224488"; seed.dispatcher?.agent?.emoji = "🌱"
         var theme = CompanionDesktopTheme.clubhouse; theme.id = "discarded-theme"
-        cache.remember(hostID: hostID, theme: theme, icons: .init(agents: [target.agentID: icon]))
+        let agentIcon = CompanionIconReference.inline(host: hostID, kind: .agent, id: "agent", data: Data([2]))
+        cache.remember(hostID: hostID, theme: theme, icons: .init(agents: [target.agentID: icon, "agent": agentIcon]))
         let preferences = CompanionPreferences(defaults: defaults, systemDeviceName: "Sample phone")
         let desktop = try #require(CompanionDispatcherDesktop(host: seed))
         var otherSeed = seed; otherSeed.id = "other-desktop"
@@ -169,8 +170,14 @@ import Testing
         #expect(navigation.dispatcherDesktops.first { $0.id == other.id } == other)
         #expect(fresh.dispatcherDesktops?.first { $0.id == other.id } == other)
         #expect(fresh.cachedAppearances[other.id] == otherAppearance)
+        await service.resume()
+        try await harness.waitUntil { harness.host?.connection == .connected }
+        #expect(store.agent(for: harness.target)?.icon == nil, "An unknown new icon map must not reuse the previous pairing's catalog")
         // An authoritative report re-enables appearance persistence for this host only.
-        cache.remember(hostID: hostID, theme: .clubhouse, icons: .init(agents: [icon.id: icon]))
+        await transport.emit(harness.snapshotEvent([
+            "theme": .object(["base": .string("#172020"), "text": .string("#ffffff"), "accent": .string("#008855")])
+        ]))
+        try await harness.waitUntil { cache.read()[hostID]?.theme.accent == CompanionRGB(hex: "#008855") }
         preferences.refreshAppearanceCache()
         #expect(!preferences.clearedAppearanceHostIDs.contains(hostID))
         preferences.dispatcherDesktops = [desktop, other]
