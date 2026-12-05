@@ -36,7 +36,10 @@ import Testing
     }
 
     private func check(_ source: String, id: String, streaming: Bool, counter: StreamWorkCounter? = nil) throws {
-        let actual = CompanionStreamWork.$record.withValue(counter.map { count in { count.record($0) } }) {
+        let record: (@Sendable (CompanionStreamWork.Event) -> Void)? = counter.map { count in
+            { @Sendable event in count.record(event) }
+        }
+        let actual = CompanionStreamWork.$record.withValue(record) {
             CompanionMessageSlices.slices(messageID: id, text: source, streaming: streaming, budget: 350)
         }
         let oracle = CompanionMarkdown.parse(source, streaming: streaming)
