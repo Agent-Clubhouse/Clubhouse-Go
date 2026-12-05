@@ -12,8 +12,8 @@ import Testing
         #expect(policy.expectedState == String(repeating: "0", count: 47) + "1")
         #expect(policy.provider == "codex-cli" && policy.runtime == "terminal" && policy.cliVersion == nil)
         #expect(policy.sandbox.value == .readOnly && policy.sandbox.editable == .sleeping)
-        #expect(policy.approvalPolicy.value == .never && policy.approvalPolicy.editable == .sleeping)
-        #expect(settings.access?.value == .ask, "Access does not replace either execution policy")
+        #expect(policy.approvalPolicy.value == .onRequest && policy.approvalPolicy.editable == .sleeping)
+        #expect(settings.access?.value == .fullAccess, "Full Access does not replace the explicit read-only sandbox or on-request policy")
     }
 
     @Test(arguments: ["missing", "version", "provider", "runtime", "handle", "epoch", "dispatcher", "sandbox", "approvalPolicy"])

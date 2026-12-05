@@ -20,6 +20,8 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case providerStartV2(agentID: String, expected: AnnexProviderNextWakeV2, expectedState: String)
         case spawn(projectID: String, prompt: String, model: String? = nil, orchestrator: String? = nil, contractVersion: Int? = nil, access: String? = nil, parentAgentID: String? = nil)
         case create(AnnexAgentCreate)
+        case groupCreate(AnnexGroupCreate)
+        case handoff(agentID: String, intent: AnnexHandoffIntent)
         case update(AnnexAgentUpdate)
         /// The desktop owns project pins and inactive marks when it offers `projectState`.
         case setProjectPinned(projectID: String, pinned: Bool)
@@ -77,8 +79,9 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
              .providerChange(let agent, _, _), .providerPreviewV2(let agent, _, _),
              .providerChangeV2(let agent, _, _, _), .providerStartV2(let agent, _, _), .setModel(let agent, _, _, _), .setLevel(let agent, _, _), .dismissFinishedQuick(_, let agent):
             agent
+        case .handoff(let agent, _): agent
         case .update(let update): update.agentID
-        case .spawn, .create, .setProjectPinned, .setProjectInactive, .clearFinishedQuick, .helperApprove, .helperDecline,
+        case .spawn, .create, .groupCreate, .setProjectPinned, .setProjectInactive, .clearFinishedQuick, .helperApprove, .helperDecline,
              .setDispatcherEnabled, .updateHelperRouting, .updateDispatcher, .setDispatcherModels, .clearDispatcherChat, .forgetDispatcherEverything,
              .answerGrant, .requestAppUpdate, .checkAppUpdate, .cancelAppUpdate:
             nil
@@ -97,6 +100,8 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case .providerChange, .providerChangeV2: "agent.providerChange"
         case .spawn: "agent.spawn"
         case .create: "agent.create"
+        case .groupCreate: "group.create"
+        case .handoff(_, let intent): intent.commandType
         case .update: "agent.update"
         case .setModel: "chat.setModel"
         case .setLevel: "chat.setLevel"
@@ -196,6 +201,10 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case .create(let create):
             if !create.isManaged, let access = create.access, !Self.permissionLevels.contains(access) { throw AnnexTransportError.malformedResponse }
             v.merge(create.fields) { _, new in new }
+        case .groupCreate(let create): v.merge(try create.fields) { _, new in new }
+        case .handoff(let agent, let intent):
+            guard AnnexHandoffIntent.text(agent, max: 128) else { throw AnnexTransportError.malformedResponse }
+            target(agent); v.merge(try intent.fields) { _, new in new }
         case .update(let update):
             if update.sandbox != nil || update.approvalPolicy != nil {
                 guard let state = update.expectedState, state.utf8.count == 48,
@@ -615,6 +624,17 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
                 && submitPath == "/api/v1/mobile/commands?receiptVersion=1"
         }
     }
+    public let handoffs: AnnexHandoffCapability?
+    public let groupCreate: AnnexGroupCreateCapability?
+    public let groupRoles: AnnexGroupRolesCapability?
+    public var supportsHandoffs: Bool {
+        controlAvailable == true && handoffs?.isSupported == true &&
+        ["handoff.offer", "handoff.respond", "handoff.cancel"].allSatisfy(commands.contains)
+    }
+    public var supportsGroupCreate: Bool {
+        controlAvailable == true && groupCreate?.isSupported == true && supportsCommandReceipts && commands.contains("group.create")
+    }
+    public var supportsGroupRoles: Bool { controlAvailable == true && groupRoles?.isSupported == true }
     public let commandReceipts: CommandReceipts?
     public var supportsCommandReceipts: Bool { commandReceipts?.isSupported == true }
     public struct IconRefs: Decodable, Sendable { public let version: Int }
@@ -796,6 +816,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
         chatStat = optional(.chatStat)
         iconRefs = optional(.iconRefs)
         commandReceipts = optional(.commandReceipts)
+        handoffs = optional(.handoffs); groupCreate = optional(.groupCreate); groupRoles = optional(.groupRoles)
         snapshotTruncation = optional(.snapshotTruncation)
         permissions = optional(.permissions)
         orchestration = optional(.orchestration)
@@ -812,6 +833,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, epoch, controlAuth, controlAvailable, commands, events, fullEvents, pairing, network, agentAddress, idempotency, routes, createOptions, agentSettings, agentState, providerControl, providerControlV2, providerStartV2
         case commandReceipts, iconRefs, projectState, finishedQuickAgents, chatControls, access, chatLinks, chatStat, slashCommands, permissions, helperRequests, attachments, terminal, orchestration, contextWindow, dispatcher, helperRouting, shellReattach
+        case handoffs, groupCreate, groupRoles
         case richContent, client, grantRequests, appUpdate, snapshotTruncation, projectLinks, managedCreate, linkedProjectState
     }
 }
