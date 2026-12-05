@@ -220,7 +220,9 @@ import Testing
     func queuedDenyCannotAnswerThePreviousPresentation(_ replacement: String) async throws {
         let service = ScriptedCompanionService()
         let store = makeStore(service, host: host { $0.controlEpoch = "before" })
-        let deny = try #require(approval.options.first { !$0.allows })
+        let deny = CompanionApprovalOption(id: "deny", label: "Deny", kind: .rejectOnce)
+        var approval = self.approval
+        approval.options.append(deny)
         store.apply(.timeline(target, items: [.approval(approval)], sequence: 1, reset: true, sessionID: "before"))
         let queue = CompanionDecisionQueue(delay: .seconds(60)) { decision in
             await store.respond(decision.presentation, option: decision.option)
@@ -243,6 +245,8 @@ import Testing
 
     @Test(arguments: ["resolved", "removed", "replaced"])
     func staleApprovalCopiesCannotSendEvenDeny(_ replacement: String) async {
+        var approval = self.approval
+        approval.options.append(.init(id: "deny", label: "Deny", kind: .rejectOnce))
         let service = ScriptedCompanionService()
         let store = makeStore(service)
         store.apply(.upsert(target, .approval(approval), sequence: 1))
