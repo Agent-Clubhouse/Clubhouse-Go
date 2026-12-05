@@ -426,16 +426,19 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     @Test(.timeLimit(.minutes(2)))
     func startupHistoryWaitsForTheConnectedCatalogAfterSocketCreation() async throws {
         let h = try await RecoveryHarness.start(terminalAckBytes: 1024) { h in
-            try await h.wait { h.host?.connection == .connected }
-            let connected = try #require(h.host)
-            var buffered = connected
-            buffered.connection = .offline
-            // Model a valid startup report still buffered behind socket creation.
-            // The next report restores the already-connected catalog on a later turn.
-            h.store.apply(.hosts([buffered]))
-            Task { @MainActor in
-                await Task.yield()
-                h.store.apply(.hosts([connected]))
+            for await report in h.service.events() {
+                guard case .hosts(let hosts) = report,
+                      let connected = hosts.first(where: { $0.id == h.target.hostID && $0.connection == .connected }) else { continue }
+                var buffered = connected
+                buffered.connection = .offline
+                // Model a valid startup report still buffered behind socket creation.
+                // The next report restores the already-connected catalog on a later turn.
+                h.store.apply(.hosts([buffered]))
+                Task { @MainActor in
+                    await Task.yield()
+                    h.store.apply(.hosts([connected]))
+                }
+                break
             }
         }
         #expect(h.store.conversation(for: h.target).lastSequence == 7)
