@@ -5,7 +5,7 @@ import ClubhouseTransport
 
 #if DEBUG
 /// Fictional metadata for UI proof, reusing the ordinary preview chat and transport boundaries.
-enum CompanionAntigravityPreview {
+@MainActor enum CompanionAntigravityPreview {
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-antigravity") }
     static var terminal: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-antigravity-terminal") }
     static func applying(to hosts: [CompanionHost], enabled: Bool = CompanionAntigravityPreview.enabled, terminal: Bool = CompanionAntigravityPreview.terminal) -> [CompanionHost] {
