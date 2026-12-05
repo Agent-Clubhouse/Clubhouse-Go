@@ -39,6 +39,7 @@ public actor AnnexTransport: AnnexTransporting {
     private var commandBusy = false
     private struct CommandRecord {
         let digest: String
+        let admittedAt: Date
         let expiresAt: Date
         var receipt: AnnexCommandReceipt?
         /// A reply from another epoch retires this command's recovery lifetime too.
@@ -348,7 +349,6 @@ public actor AnnexTransport: AnnexTransporting {
                 return try await lookupCommandReceipt(command)
             }
             guard !commandBusy else { throw AnnexTransportError.commandInFlight }
-            guard commands.count < commandCapacity else { throw AnnexTransportError.queueOverflow }
             guard let capabilities, capabilities.controlAvailable == true, capabilities.epoch == command.epoch, capabilities.commands.contains(command.type) else {
                 throw AnnexTransportError.unsupportedCapability(command.type)
             }
@@ -383,7 +383,8 @@ public actor AnnexTransport: AnnexTransporting {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = data
-            commands[key] = CommandRecord(digest: digest, expiresAt: command.createdAt.addingTimeInterval(ttl), receipt: nil)
+            guard makeCommandRoom() else { throw AnnexTransportError.queueOverflow }
+            commands[key] = CommandRecord(digest: digest, admittedAt: clock.now(), expiresAt: command.createdAt.addingTimeInterval(ttl), receipt: nil)
             do {
                 let response = try await io.perform(request)
                 // A valid receipt wins even if cancellation races after dispatch.
@@ -424,9 +425,11 @@ public actor AnnexTransport: AnnexTransporting {
             throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
         }
         let ttl = min(3600, max(1, Double(capabilities.idempotency.ttlMs) / 1000))
-        guard clock.now().timeIntervalSince(command.createdAt) < ttl else {
+        let now = clock.now()
+        guard now.timeIntervalSince(command.createdAt) < ttl else {
             throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
         }
+        commands = commands.filter { $0.value.expiresAt > now }
         let key = CommandKey(epoch: command.epoch, id: command.commandID)
         let digest = AnnexCertificatePin.digest(data)
         if let recorded = commands[key] {
@@ -434,13 +437,24 @@ public actor AnnexTransport: AnnexTransporting {
             if let receipt = recorded.receipt { return receipt }
             guard recorded.recoveryAllowed else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
         } else {
-            guard commands.count < commandCapacity else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
-            commands[key] = CommandRecord(digest: digest, expiresAt: command.createdAt.addingTimeInterval(ttl), receipt: nil)
+            guard !commandBusy, makeCommandRoom() else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+            commands[key] = CommandRecord(digest: digest, admittedAt: now, expiresAt: command.createdAt.addingTimeInterval(ttl), receipt: nil)
         }
         guard !commandBusy else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
         commandBusy = true
         defer { commandBusy = false }
         return try await lookupCommandReceipt(command)
+    }
+
+    /// Final receipts are a cache. Unresolved commands retain their original digest and recovery lifetime.
+    private func makeCommandRoom() -> Bool {
+        if commands.count < commandCapacity { return true }
+        guard let oldest = commands.lazy.filter({ $0.value.receipt != nil }).min(by: {
+            if $0.value.admittedAt == $1.value.admittedAt { return $0.key.id < $1.key.id }
+            return $0.value.admittedAt < $1.value.admittedAt
+        }) else { return false }
+        commands.removeValue(forKey: oldest.key)
+        return true
     }
 
     private func definitiveReceipt(_ response: AnnexHTTPResponse, command: AnnexCommand, lookup: Bool) -> AnnexCommandReceipt? {
