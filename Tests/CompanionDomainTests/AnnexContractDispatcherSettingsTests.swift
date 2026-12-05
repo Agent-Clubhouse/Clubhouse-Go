@@ -579,6 +579,10 @@ import Testing
         let hostID = LiveServiceHarness.hostID
         await h.store.askDispatcherReset(.forgetEverything, hostID: hostID)
         let prompt = try #require(h.store.dispatcherResetPrompt)
+        let settings = try CompanionDispatcherSettings(json: ContractFixtures.body("dispatcher-settings.json", "on"))
+        let forgedReview = try #require(CompanionDispatcherResetPrompt(.forgetEverything, settings: settings, hostID: hostID))
+        #expect(forgedReview.expectedState == prompt.expectedState && forgedReview.id != prompt.id)
+        await h.store.confirmDispatcherReset(forgedReview)
         var changed = prompt; changed.expectedState = "changed"
         await h.store.confirmDispatcherReset(changed)
         changed = prompt; changed.hostID = "different-synthetic-host"
@@ -621,6 +625,29 @@ import Testing
         await h.store.askDispatcherReset(.forgetEverything, hostID: LiveServiceHarness.hostID)
         #expect(await h.transport.executed.isEmpty)
         #expect(h.store.dispatcherResetPrompt == nil && h.store.dispatcherResetting.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func changedDesktopEpochCannotTransferAFreshReadOrClaim(afterClaim: Bool) async throws {
+        let h = try await start(); defer { h.stop() }
+        let hostID = LiveServiceHarness.hostID
+        var claim: UUID?
+        var asking: Task<Void, Never>?
+        if afterClaim {
+            await h.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+            let prompt = try #require(h.store.dispatcherResetPrompt)
+            claim = try #require(h.store.claimDispatcherReset(prompt))
+        } else {
+            await h.transport.pauseNextRead("dispatcherSettings")
+            asking = Task { await h.store.askDispatcherReset(.forgetEverything, hostID: hostID) }
+            try await h.waitUntil { await h.transport.isReadPaused("dispatcherSettings") }
+        }
+        await h.transport.setEpoch("changed-synthetic-epoch")
+        try await h.refreshCatalog()
+        if let claim { await h.store.confirmDispatcherReset(claim: claim) }
+        else { await h.transport.resumeRead("dispatcherSettings"); await asking?.value }
+        #expect(h.store.dispatcherResetPrompt == nil && !h.store.dispatcherResetting.contains(hostID))
+        #expect(await h.transport.executed.isEmpty)
     }
 
     // MARK: Live changes
