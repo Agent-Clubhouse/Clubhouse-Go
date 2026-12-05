@@ -321,7 +321,7 @@ private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self
         var request = URLRequest(url: url); request.timeoutInterval = 10
         let (data, _) = try await URLSession.shared.data(for: request)
         let peer = try JSONDecoder().decode(AnnexJSON.self, from: data)
-        let closeCode = peer["closes"]?.arrayValue.first?["code"]?.int
+        let closeCode = peer["closes"].list.first?["code"]?.int
         #expect(closeCode == 1001, "Native completion: \(native.failure); peer completion: \(String(decoding: data, as: UTF8.self))")
         #expect(native.measurements["webSocketCloseCode"] == 1001)
     }
