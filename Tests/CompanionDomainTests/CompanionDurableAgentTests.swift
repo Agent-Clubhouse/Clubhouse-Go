@@ -42,6 +42,24 @@ private func settingsJSON(sleeping: Bool, state: String? = nil, idle: String = "
 }
 
 @Suite struct CompanionDurableAgentDecodingTests {
+    @Test func obsoleteBooleanExtrasCannotOverrideExactAccess() throws {
+        var options = try ContractFixtures.body("create-options.json")
+        var settings = try ContractFixtures.body("agent-settings-running.json")
+        let expectedOptions = try CompanionCreateOptions(json: options)
+        let expectedSettings = try CompanionAgentSettings(json: settings)
+        for extra: AnnexJSON in [.bool(false), .bool(true), .string("unreadable"), .null] {
+            guard case .object(var optionFields) = options,
+                  case .object(var settingsFields) = settings,
+                  case .object(var saved)? = settingsFields["settings"] else { Issue.record("Expected current objects"); return }
+            optionFields["freeAgentMode"] = extra
+            saved["freeAgentMode"] = extra
+            settingsFields["settings"] = .object(saved)
+            options = .object(optionFields); settings = .object(settingsFields)
+            #expect(try CompanionCreateOptions(json: options) == expectedOptions)
+            #expect(try CompanionAgentSettings(json: settings) == expectedSettings)
+        }
+    }
+
     @Test func savedAccessUsesDesktopChoicesAndDefault() throws {
         let options = try CompanionCreateOptions(json: ContractFixtures.body("create-options.json"))
         #expect(options.defaultAccess == .ask)
@@ -76,7 +94,6 @@ private func settingsJSON(sleeping: Bool, state: String? = nil, idle: String = "
     @Test func savedAndLiveAccessStaySeparate() {
         var agent = CompanionAgent(id: .init(hostID: "h", projectID: "p", agentID: "a"), name: "a", subtitle: "", status: .idle)
         agent.access = .plan
-        agent.freeAgentMode = true
         #expect(agent.displayedChatAccess == .plan)
         #expect(CompanionAgentDetails(agent: agent).access == "Plan")
         agent.chatControls = .init(level: .autoEdit)
@@ -88,7 +105,7 @@ private func settingsJSON(sleeping: Bool, state: String? = nil, idle: String = "
 
     @Test func savedAccessUpdateUsesTheExactLevel() {
         let update = AnnexAgentUpdate(agentID: "a", change: .init(access: .fullAccess))
-        #expect(update.access == "full_access" && update.freeAgentMode == nil && !update.isEmpty)
+        #expect(update.access == "full_access" && !update.isEmpty)
         #expect(CompanionAgentCommandError.message(code: "access_unavailable", message: "This CLI cannot start in Auto.") == "This CLI cannot start in Auto.")
     }
 
@@ -143,7 +160,6 @@ private func settingsJSON(sleeping: Bool, state: String? = nil, idle: String = "
         #expect(settings.emoji.value == nil && settings.orchestrator.value == nil && settings.resolvedOrchestrator == "claude-code")
         #expect(settings.orchestratorName == "Claude Code" && settings.modelLabel == "Opus")
         #expect(settings.runtime.value == "default" && settings.resolvedRuntime == "chat")
-        #expect(settings.freeAgentMode == .init(value: true, editable: .never))
         #expect(settings.idleSleep == .init(value: .inherit, editable: .always))
         #expect(settings.idleSleepMinutes == [15, 30, 60, 240] && settings.appIdleMinutes == 30)
         #expect(settings.autoSleepSummary == "Sleeps after 30 min")
@@ -171,7 +187,6 @@ private func settingsJSON(sleeping: Bool, state: String? = nil, idle: String = "
     @Test func missingEditabilityReadsAsNever() throws {
         let settings = try CompanionAgentSettings(json: json(#"{"state":"sleeping","sleeping":true,"settings":{"name":{"value":"n"}}}"#))
         #expect(settings.name.editable == .never && !settings.name.canEdit(sleeping: true))
-        #expect(settings.freeAgentMode.editable == .never)
     }
 }
 
@@ -191,7 +206,6 @@ private func settingsJSON(sleeping: Bool, state: String? = nil, idle: String = "
         #expect(awake.hasLockedSettings)
         #expect(awake.model.isLocked(sleeping: awake.sleeping))
         #expect(awake.idleSleep.canEdit(sleeping: awake.sleeping))
-        #expect(!awake.freeAgentMode.canEdit(sleeping: awake.sleeping))
         let asleep = try CompanionAgentSettings(json: json(settingsJSON(sleeping: true)))
         #expect(!asleep.hasLockedSettings)
         // A failed agent can change its spawn settings too.
@@ -248,7 +262,6 @@ private func settingsJSON(sleeping: Bool, state: String? = nil, idle: String = "
         #expect(CompanionAgentCommandError.message(code: "invalid_color", message: "invalid_color") == "Choose one of the colours offered.")
         #expect(CompanionAgentCommandError.message(code: "invalid_branch_name", message: "invalid_branch_name") == "Choose a different branch name.")
         #expect(CompanionAgentCommandError.message(code: "agent_running", message: "agent_running") == "Sleep the agent to change these")
-        #expect(CompanionAgentCommandError.message(code: "free_agent_mode_not_allowed", message: "anything") == "Free Agent Mode can only be changed on the desktop.")
         #expect(CompanionAgentCommandError.message(code: "agent_creating", message: "agent_creating")?.contains("still being set up") == true)
         #expect(CompanionAgentCommandError.message(code: "busy", message: "Try later") == nil)
     }
@@ -262,7 +275,7 @@ private func settingsJSON(sleeping: Bool, state: String? = nil, idle: String = "
     @Test func settingsChangeConvertsToAnUpdate() {
         let update = AnnexAgentUpdate(agentID: "a", change: .init(emoji: .clear, model: "default", runtime: "terminal", idleSleep: .minutes(15)))
         #expect(update == AnnexAgentUpdate(agentID: "a", emoji: .clear, model: "default", runtime: .terminal, idleSleep: .minutes(15)))
-        #expect(CompanionSettingsChange().isEmpty && !CompanionSettingsChange(freeAgentMode: false).isEmpty)
+        #expect(CompanionSettingsChange().isEmpty && !CompanionSettingsChange(access: .ask).isEmpty)
     }
 }
 
@@ -272,18 +285,16 @@ private actor DurableTransport: AnnexTransporting {
     private var continuation: AsyncThrowingStream<AnnexTransportEvent, Error>.Continuation?
     let commands: [String]
     let durable: Bool
-    let freeAgentMode: Bool
     let access: Bool
     let managed: Bool
     let context: Bool
     private(set) var executed: [AnnexCommand] = []
     private(set) var reads: [String] = []
     var receipt: AnnexJSON = .null
-    init(durable: Bool, freeAgentMode: Bool = false, access: Bool = false, managed: Bool = false, context: Bool = false) {
+    init(durable: Bool, access: Bool = false, managed: Bool = false, context: Bool = false) {
         self.managed = managed
         self.context = context
         self.durable = durable
-        self.freeAgentMode = freeAgentMode
         self.access = access
         commands = durable ? ["agent.spawn", "agent.start", "agent.create", "agent.update"] : ["agent.spawn", "agent.start"]
     }
@@ -301,7 +312,6 @@ private actor DurableTransport: AnnexTransporting {
             var caps: [String: AnnexJSON] = ["version": .integer(1), "epoch": .string("epoch"), "controlAuth": .string("mtls-pinned-client"), "controlAvailable": .bool(true),
                                              "idempotency": .object(["scope": .string("peer-and-epoch"), "maxEntries": .integer(256), "ttlMs": .integer(60000)]),
                                              "commands": .array(commands.map(AnnexJSON.string))]
-            if freeAgentMode { caps["permissions"] = .object(["version": .integer(1), "freeAgentMode": .bool(true)]) }
             if managed { caps["managedCreate"] = .object(["version": .integer(1)]) }
             if context { caps["contextWindow"] = .object(["version": .integer(1)]) }
             if access { caps["access"] = .object(["version": .integer(1)]) }
@@ -411,20 +421,17 @@ private actor DurableTransport: AnnexTransporting {
     }
 
     @Test func accessCapabilitySendsExactCreateAndNeverFallsBackToTheBoolean() async throws {
-        let transport = DurableTransport(durable: true, freeAgentMode: true, access: true)
+        let transport = DurableTransport(durable: true, access: true)
         await transport.setReceipt(try json(#"{"version":1,"commandId":"c1","epoch":"epoch","status":"completed","result":{"agentId":"durable_1","projectId":"p1","state":"creating"}}"#))
         let (service, store) = try await setup(transport)
         defer { store.stop(); service.remove(hostID: hostID) }
         #expect(store.hosts.first?.canSetAccess == true)
         let request = CompanionCreateRequest(project: project, name: "brave-otter", color: "teal",
-                                             freeAgentMode: false, access: .fullAccess, clientCommandID: "c1")
+                                             access: .fullAccess, clientCommandID: "c1")
         #expect(await store.create(request))
         let command = try #require(await transport.executed.first)
         let payload = try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())
         #expect(payload["access"] == .string("full_access") && payload["freeAgentMode"] == nil)
-        await #expect(throws: CompanionServiceError.self) {
-            try await service.updateSettings(.init(freeAgentMode: true), target: agent, clientCommandID: "c2")
-        }
         #expect(await transport.executed.count == 1)
     }
 
@@ -440,7 +447,7 @@ private actor DurableTransport: AnnexTransporting {
                 _ = try await service.updateSettings(.init(access: .auto), target: agent, clientCommandID: "c1")
                 let command = try #require(await transport.executed.first)
                 guard case .update(let sent) = command.kind else { Issue.record("Expected update"); return }
-                #expect(sent.access == "auto" && sent.freeAgentMode == nil)
+                #expect(sent.access == "auto")
             } else {
                 await #expect(throws: CompanionServiceError.self) {
                     try await service.updateSettings(.init(access: .auto), target: agent, clientCommandID: "c1")
@@ -453,24 +460,6 @@ private actor DurableTransport: AnnexTransporting {
         }
     }
 
-    @Test func createSendsExplicitOffAndOmitsDesktopDefaultAccess() async throws {
-        for value: Bool? in [false, nil] {
-            let transport = DurableTransport(durable: true, freeAgentMode: true)
-            await transport.setReceipt(try json(#"{"version":1,"commandId":"c1","epoch":"epoch","status":"completed","result":{"agentId":"durable_1","projectId":"p1","state":"creating"}}"#))
-            let (service, store) = try await setup(transport)
-            defer { store.stop(); service.remove(hostID: hostID) }
-            let request = CompanionCreateRequest(project: project, name: "brave-otter", color: "teal",
-                                                 freeAgentMode: value, clientCommandID: "c1")
-            #expect(await store.create(request))
-            let command = try #require(await transport.executed.first)
-            let payload = try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())
-            if let value {
-                #expect(payload["freeAgentMode"] == .bool(value), "An off toggle sends false, rather than inheriting elevated Default access")
-            } else {
-                #expect(payload["freeAgentMode"] == nil, "Omitted Access follows the desktop default")
-            }
-        }
-    }
 
     @Test func createRefusesAnInvalidWorktreeNameWithoutSending() async throws {
         let transport = DurableTransport(durable: true)

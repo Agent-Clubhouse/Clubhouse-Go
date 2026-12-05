@@ -112,7 +112,6 @@ struct CompanionAgentDetails: Equatable {
     var effort: String?
     /// The permission level, as the Settings card's Access row.
     var access: String?
-    var freeAgentMode: Bool
     var accessIsElevated: Bool
     var autoSleep: String?
     var branch: String?
@@ -137,16 +136,14 @@ struct CompanionAgentDetails: Equatable {
         // A running chat session names the model it's on; asleep, the saved setting is what the next wake uses.
         model = agent.executionMode != nil ? agent.model ?? settings?.modelLabel : settings?.modelLabel ?? agent.model
         effort = session?.effort.map { session?.effortIsDefault == true ? "\($0.capitalized) (default)" : $0.capitalized }
-        freeAgentMode = settings?.freeAgentMode.value ?? agent.freeAgentMode
         let liveLevel = agent.liveAccess
-        accessIsElevated = (liveLevel ?? settings?.access?.value ?? agent.access).map { $0 >= .auto } ?? freeAgentMode
+        accessIsElevated = (liveLevel ?? settings?.access?.value ?? agent.access).map { $0 >= .auto } ?? false
         if let saved = settings?.access {
             access = saved.editable == .never ? "Set by the CLI" : saved.applicationSummary(live: liveLevel)
         } else if let saved = agent.access {
             access = liveLevel.map { $0 != saved ? "\($0.label) now, starts at \(saved.label)" : $0.label } ?? saved.label
         } else {
-            access = Self.access(level: liveLevel?.rawValue, levelNames: session?.levelNames ?? [:], freeAgentMode: freeAgentMode,
-                                 permissions: settings.flatMap { $0.options.orchestrator(orchestrator)?.permissions })
+            access = Self.access(level: liveLevel?.rawValue, levelNames: session?.levelNames ?? [:], permissions: settings.flatMap { $0.options.orchestrator(orchestrator)?.permissions })
         }
         autoSleep = settings.map { $0.idleSleepApplies ? $0.autoSleepSummary : "Doesn't sleep in a terminal" }
         branch = workspace?.branch ?? agent.branch
@@ -157,13 +154,12 @@ struct CompanionAgentDetails: Equatable {
         hasWorkspace = workspace != nil
     }
 
-    /// The exact live Access level when known, otherwise only what the saved boolean establishes.
+    /// The exact live Access level when known; unknown values do not imply a level.
     /// `permissions` is whether the CLI takes Clubhouse's levels; nil when the phone doesn't know.
-    static func access(level: String?, levelNames: [String: String], freeAgentMode: Bool, permissions: Bool?) -> String? {
+    static func access(level: String?, levelNames: [String: String], permissions: Bool?) -> String? {
         if let level { return levelNames[level] ?? CompanionSessionFacts.levelLabel(level) }
         if permissions == false { return "Set by the CLI" }
-        if freeAgentMode { return CompanionFreeAgentMode.title }
-        return permissions == true ? CompanionFreeAgentMode.lowerLevels : nil
+        return nil
     }
 
     /// The card's rows: what the CLI loaded, sorted by status, then names only set in Clubhouse.

@@ -331,7 +331,6 @@ struct CompanionChatControlsPresentationTests {
             #expect(CompanionLiveService.rejectionMessage(.init(code: code, message: code)) == message)
         }
         #expect(CompanionChatControlError.message(code: "busy") == nil)
-        #expect(CompanionAgentCommandError.message(code: "free_agent_mode_unavailable", message: nil) == CompanionFreeAgentMode.unsupported)
         #expect(CompanionLiveService.rejectionMessage(.init(code: "busy", message: "Try later")) == "Try later")
     }
 }
@@ -368,30 +367,6 @@ struct CompanionChatControlsGatingTests {
     }
 }
 
-struct CompanionFreeAgentModeTests {
-    @Test func settingsReadTheEditableValueAndCreateOptionsTheAllowance() throws {
-        let settings = try CompanionAgentSettings(json: json(#"{"state":"sleeping","sleeping":true,"settings":{"name":{"value":"a","editable":"sleeping"},"freeAgentMode":{"value":false,"editable":"sleeping"}}}"#))
-        #expect(settings.freeAgentMode == .init(value: false, editable: .sleeping))
-        #expect(settings.freeAgentMode.canEdit(sleeping: true))
-        let awake = try CompanionAgentSettings(json: json(#"{"state":"running","sleeping":false,"settings":{"name":{"value":"a","editable":"sleeping"},"freeAgentMode":{"value":true,"editable":"sleeping"}}}"#))
-        #expect(awake.freeAgentMode.isLocked(sleeping: false) && awake.hasLockedSettings)
-        let unsupported = try CompanionAgentSettings(json: json(#"{"state":"sleeping","sleeping":true,"settings":{"name":{"value":"a","editable":"sleeping"},"freeAgentMode":{"value":false,"editable":"never"}}}"#))
-        #expect(!unsupported.freeAgentMode.canEdit(sleeping: true))
-
-        let allowed = try CompanionCreateOptions(json: json(#"{"orchestrators":[{"id":"cc","permissions":true}],"freeAgentMode":{"allowed":true}}"#))
-        #expect(allowed.freeAgentModeAllowed)
-        let older = try CompanionCreateOptions(json: json(#"{"orchestrators":[{"id":"cc"}],"freeAgentMode":{"allowed":false}}"#))
-        #expect(!older.freeAgentModeAllowed)
-    }
-
-    @Test func settingsChangeCarriesFreeAgentMode() throws {
-        let update = AnnexAgentUpdate(agentID: "a", change: .init(freeAgentMode: true))
-        #expect(update.freeAgentMode == true && !update.isEmpty)
-        #expect(!CompanionSettingsChange(freeAgentMode: false).isEmpty)
-        let value = try JSONDecoder().decode(AnnexJSON.self, from: AnnexCommand(epoch: "e", kind: .update(update)).encoded())
-        #expect(value["freeAgentMode"] == .bool(true))
-    }
-}
 
 /// The store's side: what it sends, and what it refuses before sending.
 @MainActor private final class ControlsService: CompanionService {
@@ -562,7 +537,6 @@ private actor ControlsTransport: AnnexTransporting {
         try await waitUntil { store.agent(for: target)?.capabilities.contains(.chat) == true }
         #expect(store.agent(for: target)?.chatControls == nil)
         #expect(!store.canAnswerPersistentApprovals(target))
-        #expect(store.host(for: target)?.canSetFreeAgentMode == false)
     }
 
     @Test func snapshotEventsAndCommandsWorkEndToEnd() async throws {
@@ -570,7 +544,7 @@ private actor ControlsTransport: AnnexTransporting {
         let (service, store) = try await setup(transport)
         defer { store.stop(); service.remove(hostID: target.hostID) }
         try await waitUntil { store.agent(for: target)?.chatControls != nil }
-        #expect(store.canAnswerPersistentApprovals(target) && store.host(for: target)?.canSetFreeAgentMode == true)
+        #expect(store.canAnswerPersistentApprovals(target))
         var controls = try #require(store.agent(for: target)?.chatControls)
         #expect(controls.model == "opus" && controls.currentLevel == .ask && controls.liveLevels == [.plan, .ask, .autoEdit, .fullAccess])
 

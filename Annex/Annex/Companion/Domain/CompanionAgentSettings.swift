@@ -31,6 +31,7 @@ nonisolated struct CompanionSavedAccess: Sendable, Equatable {
     var startsAt: CompanionPermissionLevel
     var defaultLevel: CompanionPermissionLevel
 
+    static let unsupported = "This agent's CLI sets its own access, so this control isn't supported."
     static let applicationNote = "Applies at next start. Saving does not change the running session."
     var selectedLabel: String {
         let label = choices.first { $0.id == value }?.label ?? value.label
@@ -233,8 +234,6 @@ nonisolated struct CompanionCreateOptions: Sendable, Equatable {
     var defaultColor = "indigo"
     var defaultModel = "default"
     var defaultUseWorktree = false
-    /// Kept only for decoding the legacy wire contract; the UI uses saved Access.
-    var freeAgentModeAllowed = false
     var defaultAccess: CompanionPermissionLevel?
     var quickSpawnContractVersion: Int?
     var supportsQuickSpawnV2: Bool { (quickSpawnContractVersion ?? 0) >= 2 }
@@ -311,8 +310,6 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
     /// `default`, `chat` or `terminal`; `resolvedRuntime` is `chat` or `terminal`.
     var runtime: CompanionSetting<String>
     var resolvedRuntime: String
-    /// Legacy-only evidence when the exact saved Access is absent.
-    var freeAgentMode: CompanionSetting<Bool>
     var access: CompanionSavedAccess?
     var idleSleep: CompanionSetting<CompanionIdleSleep>
     /// Only chat agents idle-sleep; the value is kept either way.
@@ -336,7 +333,7 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
         [name.isLocked(sleeping: sleeping), color.isLocked(sleeping: sleeping), emoji.isLocked(sleeping: sleeping),
          orchestrator.isLocked(sleeping: sleeping), model.isLocked(sleeping: sleeping), runtime.isLocked(sleeping: sleeping),
          access.map { CompanionSetting(value: $0.value, editable: $0.editable).isLocked(sleeping: sleeping) }
-            ?? freeAgentMode.isLocked(sleeping: sleeping),
+            ?? false,
          contextWindow?.isLocked(sleeping: sleeping) ?? false,
          executionPolicy?.sandbox.isLocked(sleeping: sleeping) ?? false,
          executionPolicy?.approvalPolicy.isLocked(sleeping: sleeping) ?? false].contains(true)
@@ -382,8 +379,6 @@ nonisolated struct CompanionSettingsChange: Sendable, Equatable {
     var model: String?
     var contextWindow: Clearable?
     var runtime: String?
-    /// Only to desktops that take it (`permissions.freeAgentMode`).
-    var freeAgentMode: Bool?
     var access: CompanionPermissionLevel?
     var idleSleep: CompanionIdleSleep?
     /// Only to desktops that take it (`orchestration` v1).
@@ -402,8 +397,6 @@ nonisolated struct CompanionCreateRequest: Sendable, Equatable {
     var color: String
     var orchestrator: String?
     var model: String?
-    /// Nil uses the desktop's Default access. False explicitly chooses or keeps a level below Auto.
-    var freeAgentMode: Bool? = nil
     var access: CompanionPermissionLevel? = nil
     var useWorktree: Bool?
     var mcpIDs: [String]?
@@ -566,8 +559,6 @@ enum CompanionAgentCommandError {
         case "invalid_branch_name": return detail ?? "Choose a different branch name."
         case "invalid_color": return detail ?? "Choose one of the colours offered."
         case "invalid_context_window": return "That context setting is no longer available for this model. Choose one offered by the desktop or reset to Default."
-        case "free_agent_mode_not_allowed": return "Free Agent Mode can only be changed on the desktop."
-        case "free_agent_mode_unavailable": return CompanionFreeAgentMode.unsupported
         case "access_unavailable": return detail ?? "That Access level isn't available for this CLI and runtime. Choose one offered by the desktop."
         case "agent_creating": return "This agent is still being set up. Try again when it's ready."
         case "orchestrator_unavailable": return "That CLI isn't enabled for this project on the desktop."

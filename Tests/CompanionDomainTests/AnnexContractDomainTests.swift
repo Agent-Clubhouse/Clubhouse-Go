@@ -195,7 +195,7 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
 
         // Capability-gated features, from the desktop's capabilities.
         #expect(host.canSpawn && host.canCreateDurable && host.canEditSettings && host.canAnswerHelperRequests)
-        #expect(host.canSyncProjectState && host.canSyncFinishedQuick && host.canRevokeSession && host.canAnswerPersistentApprovals && host.canSetFreeAgentMode)
+        #expect(host.canSyncProjectState && host.canSyncFinishedQuick && host.canRevokeSession && host.canAnswerPersistentApprovals)
         #expect(host.richContentAvailable == true && host.attachments?.maxCount == 10 && host.terminal != nil && host.canOrchestrate)
 
         // Helper requests, both kinds.
@@ -386,7 +386,7 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
         #expect(try ContractFixtures.body("create-options.json")["personas"] == .array([]))
         #expect(options.mcpCatalog.map(\.id) == ["github", "ado"] && options.mcpDefaults == ["github"])
         #expect(options.isGitRepo && options.suggestedName == "brave-otter" && options.defaultOrchestrator == "claude-code")
-        #expect(options.defaultColor == "indigo" && options.defaultModel == "default" && options.defaultUseWorktree && options.freeAgentModeAllowed)
+        #expect(options.defaultColor == "indigo" && options.defaultModel == "default" && options.defaultUseWorktree)
     }
 
     @Test func agentSettingsDecode() throws {
@@ -398,7 +398,7 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
         let wire = try ContractFixtures.body("agent-settings.json")["settings"]
         #expect(wire?["persona"] == .object(["value": .null, "editable": .string("never")]))
         #expect(wire?["clubhouseMode"] == .object(["value": .null, "projectEnabled": .bool(false), "editable": .string("never")]))
-        #expect(settings.freeAgentMode.editable == .sleeping && settings.idleSleepMinutes == [15, 30, 60, 240] && settings.appIdleMinutes == 30)
+        #expect(settings.idleSleepMinutes == [15, 30, 60, 240] && settings.appIdleMinutes == 30)
         #expect(settings.options.orchestrators.count == 2)
         let workspace = try #require(settings.workspace)
         #expect(workspace.branch == "brave-otter/standby" && workspace.worktree == ".clubhouse/agents/brave-otter")

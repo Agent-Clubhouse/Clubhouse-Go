@@ -379,8 +379,7 @@ struct CompanionConversationView: View {
 
     private var headerAccessibilityLabel: String {
         [agent.displayName, contextName, agent.status.label, headerActivityDetails,
-         (agent.displayedChatAccess?.label
-          ?? (agent.freeAgentMode ? CompanionFreeAgentMode.title : nil)).map { "Access: \($0)" }]
+         agent.displayedChatAccess?.label.map { "Access: \($0)" }]
             .compactMap { $0 }.joined(separator: ", ")
     }
 

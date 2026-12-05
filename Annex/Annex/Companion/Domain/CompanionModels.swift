@@ -176,8 +176,6 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     var canRevokeSession = false
     /// The desktop answers "Allow always" and the other lasting options from a phone (`permissions.persistentApprovals`).
     var canAnswerPersistentApprovals = false
-    /// The desktop takes Free Agent Mode from a phone (`permissions.freeAgentMode`).
-    var canSetFreeAgentMode = false
     var canSetAccess = false
     var canSetContextWindow = false
     var helperRouting: AnnexCapabilities.HelperRouting?
@@ -493,7 +491,6 @@ struct CompanionAgent: Identifiable, Sendable, Equatable {
     var emoji: String? = nil
     var icon: CompanionIconReference? = nil
     /// Free Agent Mode bypasses every permission prompt, so nothing reaches Needs you. A safety signal.
-    var freeAgentMode = false
     var access: CompanionPermissionLevel?
     /// The desktop's app-wide Dispatcher (`isDispatcher`). It has no project, Changes or helpers settings.
     var isDispatcher = false

@@ -11,7 +11,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: root) }
         let store = CompanionIconStore(directory: root)
         let initial = AnnexEnvelope(type: "snapshot", payload: try #require(ContractFixtures.json("snapshot-icon-refs.json")["value"]))
-        var catalog = await CompanionIconCatalog().applyingSnapshot(initial, usesReferences: true, host: "host", store: store)
+        var catalog = await CompanionIconCatalog().applyingSnapshot(initial, host: "host", store: store)
         #expect(catalog.agents.count == 2 && catalog.projects.count == 1)
         let before = catalog
         let agent = try #require(catalog.agents["durable_chat"])
@@ -30,26 +30,26 @@ import Testing
             // A declared omission is unknown even if an empty placeholder is sent.
             payload["iconRefs"] = omitted == ["iconRefs"] ? .object(["agents": .object([:]), "projects": .object([:])]) : nil
             let snapshot = AnnexEnvelope(type: "snapshot", payload: .object(payload))
-            catalog = await catalog.applyingSnapshot(snapshot, usesReferences: true, host: "host", store: store)
+            catalog = await catalog.applyingSnapshot(snapshot, host: "host", store: store)
             #expect(catalog == before)
             #expect(await store.image(for: agent, points: 32) != nil)
-            #expect((CompanionIconCatalog.omissionNotice(snapshot, usesReferences: true) != nil) == (omitted == ["iconRefs"]))
+            #expect((CompanionIconCatalog.omissionNotice(snapshot) != nil) == (omitted == ["iconRefs"]))
         }
         let changed = try ContractFixtures.json("snapshot-icon-refs-changed.json")
         #expect(changed["before"]?["version"]?.string == agent.version)
         let replacement = AnnexEnvelope(type: "snapshot", payload: .object([
             "iconRefs": .object(["agents": .object(["durable_chat": try #require(changed["changed"])]), "projects": .object([:])])
         ]))
-        catalog = await catalog.applyingSnapshot(replacement, usesReferences: true, host: "host", store: store)
+        catalog = await catalog.applyingSnapshot(replacement, host: "host", store: store)
         #expect(catalog.agents["durable_chat"]?.version == changed["changed"]?["version"]?.string)
         #expect(catalog.agents["durable_dispatcher"] == nil && catalog.projects.isEmpty)
         #expect(await store.image(for: agent, points: 32) == nil, "A complete replacement retires the old association")
         let removed = AnnexEnvelope(type: "snapshot", payload: .object([
             "iconRefs": .object(["agents": .object([:]), "projects": .object([:])])
         ]))
-        catalog = await catalog.applyingSnapshot(removed, usesReferences: true, host: "host", store: store)
+        catalog = await catalog.applyingSnapshot(removed, host: "host", store: store)
         #expect(catalog.references.isEmpty && changed["removed"] == .null)
-        #expect(CompanionIconCatalog.omissionNotice(removed, usesReferences: true) == nil)
+        #expect(CompanionIconCatalog.omissionNotice(removed) == nil)
     }
 
     static func fixture(_ name: String) throws -> AnnexJSON {

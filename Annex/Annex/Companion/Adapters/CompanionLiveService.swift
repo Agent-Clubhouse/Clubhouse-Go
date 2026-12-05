@@ -200,7 +200,7 @@ import ClubhouseTransport
                 guard historyGenerations[target] == generation else { throw CancellationError() }
                 var projection = CompanionChatProjector()
                 // A dead transcript describes its own queue era; today's host capability cannot govern its fallback.
-                projection.queueStateEventsSupported = !snapshot["readOnly"].boolValue && capabilities[target.hostID]?.supportsQueueState == true
+                projection.allowsHistoricalQueueInference = snapshot["readOnly"].boolValue
                 projection.sessionID = snapshot["sessionId"]?.string
                 // Queue kind must be known before replaying turn_started from a snapshot tail.
                 if let caps = snapshot["capabilities"], caps != .null { projection.updateCapabilities(caps) }
@@ -669,15 +669,13 @@ import ClubhouseTransport
                 throw CompanionServiceError.rejected("This desktop does not offer Context at managed creation.")
             }
         }
-        let freeAgentMode = capabilities[request.project.hostID]?.supportsAccess != true
-            && capabilities[request.project.hostID]?.supportsFreeAgentMode == true ? request.freeAgentMode : nil
         let orchestration = capabilities[request.project.hostID]?.supportsOrchestration == true
             ? request.orchestrate.map { AnnexOrchestrationPatch(orchestrate: .set($0)) } : nil
         let managedSelection: AnnexAgentCreate.ManagedSelection? = request.managedSelection.map {
             switch $0 { case .blank: .blank; case .template(let id): .template(id) }
         }
         let create = AnnexAgentCreate(projectID: request.project.projectID, name: request.name, color: request.color, orchestrator: request.orchestrator,
-                                      model: request.model, freeAgentMode: freeAgentMode, useWorktree: request.useWorktree, mcpIDs: request.mcpIDs,
+                                      model: request.model, useWorktree: request.useWorktree, mcpIDs: request.mcpIDs,
                                       orchestration: orchestration, access: request.access?.rawValue, managedSelection: managedSelection,
                                       contextWindow: request.contextWindow.map { if case .set(let value) = $0 { .set(value) } else { .clear } })
         let receipt = try await execute(.create(create), id: request.clientCommandID, hostID: request.project.hostID)
@@ -811,14 +809,8 @@ import ClubhouseTransport
         if change.contextWindow != nil, capabilities[target.hostID]?.supportsContextWindow != true {
             throw CompanionServiceError.unavailable("This desktop doesn't offer context setting changes from the phone.")
         }
-        if change.freeAgentMode != nil, capabilities[target.hostID]?.supportsFreeAgentMode != true {
-            throw CompanionServiceError.rejected(CompanionAgentCommandError.message(code: "free_agent_mode_not_allowed", message: nil) ?? "")
-        }
         if change.access != nil, capabilities[target.hostID]?.supportsAccess != true {
             throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to change saved Access from your phone.")
-        }
-        if change.freeAgentMode != nil, capabilities[target.hostID]?.supportsAccess == true {
-            throw CompanionServiceError.rejected("Choose an exact Access level for this desktop.")
         }
         if change.orchestration?.isEmpty == false, capabilities[target.hostID]?.supportsOrchestration != true {
             throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to change orchestration from your phone.")
@@ -1550,11 +1542,10 @@ import ClubhouseTransport
                 let dispatcherChanged = dispatcherCatalog[hostID] != dispatcherBefore
                 if payload["ptyHost"]?["platform"]?.string == "win32" { windowsHosts.insert(hostID) } else { windowsHosts.remove(hostID) }
                 let generation = eventGenerations[hostID]
-                let usesRefs = envelope.iconReferencesEnabled ?? ((capabilities[hostID]?.iconRefs?.version ?? 0) >= 1 || payload["iconRefs"] != nil)
-                let icons = await (iconCatalog[hostID] ?? .init()).applyingSnapshot(envelope, usesReferences: usesRefs, host: hostID, store: iconStore)
+                let icons = await (iconCatalog[hostID] ?? .init()).applyingSnapshot(envelope, host: hostID, store: iconStore)
                 guard eventGenerations[hostID] == generation, hosts[hostID] != nil else { return }
                 iconCatalog[hostID] = icons
-                hosts[hostID]?.snapshotTruncationNotice = CompanionIconCatalog.omissionNotice(envelope, usesReferences: usesRefs)
+                hosts[hostID]?.snapshotTruncationNotice = CompanionIconCatalog.omissionNotice(envelope)
                 applyCatalog(payload, hostID: hostID)
                 // Only the WebSocket snapshot lists helper requests; a REST refresh keeps the last list.
                 if let requests = payload["helperRequests"] { hosts[hostID]?.helperRequests = Self.helperRequests(from: requests, hostID: hostID).filter { !consumedHelperRequests.contains($0.slot) } }
@@ -1714,7 +1705,6 @@ import ClubhouseTransport
                 hosts[hostID]?.attachments = newCapabilities.flatMap(Self.attachmentLimits)
                 hosts[hostID]?.canRevokeSession = rawCaps?["pairing"]?["sessionRevokePath"]?.string == "/api/v1/mobile/pairing"
                 hosts[hostID]?.canAnswerPersistentApprovals = newCapabilities?.supportsPersistentApprovals == true
-                hosts[hostID]?.canSetFreeAgentMode = newCapabilities?.supportsFreeAgentMode == true
                 hosts[hostID]?.canSetAccess = newCapabilities?.supportsAccess == true
                 hosts[hostID]?.canSetContextWindow = newCapabilities?.supportsContextWindow == true
                 hosts[hostID]?.helperRouting = newCapabilities?.supportsHelperRouting == true ? newCapabilities?.helperRouting : nil
@@ -1762,7 +1752,7 @@ import ClubhouseTransport
             applyCatalog(.object(["projects": projects, "agents": .object(agents), "quickAgents": quickCatalog[hostID] ?? .object([:])]), hostID: hostID)
             if needsCatchUp.contains(hostID) {
                 // A failed catch-up keeps the catalog's statuses and runs again on the next refresh.
-                let caughtUp = (try? await catchUp(hostID: hostID, transport: transport, bulk: newCapabilities?.supportsAgentState == true)) != nil
+                let caughtUp = (try? await catchUp(hostID: hostID, transport: transport)) != nil
                 guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
                 if caughtUp { needsCatchUp.remove(hostID) }
             }
@@ -1878,35 +1868,30 @@ import ClubhouseTransport
             : "The desktop is running \(update.currentVersion). Update to \(requested) is unconfirmed. Nothing will be retried automatically."
     }
 
-    /// One agent's live state, from the desktop's bulk `agentState` read or, on older desktops, a one-event chat page.
+    /// One agent's live state, from the desktop's bulk `agentState` read.
     struct LiveState: Equatable {
         var status: String?
         var sessionState: String?
         var pendingPermission = false
         var pendingQuestion = false
     }
-    /// Concurrent chat pages on a desktop without the bulk read.
-    static let catchUpConcurrency = 3
 
     /// After a reconnect, re-reads what each agent with a cached chat projection is doing now and reconciles,
     /// so one that slept, finished a turn or had its request answered while the phone was away stops showing
     /// the old state. Open conversations also reload their history, as before.
-    private func catchUp(hostID: String, transport: any AnnexTransporting, bulk: Bool) async throws {
+    private func catchUp(hostID: String, transport: any AnnexTransporting) async throws {
         let cached = projections.keys.filter { $0.hostID == hostID }
         guard !cached.isEmpty else { return }
         // A chat event that arrives during the read is newer than it; that projection keeps what the event said.
         let seen = Dictionary(uniqueKeysWithValues: cached.map { ($0, projections[$0].map { "\($0.sessionID ?? "")#\($0.lastSequence)" }) })
         var states: [String: LiveState] = [:]
-        if bulk {
-            for value in try await transport.read(.agentState)["agents"].arrayValue {
-                guard let id = value["agentId"]?.string else { continue }
-                states[id] = .init(status: value["status"]?.string, sessionState: value["sessionState"]?.string,
-                                   pendingPermission: value["pendingPermission"].boolValue == true, pendingQuestion: value["pendingQuestion"].boolValue == true)
-            }
-        } else {
-            // Only an agent still showing awake can be stale-awake; the catalog has already put the rest right.
-            let awake = cached.filter { projections[$0]?.isAwake == true }.map(\.agentID)
-            states = try await Self.chatStates(awake, transport: transport)
+        guard capabilities[hostID]?.supportsAgentState == true else {
+            throw CompanionServiceError.unavailable("Update Clubhouse on your computer to refresh agent state.")
+        }
+        for value in try await transport.read(.agentState)["agents"].arrayValue {
+            guard let id = value["agentId"]?.string else { continue }
+            states[id] = .init(status: value["status"]?.string, sessionState: value["sessionState"]?.string,
+                               pendingPermission: value["pendingPermission"].boolValue == true, pendingQuestion: value["pendingQuestion"].boolValue == true)
         }
         var changed = false
         for target in cached {
@@ -1981,27 +1966,6 @@ import ClubhouseTransport
         }
     }
 
-    /// Chat pages of one event each, a few at a time. A page that fails is skipped: that agent keeps the catalog's status.
-    static func chatStates(_ agentIDs: [String], transport: any AnnexTransporting) async throws -> [String: LiveState] {
-        try await withThrowingTaskGroup(of: (String, AnnexJSON?).self) { group in
-            var pending = agentIDs[...], states: [String: LiveState] = [:]
-            func next() {
-                guard let id = pending.popFirst() else { return }
-                group.addTask { (id, try? await transport.read(.chatHistory(agentID: id, sessionID: nil, beforeSeq: nil, limit: 1))) }
-            }
-            for _ in 0..<catchUpConcurrency { next() }
-            while let (id, page) = try await group.next() {
-                if let page {
-                    let live = page["readOnly"].boolValue != true
-                    states[id] = .init(status: live ? "running" : "sleeping", sessionState: live ? page["state"]?.string : nil,
-                                       pendingPermission: live && !page["pendingPermissions"].arrayValue.isEmpty,
-                                       pendingQuestion: live && !page["pendingQuestions"].arrayValue.isEmpty)
-                }
-                next()
-            }
-            return states
-        }
-    }
 
     /// The desktop's live state wins over the projection's last status. Without a live chat session the agent is
     /// asleep or finished (its chat's own stopped or failed end is kept); one running outside chat keeps its status.
@@ -2156,7 +2120,6 @@ import ClubhouseTransport
         agent.color = value["color"]?.string
         agent.emoji = value["emoji"]?.string
         agent.icon = icon
-        agent.freeAgentMode = value["freeAgentMode"].boolValue == true
         agent.access = value["access"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:))
         agent.orchestration = CompanionOrchestration(json: value["orchestration"])
     }
@@ -2183,7 +2146,6 @@ import ClubhouseTransport
     private func project(_ event: AnnexJSON, target: CompanionTarget) {
         let oldSession = projections[target]?.sessionID
         let oldSequence = projections[target]?.lastSequence ?? 0
-        projections[target, default: .init()].queueStateEventsSupported = capabilities[target.hostID]?.supportsQueueState == true
         AnnexTelemetry.shared.measurePerformance(.projectorApply, messageCount: projections[target]?.items.count ?? 0) {
             projections[target, default: .init()].apply(event)
         }

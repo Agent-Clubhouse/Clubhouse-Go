@@ -32,7 +32,7 @@ import ClubhouseTransport
     @Test(arguments: ["native", "legacy", "client"])
     func systemTurnsLeaveTheQueueForTheNextNonSystemTurn(kind: String) {
         var p = CompanionChatProjector()
-        p.queueStateEventsSupported = kind != "legacy"
+        p.allowsHistoricalQueueInference = kind == "legacy"
         p.apply(event("session_started", 1, ["capabilities": .object(kind == "legacy" ? [:] : ["queue": .string(kind)])]))
         p.apply(user("first", 2)); p.apply(user("second", 3))
         p.apply(event("turn_started", 4, ["trigger": .string("system")]))
@@ -41,6 +41,16 @@ import ClubhouseTransport
         p.apply(event("turn_ended", 5, ["stopReason": .string("end_turn")]))
         p.apply(event("turn_started", 6, ["trigger": .string("prompt")]))
         #expect(messages(p).map(\.queueState) == (kind == "client" ? [.submitted, .submitted] : [nil, .submitted]))
+    }
+
+    @Test(arguments: [false, true])
+    func onlySavedPreQueueStateTranscriptsInferDispatchFromATurn(historical: Bool) {
+        var p = CompanionChatProjector()
+        p.allowsHistoricalQueueInference = historical
+        p.apply(event("session_started", 1))
+        p.apply(user("waiting", 2))
+        p.apply(event("turn_started", 3, ["trigger": .string("prompt")]))
+        #expect(messages(p).first?.queueState == (historical ? nil : .submitted))
     }
 
     @Test(arguments: ["stopped", "idle_timeout", "error"])

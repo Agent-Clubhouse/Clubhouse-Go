@@ -35,7 +35,7 @@ import Testing
         await harness.transport.emit(harness.snapshotEvent(["dispatcher": value]))
         try await harness.waitUntil { harness.store.agent(for: target) != nil }
         let agent = try #require(harness.store.agent(for: target))
-        #expect(agent.isDispatcher && agent.name == "Dispatcher" && agent.status == .sleeping && agent.hasSession == true && agent.freeAgentMode)
+        #expect(agent.isDispatcher && agent.name == "Dispatcher" && agent.status == .sleeping && agent.hasSession == true && agent.access == .fullAccess)
         #expect(agent.orchestration == nil && agent.orchestrator == "claude-code")
         #expect(harness.host?.projects.contains { $0.id == "__dispatcher__" } == false)
         #expect(harness.store.isDispatcher(target))
@@ -141,7 +141,7 @@ import Testing
         #expect(settings.name.editable == .never && settings.color.editable == .never && settings.emoji.editable == .never)
         #expect(settings.model.editable == .always && settings.orchestrator.editable == .always && settings.idleSleep.editable == .always)
         #expect(settings.orchestration == nil, "Its orchestration is locked")
-        #expect(settings.freeAgentMode.editable == .always && !settings.hasLockedSettings, "Nothing waits for it to sleep")
+        #expect(settings.access?.editable == .always && !settings.hasLockedSettings, "Nothing waits for it to sleep")
         #expect(settings.workspace?.changes == nil && settings.workspace?.branch == nil)
     }
 
