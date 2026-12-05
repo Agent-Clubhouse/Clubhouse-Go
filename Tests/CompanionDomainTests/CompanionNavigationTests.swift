@@ -40,12 +40,11 @@ import ClubhouseTransport
             navigation.update(hosts: [host(connection: connection)])
             #expect(navigation.tabs == [.home, .dispatcher, .needsYou, .search])
         }
-        for flags in [(false, true), (true, false), (false, false)] {
-            var navigation = CompanionNavigation(lastTab: .dispatcher)
-            navigation.update(hosts: [host(enabled: flags.0)])
-            #expect(navigation.tabs == [.home, .needsYou, .search])
-            #expect(navigation.tab == .home)
-        }
+        var navigation = CompanionNavigation(lastTab: .dispatcher)
+        navigation.update(hosts: [host(enabled: false)])
+        #expect(navigation.tabs == [.home, .needsYou, .search])
+        #expect(navigation.tab == .home)
+
     }
 
     @Test func launchRestoresEveryTabAndOnlyResolvesDispatchBeforeInteraction() {

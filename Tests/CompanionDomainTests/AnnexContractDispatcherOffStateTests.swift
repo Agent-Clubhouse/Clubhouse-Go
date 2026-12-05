@@ -69,6 +69,34 @@ import Testing
             #expect(try fixture(state, source: .change)["agentId"] == .null)
         }
     }
+    @Test func recordedOffRoutesRefuseWritesAndHistoryReads() throws {
+        let cases = try ContractFixtures.cases("dispatcher-off-routes.json")
+        #expect(Set(cases.compactMap { $0["state"]?.string }) == ["switchedOff", "classicLayout"])
+        for item in cases {
+            let request = try #require(item["request"])
+            let response = try #require(item["response"])
+            switch response["status"]?.integer {
+            case 200:
+                #expect(request["type"]?.string == "dispatcher.setEnabled" && request["enabled"] == .bool(false))
+                #expect(response["status_"]?.string == "completed")
+            case 404:
+                #expect(request["method"]?.string == "GET")
+                #expect(["/api/v1/mobile/agents/durable_dispatcher/chat", "/api/v1/mobile/agents/durable_dispatcher/chat/sessions"].contains(request["path"]?.string ?? ""))
+            case 409:
+                let code = try #require(response["error"]?["code"]?.string)
+                let message = try #require(response["error"]?["message"]?.string)
+                #expect(["dispatcher_off", "dispatcher_layout_off"].contains(code))
+                let shown = CompanionLiveService.rejectionMessage(.init(code: code, message: message))
+                #expect(shown == (code == "dispatcher_layout_off" ? message : "The Dispatcher is turned off on the desktop. Turn it on first."))
+                if code == "dispatcher_layout_off" {
+                    #expect(item["state"]?.string == "classicLayout")
+                    #expect(request["type"]?.string == "dispatcher.setEnabled" && request["enabled"] == .bool(true))
+                } else { #expect(request["agentId"]?.string == "durable_dispatcher") }
+            default: Issue.record("Unexpected current off-route response")
+            }
+        }
+    }
+
     @Test func switchedOffOffersEnableWhileClassicLayoutBlocksIt() async throws {
         let harness = try await start(); defer { harness.stop() }
         try await applyFixture("switchedOff", via: .snapshot, to: harness)

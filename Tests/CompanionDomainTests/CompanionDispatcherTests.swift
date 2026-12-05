@@ -202,7 +202,7 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         #expect(CompanionDispatcher(enabled: false, canToggle: false).turnOnBlocker?.contains("Update Clubhouse") == true)
         #expect(CompanionDispatcher(enabled: false, canToggle: true).turnOnBlocker == nil)
         #expect(CompanionDispatcher(enabled: true).isLoading)
-        for code in ["dispatcher_off", "dispatcher_locked", "dispatcher_flag_off", "dispatcher_layout_off"] {
+        for code in ["dispatcher_off", "dispatcher_locked", "dispatcher_layout_off"] {
             #expect(CompanionAgentCommandError.message(code: code, message: code) != nil, "\(code)")
         }
         #expect(CompanionAgentCommandError.message(code: "orchestration_has_helpers", message: nil)?.contains("other projects") == true)
