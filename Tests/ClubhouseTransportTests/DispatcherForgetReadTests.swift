@@ -44,7 +44,7 @@ import Testing
         await #expect(throws: AnnexTransportError.self) { _ = try await transport.read(.agentSettings(agentID: "synthetic")) }
     }
     @Test func forgetCommandContainsOnlyTheOpaqueExpectedStateBeyondItsEnvelope() throws {
-        for item in try fixture("dispatcher.forgetEverything.json")["cases"].list where item["name"]?.string.hasPrefix("accepted") == true {
+        for item in try fixture("dispatcher.forgetEverything.json")["cases"].list where item["name"]?.string?.hasPrefix("accepted") == true {
             let request = try #require(item["request"])
             let token = try #require(request["expectedState"]?.string)
             let command = AnnexCommand(commandID: "synthetic-id", epoch: "synthetic-epoch", kind: .forgetDispatcherEverything(expectedState: token))
