@@ -48,7 +48,6 @@ struct CompanionContentChip: View {
     let presenter: CompanionContentPresenter
     @Environment(\.colorScheme) private var colorScheme
     @State private var htmlThumbnail: Data?
-    @State private var htmlSize: String?
     @State private var visible = false
     private var isHTML: Bool { ["html", "htm"].contains((reference.label as NSString).pathExtension.lowercased()) }
     @State private var requested = false
@@ -67,7 +66,7 @@ struct CompanionContentChip: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(reference.label).font(.subheadline).lineLimit(2)
-                        Text("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)) • \(htmlSize ?? detail?.status ?? "Size not loaded")")
+                        Text("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)) • \(detail?.status ?? "Size not loaded")")
                             .font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
                         if htmlThumbnail != nil { Text(presenter.computerName).font(.caption).foregroundStyle(.secondary) }
                     }
@@ -75,7 +74,7 @@ struct CompanionContentChip: View {
             }
             .buttonStyle(.bordered)
             .accessibilityLabel(htmlThumbnail == nil ? reference.label : "Preview of \(reference.label)")
-            .accessibilityValue("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)), \(htmlSize ?? detail?.status ?? "Size not loaded")")
+            .accessibilityValue("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)), \(detail?.status ?? "Size not loaded")")
             .accessibilityHint("Opens the shared file preview")
             .accessibilityIdentifier("companion-content-link")
             if detail == nil && !isHTML {
@@ -97,7 +96,7 @@ struct CompanionContentChip: View {
             }
         }
         .task(id: "\(visible):\(colorScheme):\(reference.id):\(presenter.htmlRevision):\(presenter.htmlReady.contains(reference.id + ":" + String(colorScheme == .dark)))") {
-            guard isHTML, visible else { return }
+            guard isHTML, visible else { htmlThumbnail = nil; return }
             htmlThumbnail = nil
             let bytes = await presenter.loadHTMLThumbnail(reference, colorScheme == .dark)
             guard !Task.isCancelled else { return }
