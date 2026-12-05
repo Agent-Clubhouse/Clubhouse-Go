@@ -50,10 +50,11 @@ import Observation
         let id: UUID
     }
     private var settingsMutationOwners: [CompanionTarget: UUID] = [:]
-    /// A stop receipt only acknowledges the request. Keep mutations blocked until the desktop confirms sleep.
+    /// Keep mutations blocked until Sleep is confirmed or a retired confirmation is resolved by fresh catalog state.
     private(set) var sleepRequests: Set<CompanionTarget> = []
     private(set) var sleepRefreshes: Set<CompanionTarget> = []
     private var confirmedSleepCommands: [CompanionTarget: String] = [:]
+    private var retiredSleepConfirmations: Set<CompanionTarget> = []
     private var providerFlows: [CompanionTarget: CompanionProviderFlow] = [:]
     private var providerV2Flows: [CompanionTarget: CompanionProviderV2Flow] = [:]
     private(set) var settingsRevisions: [CompanionTarget: UUID] = [:]
@@ -192,6 +193,7 @@ import Observation
         isShutDown = true
         clearFileStatWork()
         stop()
+        retiredSleepConfirmations.removeAll()
         projectAccessDefaults.removeAll()
         agentAccessDefaults.removeAll()
         accessDefaultGenerations.removeAll()
@@ -790,6 +792,7 @@ import Observation
     func sleepAgent(_ target: CompanionTarget) async {
         guard canSleep(target) else { return }
         sleepRequests.insert(target)
+        retiredSleepConfirmations.remove(target)
         pendingCommands.insert(target); operationErrors[target] = nil
         defer { pendingCommands.remove(target) }
         do {
@@ -815,13 +818,29 @@ import Observation
         guard !sleepRefreshes.contains(target), host(for: target)?.connection.canOperate == true else { return }
         sleepRefreshes.insert(target)
         defer { sleepRefreshes.remove(target) }
-        do {
-            if let id = confirmedSleepCommands[target] {
+        if let id = confirmedSleepCommands[target] {
+            do {
                 try await service.sleepAndWait(target, clientCommandID: id)
                 confirmedSleepCommands[target] = nil; sleepRequests.remove(target); operationErrors[target] = nil
             }
-            try await service.refreshSleepState(target)
+            catch is CompanionSleepConfirmationExpired {
+                confirmedSleepCommands[target] = nil
+                retiredSleepConfirmations.insert(target)
+                // A fresh, connected catalog must resolve whether Sleep actually happened.
+                do { try await service.refreshSleepState(target) }
+                catch { fail(error, for: target) }
+                return
+            }
+            catch {
+                // Only this command's definite refusal can retire its pending stop.
+                if case CompanionServiceError.rejected = error { sleepRequests.remove(target); confirmedSleepCommands[target] = nil }
+                if case CompanionServiceError.unavailable = error { sleepRequests.remove(target); confirmedSleepCommands[target] = nil }
+                fail(error, for: target)
+                return
+            }
         }
+        do { try await service.refreshSleepState(target) }
+        // A failed catalog read says nothing about whether an acknowledged stop completed.
         catch { fail(error, for: target) }
     }
 
@@ -2171,6 +2190,9 @@ import Observation
                     grantAnswerAttempts = grantAnswerAttempts.filter { !$0.key.hasPrefix(prefix) }
                     grantRequestErrors = grantRequestErrors.filter { !$0.key.hasPrefix(prefix) }
                     appUpdateErrors[host.id] = nil
+                    // A new epoch resolves the retired stop through its current catalog.
+                    retiredSleepConfirmations.formUnion(confirmedSleepCommands.keys.filter { $0.hostID == host.id })
+                    confirmedSleepCommands = confirmedSleepCommands.filter { $0.key.hostID != host.id }
                 }
                 let previous = hosts.first { $0.id == host.id }
                 if previous?.controlEpoch != host.controlEpoch || !host.canCheckAppUpdate {
@@ -2218,10 +2240,17 @@ import Observation
             for target in sleepRequests {
                 guard confirmedSleepCommands[target] == nil else { continue }
                 guard let host = host(for: target), host.connection.canOperate else { continue }
-                let confirmed: Bool
-                if isDispatcher(target), let off = host.dispatcher?.mcpOff { confirmed = !off.running }
-                else { confirmed = agent(for: target)?.isSleepingOnDesktop == true }
-                if confirmed { sleepRequests.remove(target); operationErrors[target] = nil }
+                let sleeping: Bool?
+                if isDispatcher(target), let off = host.dispatcher?.mcpOff { sleeping = !off.running }
+                else { sleeping = agent(for: target)?.isSleepingOnDesktop }
+                if sleeping == true {
+                    sleepRequests.remove(target); operationErrors[target] = nil
+                    retiredSleepConfirmations.remove(target)
+                } else if sleeping == false, host.controlEpoch?.isEmpty == false,
+                          retiredSleepConfirmations.remove(target) != nil {
+                    sleepRequests.remove(target)
+                    operationErrors[target] = "Sleep didn't complete; check the desktop."
+                }
             }
             var runs = finishedRuns
             if runs.observe(hosts, now: Date()) { finishedRuns = runs }
@@ -2364,6 +2393,7 @@ import Observation
             if homeDecisionItems[target] != nil { homeDecisionItems[target] = nil }
             sleepRequests.remove(target); sleepRefreshes.remove(target)
             confirmedSleepCommands[target] = nil
+            retiredSleepConfirmations.remove(target)
             providerFlows[target] = nil
             // A reconnect/catalog omission cannot erase an unresolved v2 action.
             if providerV2Flows[target]?.blocksMutations != true { providerV2Flows[target] = nil }
