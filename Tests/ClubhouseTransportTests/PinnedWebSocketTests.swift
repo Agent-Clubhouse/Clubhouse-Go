@@ -294,8 +294,11 @@ private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self
         defer { withExtendedLifetime(io) {} }
         let receive = Task { try await socket.receive() }
         await socket.close()
-        await #expect(throws: (any Error).self) { try await receive.value }
-        #expect(telemetry.snapshot().records.contains { $0.events.contains("socketCancelCompleted") })
+        let receiveResult = await receive.result
+        #expect(throws: (any Error).self) { try receiveResult.get() }
+        let receiveFailed = if case .failure = receiveResult { true } else { false }
+        let cancelCompleted = telemetry.snapshot().records.contains { $0.events.contains("socketCancelCompleted") }
+        #expect(cancelCompleted)
         var completions = nativeCompletion.stream.makeAsyncIterator()
         let completion = try #require(await completions.next())
         // Resolve on peer EOF even when no close frame arrived. Local cancellation
@@ -313,7 +316,7 @@ private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self
         if releasingOwner {
             #expect(weakIO == nil, "Native completion must release the task delegate’s IO/session lease")
         }
-        passed = closeCode == 1001 && completion.measurements["webSocketCloseCode"] == 1001
+        passed = receiveFailed && cancelCompleted && closeCode == 1001 && completion.measurements["webSocketCloseCode"] == 1001
             && completion.measurements["webSocketTaskState"] == Double(URLSessionTask.State.completed.rawValue)
             && (!releasingOwner || weakIO == nil)
     }
