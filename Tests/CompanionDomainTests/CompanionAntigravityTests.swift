@@ -43,4 +43,49 @@ import Testing
         #expect(CompanionProviderIdentity.label("antigravity-cli", reported: "Sample agy install") == "Sample agy install")
         #expect(CompanionProviderIdentity.label("sample-provider", reported: "Sample custom CLI") == "Sample custom CLI")
     }
+    @Test func autoRoutingKeepsResolvedAntigravityModelAndEffort() throws {
+        let route = try #require(CompanionHelperRoutingDecision(json: .object([
+            "mode": .string("auto"), "reason": .string("capacity"),
+            "resolved": .object(["provider": .string("antigravity-cli"), "model": .string("sample-model"), "effort": .string("xhigh")])
+        ])))
+        #expect(route.selection.provider == "antigravity-cli")
+        #expect(route.selection.model == "sample-model" && route.selection.effort == "xhigh")
+        #expect(route.selection.summary == "Antigravity CLI · sample-model · xhigh effort")
+    }
+}
+
+@Suite @MainActor struct CompanionAntigravityLiveTests {
+    @Test(arguments: ["unsupported", "supported", "missing"])
+    func desktopHistoryFlagAndFallbackLeaveClubhouseChatReadable(_ signal: String) async throws {
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            var entry: [String: AnnexJSON] = ["id": .string("agent"), "name": .string("Sample Antigravity"),
+                "status": .string("idle"), "executionMode": .string("chat"), "orchestrator": .string("antigravity-cli")]
+            if signal != "missing" { entry["sessionHistory"] = .string(signal) }
+            await transport.setAgents(.array([.object(entry)]))
+        })
+        defer { h.stop() }
+        let agent = try #require(h.store.agent(for: h.target))
+        #expect(agent.nativeSessionHistoryUnavailable == (signal != "supported"))
+        #expect(!agent.usesReadOnlyAgentBuffer, "ACP chat keeps its chat transport")
+        await h.transport.setRead("chat", LiveServiceHarness.chatSnapshot())
+        let history = try await h.service.history(for: h.target)
+        #expect(!history.items.isEmpty, "Unsupported native history must not hide Clubhouse's recorded chat")
+        _ = try await h.service.send(.init(target: h.target, text: "Sample follow up", clientCommandID: "agy-chat", isSteering: false))
+        let commands = await h.transport.executed
+        #expect(commands.last?.kind.type == "chat.send")
+        #expect(await h.transport.bufferReads.isEmpty)
+    }
+
+    @Test func terminalReadsTheExistingBufferAndACPDoesNot() async throws {
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setAgents(.array([.object(["id": .string("agent"), "name": .string("Sample Antigravity"),
+                "status": .string("running"), "executionMode": .string("pty"), "orchestrator": .string("antigravity-cli")])]))
+        })
+        defer { h.stop() }
+        #expect(h.store.agent(for: h.target)?.usesReadOnlyAgentBuffer == true)
+        let buffer = try await h.store.agentBuffer(for: h.target)
+        #expect(buffer.sequence == 7)
+        #expect(CompanionAgentBufferPresentation(buffer).text.contains("Sample Antigravity terminal"))
+        #expect(await h.transport.bufferReads == [h.target.agentID])
+    }
 }
