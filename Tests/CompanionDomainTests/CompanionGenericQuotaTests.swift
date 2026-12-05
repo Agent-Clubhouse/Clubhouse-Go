@@ -57,7 +57,7 @@ import Testing
             let b = CompanionHelperQuota.Bucket(group: "Group", bucket: "Bucket", window: "weekly",
                 reading: .init(usedPercent: used, resetsAt: Date(timeIntervalSince1970: 1_800_000_000)))
             #expect(b.remainingText(locale: locale) == expected)
-            #expect(b.resetText(locale: locale, timeZone: zone) == "Resets Jan 15, 2027 at 8:00 AM")
+            #expect(b.resetText(locale: locale, timeZone: zone).replacingOccurrences(of: "\u{202F}", with: " ") == "Resets Jan 15, 2027 at 8:00 AM")
         }
         let blank = CompanionHelperQuota.Bucket(group: " \n", bucket: "", window: "\t", reading: .init())
         #expect(blank.groupText == "Unknown group" && blank.bucketText == "Unknown bucket" && blank.windowText == "Unknown window")
@@ -74,7 +74,9 @@ import Testing
         let decision = try #require(CompanionHelperRoutingDecision(json: raw))
         let buckets = try #require(decision.quota["antigravity-cli"]).buckets
         #expect(buckets.count == 2 && buckets.map(\.bucket) == ["Same", "Same"])
-        #expect(buckets[0].remainingText(locale: locale) == "90% remaining")
-        #expect(buckets[1].remainingText(locale: locale) == "Unknown")
+        let first = try #require(buckets.first)
+        let second = try #require(buckets.dropFirst().first)
+        #expect(first.remainingText(locale: locale) == "90% remaining")
+        #expect(second.remainingText(locale: locale) == "Unknown")
     }
 }
