@@ -466,6 +466,8 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
         var seen: Set<String> = []
         for file in try ContractFixtures.files() where file.hasPrefix("commands/") && file != "commands/_fields.json" {
             for item in try ContractFixtures.cases(file) {
+                // The current desktop retains these request vectors for older phones; Go cannot write this retired field.
+                if item["request"]?["freeAgentMode"] != nil { continue }
                 guard let body = item["response"]?["body"], ["failed", "rejected"].contains(body["status"]?.string ?? "") else { continue }
                 let receipt = try body.decode(AnnexCommandReceipt.self)
                 let code = try #require(receipt.error?.code)

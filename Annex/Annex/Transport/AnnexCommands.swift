@@ -541,7 +541,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public var supportsProviderControl: Bool {
         providerControl?.isSupported == true && ["agent.providerPreview", "agent.providerChange", "agent.stop", "agent.start"].allSatisfy(commands.contains)
     }
-    /// Every agent's live state in one read (`agentState` v1). Older desktops have no bulk read.
+    /// Every agent's live state in one read (`agentState` v1).
     public let agentState: Feature?
     public var supportsAgentState: Bool { (agentState?.version ?? 0) >= 1 }
     /// Project pins, inactive marks and the idle rule, owned by the desktop (`projectState` v1).

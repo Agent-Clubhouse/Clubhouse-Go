@@ -208,6 +208,7 @@ import ClubhouseTransport
     @Test func nativeAndLegacyTurnFallbackConsumesOnlyTheOldestNeverMentionedRow() {
         for native in [false, true] {
             var p = CompanionChatProjector()
+            p.allowsHistoricalQueueInference = !native // Saved pre-queue_state transcripts still render their original boundaries.
             if native { p.apply(event("session_started", 1, ["capabilities": .object(["queue": .string("native")])])) }
             p.apply(user("first", 2, "First")); p.apply(user("second", 3, "Second"))
             p.apply(event("turn_started", 4, [:]))

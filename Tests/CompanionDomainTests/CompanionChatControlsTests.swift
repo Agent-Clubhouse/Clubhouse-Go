@@ -623,7 +623,7 @@ private actor ControlsTransport: AnnexTransporting {
     @Test func automaticReconnectDiscardsPendingBaselineFromEarlierConnection() async throws {
         let harness = try await start { transport in
             await transport.setFeature("agentState", .object(["version": .integer(1)]))
-            await transport.setRead("other", .object(["agents": .array([.object([
+            await transport.setRead("agentState", .object(["agents": .array([.object([
                 "agentId": .string("agent"), "status": .string("running"), "sessionState": .string("idle")
             ])])]))
         }
@@ -656,7 +656,7 @@ private actor ControlsTransport: AnnexTransporting {
     func pendingBaselineTracksConnectionChangesRatherThanSubscriptionIdentity(change: String) async throws {
         let harness = try await start { transport in
             await transport.setFeature("agentState", .object(["version": .integer(1)]))
-            await transport.setRead("other", .object(["agents": .array([.object([
+            await transport.setRead("agentState", .object(["agents": .array([.object([
                 "agentId": .string("agent"), "status": .string("running"), "sessionState": .string("idle")
             ])])]))
         }
