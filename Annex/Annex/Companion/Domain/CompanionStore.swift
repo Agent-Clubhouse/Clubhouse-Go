@@ -470,10 +470,7 @@ import Observation
     private func invalidateMissingFileStats(_ paths: Set<String>, target: CompanionTarget) {
         guard !paths.isEmpty else { return }
         for scope in Array(fileStatWork.keys) where scope.target == target {
-            guard let generation = fileStatWork[scope]?.cache.invalidateMissing(paths) else { continue }
-            fileStatWork[scope]?.worker?.cancel()
-            fileStatWork[scope]?.worker = nil
-            fileStatWork[scope]?.generation = generation
+            fileStatWork[scope]?.cache.invalidateMissing(paths)
         }
     }
     private func releaseFileStatLease(_ lease: UUID, in scope: CompanionFileStatScope) {
@@ -496,11 +493,12 @@ import Observation
             let paths = fileStatWork[scope]?.requests.values.flatMap { $0 } ?? []
             let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation) ?? []
             guard !batch.isEmpty else { return }
+            let authority = fileStatWork[scope]?.cache.authority(for: batch) ?? [:]
             let confirmed: Set<String>
             do { confirmed = try await service.statFiles(batch, target: scope.target) }
             catch { confirmed = [] } // unavailable remains plain text, without retry storms
             guard !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation else { return }
-            fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation)
+            fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation, authority: authority)
             let next = fileStatWork[scope]?.cache.confirmedPaths ?? []
             if (confirmedFileStats[scope] ?? []) != next { confirmedFileStats[scope] = next }
         }

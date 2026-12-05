@@ -83,8 +83,6 @@ import Testing
         tool.state = .completed
         store.apply(.upsert(target, .tool(tool), sequence: nil))
         service.suspended = false
-        await store.requestFileStats(["sample.md"], in: scope)
-        #expect(store.confirmedFilePaths(in: scope) == ["sample.md"])
         service.reply?.resume(returning: []); service.reply = nil
         await earlier.value
         #expect(store.confirmedFilePaths(in: scope) == ["sample.md"], "The pre-write reply cannot replace the fresh result")

@@ -8,7 +8,7 @@ struct CompanionFileStatCache: Sendable {
     static let batchLimit = 200
     static let capacity = 2_000
     private var answers: [String: Bool] = [:]
-    private var pending = Set<String>()
+    private var pending: [String: UUID] = [:]
     private var generation = UUID()
     mutating func begin() -> UUID {
         pending.removeAll(); generation = UUID(); return generation
@@ -20,25 +20,34 @@ struct CompanionFileStatCache: Sendable {
     var confirmedPaths: Set<String> { Set(answers.compactMap { $0.value ? $0.key : nil }) }
     func hasAnswer(_ path: String) -> Bool { answers[path] != nil }
     func isConfirmed(_ path: String) -> Bool { answers[path] == true }
-    /// A completed file-producing tool can make an earlier missing path exist. Preserve successes.
-    /// Retire pending replies too: a pre-completion lookup must not reintroduce a stale negative.
-    mutating func invalidateMissing(_ paths: Set<String>) -> UUID? {
-        guard paths.contains(where: { answers[$0] == false || pending.contains($0) }) else { return nil }
-        answers = answers.filter { $0.value || !paths.contains($0.key) }
-        return begin()
+    /// Retire only these paths' answers/lookup tokens; unrelated in-flight results stay authoritative.
+    @discardableResult mutating func invalidateMissing(_ paths: Set<String>) -> Bool {
+        var changed = false
+        for path in paths {
+            if answers[path] == false { answers[path] = nil; changed = true }
+            if pending.removeValue(forKey: path) != nil { changed = true }
+        }
+        return changed
+    }
+    func authority(for paths: [String]) -> [String: UUID] {
+        pending.filter { paths.contains($0.key) }
     }
     mutating func nextBatch(_ paths: [String], generation token: UUID) -> [String] {
         guard token == generation else { return [] }
         var batch: [String] = []
-        for path in paths where answers[path] == nil && !pending.contains(path) {
+        for path in paths where answers[path] == nil && pending[path] == nil {
             guard answers.count + pending.count < Self.capacity, batch.count < Self.batchLimit else { break }
-            pending.insert(path); batch.append(path)
+            pending[path] = UUID(); batch.append(path)
         }
         return batch
     }
-    mutating func complete(_ paths: [String], confirmed: Set<String>, generation token: UUID) {
+    mutating func complete(_ paths: [String], confirmed: Set<String>, generation token: UUID, authority: [String: UUID]? = nil) {
         guard token == generation else { return }
-        for path in paths where pending.remove(path) != nil { answers[path] = confirmed.contains(path) }
+        for path in paths {
+            guard let pendingToken = pending[path], authority == nil || authority?[path] == pendingToken else { continue }
+            pending[path] = nil
+            answers[path] = confirmed.contains(path)
+        }
     }
 }
 
