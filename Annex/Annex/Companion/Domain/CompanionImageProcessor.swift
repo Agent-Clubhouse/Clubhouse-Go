@@ -67,7 +67,7 @@ enum CompanionImageProcessor {
     static func processAll(_ sources: [Data], limits: CompanionAttachmentLimits, alreadyFailed: Int = 0) async -> (images: [CompanionImageAttachment], problem: String?) {
         // Decoding and re-encoding full-size photos stays off the main thread.
         let results = await Task.detached(priority: .userInitiated) {
-            sources.map { data in Result { try process(data, limits: limits) } }
+            sources.map { data in Result<CompanionImageAttachment, Error>(catching: { try process(data, limits: limits) }) }
         }.value
         let failures = results.compactMap { result -> Error? in if case .failure(let error) = result { error } else { nil } }
         var problem: String?
