@@ -6,7 +6,8 @@ import Network
 @MainActor final class CompanionHTMLNetworkTests: XCTestCase {
     private var coordinator: CompanionHTMLSandbox.Coordinator?
     private var view: WKWebView?
-    override func tearDown() { coordinator?.retire(); coordinator = nil; view = nil; super.tearDown() }
+    private var loadProbe: CompanionHTMLNativeLoadProbe?
+    override func tearDown() { coordinator?.retire(); coordinator = nil; view = nil; loadProbe = nil; super.tearDown() }
 
     private func eventually(_ predicate: () -> Bool, timeout: TimeInterval = 3) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -30,9 +31,11 @@ import Network
     }
     /// Isolates the host content rules from CSP. The permissive response policy exists ONLY in this test target.
     /// The positive control uses the same WebKit engine, opaque document and synthetic probes without rules.
-    private func ruleProbe(_ source: String, rules remote: Bool?, servingTimeout: TimeInterval = 3) async throws {
+    private func ruleProbe(_ source: String, rules remote: Bool?, servingTimeout: TimeInterval = 15) async throws {
         coordinator?.retire()
-        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in
+            XCTFail("Unexpected rule-probe retirement: \(reason)")
+        })
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
         self.coordinator = coordinator; self.view = view
         let url = URL(string: "\(CompanionHTMLPreviewPolicy.scheme)://\(UUID().uuidString)/document")!
@@ -55,10 +58,44 @@ import Network
         coordinator.document.data = Data(source.utf8)
         coordinator.document.csp = "default-src 'none'; script-src 'unsafe-inline'; img-src http:; font-src http:; connect-src http: ws:; sandbox allow-scripts"
         coordinator.allowedInitial = url
+        let loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
+        self.loadProbe = loadProbe
         view.load(URLRequest(url: url))
-        let served = await eventually({ coordinator.document.served }, timeout: servingTimeout)
+        try await loadProbe.waitForFinish(timeout: .seconds(servingTimeout))
+        let served = coordinator.document.served
         XCTAssertTrue(served, "The admitted document must actually reach WebKit")
         guard served else { throw URLError(.timedOut) }
+    }
+    private func requireActiveRuleProbe(file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        guard let coordinator, !coordinator.retired else {
+            XCTFail("Inactive rule-probe cannot establish host-rule denial", file: file, line: line)
+            return false
+        }
+        return true
+    }
+    func testRuleProbeRejectsProcessLossAfterNativeFinish() async throws {
+        try await ruleProbe("<p>Synthetic retirement fault control</p>", rules: false)
+        let coordinator = try XCTUnwrap(self.coordinator), view = try XCTUnwrap(self.view)
+        XCTAssertEqual(loadProbe?.finishCount, 1)
+        XCTAssertTrue(requireActiveRuleProbe())
+
+        // Only these synchronous, deliberately injected failures are expected.
+        // Readiness failures and the real transport-denial matrix remain ordinary failures.
+        let stopped = XCTExpectedFailure.Options()
+        stopped.isStrict = true
+        stopped.issueMatcher = { $0.type == .assertionFailure && $0.compactDescription.contains("Unexpected rule-probe retirement:") }
+        XCTExpectFailure("Native process loss must fail the rule-probe stop callback", options: stopped) {
+            coordinator.webViewWebContentProcessDidTerminate(view)
+        }
+        XCTAssertTrue(coordinator.retired)
+        let inactive = XCTExpectedFailure.Options()
+        inactive.isStrict = true
+        inactive.issueMatcher = { $0.type == .assertionFailure && $0.compactDescription.contains("Inactive rule-probe cannot establish host-rule denial") }
+        var accepted = true
+        XCTExpectFailure("A stopped guest must fail the same end-of-window denial fence", options: inactive) {
+            accepted = requireActiveRuleProbe()
+        }
+        XCTAssertFalse(accepted)
     }
     func testNativeTrapPositiveControlsObserveHTTPAndUDP() async throws {
         let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
@@ -98,10 +135,11 @@ import Network
             let trap = try CompanionHTMLNetworkTrap(); try await trap.start(); defer { trap.close() }
             try await ruleProbe(probes(trap), rules: remote)
             try await Task.sleep(for: .seconds(2))
+            guard requireActiveRuleProbe() else { return }
             XCTAssertEqual(trap.snapshot.paths, [], "Host rules leaked HTTP/WebSocket traffic in remote=\(remote)")
             XCTAssertEqual(trap.snapshot.tcpConnections, 0, "Host rules allowed a TCP/preconnect in remote=\(remote)")
             XCTAssertEqual(trap.snapshot.datagrams, 0, "Realtime hardening leaked a datagram")
-            coordinator?.retire(); coordinator = nil; view = nil
+            coordinator?.retire(); coordinator = nil; view = nil; loadProbe = nil
         }
     }
     private func recordPositiveControl(_ trap: CompanionHTMLNetworkTrap, phase: String, elapsed: TimeInterval) {
@@ -116,11 +154,14 @@ import Network
             let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in XCTFail(reason) })
             self.coordinator = coordinator
             let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator); self.view = view
+            let loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator); self.loadProbe = loadProbe
             coordinator.update(source: probes(trap), remote: remote)
-            let served = await eventually { coordinator.document.served }
+            try await loadProbe.waitForFinish()
+            let served = coordinator.document.served
             XCTAssertTrue(served)
             try await Task.sleep(for: .seconds(2))
             XCTAssertFalse(coordinator.retired)
+            XCTAssertEqual(loadProbe.finishCount, 1)
             XCTAssertEqual(trap.snapshot.paths, [])
             XCTAssertEqual(trap.snapshot.tcpConnections, 0)
             XCTAssertEqual(trap.snapshot.datagrams, 0)
@@ -161,11 +202,14 @@ import Network
                 let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason in XCTFail("\(name), remote=\(remote): \(reason)") })
                 self.coordinator = coordinator
                 let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator); self.view = view
+                let loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator); self.loadProbe = loadProbe
                 coordinator.update(source: source, remote: remote)
-                let served = await eventually { coordinator.document.served }
+                try await loadProbe.waitForFinish()
+                let served = coordinator.document.served
                 XCTAssertTrue(served)
                 try await Task.sleep(for: .seconds(2))
                 XCTAssertFalse(coordinator.retired)
+                XCTAssertEqual(loadProbe.finishCount, 1)
                 XCTAssertEqual(view.url, coordinator.document.url)
                 XCTAssertEqual(trap.snapshot.paths, [], "\(name) leaked HTTP or a WebSocket handshake")
                 XCTAssertEqual(trap.snapshot.tcpConnections, 0, "\(name) leaked a TCP/preconnect attempt")
