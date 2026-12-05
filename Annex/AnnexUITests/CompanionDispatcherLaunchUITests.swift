@@ -107,19 +107,32 @@ import XCTest
         screenshot(app, "native-warm-action-draft-preserved")
     }
 
-    private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    /// `matching(identifier:)` also resolves labels/values (`IN identifiers`). Across Safari's
+    /// remote AX tree that requests page values while looking for an unrelated native control.
+    /// Match the actual identifier on its known UIKit type instead, retaining the native scope.
+    private func nativeElement(_ app: XCUIApplication, type: XCUIElement.ElementType, identifier: String) -> XCUIElement {
+        app.descendants(matching: type).matching(NSPredicate(format: "identifier == %@", identifier)).firstMatch
+    }
+
+    private func browserBar(_ app: XCUIApplication) -> XCUIElement {
+        nativeElement(app, type: .other, identifier: "TopBrowserBar")
+    }
+
+    private func browserDone(_ app: XCUIApplication) -> XCUIElement {
+        // Safari exposes a Done-labelled button with identifier Close. The terminal and
+        // guidance also have Close labels, so keep both its native identity and parent.
+        browserBar(app).buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Close", "Done")).firstMatch
     }
 
     /// The terminal from the project page, which stays where it was after the terminal is cleared from outside.
     private func openProjectTerminal(_ app: XCUIApplication) -> XCUIElement {
-        let terminal = app.buttons["project-terminal"]
+        let terminal = nativeElement(app, type: .button, identifier: "project-terminal")
         if !terminal.exists {
-            let header = element(app, "open-project-preview-studio-clubhouse")
+            let header = nativeElement(app, type: .button, identifier: "open-project-preview-studio-clubhouse")
             scrollTo(header, in: app, maxSwipes: 4)
             waitAndTap(header, until: terminal, timeout: 10, "The project page must offer Terminal")
         }
-        let output = element(app, "terminal-output")
+        let output = nativeElement(app, type: .textView, identifier: "terminal-output")
         waitAndTap(terminal, until: output, timeout: 10, "Terminal must open a full-screen terminal")
         return output
     }
@@ -127,14 +140,14 @@ import XCTest
     private func openLinkInTheInAppBrowser(_ app: XCUIApplication, _ output: XCUIElement, round: String) {
         app.typeText("links\n")
         XCTAssertTrue(waitFor(output, NSPredicate(format: "value CONTAINS %@", "Paste code here"), timeout: 10))
-        let links = element(app, "terminal-links")
+        let links = nativeElement(app, type: .button, identifier: "terminal-links")
         XCTAssertTrue(links.waitForExistence(timeout: 5), "\(round): a shown link adds the Links action")
         links.tap()
-        let open = element(app, "terminal-link-open-0")
+        let open = nativeElement(app, type: .button, identifier: "terminal-link-open-0")
         XCTAssertTrue(open.waitForExistence(timeout: 5), "\(round): Links offers Open")
         open.tap()
-        XCTAssertTrue(element(app, "TopBrowserBar").waitForExistence(timeout: 15), "\(round): Open shows the in-app browser")
-        XCTAssertTrue(element(app, "TopBrowserBar").buttons["Close"].waitForExistence(timeout: 5), "\(round): the in-app browser has its Done button")
+        XCTAssertTrue(browserBar(app).waitForExistence(timeout: 15), "\(round): Open shows the in-app browser")
+        XCTAssertTrue(browserDone(app).waitForExistence(timeout: 5), "\(round): the in-app browser has its Done button")
     }
 
     /// B1 in the real app, where presentations really complete (a hosted unit test cannot model an outside dismissal on
@@ -154,10 +167,10 @@ import XCTest
         nativeAction()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
         XCTAssertTrue(app.navigationBars["Message Dispatcher"].waitForExistence(timeout: 15), "The action reaches the dispatcher guidance")
-        XCTAssertTrue(element(app, "terminal-output").waitForNonExistence(timeout: 10), "The terminal went with the browser")
-        XCTAssertFalse(element(app, "TopBrowserBar").exists, "The in-app browser is gone")
+        XCTAssertTrue(nativeElement(app, type: .textView, identifier: "terminal-output").waitForNonExistence(timeout: 10), "The terminal went with the browser")
+        XCTAssertFalse(browserBar(app).exists, "The in-app browser is gone")
         screenshot(app, "after the outside clear")
-        app.buttons["sheet-dismiss"].tap()
+        nativeElement(app, type: .button, identifier: "sheet-dismiss").tap()
         XCTAssertTrue(app.navigationBars["Message Dispatcher"].waitForNonExistence(timeout: 10))
 
         // The stale-browser oracle: Open presents Safari again, though the old page never reported back.
@@ -167,7 +180,7 @@ import XCTest
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         openLinkInTheInAppBrowser(app, output, round: "Second")
         screenshot(app, "in-app browser after the outside clear")
-        element(app, "TopBrowserBar").buttons["Close"].tap()
+        browserDone(app).tap()
         XCTAssertTrue(output.waitForExistence(timeout: 10), "Done returns to the terminal")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The keyboard comes back with the terminal")
         app.typeText("echo after done\n")
