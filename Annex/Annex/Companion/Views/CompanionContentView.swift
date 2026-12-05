@@ -97,15 +97,15 @@ private struct CompanionContentPreviews: ViewModifier {
                     guard htmlReads.count < 24 else { return nil }
                     htmlReads[reference.id] = HTMLRead()
                     let epoch = detailsEpoch
+                    let revision = htmlRevision
                     let result = try? await store.content(reference, target: target, contentRoots: archiveRoots)
-                    guard !Task.isCancelled, epoch == detailsEpoch else { return nil }
+                    guard epoch == detailsEpoch, revision == htmlRevision else { return nil }
                     let admitted = result.flatMap { value -> CompanionContent? in
                         guard !value.truncated, !value.tooLarge, let text = value.text,
                               text.utf8.count <= CompanionHTMLThumbnail.maximumSourceBytes else { return nil }
                         return value
                     }
                     htmlReads[reference.id] = HTMLRead(content: admitted)
-                    htmlRevision += 1
                     return admitted
                 }, htmlRevision: htmlRevision, computerName: store.host(for: target)?.name ?? "Desktop",
                                                              loadImage: { await store.imageData($0, target: target) }))
@@ -137,7 +137,7 @@ private struct CompanionContentPreviews: ViewModifier {
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                detailsEpoch = UUID(); details.removeAll()
+                detailsEpoch = UUID(); details.removeAll(); htmlReads.removeAll(); htmlRevision += 1
             }
             .sheet(item: $fullEvent) { reference in
                 CompanionFullEventReview(reference: reference, target: target, store: store)
