@@ -20,6 +20,11 @@ import ObjectiveC
         private var reportedBackwardSelection = false
         private var focusTransitionSamples = 0
         private var caretMismatchSamples = 0
+        private var inputTraitSamples = 0
+        private var unfocusedInputTraitSamples = 0
+        private var stepSamples = 0
+        private var reportedFocusedTraitCallStack = false
+        private var reportedFocusedTraitStack = false
 
         init(window: UIWindow) {
             self.window = window
@@ -27,7 +32,8 @@ import ObjectiveC
             for name in [UITextView.textDidBeginEditingNotification, UITextView.textDidEndEditingNotification,
                          UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification,
                          UIScene.didActivateNotification, UIScene.willDeactivateNotification,
-                         UIResponder.keyboardWillShowNotification, UIResponder.keyboardWillHideNotification] {
+                         UIResponder.keyboardWillShowNotification, UIResponder.keyboardDidShowNotification,
+                         UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
                 NotificationCenter.default.addObserver(self, selector: #selector(notified(_:)), name: name, object: nil)
             }
         }
@@ -84,6 +90,49 @@ import ObjectiveC
                 }
                 return imp_implementationWithBlock(block)
             }
+            // Keyboard failures can follow trait reconfiguration without a text/selection write.
+            // Trace public setters only, forwarding exactly once and restoring every IMP in stop().
+            for name in ["setKeyboardAppearance:", "setOverrideUserInterfaceStyle:"] {
+                install(name) { selector, original in
+                    let call = unsafeBitCast(original, to: (@convention(c) (AnyObject, Selector, Int) -> Void).self)
+                    let block: @convention(block) (AnyObject, Int) -> Void = { [weak self] object, value in
+                        MainActor.assumeIsolated {
+                            guard let self, let view = object as? UITextView, view === self.input else { return call(object, selector, value) }
+                            let before = name == "setKeyboardAppearance:" ? view.keyboardAppearance.rawValue : view.overrideUserInterfaceStyle.rawValue
+                            let focused = view.isFirstResponder
+                            call(object, selector, value)
+                            let after = name == "setKeyboardAppearance:" ? view.keyboardAppearance.rawValue : view.overrideUserInterfaceStyle.rawValue
+                            self.inputTrait(name, before: String(before), requested: String(value), after: String(after), wasFocused: focused, view: view)
+                        }
+                    }
+                    return imp_implementationWithBlock(block)
+                }
+            }
+            install("setAllowsEditingTextAttributes:") { selector, original in
+                let call = unsafeBitCast(original, to: (@convention(c) (AnyObject, Selector, Bool) -> Void).self)
+                let block: @convention(block) (AnyObject, Bool) -> Void = { [weak self] object, value in
+                    MainActor.assumeIsolated {
+                        guard let self, let view = object as? UITextView, view === self.input else { return call(object, selector, value) }
+                        let before = view.allowsEditingTextAttributes
+                        let focused = view.isFirstResponder
+                        call(object, selector, value)
+                        self.inputTrait("setAllowsEditingTextAttributes:", before: String(before), requested: String(value), after: String(view.allowsEditingTextAttributes), wasFocused: focused, view: view)
+                    }
+                }
+                return imp_implementationWithBlock(block)
+            }
+            install("reloadInputViews") { selector, original in
+                let call = unsafeBitCast(original, to: (@convention(c) (AnyObject, Selector) -> Void).self)
+                let block: @convention(block) (AnyObject) -> Void = { [weak self] object in
+                    MainActor.assumeIsolated {
+                        guard let self, let view = object as? UITextView, view === self.input else { return call(object, selector) }
+                        let focused = view.isFirstResponder
+                        call(object, selector)
+                        self.inputTrait("reloadInputViews", before: "-", requested: "-", after: "-", wasFocused: focused, view: view)
+                    }
+                }
+                return imp_implementationWithBlock(block)
+            }
             for name in ["becomeFirstResponder", "resignFirstResponder"] {
                 install(name) { selector, original in
                     let call = unsafeBitCast(original, to: (@convention(c) (AnyObject, Selector) -> Bool).self)
@@ -108,6 +157,32 @@ import ObjectiveC
                     return imp_implementationWithBlock(block)
                 }
             }
+        }
+
+        private func inputTrait(_ name: String, before: String, requested: String, after: String, wasFocused: Bool, view: UITextView) {
+            if wasFocused {
+                guard inputTraitSamples < 28 else { return }; inputTraitSamples += 1
+            } else {
+                guard unfocusedInputTraitSamples < 4 else { return }; unfocusedInputTraitSamples += 1
+            }
+            print("COMPOSER_INPUT_TRAIT event=\(name) stage=\(stage) before=\(before) requested=\(requested) after=\(after) wasFocused=\(wasFocused) focused=\(view.isFirstResponder) range=\(view.selectedRange) length=\(view.text.utf16.count)")
+            if wasFocused, !reportedFocusedTraitCallStack {
+                reportedFocusedTraitCallStack = true
+                print("COMPOSER_INPUT_TRAIT firstFocusedCallStack=\(Thread.callStackSymbols.prefix(20).joined(separator: " | "))")
+            }
+            if wasFocused, !reportedFocusedTraitStack, before != after || name == "reloadInputViews" {
+                reportedFocusedTraitStack = true
+                print("COMPOSER_INPUT_TRAIT firstFocusedChangeStack=\(Thread.callStackSymbols.prefix(20).joined(separator: " | "))")
+            }
+        }
+
+        func step(_ index: Int, apply: Duration, input: Duration, layout: Duration, settle: Duration) {
+            let durations = [apply, input, layout, settle].map { duration in
+                Double(duration.components.seconds) * 1_000 + Double(duration.components.attoseconds) / 1e15
+            }
+            guard stepSamples < 20, index < 8 || durations.contains(where: { $0 > 100 }) else { return }
+            stepSamples += 1
+            print("COMPOSER_STEP index=\(index) applyMs=\(durations[0]) inputMs=\(durations[1]) layoutMs=\(durations[2]) settleMs=\(durations[3])")
         }
 
         private func mutation(_ name: String, before: NSRange?, previousLength: Int, view: UITextView) {
@@ -204,15 +279,21 @@ import ObjectiveC
         var expected = ""
         var retainedAll = true
         for (index, character) in text.enumerated() {
+            let applyStart = ContinuousClock.now
             diagnostics.stage = "stream-\(index)"
             store.apply(.upsert(target, .message(.init(id: "typing-stream", role: .assistant,
                 text: String(repeating: "Stream **chunk**. ", count: index + 1), isStreaming: true)), sequence: 100 + index))
+            let inputStart = ContinuousClock.now
             diagnostics.stage = "insert-\(index)"
             input.insertText(String(character)); expected.append(character)
+            let layoutStart = ContinuousClock.now
             diagnostics.stage = "layout-\(index)"
             window.layoutIfNeeded()
+            let settleStart = ContinuousClock.now
             diagnostics.stage = "settle-\(index)"
             try await Task.sleep(for: .milliseconds(17))
+            diagnostics.step(index, apply: applyStart.duration(to: inputStart), input: inputStart.duration(to: layoutStart),
+                             layout: layoutStart.duration(to: settleStart), settle: settleStart.duration(to: .now))
             let focused = input.isFirstResponder
             diagnostics.observeFocus(focused, stage: "paced-\(index)")
             diagnostics.observeCaret(expectedLength: expected.utf16.count)
