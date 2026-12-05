@@ -261,7 +261,7 @@ import ObjectiveC
             for (index, character) in "l here\nStrea".enumerated() {
                 diagnostics.stage = "handoff-\(queuedInput)-gap-\(index)"
                 store.apply(.upsert(target, .message(.init(id: "handoff-stream", role: .assistant,
-                    text: "Handoff chunk \(index)", isStreaming: true)), sequence: 2_000 + index))
+                    text: "Handoff chunk \(index)", isStreaming: true)), sequence: (queuedInput ? 3_000 : 2_000) + index))
                 if queuedInput { input.insertText(String(character)); expected.append(character) }
                 window.layoutIfNeeded()
                 try await Task.sleep(for: .milliseconds(17))
