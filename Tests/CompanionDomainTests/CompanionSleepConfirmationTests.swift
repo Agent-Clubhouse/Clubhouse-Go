@@ -66,7 +66,7 @@ import Testing
         await h.store.sleepAgent(h.target)
         #expect(h.store.sleepRequests.contains(h.target))
         if unavailable {
-            await h.transport.setFeature("providerControl", .object(["version": .integer(0)]))
+            await h.transport.setCommands(["chat.send", "agent.start", "chat.interrupt", "agent.providerPreview", "agent.providerChange"])
             try await h.refreshCatalog()
         } else {
             await h.transport.enqueue(.rejected(code: "stale_state", message: "Refused"))
