@@ -75,6 +75,13 @@ import Framebriar
             refreshToken: enrollment.refreshToken, attempts: rows[0].attempts,
             enrollmentHash: try hash(rig.enrollment.file), queueHash: try hash(queueFile(root)))
         try JSONEncoder().encode(witness).write(to: root.appending(path: "witness.json"))
+        // Synthetic persisted bytes let the next CI head prove a real old-to-new restore.
+        let snapshot = ["enrollment": try Data(contentsOf: rig.enrollment.file).base64EncodedString(),
+            "queue": try Data(contentsOf: queueFile(root)).base64EncodedString(),
+            "queueName": try queueFile(root).lastPathComponent,
+            "witness": try Data(contentsOf: root.appending(path: "witness.json")).base64EncodedString()]
+        let encoded = try JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys])
+        print("FRAMEBRIAR_UPGRADE_SEED " + String(decoding: encoded, as: UTF8.self))
         await client.pause()
         return retired
     }
