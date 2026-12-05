@@ -116,7 +116,8 @@ import Testing
     let generation = cache.begin()
     let paths = cache.nextBatch(["created.md", "unrelated.md", "confirmed.md"], generation: generation)
     cache.complete(paths, confirmed: ["confirmed.md"], generation: generation)
-    #expect(cache.invalidateMissing(["created.md"]))
+    let invalidated = cache.invalidateMissing(["created.md"])
+    #expect(invalidated)
     let fresh = generation
     #expect(cache.isConfirmed("confirmed.md"))
     #expect(cache.hasAnswer("unrelated.md"))
@@ -126,7 +127,8 @@ import Testing
     cache.complete(["created.md"], confirmed: [], generation: generation, authority: [:])
     cache.complete(["created.md"], confirmed: ["created.md"], generation: fresh, authority: authority)
     #expect(cache.isConfirmed("created.md"))
-    #expect(!cache.invalidateMissing(["confirmed.md"]))
+    let invalidatedConfirmed = cache.invalidateMissing(["confirmed.md"])
+    #expect(!invalidatedConfirmed)
 }
 
 @Test func completedPathCannotPublishWithItsRetiredLookupToken() {
