@@ -15,11 +15,7 @@ import Testing
         fields[key] = replacement
         return .object(fields)
     }
-    private func fixture(_ name: String) throws -> AnnexJSON {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("ClubhouseTransportTests/Fixtures/ProviderControlV2")
-        return try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: root.appendingPathComponent(name)))
-    }
+    private func fixture(_ name: String) throws -> AnnexJSON { try ContractFixtures.json(name) }
     private var agentSettings: AnnexJSON {
         .object(["state": .string("sleeping"), "sleeping": .bool(true), "settings": .object([
             "name": .object(["value": .string("Navi"), "editable": .string("sleeping")]),

@@ -1,4 +1,5 @@
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -31,6 +32,19 @@ class ArtifactAuditTests(unittest.TestCase):
             workflows=root/'.github/workflows'; workflows.mkdir(parents=True)
             (workflows/'test.yml').write_text('run: command --input scripts/ci/tests/fixtures/unused.json\n')
             self.assertEqual(audit.inspect(root)['unloaded_fixtures'], [])
+
+    def test_manifest_loaded_pinned_files_count_but_missing_or_mismatched_pins_do_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); tests=root/'Tests/CompanionDomainTests'; tests.mkdir(parents=True)
+            fixtures=root/'Tests/Fixtures/Shared'; fixtures.mkdir(parents=True)
+            (fixtures/'manifest.json').write_text('{}')
+            source=fixtures/'SOURCE.json'
+            source.write_text(json.dumps({'files':[{'path':'desktop/manifest.json', 'sha256':hashlib.sha256(b'{}').hexdigest()}]}))
+            self.assertIn('Tests/Fixtures/Shared/manifest.json', audit.inspect(root)['unloaded_fixtures'])
+            (tests/'SharedTests.swift').write_text('let provenance = load("SOURCE.json")')
+            self.assertEqual(audit.inspect(root)['unloaded_fixtures'], [])
+            (fixtures/'manifest.json').write_text('{"changed":true}')
+            self.assertEqual(audit.inspect(root)['unloaded_fixtures'], ['Tests/Fixtures/Shared/manifest.json'])
 
     def test_bundle_stems_are_references_but_new_test_trees_and_unset_opt_in_flags_are_reported(self):
         with tempfile.TemporaryDirectory() as tmp:

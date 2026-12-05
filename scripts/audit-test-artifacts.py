@@ -7,6 +7,7 @@ Vendored packages are outside this inventory and retain their complete upstream 
 """
 import argparse
 import ast
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -59,6 +60,20 @@ def inspect(root):
     canonical = root/'Tests/Fixtures/AnnexContract'
     fixture_roots = [root/directory for directory in FIXTURE_ROOTS]
     fixture_roots += [path for path in (root/'scripts').rglob('fixtures') if path.is_dir() and 'tests' in path.parts]
+    # Shared desktop bundles are loaded by their SOURCE manifest, not one literal per file.
+    # Require both a test reference to the manifest and matching pinned bytes; an index alone cannot authorize data.
+    pinned = set()
+    if 'SOURCE.json' in references:
+        for directory in fixture_roots:
+            for source in directory.rglob('SOURCE.json'):
+                document = json.loads(source.read_text())
+                for entry in document.get('files', []):
+                    if not isinstance(entry, dict): continue
+                    name, digest = entry.get('path'), entry.get('sha256')
+                    if not isinstance(name, str) or '..' in Path(name).parts or not isinstance(digest, str): continue
+                    target = source.parent/Path(name).name
+                    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
+                        pinned.add(target)
     fixtures, unloaded = [], []
     for directory in fixture_roots:
         for path in directory.rglob('*'):
@@ -67,7 +82,7 @@ def inspect(root):
             if canonical in path.parents:
                 used = path.relative_to(canonical).as_posix() in swift_references
             else:
-                used = path.name in names or path.stem in references or path.relative_to(root).as_posix() in workflow_paths
+                used = path in pinned or path.name in names or path.stem in references or path.relative_to(root).as_posix() in workflow_paths
             if not used: unloaded.append(path.relative_to(root).as_posix())
     unowned = [p.relative_to(root).as_posix() for p in (root/'Tests').rglob('*.swift')
                if not any(root/directory in p.parents for directory in TEST_ROOTS) and 'Fixtures' not in p.parts]

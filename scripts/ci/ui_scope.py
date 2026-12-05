@@ -88,7 +88,7 @@ JOURNEYS = {
                   "CompanionCompactComposerUITests/testIdleControlsStayCollapsedBeforeAndAfterTyping",
                   "CompanionCompactComposerUITests/testWorkingInterruptIsBesideSendAndOnlyRequestsConfirmation",
                   "CompanionCompactComposerUITests/testForcedTrayStatesAreCaughtAndFitMetricsMatchRenderedGeometry"], False,
-                 "CompanionCompactComposerUITests/testForcedTrayStatesAreCaughtAndFitMetricsMatchRenderedGeometry"),
+                 None), # The data journey already covers native composer byte integrity in BROAD.
     "reading": (["Reading", "Conversation", "Timeline", "Transcript", "Latest", "Scroll", "Message"],
                 ["CompanionReadingUITests/testStreamingKeepsFollowingWhenNobodyScrolls",
                  "CompanionReadingUITests/testUserPositionedReplyStaysWhileStreaming"], False,
