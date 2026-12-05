@@ -3,7 +3,7 @@ import Testing
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
-@Suite struct CompanionAntigravityTests {
+@Suite @MainActor struct CompanionAntigravityTests {
     @Test func providerChoicesNameAntigravityWithoutDroppingDynamicProvidersOrCopilot() {
         let options = CompanionAgentOptions(json: .object(["orchestrators": .array([
             .object(["id": .string("antigravity-cli"), "chat": .bool(true)]),
