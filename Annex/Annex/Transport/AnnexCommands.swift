@@ -575,7 +575,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public var supportsLevelSwitch: Bool { commands.contains("chat.setLevel") && (chatControls?.version ?? 0) >= 1 }
     /// The composer's `/` menu: the chat snapshot's `slashCommands` and `commands_available` events (`slashCommands` v1).
     public let slashCommands: Feature?
-    /// What a chat link names, and a folder's listing (`chatLinks` v1). Older desktops only read files through `/content`.
+    /// What a chat link names, and a folder's listing (`chatLinks` v1).
     public struct RichContent: Decodable, Sendable {
         public let enabled: Bool
         public struct ZIPListing: Decodable, Sendable { public let version: Int; public let caps: AnnexZIPListingCaps }

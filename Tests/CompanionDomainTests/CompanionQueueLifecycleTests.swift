@@ -53,17 +53,31 @@ import ClubhouseTransport
         #expect(messages(p).first?.queueState == (historical ? nil : .submitted))
     }
 
-    @MainActor @Test func liveEventsCannotReuseTheSavedTranscriptsQueueInference() async throws {
+    @MainActor @Test(arguments: [false, true])
+    func liveEventsCannotReuseTheSavedTranscriptsQueueInference(buffered: Bool) async throws {
         let h = try await LiveServiceHarness.start(); defer { h.stop() }
         await h.transport.setRead("chat", LiveServiceHarness.chatSnapshot(fields: [
             "readOnly": .bool(true), "events": .array([user("saved", 1)]),
             "capabilities": .object([:]),
         ]))
-        await h.store.load(h.target, force: true)
+        if buffered { await h.transport.pauseNextRead("chat") }
+        let loading = Task { await h.store.load(h.target, force: true) }
+        if buffered { try await h.waitUntil { await h.transport.isReadPaused("chat") } }
+        else { await loading.value }
         for event in [user("live", 2), event("turn_started", 3, ["trigger": .string("prompt")])] {
             await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
                 "agentId": .string(h.target.agentID), "event": event,
             ]))))
+        }
+        if buffered {
+            // Fence on the actual buffered delivery before releasing the HTTP snapshot.
+            try await h.waitUntil {
+                let buffers = Mirror(reflecting: h.service).children.first { $0.label == "buffers" }?.value
+                    as? [CompanionTarget: [AnnexJSON]]
+                return buffers?[h.target]?.count == 2
+            }
+            await h.transport.resumeRead("chat")
+            await loading.value
         }
         try await h.waitUntil { h.store.agent(for: h.target)?.status == .working }
         let rows = h.store.conversation(for: h.target).items.compactMap { if case .message(let m) = $0 { m } else { nil } }

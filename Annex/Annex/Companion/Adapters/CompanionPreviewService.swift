@@ -1532,7 +1532,7 @@ import ClubhouseTransport
         #endif
         return result
     }
-    /// What the desktop lets you change on the Dispatcher: its CLI, model, runtime, Free Agent Mode and auto-sleep.
+    /// What the desktop lets you change on the Dispatcher: its CLI, model, runtime, Access and auto-sleep.
     static let dispatcherSettings = CompanionAgentSettings(
         state: "running", sleeping: false, name: .init(value: CompanionDispatcher.name, editable: .never), color: .init(value: "cyan", editable: .never),
         emoji: .init(value: nil, editable: .never), orchestrator: .init(value: "claude-code", editable: .always), resolvedOrchestrator: "claude-code",

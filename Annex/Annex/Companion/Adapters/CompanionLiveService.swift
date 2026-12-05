@@ -235,6 +235,7 @@ import ClubhouseTransport
                 for event in buffered {
                     if event["sessionId"]?.string == projection.sessionID {
                         let previousStart = projection.sessionStartSequence
+                        projection.allowsHistoricalQueueInference = false
                         projection.apply(event)
                         if projection.sessionStartSequence != previousStart { startedDuringRead = true }
                     } else if event["sessionId"]?.string != previousSessionID || projection.sessionID == previousSessionID {
