@@ -1117,6 +1117,16 @@ import ClubhouseTransport
         invalidateEvents(hostID: hostID)
         appearanceCache.remove(hostID: hostID)
         iconCatalog.removeValue(forKey: hostID)
+        if case .object(var dispatcher)? = dispatcherCatalog[hostID], let agent = dispatcher["agent"] {
+            dispatcher["agent"] = Self.clearingCatalogAppearance(agent)
+            dispatcherCatalog[hostID] = .object(dispatcher)
+        }
+        if case .object(let projects)? = quickCatalog[hostID] {
+            quickCatalog[hostID] = .object(projects.mapValues { value in
+                guard case .array(let agents) = value else { return value }
+                return .array(agents.map(Self.clearingCatalogAppearance))
+            })
+        }
         guard var host = hosts[hostID] else { return }
         host.theme = nil
         for project in host.projects.indices {
@@ -1131,6 +1141,13 @@ import ClubhouseTransport
         host.dispatcher?.agent?.color = nil; host.dispatcher?.agent?.emoji = nil
         hosts[hostID] = host
         emitHosts()
+    }
+
+    /// Retain source identity/status while retiring the previous pairing's visual identity.
+    nonisolated private static func clearingCatalogAppearance(_ value: AnnexJSON) -> AnnexJSON {
+        guard case .object(var fields) = value else { return value }
+        for key in ["color", "emoji", "icon"] { fields.removeValue(forKey: key) }
+        return .object(fields)
     }
 
     func remove(hostID: String) {
