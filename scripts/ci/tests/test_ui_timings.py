@@ -56,6 +56,17 @@ class TimingFoldTests(unittest.TestCase):
             timings.main(["fold", str(table), str(b), str(Path(directory) / "results")], stdout=out)
             self.assertEqual(json.loads(out.getvalue())["methods"]["SearchUITests"]["testFind"][1], 2)
 
+    def test_shared_hosted_data_survives_ui_refolding_and_rows_stay_compact(self):
+        old = {"source": "fixture", "hosted_source": "hosted fixture", "hosted": {"Owner/testDrain": {"n": 3, "p75": 0.3}}, "methods": {}}
+        result = timings.fold(old, [document(case("testFind", 10)), document(case("testFind", 12))])
+        self.assertEqual(result["hosted"], old["hosted"])
+        self.assertEqual(result["hosted_source"], "hosted fixture")
+        rendered = timings.formatted(result)
+        self.assertEqual(json.loads(rendered), result)
+        self.assertIn('"testFind": [', rendered)
+        self.assertEqual(len([line for line in rendered.splitlines() if '"testFind"' in line]), 1)
+        self.assertIn('"Owner/testDrain": {', rendered)
+
     def test_the_committed_table_is_well_formed(self):
         table = json.loads((ROOT / "scripts/ci/ui_timings.json").read_text())
         datetime.date.fromisoformat(table["updated"])
