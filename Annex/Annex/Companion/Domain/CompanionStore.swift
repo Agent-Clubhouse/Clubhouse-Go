@@ -350,7 +350,6 @@ import Observation
         !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversation(for: target).requiresResync && !conversation(for: target).isLoading
     }
     func canWake(_ target: CompanionTarget) -> Bool {
-        if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return false }
         return canOperate(target) && !pendingCommands.contains(target) && agent(for: target)?.capabilities.contains(.wake) == true
     }
     /// The ways to wake this agent: Wake & Resume only when it has a session to resume, and Start New Session.
@@ -360,7 +359,6 @@ import Observation
     /// A sleeping durable agent on a connected desktop, which a long-press can offer to wake before its chat is read.
     func mayWake(_ target: CompanionTarget) -> Bool {
         guard !sleepRequests.contains(target), !hasPendingProviderAction(target), !hasPendingExecutionPolicyUpdate(target) else { return false }
-        if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return false }
         guard let agent = agent(for: target), !agent.isQuick, agent.status == .sleeping || agent.status == .stopped else { return false }
         return host(for: target)?.connection.canOperate == true && !pendingCommands.contains(target)
             && (!conversation(for: target).isLoaded || agent.capabilities.contains(.wake))
@@ -540,7 +538,6 @@ import Observation
         fileStatContexts[target]?.roots ?? .init()
     }
     func canSend(_ target: CompanionTarget) -> Bool {
-        if isDispatcher(target), let off = host(for: target)?.dispatcher?.mcpOff, !off.allows("chat.send") { return false }
         guard canOperate(target), !pendingCommands.contains(target), let agent = agent(for: target) else { return false }
         return agent.status == .working ? !agent.capabilities.intersection([.steer, .queue]).isEmpty : agent.capabilities.contains(.chat)
     }
@@ -848,16 +845,7 @@ import Observation
         conversations[target, default: .init()].items = items
     }
 
-    func canSleepDispatcher(_ target: CompanionTarget) -> Bool {
-        isDispatcher(target) && canOperate(target) && !pendingCommands.contains(target)
-            && host(for: target)?.dispatcher?.mcpOff?.allows("agent.stop") == true
-    }
-    func sleepDispatcher(_ target: CompanionTarget) async {
-        guard canSleepDispatcher(target) else { return }
-        await sleepAgent(target)
-    }
     func canSleep(_ target: CompanionTarget) -> Bool {
-        if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return canSleepDispatcher(target) }
         return canOperate(target) && !pendingCommands.contains(target) && host(for: target)?.canStopAgents == true
             && agent(for: target).map { !$0.isQuick && $0.isSleepingOnDesktop == false } == true
     }
@@ -868,9 +856,7 @@ import Observation
         pendingCommands.insert(target); operationErrors[target] = nil
         defer { pendingCommands.remove(target) }
         do {
-            if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil {
-                try await service.sleepDispatcher(target, clientCommandID: UUID().uuidString)
-            } else if host(for: target)?.canControlProvider == true {
+            if host(for: target)?.canControlProvider == true {
                 let id = UUID().uuidString
                 confirmedSleepCommands[target] = id
                 try await service.sleepAndWait(target, clientCommandID: id)
@@ -1057,9 +1043,8 @@ import Observation
 
     func canApprove(_ request: CompanionHelperRequest) -> Bool {
         canAnswer(request) && request.canApprove
-            && (request.kind != .start || agent(for: request.agentTarget)?.orchestration?.mcpReportOnly != true)
+
     }
-    func isMCPReportOnly(_ target: CompanionTarget) -> Bool { agent(for: target)?.orchestration?.mcpReportOnly == true }
 
     /// Approve or decline a helper request, as the desktop's Needs you does. Approving a dispose with work at risk is
     /// the desktop's "Dispose anyway"; one whose checks couldn't run can only be declined.
@@ -1461,7 +1446,7 @@ import Observation
     /// Settings are offered for durable agents on desktops that support them.
     func canEditSettings(_ target: CompanionTarget) -> Bool {
         host(for: target)?.canEditSettings == true && agent(for: target).map { !$0.isQuick } == true
-            && !(isDispatcher(target) && host(for: target)?.dispatcher?.mcpOff != nil)
+
     }
     /// Cross-entry mutation admission, independent of whether chat has loaded.
     /// Reading settings and reviewing held provider evidence keep their own authority.
@@ -1866,13 +1851,13 @@ import Observation
 
     func dispatcherRecovery(for target: CompanionTarget) -> CompanionDispatcherRecovery? {
         guard !isShutDown, let host = host(for: target), host.isDispatcher(target), let agent = agent(for: target) else { return nil }
-        let ready = canOperate(target) && host.dispatcher?.enabled == true && host.dispatcher?.mcpOff == nil
+        let ready = canOperate(target) && host.dispatcher?.enabled == true
             && !pendingCommands.contains(target) && !dispatcherResetting.contains(host.id)
             && !dispatcherRecoveryPreparing.contains(target)
         let reason: String?
         if dispatcherRecoveryUnknown.contains(target) { reason = CompanionDispatcherRecovery.unknownReset }
         else if !host.connection.canOperate { reason = "Reconnect to \(host.name) before controlling this chat." }
-        else if host.dispatcher?.enabled != true || host.dispatcher?.mcpOff != nil { reason = "This Dispatcher isn't available for chat recovery on \(host.name)." }
+        else if host.dispatcher?.enabled != true { reason = "This Dispatcher isn't available for chat recovery on \(host.name)." }
         else if !ready { reason = "Wait for the current action and conversation refresh to finish." }
         else { reason = nil }
         let hasSession = conversation(for: target).sessionID?.isEmpty == false && host.controlEpoch?.isEmpty == false
@@ -1940,7 +1925,7 @@ import Observation
     }
     private func canReadDispatcherSettings(hostID: String) -> Bool {
         guard let host = hosts.first(where: { $0.id == hostID }) else { return false }
-        return host.canEditDispatcherSettings && host.dispatcher?.enabled == true && host.dispatcher?.mcpOff == nil
+        return host.canEditDispatcherSettings && host.dispatcher?.enabled == true
     }
     /// The last settings the desktop sent, kept current by the service.
     func dispatcherSettings(hostID: String) -> CompanionDispatcherSettings? {
@@ -2411,8 +2396,7 @@ import Observation
                 guard confirmedSleepCommands[target] == nil else { continue }
                 guard let host = host(for: target), host.connection.canOperate else { continue }
                 let sleeping: Bool?
-                if isDispatcher(target), let off = host.dispatcher?.mcpOff { sleeping = !off.running }
-                else { sleeping = agent(for: target)?.isSleepingOnDesktop }
+                sleeping = agent(for: target)?.isSleepingOnDesktop
                 if sleeping == true {
                     sleepRequests.remove(target); operationErrors[target] = nil
                     retiredSleepConfirmations.remove(target)
@@ -2547,8 +2531,7 @@ import Observation
             let listed = Set(current.allAgents.map(\.id))
             for agent in previous.allAgents where !listed.contains(agent.id) {
                 if previous.isDispatcher(agent.id) {
-                    if current.dispatcher?.mcpOff != nil { continue }
-                    if current.dispatcher?.enabled == false || current.dispatcher?.flagOn == false ||
+                    if current.dispatcher?.enabled == false ||
                         current.dispatcher?.liveAgent != nil || (current.dispatcher == nil && current.hasLoadedCatalog) {
                         gone.insert(agent.id)
                     }

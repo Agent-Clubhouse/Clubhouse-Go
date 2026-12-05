@@ -9,7 +9,7 @@ import ClubhouseTransport
                                    name: name, subtitle: "", status: .waiting)
         agent.isDispatcher = true
         return .init(id: id, name: id, endpoint: "", connection: .connected, projects: [],
-                     dispatcher: .init(enabled: true, flagOn: true, agent: agent))
+                     dispatcher: .init(enabled: true, agent: agent))
     }
 
     @Test func titleFollowsTheVisibleDesktopAndCurrentAgentName() {

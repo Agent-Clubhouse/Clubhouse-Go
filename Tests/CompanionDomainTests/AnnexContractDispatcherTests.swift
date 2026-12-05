@@ -24,7 +24,6 @@ import Testing
         #expect(caps.supportsDispatcher && caps.supportsDispatcherToggle)
         #expect(caps.dispatcher?.projectID == CompanionDispatcher.defaultProjectID && caps.dispatcher?.newLayout == true)
         #expect(caps.dispatcher?.enabled == false, "The fixture desktop has it off")
-        #expect(caps.dispatcher?.flagOn == true, "The flag graduated and the Clubhouse MCP always runs (Clubhouse #2901)")
         #expect(try ContractFixtures.json("snapshot.json")["frame"]?["payload"]?["dispatcher"] == .null, "Off: the snapshot's dispatcher is null")
     }
 
@@ -122,18 +121,17 @@ import Testing
                 let text = try #require((error as? LocalizedError)?.errorDescription)
                 #expect(text.first?.isUppercase == true && !text.contains("_"), "\(item["name"]?.string ?? ""): \(text)")
             } else {
-                #expect(receipt.result?["enabled"] != nil && receipt.result?["flagOn"] != nil, "\(item["name"]?.string ?? "")")
+                #expect(receipt.result?["enabled"]?.boolOrNil != nil, "\(item["name"]?.string ?? "")")
             }
         }
-        #expect(CompanionAgentCommandError.message(code: "dispatcher_flag_off", message: nil) == CompanionDispatcher.flagOffNote)
     }
 
-    /// Only older desktops send `dispatcher_flag_off`: current ones graduated the flag (Clubhouse #2901).
-    @Test func legacyDispatcherFlagOffUsesTheDesktopsPlainMessage() {
-        let message = "MCP is off. This session is still running."
-        #expect(CompanionAgentCommandError.message(code: "dispatcher_flag_off", message: message) == message)
-        #expect(CompanionAgentCommandError.message(code: "dispatcher_flag_off", message: nil) == CompanionDispatcher.flagOffNote)
-        #expect(CompanionAgentCommandError.message(code: "dispatcher_flag_off", message: "") == CompanionDispatcher.flagOffNote)
+    @Test func unknownDispatcherRefusalsKeepTheDesktopsPlainMessage() {
+        let message = "This Dispatcher action isn't available on this desktop."
+        #expect(CompanionAgentCommandError.message(code: "future_dispatcher_refusal", message: message) == message)
+        let fallback = CompanionAgentCommandError.message(code: "future_dispatcher_refusal", message: nil)
+        #expect(!fallback.isEmpty && !fallback.contains("_"))
+        #expect(CompanionAgentCommandError.message(code: "future_dispatcher_refusal", message: "") == fallback)
     }
 
     @Test func dispatcherSettingsOfferOnlyWhatTheDesktopAllows() throws {

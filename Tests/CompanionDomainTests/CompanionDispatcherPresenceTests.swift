@@ -81,7 +81,7 @@ private func presenceJSON(_ state: String = "working", machine: String = "remote
         var fresh = try host("source-b", state: "offline", received: .init(timeIntervalSince1970: 2))
         fresh.dispatcherPresence?.remotes[0].lastSeen = "2000-01-01T00:00:00Z"
         var paired = CompanionHost(id: "remote", name: "Office Mac", endpoint: "", connection: .connected, projects: [],
-                                   dispatcher: .init(enabled: true, flagOn: true))
+                                   dispatcher: .init(enabled: true))
         paired.dispatcher?.agent = .init(id: .init(hostID: paired.id, projectID: "__dispatcher__", agentID: "dispatcher"),
                                         name: "Navi", subtitle: "", status: .idle)
         let desktop = try #require(CompanionDispatcherDesktop(host: paired))
@@ -122,7 +122,7 @@ private func presenceJSON(_ state: String = "working", machine: String = "remote
                                   name: chatName, subtitle: "", status: .idle)
         chat.isDispatcher = true
         let paired = CompanionHost(id: "remote", name: "Office Mac", endpoint: "", connection: .connected, projects: [],
-                                   dispatcher: .init(enabled: true, flagOn: true, agent: chat))
+                                   dispatcher: .init(enabled: true, agent: chat))
         let desktop = try #require(CompanionDispatcherDesktop(host: paired))
         let merged = try #require(CompanionDispatcherSwitcherRow.rows(desktops: [desktop], hosts: [source]).first)
         #expect(merged.label == "\(chatName) on Office Mac", "Beta.4 presence cannot override the paired chat's chosen name")

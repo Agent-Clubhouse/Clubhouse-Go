@@ -146,8 +146,8 @@ import ClubhouseTransport
         self.showsLongReply = showsLongReply
     }
     #if DEBUG
-    private static var reportOnlyPolicy: CompanionOrchestration {
-        .init(mcpReportOnly: true, autoHelpers: true, autoHelpersEffective: false,
+    private static var helperPolicy: CompanionOrchestration {
+        .init(autoHelpers: true, autoHelpersEffective: false,
               sources: ["orchestrate": .agent, "crossProjectHelpers": .agent, "connectToDispatcher": .default, "autoHelpers": .agent])
     }
     #endif
@@ -322,7 +322,7 @@ import ClubhouseTransport
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-report-only"),
                let project = hosts[0].projects.firstIndex(where: { $0.id == Self.sleepingTarget.projectID }),
                let agent = hosts[0].projects[project].agents.firstIndex(where: { $0.id == Self.sleepingTarget }) {
-                hosts[0].projects[project].agents[agent].orchestration = Self.reportOnlyPolicy
+                hosts[0].projects[project].agents[agent].orchestration = Self.helperPolicy
                 hosts[0].projects[project].agents[agent].parentAgentID = Self.target.agentID
             }
             // Exercise Working independently of assistive layout; keep the default demo unchanged.
@@ -682,7 +682,7 @@ import ClubhouseTransport
         agent.isDispatcher = true; agent.freeAgentMode = true; agent.color = "cyan"; agent.orchestrator = "claude-code"
         agent.access = .fullAccess
         agent.detail = .init(state: "idle", message: "Sent River the reconnect follow-up")
-        return .init(enabled: true, flagOn: true, canToggle: true, agent: agent)
+        return .init(enabled: true, canToggle: true, agent: agent)
     }
     /// The Dispatcher's chat: your request, and its report back.
     static let dispatcherHistory: [CompanionTimelineItem] = [
@@ -1524,7 +1524,7 @@ import ClubhouseTransport
             result.model.value = "claude-opus-5-5"
         }
         if sleeping, ProcessInfo.processInfo.arguments.contains("--companion-preview-report-only") {
-            result.orchestration = Self.reportOnlyPolicy
+            result.orchestration = Self.helperPolicy
             result.parentAgentID = Self.target.agentID
         }
         #endif

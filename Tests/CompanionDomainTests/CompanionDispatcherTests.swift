@@ -10,8 +10,8 @@ private func json(_ text: String) throws -> AnnexJSON { try JSONDecoder().decode
 private let dispatcherID = "durable_dispatcher"
 private let dispatcherProject = "__dispatcher__"
 
-private func dispatcherFeature(enabled: Bool = true, flagOn: Bool = true, newLayout: Bool? = nil) -> AnnexJSON {
-    var fields: [String: AnnexJSON] = ["version": .integer(1), "enabled": .bool(enabled), "flagOn": .bool(flagOn), "projectId": .string(dispatcherProject),
+private func dispatcherFeature(enabled: Bool = true, newLayout: Bool? = nil) -> AnnexJSON {
+    var fields: [String: AnnexJSON] = ["version": .integer(1), "enabled": .bool(enabled), "projectId": .string(dispatcherProject),
                                        "snapshotField": .string("dispatcher"), "event": .string("dispatcher:changed")]
     if let newLayout { fields["newLayout"] = .bool(newLayout) }
     return .object(fields)
@@ -26,9 +26,9 @@ private func dispatcherSnapshot(name: String = "Dispatcher", status: String = "r
     return .object(["enabled": .bool(true), "flagOn": .bool(true), "projectId": .string(dispatcherProject), "agent": .object(agent)])
 }
 
-@MainActor private func startWithDispatcher(enabled: Bool = true, flagOn: Bool = true, toggle: Bool = true) async throws -> LiveServiceHarness {
+@MainActor private func startWithDispatcher(enabled: Bool = true, toggle: Bool = true) async throws -> LiveServiceHarness {
     try await LiveServiceHarness.start(configure: { transport in
-        await transport.setFeature("dispatcher", dispatcherFeature(enabled: enabled, flagOn: flagOn))
+        await transport.setFeature("dispatcher", dispatcherFeature(enabled: enabled))
         if toggle { await transport.addCommands(["dispatcher.setEnabled", "agent.update"]) }
     })
 }
@@ -51,7 +51,7 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
     @Test func capabilityDecodesAndTheToggleNeedsItsCommand() throws {
         let on = try caps(#","dispatcher":{"version":1,"enabled":true,"flagOn":true,"newLayout":false,"projectId":"__dispatcher__","snapshotField":"dispatcher"}"#)
         #expect(on.supportsDispatcher && on.supportsDispatcherToggle)
-        #expect(on.dispatcher == .init(enabled: true, flagOn: true, newLayout: false, projectID: "__dispatcher__"))
+        #expect(on.dispatcher == .init(enabled: true, newLayout: false, projectID: "__dispatcher__"))
         let missing = try caps("")
         #expect(missing.dispatcher == nil && !missing.supportsDispatcher && !missing.supportsDispatcherToggle, "An older desktop has no Dispatcher")
     }
@@ -107,7 +107,7 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         var agent = CompanionAgent(id: dispatcherTarget, name: "Dispatcher controller", subtitle: "", status: .waiting)
         agent.isDispatcher = true
         var host = CompanionHost(id: fixtureHostID, name: "Studio", endpoint: "", connection: .connected, projects: [],
-                                 dispatcher: .init(enabled: true, flagOn: true, agent: agent))
+                                 dispatcher: .init(enabled: true, agent: agent))
         var settings = CompanionPreviewService.previewDispatcherSettings
         settings.agentID = dispatcherID
         settings.identity.name = "Navi"
@@ -149,7 +149,7 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         var chat = CompanionAgent(id: dispatcherTarget, name: "Dispatcher controller", subtitle: "", status: .waiting)
         chat.isDispatcher = true
         var host = CompanionHost(id: fixtureHostID, name: "Studio", endpoint: "", connection: .connected, projects: [],
-                                 dispatcher: .init(enabled: true, flagOn: true, agent: chat))
+                                 dispatcher: .init(enabled: true, agent: chat))
         #expect(host.dispatcherDisplayName == "Dispatcher controller", "The snapshot already carries the chosen chat name")
         var settings = CompanionPreviewService.previewDispatcherSettings
         settings.agentID = dispatcherID
@@ -174,12 +174,12 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
 
     @Test func policyDecodesConnectToDispatcherAndCrossProjectHelpers() throws {
         let policy = try #require(CompanionOrchestration(json: try json(#"""
-        {"orchestrate":true,"crossProjectHelpers":true,"connectToDispatcher":true,"sources":{"crossProjectHelpers":"agent","connectToDispatcher":"persona"}}
+        {"orchestrate":true,"crossProjectHelpers":true,"connectToDispatcher":true,"sources":{"crossProjectHelpers":"agent","connectToDispatcher":"default"}}
         """#)))
         #expect(policy.crossProjectHelpers && policy.connectToDispatcher)
-        #expect(policy.sources == ["crossProjectHelpers": .agent, "connectToDispatcher": .persona])
-        let older = try #require(CompanionOrchestration(json: try json(#"{"orchestrate":true,"connectToDispatcher":"yes"}"#)))
-        #expect(!older.crossProjectHelpers && !older.connectToDispatcher, "Missing or odd fields read as off")
+        #expect(policy.sources == ["crossProjectHelpers": .agent, "connectToDispatcher": .default])
+        let partial = try #require(CompanionOrchestration(json: try json(#"{"orchestrate":true,"connectToDispatcher":"yes"}"#)))
+        #expect(!partial.crossProjectHelpers && !partial.connectToDispatcher, "Missing or odd fields read as off")
     }
 
     @Test func aChangeShowsBeforeTheDesktopAnswersAndBecomesAPatch() {
@@ -198,11 +198,10 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
     }
 
     @Test func dispatcherNotesAndTheTurnOnBlocker() {
-        #expect(CompanionDispatcher(enabled: false, flagOn: false, canToggle: true).turnOnBlocker == CompanionDispatcher.flagOffNote)
-        #expect(CompanionDispatcher(enabled: false, flagOn: true, newLayout: false, canToggle: true).turnOnBlocker == CompanionDispatcher.layoutOffNote)
-        #expect(CompanionDispatcher(enabled: false, flagOn: true, canToggle: false).turnOnBlocker?.contains("Update Clubhouse") == true)
-        #expect(CompanionDispatcher(enabled: false, flagOn: true, canToggle: true).turnOnBlocker == nil)
-        #expect(CompanionDispatcher(enabled: true, flagOn: true).isLoading)
+        #expect(CompanionDispatcher(enabled: false, newLayout: false, canToggle: true).turnOnBlocker == CompanionDispatcher.layoutOffNote)
+        #expect(CompanionDispatcher(enabled: false, canToggle: false).turnOnBlocker?.contains("Update Clubhouse") == true)
+        #expect(CompanionDispatcher(enabled: false, canToggle: true).turnOnBlocker == nil)
+        #expect(CompanionDispatcher(enabled: true).isLoading)
         for code in ["dispatcher_off", "dispatcher_locked", "dispatcher_flag_off", "dispatcher_layout_off"] {
             #expect(CompanionAgentCommandError.message(code: code, message: code) != nil, "\(code)")
         }
@@ -220,7 +219,7 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         return .init(id: fixtureHostID, name: "Mac", endpoint: "", connection: .connected,
                      projects: [.init(id: "project", name: "Project", agents: [worker])],
                      terminal: .init(projectShell: true, agentShell: true, agentAttach: true),
-                     dispatcher: .init(enabled: enabled, flagOn: true, canToggle: true, agent: agent))
+                     dispatcher: .init(enabled: enabled, canToggle: true, agent: agent))
     }
 
     @Test func theDispatcherIsAnAgentButNeverAProject() {
@@ -415,13 +414,6 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         #expect(harness.store.dispatcherErrors[LiveServiceHarness.hostID] == CompanionDispatcher.layoutOffNote)
     }
 
-    @Test func theFlagOffKeepsItOffWithoutSendingAnything() async throws {
-        let harness = try await startWithDispatcher(enabled: false, flagOn: false)
-        defer { harness.stop() }
-        await harness.store.setDispatcher(enabled: true, hostID: LiveServiceHarness.hostID)
-        #expect(await harness.transport.executed.isEmpty)
-        #expect(harness.store.dispatcherErrors[LiveServiceHarness.hostID] == CompanionDispatcher.flagOffNote)
-    }
 
     @Test func aDesktopWithoutTheCommandCantBeToggledFromThePhone() async throws {
         let harness = try await startWithDispatcher(enabled: false, toggle: false)

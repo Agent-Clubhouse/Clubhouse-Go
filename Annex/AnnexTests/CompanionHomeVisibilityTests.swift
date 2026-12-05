@@ -574,7 +574,7 @@ import ClubhouseTransport
             window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
             var dispatcherAgent = CompanionAgent(id: dispatcher, name: "Synthetic Dispatcher", subtitle: "Generated stream", status: .working, capabilities: [.chat, .cancel])
             dispatcherAgent.isDispatcher = true
-            hosts[0].dispatcher = .init(enabled: true, flagOn: true, agent: dispatcherAgent)
+            hosts[0].dispatcher = .init(enabled: true, agent: dispatcherAgent)
             store.apply(.hosts(hosts))
         }
 

@@ -281,56 +281,29 @@ struct CompanionDispatcher: Sendable, Equatable {
     }
     static let defaultProjectID = "__dispatcher__"
     /// The desktop's Settings › Dispatcher notes.
-    static let flagOffNote = "Turn on Dispatcher in Settings > Experimental on the desktop first."
     static let layoutOffNote = "The Dispatcher needs the new layout. Turn off Classic layout in Settings > Display & UI on the desktop, then restart Clubhouse."
     static let offNote = "Turning it off stops it. Its folder and notes are kept, so turning it back on carries on where it left off."
-    /// The experimental flag and the app setting are both on.
+    /// The desktop reports that the Dispatcher is on.
     var enabled: Bool
-    /// The experimental flag alone.
-    var flagOn: Bool
     var newLayout = true
     /// The project id its agent is listed under, as the desktop sends it.
     var projectID = Self.defaultProjectID
     /// The desktop takes `dispatcher.setEnabled` from this phone.
     var canToggle = false
-    /// Only the recognized MCP-off contract retains the agent and transcript while disabled.
-    var mcpOff: CompanionDispatcherMCPOff?
-    var isVisible: Bool { (enabled && flagOn) || mcpOff != nil }
-    var statusNote: String? { mcpOff?.note }
-    /// Its desktop record. MCP-off retains it after the session stops.
+    var isVisible: Bool { enabled }
+    /// Its desktop record.
     var agent: CompanionAgent?
-    /// Its agent while on, or retained under MCP-off.
+    /// Its agent while on.
     var liveAgent: CompanionAgent? { isVisible ? agent : nil }
     /// Use the same identity as the composer, with a feature-name fallback until its agent is available.
     var displayName: String { liveAgent?.displayName ?? Self.name }
     /// On, but its agent hasn't arrived yet.
-    var isLoading: Bool { enabled && mcpOff == nil && agent == nil }
+    var isLoading: Bool { enabled && agent == nil }
     /// Why it can't be turned on from here, or nil when it can.
     var turnOnBlocker: String? {
-        if mcpOff != nil { return "MCP is off on the desktop." }
-        if !flagOn { return Self.flagOffNote }
         if !newLayout { return Self.layoutOffNote }
         if !canToggle { return "Update Clubhouse on your desktop to turn the Dispatcher on from your phone." }
         return nil
-    }
-}
-
-/// Additive desktop contract. Missing and unknown reasons deliberately retain legacy shutdown behaviour.
-struct CompanionDispatcherMCPOff: Sendable, Equatable {
-    var running: Bool
-    var status: String?
-    var detail: String?
-    var commands: Set<String>
-    var note: String { running ? "MCP is off. This session is still running." : "MCP is off on the desktop." }
-    func allows(_ command: String) -> Bool { running && commands.contains(command) }
-
-    /// All three desktop surfaces use this one tolerant decode point.
-    init?(json: AnnexJSON?) {
-        guard json?["offReason"]?.string == "mcp_off" else { return nil }
-        running = json?["running"].boolValue == true
-        status = json?["status"]?.string
-        detail = json?["detail"]?.string
-        commands = Set(json?["commandsWhileOff"].arrayValue.compactMap(\.string) ?? [])
     }
 }
 
@@ -1078,7 +1051,6 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func setDispatcherModels(_ models: AnnexDispatcherModels, hostID: String, clientCommandID: String) async throws -> CompanionDispatcherSettings
     /// Sent once with the prompt's confirmation. Throws `CompanionDispatcherSettingsError.stale` with fresh settings when it went stale.
     func resetDispatcher(_ prompt: CompanionDispatcherResetPrompt, clientCommandID: String) async throws -> CompanionDispatcherResetOutcome
-    func sleepDispatcher(_ target: CompanionTarget, clientCommandID: String) async throws
     func sleepAgent(_ target: CompanionTarget, clientCommandID: String) async throws
     func refreshSleepState(_ target: CompanionTarget) async throws
     func sleepAndWait(_ target: CompanionTarget, clientCommandID: String) async throws
@@ -1122,9 +1094,6 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     }
     func refreshSleepState(_ target: CompanionTarget) async throws {
         throw CompanionServiceError.unavailable("Reconnect to the desktop to check whether the agent is asleep.")
-    }
-    func sleepDispatcher(_ target: CompanionTarget, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable("This desktop does not offer Sleep for the Dispatcher.")
     }
 
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting {
