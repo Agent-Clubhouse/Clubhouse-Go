@@ -183,8 +183,10 @@ class VerdictControls(unittest.TestCase):
 
     def test_workflow_is_advisory_ready_pr_only_and_owned_files(self):
         text=(plan.ROOT/'.github/workflows/ci-fast.yml').read_text()
-        self.assertIn('types: [opened, reopened, synchronize, ready_for_review]',text)
+        self.assertIn('types: [opened, reopened, synchronize, ready_for_review, labeled]',text)
         self.assertIn('github.event.pull_request.draft == false',text)
+        self.assertIn("contains(github.event.pull_request.labels.*.name, 'ci:fast-mac')",text)
+        self.assertIn("github.event.label.name == 'ci:fast-mac'",text)
         self.assertNotIn('auto_merge',text)
         self.assertNotIn('pull_request_target',text)
         self.assertEqual(text.count('runs-on: macos-26'),1)

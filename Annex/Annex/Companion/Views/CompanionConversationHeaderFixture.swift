@@ -166,7 +166,10 @@ struct CompanionConversationHeaderFixture: View {
             agent.name = arguments.contains("--companion-header-long-name")
                 ? "Alexandria — release coordination and simulator validation"
                 // One unbroken word, like the #554 report.
-                : arguments.contains("--companion-header-orchestrator-name") ? "Clubhouse-Orchestrator" : "Header worker"
+                : arguments.contains("--companion-header-orchestrator-name") ? "Clubhouse-Orchestrator"
+                // Contrast evidence needs a complete visible word even at SE width.
+                // Long-name truncation remains covered by the separate layout cases.
+                : arguments.contains("--companion-header-contrast-evidence") ? "Header" : "Header worker"
             agent.status = arguments.contains("--companion-header-idle") ? .idle : .working
             if let glassScenario {
                 agent.status = glassScenario == "working" || glassScenario == "pending" ? .working : .idle
