@@ -130,7 +130,7 @@ import Testing
         let message = "This Dispatcher action isn't available on this desktop."
         #expect(CompanionAgentCommandError.message(code: "future_dispatcher_refusal", message: message) == message)
         let fallback = CompanionAgentCommandError.message(code: "future_dispatcher_refusal", message: nil)
-        #expect(!fallback.isEmpty && !fallback.contains("_"))
+        #expect(fallback == nil, "An unknown code without readable desktop text falls through to the generic receipt error")
         #expect(CompanionAgentCommandError.message(code: "future_dispatcher_refusal", message: "") == fallback)
     }
 
