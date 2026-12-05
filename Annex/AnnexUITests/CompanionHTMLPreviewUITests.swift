@@ -10,9 +10,42 @@ import CryptoKit
         XCTAssertTrue(link.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(link, in: app))
         waitAndTap(link, until: app.segmentedControls["companion-html-mode"])
     }
+    private func showInformation(_ app: XCUIApplication) {
+        app.buttons["companion-html-info"].tap()
+        XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].waitForExistence(timeout: 5))
+    }
     private func capture(_ app: XCUIApplication, name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+    }
+    func testCompactPreviewAreaAndAccessibleInfo() {
+        XCUIDevice.shared.orientation = .portrait
+        for extra in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+            let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-html-chat", "--companion-preview-html-sandbox"] + extra, attempts: 1)
+            let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
+            XCTAssertTrue(river.waitForExistence(timeout: 15)); XCTAssertTrue(scrollTo(river, in: app))
+            waitAndTap(river, until: app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch)
+            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", "c-inline-report.html")).firstMatch
+            XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(chip, in: app))
+            waitAndTap(chip, until: app.navigationBars["c-inline-report.html"])
+            let page = app.webViews.firstMatch
+            XCTAssertTrue(page.waitForExistence(timeout: 10))
+            let info = app.buttons["companion-html-info"]
+            XCTAssertTrue(info.exists)
+            XCTAssertEqual(info.label, "HTML preview information and actions")
+            XCTAssertGreaterThanOrEqual(info.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(info.frame.height, 44)
+            let contentHeight = app.windows.firstMatch.frame.maxY - app.navigationBars["c-inline-report.html"].frame.maxY - 34
+            XCTAssertGreaterThanOrEqual(page.frame.height / contentHeight, 0.85)
+            capture(app, name: "Compact HTML preview \(extra.isEmpty ? "default" : "XXXL")")
+            info.tap()
+            XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].waitForExistence(timeout: 5))
+            let browser = app.buttons["companion-html-full-view"]
+            XCTAssertTrue(scrollTo(browser, in: app))
+            XCTAssertTrue(browser.label.contains("leaves the sandbox"))
+            capture(app, name: "HTML information and actions")
+            app.terminate()
+        }
     }
     func testMatchingHTMLChatPreviewsAndExactSources() {
         let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-html-chat", "--companion-preview-html-sandbox"], attempts: 1)
@@ -31,16 +64,20 @@ import CryptoKit
             waitAndTap(chip, until: app.navigationBars[name])
             let headings = ["a-cdn-chart.html": "Quarterly chart", "b-web-font-image.html": "A page with a web font and an image", "c-inline-report.html": "Self-contained report", "d-agent-dashboard.html": "Operations dashboard"]
             XCTAssertTrue(app.webViews.firstMatch.staticTexts[headings[name]!].waitForExistence(timeout: 10))
+            showInformation(app)
             XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
             XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remote").firstMatch.exists)
             capture(app, name: "After sample desktop \(name)")
+            app.buttons["companion-html-info-done"].tap()
             app.segmentedControls["companion-html-mode"].buttons["Source"].tap()
             let source = app.textViews["companion-file-source"]
             XCTAssertTrue(source.waitForExistence(timeout: 10))
             let received = source.value as? String ?? ""
             XCTAssertEqual(SHA256.hash(data: Data(received.utf8)).map { String(format: "%02x", $0) }.joined(), digest)
             XCTAssertEqual(app.webViews.count, 0)
+            showInformation(app)
             XCTAssertEqual(app.staticTexts["companion-content-origin"].label, "Studio Mac • River")
+            app.buttons["companion-html-info-done"].tap()
             app.buttons["companion-preview-done"].tap()
         }
     }
@@ -68,6 +105,7 @@ import CryptoKit
     func testExplicitFullViewShowsInlineReportAndReturnsToSource() {
         let app = launchGallery(); open("c-inline-report.html", app: app)
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10))
+        showInformation(app)
         let notice = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Full view leaves the preview sandbox")).firstMatch
         XCTAssertTrue(notice.exists)
         app.buttons["companion-html-full-view"].tap()
@@ -79,8 +117,11 @@ import CryptoKit
         capture(app, name: "Explicit full view outside the preview sandbox")
         done.tap()
         XCTAssertTrue(browser.waitForNonExistence(timeout: 5))
+        app.buttons["companion-html-info-done"].tap()
         XCTAssertTrue(app.textViews["companion-file-source"].waitForExistence(timeout: 5))
+        showInformation(app)
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remote").firstMatch.exists)
+        app.buttons["companion-html-info-done"].tap()
     }
     func testSharedAcceptancePagesWithRemoteLoadingUnavailable() {
         let app = launchGallery()
@@ -97,17 +138,21 @@ import CryptoKit
                 XCTAssertTrue(app.webViews.firstMatch.staticTexts["2 example tasks"].waitForExistence(timeout: 5))
             }
             capture(app, name: "Shared fixture \(name) default")
+            showInformation(app)
             XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remote").firstMatch.exists)
             XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remember").firstMatch.exists)
             XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
             XCTAssertTrue(app.buttons["Open in browser (leaves the sandbox)"].exists)
             capture(app, name: "Shared fixture \(name) remote unavailable by policy")
+            app.buttons["companion-html-info-done"].tap()
             app.navigationBars.buttons.element(boundBy: 0).tap()
         }
     }
     func testRemoteStaysUnavailableSourceIsExactAndBusyLoopKeepsNativeControlsResponsive() {
         let app = launchGallery(); open("c-inline-report.html", app: app)
+        showInformation(app)
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remote").firstMatch.exists)
+        app.buttons["companion-html-info-done"].tap()
         app.segmentedControls["companion-html-mode"].buttons["Source"].tap()
         let source = app.textViews["companion-file-source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
@@ -115,8 +160,10 @@ import CryptoKit
         XCTAssertEqual(SHA256.hash(data: Data(exactSource.utf8)).map { String(format: "%02x", $0) }.joined(), "c295632f70320b1dd4db54421035a30acbce72aaf692a31f5323e29ffc550795")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         open("c-inline-report.html", app: app)
+        showInformation(app)
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-html-remote").firstMatch.exists)
         XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
+        app.buttons["companion-html-info-done"].tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
         open("busy-loop.html", app: app)
         let stopped = app.staticTexts["companion-html-unavailable"]
