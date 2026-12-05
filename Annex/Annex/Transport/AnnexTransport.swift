@@ -359,7 +359,12 @@ public actor AnnexTransport: AnnexTransporting {
             try Task.checkCancellation()
             request.httpMethod = "POST"; request.httpBody = data
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            let response = try await io.perform(request)
+            let response: AnnexHTTPResponse
+            do { response = try await io.perform(request) }
+            catch let failure as URLError where [.cannotFindHost, .cannotConnectToHost, .notConnectedToInternet].contains(failure.code) {
+                // Same proven pre-connection failures as mobile commands; other errors remain ambiguous.
+                throw AnnexTransportError.commandNotSent
+            }
             guard generation == requestedGeneration, capabilities?.epoch == epoch else { throw AnnexTransportError.disconnected }
             guard response.status == 202 else { throw AnnexHTTPValidation.error(response) }
             guard response.data.count <= 262_144, let ack = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),

@@ -2634,7 +2634,7 @@ import ClubhouseTransport
         savedCommands[key] = command
         let receipt: AnnexCommandReceipt
         do { receipt = try await transport(for: hostID).execute(command) }
-        catch AnnexTransportError.unsupportedCapability, AnnexTransportError.credentialMissing, AnnexTransportError.commandTooLarge, AnnexTransportError.invalidEndpoint {
+        catch AnnexTransportError.commandNotSent, AnnexTransportError.unsupportedCapability, AnnexTransportError.credentialMissing, AnnexTransportError.commandTooLarge, AnnexTransportError.invalidEndpoint {
             workflowOperations[key] = nil; savedCommands[key] = nil
             throw CompanionServiceError.rejected("This request was not sent. Reload the desktop's current choices before saving again.")
         }
@@ -2720,7 +2720,7 @@ import ClubhouseTransport
         roleReadProofs[read.target] = nil
         roleOperations[key] = RoleOperation(target: read.target, change: change, epoch: caps.epoch, transportID: owner)
         do { try await transport.submitGroupRole(change, epoch: caps.epoch) }
-        catch AnnexTransportError.unsupportedCapability, AnnexTransportError.credentialMissing, AnnexTransportError.commandTooLarge, AnnexTransportError.invalidEndpoint {
+        catch AnnexTransportError.commandNotSent, AnnexTransportError.unsupportedCapability, AnnexTransportError.credentialMissing, AnnexTransportError.commandTooLarge, AnnexTransportError.invalidEndpoint {
             roleOperations[key] = nil
             throw CompanionServiceError.rejected("The role change was not sent. Reload this desktop's roles before trying again.")
         }
