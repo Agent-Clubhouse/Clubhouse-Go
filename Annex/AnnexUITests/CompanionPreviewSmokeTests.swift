@@ -503,7 +503,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertFalse(app.buttons["agent-settings-orchestrator"].exists, "Old hosts must not offer generic cross-provider writes")
         let unsupported = app.staticTexts["agent-settings-provider-unsupported"]
         XCTAssertTrue(scrollTo(unsupported, in: app))
-        XCTAssertTrue(unsupported.label.contains("unavailable") && unsupported.label.contains("Provider Apply"))
+        XCTAssertEqual(unsupported.label, "Update Clubhouse on your computer to change this provider.")
         let model = app.buttons["agent-settings-model"]
         XCTAssertTrue(scrollTo(model, in: app))
         XCTAssertTrue(model.isEnabled, "Unrelated supported settings remain editable for this sleeping agent")
@@ -1071,7 +1071,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         let effort = any.matching(identifier: "companion-effort-menu").firstMatch
         waitAndTap(level, until: effort, timeout: 5, attempts: 1)
         XCTAssertTrue(effort.exists)
-        XCTAssertTrue(effort.label.contains("High effort"), "The chip names the effort: \(effort.label)")
+        XCTAssertEqual(effort.label, "Reasoning effort: High", "The control speaks the current effort using the composer’s field label")
         let extraHigh = item("Extra high")
         waitAndTap(effort, until: extraHigh, timeout: 5, attempts: 1, "xhigh reads as Extra high")
         XCTAssertTrue(item("Default").exists, "Default is offered when the provider has one")
