@@ -460,6 +460,43 @@ import Testing
         #expect(await harness.transport.executed.count == 1)
     }
 
+    @Test func forgetRequiresTheCurrentPhoneConfirmationEvenAfterCancellation() async throws {
+        let harness = try await start(); defer { harness.stop() }
+        let hostID = LiveServiceHarness.hostID
+        let settings = try CompanionDispatcherSettings(json: ContractFixtures.body("dispatcher-settings.json", "on"))
+        let unasked = try #require(CompanionDispatcherResetPrompt(.forgetEverything, settings: settings, hostID: hostID))
+        await harness.store.confirmDispatcherReset(unasked)
+        #expect(await harness.transport.executed.isEmpty, "Constructing a prompt is not human confirmation")
+        await harness.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        let canceled = try #require(harness.store.dispatcherResetPrompt)
+        harness.store.cancelDispatcherReset()
+        await harness.store.confirmDispatcherReset(canceled)
+        #expect(await harness.transport.executed.isEmpty, "A canceled confirmation cannot authorize a command")
+    }
+
+    @Test func forgetConfirmationIsConsumedBeforeSendingAndCannotReplay() async throws {
+        let harness = try await start(); defer { harness.stop() }
+        let hostID = LiveServiceHarness.hostID
+        await harness.store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        let prompt = try #require(harness.store.dispatcherResetPrompt)
+        await harness.transport.enqueue(.completed(.object(["removed": .integer(1), "heldNews": .integer(0)])))
+        await harness.store.confirmDispatcherReset(prompt)
+        await harness.store.confirmDispatcherReset(prompt)
+        #expect(await harness.transport.executed.count == 1, "The same phone confirmation is single-use")
+    }
+
+    @Test func forgetCancellationDuringFreshReadCannotPresentOrSendLater() async throws {
+        let harness = try await start(); defer { harness.stop() }
+        await harness.transport.pauseNextRead("dispatcherSettings")
+        let asking = Task { await harness.store.askDispatcherReset(.forgetEverything, hostID: LiveServiceHarness.hostID) }
+        try await harness.waitUntil { await harness.transport.isReadPaused("dispatcherSettings") }
+        harness.store.cancelDispatcherReset()
+        await harness.transport.resumeRead("dispatcherSettings")
+        await asking.value
+        #expect(harness.store.dispatcherResetPrompt == nil, "A late read cannot recreate a dismissed confirmation")
+        #expect(await harness.transport.executed.isEmpty)
+    }
+
     // MARK: Live changes
 
     @Test func settingsReadsAndUpdateResultsProjectTheChosenChatNameOntoTheCatalog() async throws {
