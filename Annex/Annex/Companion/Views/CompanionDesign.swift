@@ -50,17 +50,20 @@ extension View {
 private struct CompanionBackground: ViewModifier {
     @Environment(\.companionPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.companionSheetSurface) private var sheetSurface
     func body(content: Content) -> some View {
         content.background {
             ZStack(alignment: .top) {
-                Color(palette.background)
-                if !reduceTransparency {
-                    ZStack {
-                        RadialGradient(colors: [Color(palette.washStart), .clear], center: UnitPoint(x: 0.15, y: 0), startRadius: 0, endRadius: 360)
-                        RadialGradient(colors: [Color(palette.washEnd), .clear], center: UnitPoint(x: 0.95, y: 0.08), startRadius: 0, endRadius: 320)
+                if !sheetSurface {
+                    Color(palette.background)
+                    if !reduceTransparency {
+                        ZStack {
+                            RadialGradient(colors: [Color(palette.washStart), .clear], center: UnitPoint(x: 0.15, y: 0), startRadius: 0, endRadius: 360)
+                            RadialGradient(colors: [Color(palette.washEnd), .clear], center: UnitPoint(x: 0.95, y: 0.08), startRadius: 0, endRadius: 320)
+                        }
+                        .frame(height: 460)
+                        .opacity(palette.washOpacity)
                     }
-                    .frame(height: 460)
-                    .opacity(palette.washOpacity)
                 }
             }
             .ignoresSafeArea()
