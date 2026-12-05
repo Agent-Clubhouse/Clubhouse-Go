@@ -54,11 +54,14 @@ import UIKit
         let retained = recentAgents.filter { target in catalogs[target.hostID].map { $0.contains(target) } ?? true }
         if retained != recentAgents { recentAgents = retained }
     }
+    private var savedDispatcherDesktops: [CompanionDispatcherDesktop]?
     var dispatcherDesktops: [CompanionDispatcherDesktop]? {
-        didSet {
-            // A retained navigation value may write back before its invalidation observer runs.
-            dispatcherDesktops = dispatcherDesktops?.map { clearedAppearanceHostIDs.contains($0.id) ? $0.clearingAppearance : $0 }
-            defaults.set(try? JSONEncoder().encode(dispatcherDesktops), forKey: Key.dispatcherDesktops)
+        get { savedDispatcherDesktops }
+        set {
+            // Sanitize before mutating storage; an observed didSet must not call its own setter.
+            let next = newValue?.map { clearedAppearanceHostIDs.contains($0.id) ? $0.clearingAppearance : $0 }
+            savedDispatcherDesktops = next
+            defaults.set(try? JSONEncoder().encode(next), forKey: Key.dispatcherDesktops)
         }
     }
     var projectSort: CompanionProjectSort { didSet { defaults.set(projectSort.rawValue, forKey: Key.projectSort) } }
@@ -117,7 +120,7 @@ import UIKit
         self.systemDeviceName = systemDeviceName ?? Self.currentDeviceName()
         lastTab = (defaults.string(forKey: Key.lastTab).flatMap(CompanionTab.init(rawValue:)) ?? .home).destination
         recentAgents = Array((defaults.data(forKey: Key.recentAgents).flatMap { try? JSONDecoder().decode([CompanionTarget].self, from: $0) } ?? []).prefix(3))
-        dispatcherDesktops = defaults.data(forKey: Key.dispatcherDesktops).flatMap { try? JSONDecoder().decode([CompanionDispatcherDesktop].self, from: $0) }
+        savedDispatcherDesktops = defaults.data(forKey: Key.dispatcherDesktops).flatMap { try? JSONDecoder().decode([CompanionDispatcherDesktop].self, from: $0) }
         deviceName = defaults.string(forKey: Key.deviceName) ?? self.systemDeviceName
         projectSort = defaults.string(forKey: Key.projectSort).flatMap(CompanionProjectSort.init(rawValue:)) ?? .recent
         projectOrder = defaults.stringArray(forKey: Key.projectOrder) ?? []

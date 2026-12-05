@@ -470,7 +470,6 @@
           "collapsedAgentKeys": "Set < String >",
           "defaults": "UserDefaults",
           "deviceName": "String",
-          "dispatcherDesktops": "[ CompanionDispatcherDesktop ] ?",
           "expandedFolds": "Set < String >",
           "idleDays": "Int",
           "idleExpanded": "Bool",
@@ -484,7 +483,8 @@
           "projectSort": "CompanionProjectSort",
           "recentAgents": "[ CompanionTarget ]",
           "systemDeviceName": "String",
-          "clearedAppearanceHostIDs": "Set < String >"
+          "clearedAppearanceHostIDs": "Set < String >",
+          "savedDispatcherDesktops": "[ CompanionDispatcherDesktop ] ?"
         },
         "storageMacros": [
           "@ Observable"
