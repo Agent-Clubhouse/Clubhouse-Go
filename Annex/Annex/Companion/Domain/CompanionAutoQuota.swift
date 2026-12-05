@@ -38,6 +38,7 @@ nonisolated struct CompanionHelperQuota: Sendable, Equatable {
     var fiveHour: Window?
     var unreadableWindows: [String] = []
     var modelWindows: [ModelWindow] = []
+    var buckets: [Bucket] = []
     var refreshAfterSeconds: Double?
 
     static func nextRefreshDelay(_ quotas: [Self]) -> Double? {

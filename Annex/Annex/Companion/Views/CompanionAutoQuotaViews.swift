@@ -121,7 +121,13 @@ struct CompanionQuotaView: View {
                 if let resetsAt = quota.resetsAt { resetText(resetsAt) }
             }
             if let weekly = quota.weekly { window(weekly, name: label("window", "weekly")) }
-            else if showsProgress { Text("\(label("window", "weekly")): \(label("quota", "unknown"))").font(.subheadline) }
+            else if showsProgress && quota.buckets.isEmpty { Text("\(label("window", "weekly")): \(label("quota", "unknown"))").font(.subheadline) }
+            CompanionQuotaBucketsView(groups: quota.bucketGroups, showsProgress: showsProgress)
+                .tint(warningColor ?? .accentColor)
+            if !showsProgress && quota.weekly == nil && quota.fiveHour == nil && quota.buckets.isEmpty
+                && quota.modelWindows.isEmpty && quota.unreadableWindows.isEmpty && quota.state != "not_applicable" {
+                Text("Usage unknown").font(.subheadline)
+            }
             if let fiveHour = quota.fiveHour { window(fiveHour, name: label("window", "fiveHour"), secondary: showsProgress) }
             ForEach(quota.unreadableWindows.filter { $0 != "weekly" && $0 != "fiveHour" }, id: \.self) { code in
                 Text("\(label("window", code)): \(label("quota", "unknown"))").font(.subheadline)
@@ -175,7 +181,8 @@ struct CompanionQuotaView: View {
                     .accessibilityLabel(name)
                     .accessibilityValue("\(percent.formatted(.number.precision(.fractionLength(0...1))))% used")
             }
-            if let resetsAt = window.resetsAt { resetText(resetsAt) }
+            Text(window.resetText()).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
     }
