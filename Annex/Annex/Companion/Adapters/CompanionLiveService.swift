@@ -1430,7 +1430,6 @@ import ClubhouseTransport
         case .question(let id, _, _, _): agentID = id; allowed = off.allows("chat.question")
         case .removeQueued(let id, _, _): agentID = id; allowed = off.allows("chat.queue.remove")
         case .start(let id, _, _, _, _), .setModel(let id, _, _, _), .setLevel(let id, _, _),
-             .providerPreview(let id, _), .providerChange(let id, _, _),
              .providerPreviewV2(let id, _, _), .providerChangeV2(let id, _, _, _), .providerStartV2(let id, _, _): agentID = id; allowed = false
         case .update(let update): agentID = update.agentID; allowed = false
         case .setDispatcherEnabled(let enabled):
@@ -1694,7 +1693,6 @@ import ClubhouseTransport
                 hosts[hostID]?.canCreateManaged = newCapabilities?.supportsManagedCreate == true
                 hosts[hostID]?.canEditSettings = newCapabilities?.supportsAgentSettings == true
                 hosts[hostID]?.canStopAgents = newCapabilities?.commands.contains("agent.stop") == true
-                hosts[hostID]?.canControlProvider = newCapabilities?.supportsProviderControl == true
                 hosts[hostID]?.canReadHandoffs = newCapabilities?.supportsHandoffs == true
                 hosts[hostID]?.canCreateGroups = newCapabilities?.supportsGroupCreate == true
                 hosts[hostID]?.canManageGroupRoles = newCapabilities?.supportsGroupRoles == true
@@ -2390,14 +2388,14 @@ import ClubhouseTransport
         return .evidence(value, completed: receipt.status == .completed)
     }
 
-    private func requireProviderControl(_ target: CompanionTarget) throws {
-        guard capabilities[target.hostID]?.supportsProviderControl == true, mcpOff(for: target) == nil,
+    private func requireConfirmedSleep(_ target: CompanionTarget) throws {
+        guard capabilities[target.hostID]?.commands.contains("agent.stop") == true, mcpOff(for: target) == nil,
               hosts[target.hostID]?.agent(for: target)?.isQuick == false else {
-            throw CompanionServiceError.unavailable("This desktop does not offer the guided provider flow for this agent.")
+            throw CompanionServiceError.unavailable("This desktop does not offer confirmed Sleep for this agent.")
         }
     }
     private func providerResult(_ kind: AnnexCommand.Kind, target: CompanionTarget, id: String) async throws -> AnnexJSON {
-        try requireProviderControl(target)
+        try requireConfirmedSleep(target)
         try validateDispatcherCommand(kind, hostID: target.hostID)
         guard let caps = capabilities[target.hostID] else { throw CompanionServiceError.unavailable("Reconnect to the desktop.") }
         let key = CompanionCommandKey(hostID: target.hostID, commandID: id)
@@ -2432,36 +2430,6 @@ import ClubhouseTransport
     private func decodeProvider<T: Decodable>(_ type: T.Type, result: AnnexJSON) throws -> T {
         do { return try JSONDecoder().decode(type, from: JSONEncoder().encode(result)) }
         catch { throw CompanionServiceError.uncertain("The desktop's provider result could not be verified. Check the previous result before another action.") }
-    }
-    func providerPreview(_ target: CompanionTarget, provider: String) async throws -> AnnexProviderPreview {
-        guard capabilities[target.hostID]?.providerControlV2Advertised != true else { throw CompanionServiceError.unavailable("Use the desktop’s explicitly negotiated provider v2 flow. No v1 fallback was sent.") }
-        let result = try await providerResult(.providerPreview(agentID: target.agentID, provider: provider), target: target, id: UUID().uuidString)
-        let preview = try decodeProvider(AnnexProviderPreview.self, result: result)
-        guard preview.outcome.agentId == target.agentID, preview.outcome.provider == provider else {
-            throw CompanionServiceError.unavailable("The desktop returned a preview for a different agent or provider. Refresh before saving.")
-        }
-        return preview
-    }
-    func changeProvider(_ target: CompanionTarget, preview: AnnexProviderPreview, clientCommandID: String) async throws -> AnnexProviderChangeResult {
-        guard capabilities[target.hostID]?.providerControlV2Advertised != true else { throw CompanionServiceError.unavailable("Use the desktop’s explicitly negotiated provider v2 flow. No v1 fallback was sent.") }
-        guard preview.outcome.agentId == target.agentID, preview.outcome.permitsSave else {
-            throw CompanionServiceError.unavailable("Refresh the provider preview before saving.")
-        }
-        let result = try await providerResult(.providerChange(agentID: target.agentID, provider: preview.outcome.provider, expectedState: preview.expectedState), target: target, id: clientCommandID)
-        let saved = try decodeProvider(AnnexProviderChangeResult.self, result: result)
-        let outcome: AnnexProviderOutcome
-        switch saved { case .changed(let value): outcome = value; case .alreadySelected(let value): outcome = value.outcome }
-        guard outcome.agentId == target.agentID, outcome.provider == preview.outcome.provider, outcome.savedProvider == preview.outcome.provider,
-              outcome.state == .sleeping, outcome.activeProvider == nil else {
-            throw CompanionServiceError.uncertain("The saved provider could not be verified. Check the previous result before another action.")
-        }
-        await refresh(hostID: target.hostID)
-        return saved
-    }
-    func startNewProvider(_ target: CompanionTarget, provider: String, clientCommandID: String) async throws {
-        guard capabilities[target.hostID]?.providerControlV2Advertised != true else { throw CompanionServiceError.unavailable("Use the desktop’s explicitly negotiated provider v2 flow. No v1 fallback was sent.") }
-        _ = try await providerResult(.start(agentID: target.agentID, resume: false, expectedProvider: provider), target: target, id: clientCommandID)
-        await refresh(hostID: target.hostID)
     }
     func sleepAndWait(_ target: CompanionTarget, clientCommandID: String) async throws {
         let key = CompanionCommandKey(hostID: target.hostID, commandID: clientCommandID)

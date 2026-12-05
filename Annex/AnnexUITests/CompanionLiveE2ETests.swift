@@ -875,7 +875,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         for field in ["model", "runtime", "free-agent-mode"] {
             XCTAssertFalse(element(app, "agent-settings-\(field)").exists, "notHonored deliberately hides raw \(field)")
         }
-        // providerControl replaces the raw orchestrator menu with the guided Runs on owner.
+        // providerControlV2 replaces the raw orchestrator menu with the guided Runs on owner.
         for identifier in ["agent-settings-provider-flow", "agent-settings-auto-sleep"] {
             let control = element(app, identifier)
             XCTAssertTrue(scrollUntilExists(control, in: app, maxSwipes: 8), "Dispatcher exposes \(identifier)")

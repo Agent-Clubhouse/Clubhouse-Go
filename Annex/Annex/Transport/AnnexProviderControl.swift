@@ -1,19 +1,5 @@
 import Foundation
 
-// Provider control v1 from Clubhouse main 4b3b4f59e67adcbe9df477b5f091ae1d9fb81953.
-// Availability and instruction comparison have the limited scopes carried in each result.
-nonisolated public struct AnnexProviderControlCapability: Decodable, Sendable, Equatable {
-    public let version: Int
-    public let preview: String
-    public let change: String
-    public let stoppedAcknowledgment: Bool
-    public let strictStart: Bool
-    public var isSupported: Bool {
-        version == 1 && preview == "agent.providerPreview" && change == "agent.providerChange"
-            && stoppedAcknowledgment && strictStart
-    }
-}
-
 /// Common preview/change fields. These describe local CLI and native primary files only.
 nonisolated public struct AnnexProviderOutcome: Decodable, Sendable, Equatable {
     public enum State: String, Decodable, Sendable { case running, stopping, starting, creating, sleeping }
@@ -62,29 +48,6 @@ nonisolated public struct AnnexProviderPreview: Decodable, Sendable, Equatable {
         }
     }
     private enum CodingKeys: String, CodingKey { case expectedState }
-}
-
-/// A changed result has no reusable token. Already-selected preserves its preview.
-nonisolated public enum AnnexProviderChangeResult: Decodable, Sendable, Equatable {
-    case changed(AnnexProviderOutcome)
-    case alreadySelected(AnnexProviderPreview)
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let status = try c.decode(String.self, forKey: .status)
-        switch status {
-        case "changed":
-            let outcome = try AnnexProviderOutcome(from: decoder)
-            guard outcome.savedProvider == outcome.provider, outcome.state == .sleeping,
-                  outcome.activeProvider == nil, outcome.nextStart == .newSession else {
-                throw DecodingError.dataCorruptedError(forKey: .status, in: c, debugDescription: "Inconsistent provider change result")
-            }
-            self = .changed(outcome)
-        case "already_selected": self = .alreadySelected(try AnnexProviderPreview(from: decoder))
-        default: throw DecodingError.dataCorruptedError(forKey: .status, in: c, debugDescription: "Unsupported provider change result")
-        }
-    }
-    private enum CodingKeys: String, CodingKey { case status }
 }
 
 /// Only an affirmative stopped result acknowledges exit plus session capture.

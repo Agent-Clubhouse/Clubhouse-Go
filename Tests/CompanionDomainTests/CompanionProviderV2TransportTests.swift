@@ -291,18 +291,19 @@ private actor ProviderV2Transport: AnnexTransporting {
         #expect(await io.mutations().count == 1)
     }
 
-    @Test func advertisedMalformedV2CannotDowngradeToV1OrGenericSettings() async throws {
+    @Test(arguments: [false, true]) func advertisedMalformedV2CannotDowngradeToV1OrGenericSettings(missing: Bool) async throws {
         let (store, service, io, transport, catalog, target) = try await setup(lost: nil)
         defer { store.stop(); service.remove(hostID: target.hostID) }
-        let malformed = try changed(providerV2Caps(), "providerControlV2", .string("unrecognized"))
+        guard case .object(var fields) = try providerV2Caps() else { throw AnnexTransportError.malformedResponse }
+        fields["providerControlV2"] = missing ? nil : .string("unrecognized")
+        let malformed = AnnexJSON.object(fields)
         await catalog.setRead("capabilities", malformed); await io.setCapabilities(malformed)
         try await reconnect(service, store: store, transport: transport, target: target) {
             store.host(for: target)?.connection == .connected && store.host(for: target)?.providerApplyV2 == nil
         }
-        #expect(store.host(for: target)?.providerV2Advertised == true)
+        #expect(store.host(for: target)?.providerV2Advertised == !missing)
         let flow = store.providerV2Flow(for: target, requestedRuntime: "terminal")
         await flow.select("codex-cli"); await flow.apply(); await flow.startNew()
-        do { _ = try await service.providerPreview(target, provider: "codex-cli"); Issue.record("No V1 downgrade") } catch {}
         #expect(await io.posts.isEmpty && !flow.canApply && !flow.canStart)
     }
 

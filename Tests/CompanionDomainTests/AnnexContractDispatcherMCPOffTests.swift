@@ -113,14 +113,14 @@ import Testing
 
     @Test func advertisedProviderControlCannotBypassMCPOffDispatcherRestrictions() async throws {
         let harness = try await start(); defer { harness.stop() }
-        await harness.transport.setFeature("providerControl", CompanionProviderFlowTests.capability)
+        await harness.transport.setFeature("providerControlV2", try CompanionSleepConfirmationTests.capability())
         await harness.transport.addCommands(["agent.providerPreview", "agent.providerChange"])
         try await applyFixture("mcpOffStopped", via: .capabilities, to: harness)
-        #expect(harness.host?.canControlProvider == true)
-        let flow = harness.store.providerFlow(for: target)
+        #expect(harness.host?.providerApplyV2?.isSupported == true)
+        let flow = harness.store.providerV2Flow(for: target, requestedRuntime: "terminal")
         await flow.select("codex-cli")
-        do { _ = try await harness.service.providerPreview(target, provider: "codex-cli"); Issue.record("MCP-off preview must refuse") } catch {}
-        do { try await harness.service.startNewProvider(target, provider: "codex-cli", clientCommandID: "off-start"); Issue.record("MCP-off start must refuse") } catch {}
+        do { _ = try await harness.service.providerPreviewV2(target, provider: "codex-cli"); Issue.record("MCP-off preview must refuse") } catch {}
+        await flow.startNew()
         #expect(await harness.transport.executed.isEmpty)
         #expect(!harness.store.canEditSettings(target) && !harness.store.canWake(target))
     }
