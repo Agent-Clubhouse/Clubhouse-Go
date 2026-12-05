@@ -57,7 +57,7 @@ import Testing
             let b = CompanionHelperQuota.Bucket(group: "Group", bucket: "Bucket", window: "weekly",
                 reading: .init(usedPercent: used, resetsAt: Date(timeIntervalSince1970: 1_800_000_000)))
             #expect(b.remainingText(locale: locale) == expected)
-            #expect(b.resetText(locale: locale, timeZone: zone) == "Resets Jan 15, 2027 at 8:00 AM")
+            #expect(b.resetText(locale: locale, timeZone: zone).replacingOccurrences(of: "\u{202F}", with: " ") == "Resets Jan 15, 2027 at 8:00 AM")
         }
         for used in [-1.0, 101, .infinity, .nan] {
             let invalid = CompanionHelperQuota.Bucket(reading: .init(usedPercent: used))
