@@ -1,0 +1,149 @@
+import XCTest
+import SwiftUI
+import Observation
+import WebKit
+@testable import ClubhouseGo
+
+@MainActor final class CompanionHTMLThumbnailLifecycleTests: XCTestCase {
+    func testUnrelatedCompletionDoesNotStrandHeldReadOnVisibleCard() async throws {
+        try await twoCards(holdRender: false)
+    }
+    func testUnrelatedCompletionDoesNotStrandHeldRenderOnVisibleCard() async throws {
+        try await twoCards(holdRender: true)
+    }
+    private func twoCards(holdRender: Bool) async throws {
+        let held = expectation(description: "B request held")
+        let model = ThumbnailRequestHarness(holdRender: holdRender, activated: true)
+        model.onHeld = { held.fulfill() }
+        let window = try mount(model, references: [model.a, model.b])
+        defer { model.release(); window.isHidden = true; window.rootViewController = nil }
+        await fulfillment(of: [held], timeout: 5)
+        // This is the tool-completion signal. Real chip tasks own all requests and restarts.
+        model.state.invalidate([model.a.id + ":false"])
+        try await Task.sleep(for: .milliseconds(150))
+        model.release()
+        let recovered = await eventually { model.published[model.b.id] != nil }
+        XCTAssertTrue(recovered, "Visible B must recover after A completes, without scrolling or requesting B manually")
+    }
+    func testFirstScopeActivationDoesNotStrandVisibleRequest() async throws {
+        let held = expectation(description: "Initial request held")
+        let model = ThumbnailRequestHarness(holdRender: false, activated: false)
+        model.onHeld = { held.fulfill() }
+        let window = try mount(model, references: [model.b])
+        defer { model.release(); window.isHidden = true; window.rootViewController = nil }
+        await fulfillment(of: [held], timeout: 5)
+        try await Task.sleep(for: .milliseconds(150))
+        model.release()
+        let recovered = await eventually { model.published[model.b.id] != nil }
+        XCTAssertTrue(recovered, "Initial scope activation must not cancel and strand its first request")
+    }
+    func testLateRetiredRendererCannotAcceptAnotherRenderersSnapshot() async throws {
+        let aReady = expectation(description: "A document served and held")
+        let bReady = expectation(description: "B snapshot ready and held")
+        var releaseA: CheckedContinuation<Void, Never>?
+        var releaseB: CheckedContinuation<Void, Never>?
+        let aPath = "late-a-" + UUID().uuidString
+        let bPath = "late-b-" + UUID().uuidString
+        let aSource = "<body style='background:red'>A</body>"
+        let bSource = "<body style='background:blue'>B</body>"
+        let a = Task {
+            await CompanionHTMLThumbnail.render(path: aPath, source: aSource, dark: false, timeout: 15,
+                afterAdmission: { coordinator in
+                    while !coordinator.document.served || coordinator.webView?.isLoading != false {
+                        if coordinator.retired { return }
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                    aReady.fulfill()
+                    await withCheckedContinuation { releaseA = $0 }
+                })
+        }
+        defer { releaseA?.resume(); releaseB?.resume(); a.cancel() }
+        await fulfillment(of: [aReady], timeout: 5)
+        let foreground = CompanionHTMLSandbox.Coordinator(stopped: { XCTFail($0) })
+        let foregroundView = CompanionHTMLSandbox.makeWebView(coordinator: foreground)
+        foreground.retire() // Human preview relinquishes admission before B starts.
+        defer { withExtendedLifetime(foregroundView) {} }
+        let b = Task {
+            await CompanionHTMLThumbnail.render(path: bPath, source: bSource, dark: false, timeout: 15,
+                afterSnapshot: {
+                    bReady.fulfill()
+                    await withCheckedContinuation { releaseB = $0 }
+                })
+        }
+        defer { b.cancel() }
+        await fulfillment(of: [bReady], timeout: 5)
+        releaseA?.resume(); releaseA = nil
+        let late = await a.value
+        XCTAssertNil(late, "Retired A must never accept B's bytes")
+        XCTAssertNil(CompanionHTMLThumbnail.cache[CompanionHTMLThumbnail.key(path: aPath, source: aSource, dark: false)])
+        releaseB?.resume(); releaseB = nil
+        let current = await b.value
+        XCTAssertNotNil(current)
+        XCTAssertEqual(CompanionHTMLThumbnail.cache[CompanionHTMLThumbnail.key(path: bPath, source: bSource, dark: false)], current)
+    }
+    private func eventually(_ predicate: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            if predicate() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return predicate()
+    }
+    private func mount(_ model: ThumbnailRequestHarness, references: [CompanionContentReference]) throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = UIHostingController(rootView: ThumbnailRequestHarnessView(model: model, references: references))
+        window.makeKeyAndVisible()
+        return window
+    }
+}
+
+@Observable @MainActor private final class ThumbnailRequestHarness {
+    let a = CompanionContentReference.file("a.html")
+    let b = CompanionContentReference.file("b.html")
+    let holdRender: Bool
+    var state = CompanionHTMLThumbnailState()
+    var published: [String: Data] = [:]
+    var onHeld: () -> Void = {}
+    private var held: CheckedContinuation<Void, Never>?
+    private var didHold = false
+    init(holdRender: Bool, activated: Bool) {
+        self.holdRender = holdRender
+        if activated { state.activate("fixture") }
+    }
+    var binding: Binding<CompanionHTMLThumbnailState> { Binding(get: { self.state }, set: { self.state = $0 }) }
+    func release() { let continuation = held; held = nil; continuation?.resume() }
+    private func hold(_ reference: CompanionContentReference, duringRender: Bool) async {
+        guard reference == b, holdRender == duringRender, !didHold else { return }
+        didHold = true; onHeld()
+        await withCheckedContinuation { held = $0 }
+    }
+    var presenter: CompanionContentPresenter {
+        .init(richContentAvailable: true, open: { _ in }, loadHTMLThumbnail: { reference, dark in
+            let result = await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
+                scope: "fixture", state: self.binding, isCurrent: { true }, read: {
+                    await self.hold(reference, duringRender: false)
+                    return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
+                }, render: { _, _, _ in
+                    await self.hold(reference, duringRender: true)
+                    return Data([7])
+                })
+            if !Task.isCancelled, let result { self.published[reference.id] = result }
+            return result
+        }, htmlReady: state.ready, htmlRevision: state.revision)
+    }
+}
+
+@MainActor private struct ThumbnailRequestHarnessView: View {
+    let model: ThumbnailRequestHarness
+    let references: [CompanionContentReference]
+    var body: some View {
+        ScrollView {
+            VStack {
+                ForEach(references) { CompanionContentChip(reference: $0, presenter: model.presenter) }
+            }
+        }
+        .companionHTMLThumbnailScope("fixture", state: model.binding)
+    }
+}
