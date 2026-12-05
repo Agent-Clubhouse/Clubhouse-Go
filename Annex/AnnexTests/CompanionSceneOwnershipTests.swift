@@ -11,7 +11,7 @@ import Darwin
     func testBackgroundFlushesTheLatestDraftBeforeSuspensionAndReload() async throws {
         let suite = "go-draft-background-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let clock = AnnexManualClock(origin: Date(timeIntervalSince1970: 0))
+        let clock = ClubhouseGo.AnnexManualClock(origin: Date(timeIntervalSince1970: 0))
         let persistence = SceneDraftPersistence()
         let store = CompanionStore(service: CompanionPreviewService(), draftPersistence: persistence, clock: clock.clock)
         let preferences = CompanionPreferences(defaults: defaults)
