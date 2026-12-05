@@ -40,6 +40,12 @@ function frame(opcode, payload) {
 const closes = [];
 // How each WebSocket ended at the peer, so a missing close frame can be told from one that never arrived.
 const endings = [];
+const closeWaiters = new Set();
+function publishPeerCompletion() {
+  if (!endings.some(e => e.event === 'close')) return;
+  for (const complete of closeWaiters) complete();
+  closeWaiters.clear();
+}
 const server = https.createServer({ cert, key, requestCert: true, rejectUnauthorized: false }, (req, res) => {
   if (req.url === '/hold-command') { req.resume(); return; }
   if (req.url === '/trace') {
@@ -70,7 +76,10 @@ server.on('upgrade', (req, socket, head) => {
   let closeFrame = false;
   const openedAt = performance.now();
   socket.on('end', () => endings.push({ event: 'end', closeFrame, buffered: buffer.length, headBytes, ms: performance.now() - openedAt }));
-  socket.on('close', (hadError) => endings.push({ event: 'close', closeFrame, hadError, buffered: buffer.length, headBytes, ms: performance.now() - openedAt }));
+  socket.on('close', (hadError) => {
+    endings.push({ event: 'close', closeFrame, hadError, buffered: buffer.length, headBytes, ms: performance.now() - openedAt });
+    publishPeerCompletion();
+  });
   function parse() {
     for (;;) {
       if (buffer.length < 2) return;
@@ -127,6 +136,16 @@ const collector = http.createServer((req, res) => {
   req.resume();
   req.on('end', () => {
     switch (req.url) {
+      case '/close-completion': {
+        const complete = () => {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ closes, endings }));
+        };
+        res.on('close', () => closeWaiters.delete(complete));
+        closeWaiters.add(complete);
+        publishPeerCompletion();
+        break;
+      }
       case '/closes': res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(closes)); break;
       case '/endings': res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(endings)); break;
       case '/ok': res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ partialSuccess: { rejectedSpans: 2 } })); break;
