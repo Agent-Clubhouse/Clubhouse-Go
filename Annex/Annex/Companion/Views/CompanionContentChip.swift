@@ -46,6 +46,11 @@ struct CompanionContentChipDetails {
 struct CompanionContentChip: View {
     let reference: CompanionContentReference
     let presenter: CompanionContentPresenter
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var htmlThumbnail: Data?
+    @State private var htmlSize: String?
+    @State private var visible = false
+    private var isHTML: Bool { ["html", "htm"].contains((reference.label as NSString).pathExtension.lowercased()) }
     @State private var requested = false
     @State private var loading = false
     private var detail: CompanionContentChipDetails? { presenter.details[reference.id] }
@@ -53,8 +58,8 @@ struct CompanionContentChip: View {
         HStack(spacing: 8) {
             Button { presenter.open(reference) } label: {
                 HStack(spacing: 10) {
-                    if let bytes = detail?.thumbnail, let image = UIImage(data: bytes) {
-                        Image(uiImage: image).resizable().scaledToFit().frame(width: 48, height: 48)
+                    if let bytes = htmlThumbnail ?? detail?.thumbnail, let image = UIImage(data: bytes) {
+                        Image(uiImage: image).resizable().scaledToFit().frame(width: htmlThumbnail == nil ? 48 : 120, height: htmlThumbnail == nil ? 48 : 160)
                             .accessibilityIdentifier("companion-content-thumbnail").accessibilityHidden(true)
                     } else {
                         Image(systemName: reference.id.hasPrefix("image:") ? "photo" : "doc.text")
@@ -62,17 +67,18 @@ struct CompanionContentChip: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(reference.label).font(.subheadline).lineLimit(2)
-                        Text("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)) • \(detail?.status ?? "Size not loaded")")
+                        Text("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)) • \(htmlSize ?? detail?.status ?? "Size not loaded")")
                             .font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+                        if htmlThumbnail != nil { Text(presenter.computerName).font(.caption).foregroundStyle(.secondary) }
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(minHeight: 44).frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.bordered)
-            .accessibilityLabel(reference.label)
-            .accessibilityValue("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)), \(detail?.status ?? "Size not loaded")")
+            .accessibilityLabel(htmlThumbnail == nil ? reference.label : "Preview of \(reference.label)")
+            .accessibilityValue("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)), \(htmlSize ?? detail?.status ?? "Size not loaded")")
             .accessibilityHint("Opens the shared file preview")
             .accessibilityIdentifier("companion-content-link")
-            if detail == nil {
+            if detail == nil && !isHTML {
                 Button { requested = true } label: {
                     if loading { ProgressView() } else { Image(systemName: "arrow.down.circle") }
                 }
@@ -80,8 +86,28 @@ struct CompanionContentChip: View {
                 .accessibilityLabel("Load details for \(reference.label)")
                 .accessibilityHint("Fetches a bounded preview from your desktop for size and thumbnail")
                 .accessibilityIdentifier("companion-content-details")
-            } else { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
+            } else if !isHTML { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
         }
+        .background {
+            GeometryReader { geometry in
+                Color.clear
+                    .onChange(of: geometry.frame(in: .global), initial: true) { _, frame in
+                        visible = frame.intersects(UIScreen.main.bounds) && !frame.isEmpty
+                    }
+            }
+        }
+        .task(id: "\(visible):\(colorScheme):\(reference.id):\(presenter.htmlRevision)") {
+            guard isHTML, visible else { return }
+            htmlThumbnail = nil
+            guard let content = await presenter.loadHTML(reference), !Task.isCancelled,
+                  !content.truncated, !content.tooLarge, CompanionHTMLPreviewPolicy.isHTML(content),
+                  let source = content.text, source.utf8.count <= CompanionHTMLThumbnail.maximumSourceBytes else { return }
+            htmlSize = content.sizeLabel
+            let bytes = await CompanionHTMLThumbnail.render(path: reference.id, source: source, dark: colorScheme == .dark)
+            guard !Task.isCancelled else { return }
+            htmlThumbnail = bytes
+        }
+        .onDisappear { visible = false; htmlThumbnail = nil }
         // No automatic content fetch in the transcript's non-lazy VStack.
         .task(id: requested) {
             guard requested else { return }

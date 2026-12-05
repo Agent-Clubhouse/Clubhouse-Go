@@ -16,6 +16,9 @@ struct CompanionContentPresenter {
     var details: [String: CompanionContentChipDetails] = [:]
     var loadDetails: @MainActor (CompanionContentReference) async -> Void = { _ in }
     /// The bytes for an image in a user message, for its inline thumbnail.
+    var loadHTML: @MainActor (CompanionContentReference) async -> CompanionContent? = { _ in nil }
+    var htmlRevision = 0
+    var computerName: String = "Desktop"
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
 }
 
@@ -47,6 +50,9 @@ private struct CompanionContentPreviews: ViewModifier {
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
+    private struct HTMLRead { var content: CompanionContent? }
+    @State private var htmlReads: [String: HTMLRead] = [:]
+    @State private var htmlRevision = 0
     @State private var detailsLoading = false
     @State private var detailsEpoch = UUID()
     @State private var fullEvent: CompanionEventReference?
@@ -85,6 +91,23 @@ private struct CompanionContentPreviews: ViewModifier {
                         if details.count >= 24 { details.removeAll() }
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
+                                                             loadHTML: { reference in
+                    if let read = htmlReads[reference.id] { return read.content }
+                    // A saturated conversation falls back without further reads. At most 12 MiB of source.
+                    guard htmlReads.count < 24 else { return nil }
+                    htmlReads[reference.id] = HTMLRead()
+                    let epoch = detailsEpoch
+                    let result = try? await store.content(reference, target: target, contentRoots: archiveRoots)
+                    guard !Task.isCancelled, epoch == detailsEpoch else { return nil }
+                    let admitted = result.flatMap { value -> CompanionContent? in
+                        guard !value.truncated, !value.tooLarge, let text = value.text,
+                              text.utf8.count <= CompanionHTMLThumbnail.maximumSourceBytes else { return nil }
+                        return value
+                    }
+                    htmlReads[reference.id] = HTMLRead(content: admitted)
+                    htmlRevision += 1
+                    return admitted
+                }, htmlRevision: htmlRevision, computerName: store.host(for: target)?.name ?? "Desktop",
                                                              loadImage: { await store.imageData($0, target: target) }))
             #if DEBUG
             .overlay(alignment: .topTrailing) {
@@ -102,6 +125,15 @@ private struct CompanionContentPreviews: ViewModifier {
                       previous.sessionID == current.sessionID, previous.roots != current.roots else { return }
                 store.retireFileStatScope(previous)
             }
+            .onChange(of: completedHTMLPaths) { previous, current in
+                for (event, paths) in current where previous[event] != paths {
+                    for path in paths {
+                        htmlReads.removeValue(forKey: CompanionContentReference.file(path).id)
+                        htmlReads.removeValue(forKey: CompanionContentReference.link(path).id)
+                    }
+                }
+                htmlRevision += 1
+            }
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -116,7 +148,20 @@ private struct CompanionContentPreviews: ViewModifier {
                     .interactiveDismissDisabled(false)
             }
     }
+    private var completedHTMLPaths: [String: [String]] {
+        var result: [String: [String]] = [:]
+        for item in store.conversation(for: target).items {
+            guard case .tool(let tool) = item, tool.state == .completed else { continue }
+            let paths = tool.images.compactMap { reference -> String? in
+                guard case .file(let path) = reference else { return nil }
+                return path
+            }
+            if !paths.isEmpty { result[tool.id] = paths }
+        }
+        return result
+    }
     private func invalidateDetails() {
+        htmlReads.removeAll(); htmlRevision += 1
         detailsEpoch = UUID()
         details.removeAll()
         selected = nil

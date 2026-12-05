@@ -1,0 +1,58 @@
+import SwiftUI
+import WebKit
+import CryptoKit
+
+/// Transient, bounded snapshots. No source or WebKit instance survives a render.
+@MainActor enum CompanionHTMLThumbnail {
+    static let maximumSourceBytes = 512 * 1024
+    private(set) static var cache: [String: Data] = [:]
+    private static var active: UUID?
+    private static var snapshot: Data?
+    static func key(path: String, source: String, dark: Bool) -> String {
+        path + ":" + String(dark) + ":" + SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    static func remember(_ bytes: Data, for key: String) {
+        guard bytes.count <= 64 * 1024 else { return }
+        if cache.count >= 24 { cache.removeAll(keepingCapacity: true) }
+        cache[key] = bytes
+    }
+    static func render(path: String, source: String, dark: Bool, timeout: TimeInterval = 4) async -> Data? {
+        guard source.utf8.count <= maximumSourceBytes, timeout > 0 else { return nil }
+        let key = key(path: path, source: source, dark: dark)
+        if let hit = cache[key] { return hit }
+        let deadline = Date().addingTimeInterval(timeout)
+        while active != nil {
+            guard !Task.isCancelled, Date() < deadline else { return nil }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
+        }
+        guard !Task.isCancelled else { return nil }
+        // Recheck after admission: another visible card may have populated this entry.
+        if let hit = cache[key] { return hit }
+        let token = UUID(); active = token; snapshot = nil
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in })
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator, scripts: false)
+        view.frame = CGRect(x: 0, y: 0, width: 390, height: 640)
+        view.overrideUserInterfaceStyle = dark ? .dark : .light
+        defer { coordinator.retire(); active = nil; snapshot = nil }
+        coordinator.update(source: source, remote: false)
+        // The scheme handler reports receipt, then native loading must finish before snapshotting.
+        while !coordinator.document.served || view.isLoading {
+            guard !Task.isCancelled, !coordinator.retired, Date() < deadline else { return nil }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
+        }
+        let configuration = WKSnapshotConfiguration()
+        configuration.rect = view.bounds
+        configuration.snapshotWidth = 195
+        view.takeSnapshot(with: configuration) { image, _ in
+            guard active == token else { return }
+            snapshot = image?.jpegData(compressionQuality: 0.65)
+        }
+        while snapshot == nil {
+            guard !Task.isCancelled, !coordinator.retired, Date() < deadline else { return nil }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
+        }
+        guard let bytes = snapshot, bytes.count <= 64 * 1024 else { return nil }
+        remember(bytes, for: key)
+        return bytes
+    }
+}
