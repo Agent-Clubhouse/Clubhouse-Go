@@ -39,6 +39,40 @@ nonisolated struct CompanionSlashToken: Sendable, Equatable {
     var query: String
 }
 
+/// One retained draft and caret, not one allocation/scan for every consumer in the view body.
+/// Plain values only; no editing handles or callbacks. See docs/isolated-deinit.md.
+@MainActor final class CompanionSlashTokenCache {
+    nonisolated deinit {}
+    enum Caret: Equatable {
+        case end
+        case selection(Range<String.Index>)
+        case unavailable
+    }
+    private var text: CompanionComposerText?
+    private var caret: Caret?
+    private var value: CompanionSlashToken?
+    private(set) var computationCount = 0
+
+    func token(in text: String, caret: Caret) -> CompanionSlashToken? {
+        let exact = CompanionComposerText(text: text)
+        if self.text == exact, self.caret == caret { return value }
+        self.text = exact
+        self.caret = caret
+        computationCount += 1
+        let offset: Int
+        switch caret {
+        case .end: offset = text.count
+        case .selection(let range):
+            guard range.isEmpty, range.lowerBound <= text.endIndex,
+                  let index = String.Index(range.lowerBound, within: text) else { value = nil; return nil }
+            offset = text.distance(from: text.startIndex, to: index)
+        case .unavailable: value = nil; return nil
+        }
+        value = CompanionSlashMenu.token(in: text, caret: offset)
+        return value
+    }
+}
+
 nonisolated enum CompanionSlashMenu {
     /// The desktop shows up to 8.
     static let limit = 8

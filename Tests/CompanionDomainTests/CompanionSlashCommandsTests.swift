@@ -21,6 +21,31 @@ private func token(_ marked: String) -> CompanionSlashToken? {
 }
 
 struct CompanionSlashTokenTests {
+    @MainActor @Test func repeatedBodyConsumersComputeOncePerDraftOrCaretChange() {
+        let cache = CompanionSlashTokenCache()
+        var text = "/c"
+        for _ in 0..<7 { #expect(cache.token(in: text, caret: .end)?.query == "c") }
+        #expect(cache.computationCount == 1)
+        text += "o"
+        for _ in 0..<7 { #expect(cache.token(in: text, caret: .end)?.query == "co") }
+        #expect(cache.computationCount == 2)
+        let middle = text.index(after: text.startIndex)
+        for _ in 0..<7 { #expect(cache.token(in: text, caret: .selection(middle..<middle))?.query == "") }
+        #expect(cache.computationCount == 3)
+        #expect(cache.token(in: text, caret: .selection(text.startIndex..<text.endIndex)) == nil)
+        #expect(cache.token(in: text, caret: .unavailable) == nil)
+        #expect(cache.computationCount == 5)
+    }
+
+    @MainActor @Test func cachedTokensPreserveUnicodeAndExactDraftReplacement() {
+        let cache = CompanionSlashTokenCache()
+        for text in ["👩🏽‍💻 /ré", "👩🏽‍💻 /re\u{301}", "👩🏽‍💻 /re\u{301}", "no /usr/bin", "🙂 /"] {
+            #expect(cache.token(in: text, caret: .end) == CompanionSlashMenu.token(in: text, caret: text.count))
+        }
+        #expect(cache.computationCount == 4, "Canonical equality must not reuse offsets/query from different bytes")
+        #expect(CompanionComposerText(text: "é") != CompanionComposerText(text: "e\u{301}"))
+    }
+
     @Test func aSlashWordAtTheStartOrAfterWhitespaceIsAToken() {
         #expect(token("/|") == .init(start: 0, end: 1, query: ""))
         #expect(token("/com|") == .init(start: 0, end: 4, query: "com"))

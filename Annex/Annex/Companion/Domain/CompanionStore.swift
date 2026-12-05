@@ -30,9 +30,11 @@ import Observation
         return (eligible.first { $0.id == projectLinksSourceID } ?? eligible.first)?.projectLinks
     }
     /// The agent on screen. A conversation left stale by a resync reloads here, once its desktop can serve history.
-    var selection: CompanionTarget? { didSet { if selection != oldValue { reloadSelectionIfStale() } } }
+    var selection: CompanionTarget? {
+        didSet { if selection != oldValue { flushDrafts(); reloadSelectionIfStale() } }
+    }
     var drafts: [CompanionTarget: String] = [:] {
-        didSet { draftPersistence?.save(drafts) }
+        didSet { persistDraftChanges(from: oldValue) }
     }
     /// Images picked for each agent's next message. Kept for this session only, not across launches.
     var attachmentDrafts: [CompanionTarget: [CompanionImageAttachment]] = [:]
@@ -131,6 +133,11 @@ import Observation
     var fullReviewFailures: [CompanionTarget: [String: String]] = [:]
     @ObservationIgnored private let service: any CompanionService
     @ObservationIgnored private let draftPersistence: (any CompanionDraftPersistence)?
+    @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var draftSaveGeneration: UInt64 = 0
+    @ObservationIgnored private var draftsNeedSaving = false
+    @ObservationIgnored private var draftEditTarget: CompanionTarget?
+    @ObservationIgnored private var didRestoreDrafts = false
     @ObservationIgnored private let finishedPersistence: (any CompanionFinishedPersistence)?
     @ObservationIgnored private var listeningTask: Task<Void, Never>?
     private var isShutDown = false
@@ -174,6 +181,7 @@ import Observation
         self.finishedPersistence = finishedPersistence
         self.drafts = draftPersistence?.load() ?? [:]
         self.finishedRuns = finishedPersistence?.load() ?? .init()
+        self.didRestoreDrafts = true
     }
 
     func start() {
@@ -187,7 +195,65 @@ import Observation
         }
     }
 
-    func stop() { listeningTask?.cancel(); listeningTask = nil }
+    /// Native edits identify their target, avoiding a scan of unrelated long drafts.
+    func setDraft(_ text: String?, for target: CompanionTarget) {
+        let previous = draftEditTarget
+        draftEditTarget = target
+        defer { draftEditTarget = previous }
+        drafts[target] = text
+    }
+
+    private func persistDraftChanges(from previous: [CompanionTarget: String]) {
+        // @Observable routes the initializer's assignment through the property observer too.
+        // Restoring a snapshot is a read, not a new edit to journal or debounce.
+        guard didRestoreDrafts, let draftPersistence else { return }
+        var changed = false
+        if let target = draftEditTarget {
+            if let before = previous[target], let after = drafts[target], before.utf8.elementsEqual(after.utf8) { return }
+            if previous[target] == nil, drafts[target] == nil { return }
+            draftPersistence.record(drafts[target], for: target)
+            changed = true
+        } else {
+            // Preserve the dictionary API for bulk replacement and DEBUG fixtures.
+            for (target, text) in drafts where previous[target]?.utf8.elementsEqual(text.utf8) != true {
+                draftPersistence.record(text, for: target)
+                changed = true
+            }
+            for target in previous.keys where drafts[target] == nil { draftPersistence.record(nil, for: target); changed = true }
+        }
+        if changed { scheduleDraftSave() }
+    }
+
+    /// Journal every edit immediately; encode the whole dictionary only after a pause.
+    private func scheduleDraftSave() {
+        guard draftPersistence != nil else { return }
+        draftsNeedSaving = true
+        draftSaveTask?.cancel()
+        draftSaveGeneration &+= 1
+        let generation = draftSaveGeneration
+        let clock = clock
+        draftSaveTask = Task { [weak self] in
+            do {
+                try Task.checkCancellation()
+                try await clock.sleep(.milliseconds(500))
+            } catch { return }
+            guard !Task.isCancelled, let self, self.draftSaveGeneration == generation else { return }
+            self.flushDrafts()
+        }
+    }
+
+    /// Synchronous durability boundary: backgrounding, leaving a chat, sending, or stopping.
+    /// Read the current dictionary here so a canceled timer can never write an older draft.
+    func flushDrafts() {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        draftSaveGeneration &+= 1
+        guard draftsNeedSaving else { return }
+        draftsNeedSaving = false
+        draftPersistence?.save(drafts)
+    }
+
+    func stop() { flushDrafts(); listeningTask?.cancel(); listeningTask = nil }
 
     func shutdown() {
         isShutDown = true
@@ -658,7 +724,8 @@ import Observation
                                        timestamp: Date(), delivery: .sending, clientCommandID: commandID,
                                        images: attachments.map { .init(id: $0.id, mimeType: $0.mimeType, width: $0.width, height: $0.height, local: $0.bytes) })
         conversations[target, default: .init()].items.append(.message(message))
-        drafts[target] = ""
+        setDraft("", for: target)
+        flushDrafts()
         attachmentDrafts[target] = nil
         let dispatcher = isDispatcher(target)
         let sleeping = agent(for: target).map { $0.capabilities.contains(.wake) && ($0.status == .sleeping || $0.status == .stopped) } == true
@@ -666,7 +733,8 @@ import Observation
         if let refusal = await submit(message, to: target, wakeChoice: firstMessageChoice), dispatcher || sleeping || wakeChoice != nil {
             // A session can end after the button was enabled, including while a send is in flight.
             // Keep newer typing; a definitive refusal restores the submitted draft for editing.
-            if (drafts[target] ?? "").isEmpty { drafts[target] = draft }
+            if (drafts[target] ?? "").isEmpty { setDraft(draft, for: target) }
+            flushDrafts()
             let current = attachmentDrafts[target] ?? []
             let restored = Set(attachments.map(\.id))
             attachmentDrafts[target] = attachments + current.filter { !restored.contains($0.id) }
@@ -1933,7 +2001,7 @@ import Observation
     func wake(_ target: CompanionTarget, message: String, choice: CompanionWakeChoice? = nil) async {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, host(for: target)?.connection.canOperate == true else { return }
-        drafts[target] = text
+        setDraft(text, for: target)
         if let choice { wakeMessageChoices[target] = choice }
         selection = target
         await load(target)
