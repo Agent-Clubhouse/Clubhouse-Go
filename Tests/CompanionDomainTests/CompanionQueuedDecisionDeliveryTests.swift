@@ -472,6 +472,43 @@ import Testing
         #expect(queue.pending.isEmpty)
     }
 
+    @Test(arguments: ["catalog", "host"], [false, true])
+    func removalAndSameContextReappearanceCannotReviveAnOlderSwipe(removal: String, refusedDirectAnswer: Bool) async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        let clock = AnnexManualClock()
+        let (events, signal) = AsyncStream<CompanionDecisionResponseOutcome>.makeStream()
+        defer { signal.finish() }
+        var commits = events.makeAsyncIterator()
+        let queue = queue(store, clock: clock, signal: signal)
+        queue.schedule(pending(allowing: true))
+        await clock.waitForSleepers()
+        if refusedDirectAnswer {
+            service.responseError = CompanionServiceError.rejected("Direct Deny refused")
+            #expect(await store.respond(approval, option: deny, target: target) == .attempted)
+            service.responseError = nil
+            store.dismissError(for: target)
+        }
+        if removal == "catalog" {
+            var omitted = host()
+            omitted.hasLoadedCatalog = true
+            omitted.projects[0].agents = []
+            store.apply(.hosts([omitted]))
+        } else { store.apply(.hosts([])) }
+        #expect(store.agent(for: target) == nil)
+        #expect(store.conversation(for: target).items.isEmpty)
+        store.apply(.hosts([host()]))
+        await refresh(store, service: service, approval: approval)
+        #expect(store.canOperate(target), "Reappearance is fully usable with the original epoch/session/payload")
+        clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .notSent(.requestChanged))
+        #expect(service.responses.map(\.optionID) == (refusedDirectAnswer ? [deny.id] : []), "Removal irreversibly retires the old Allow")
+        #expect(queue.pending.isEmpty)
+        let fresh = store.decisionPresentation(.approval(approval), target: target)
+        #expect(await store.respond(fresh, option: allow) == .attempted, "A fresh human answer after reappearance is still allowed")
+        #expect(service.responses.map(\.optionID) == (refusedDirectAnswer ? [deny.id, allow.id] : [allow.id]))
+    }
+
     @Test func timerDoesNotCancelTheTaskThatCommitsTheDecision() async {
         let clock = AnnexManualClock()
         let (events, signal) = AsyncStream<Bool>.makeStream()
