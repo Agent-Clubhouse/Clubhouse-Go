@@ -23,14 +23,16 @@ import SwiftUI
             didRead(content)
             if let source = content.text {
                 result.hash = CompanionHTMLThumbnail.key(path: reference.id, source: source, dark: dark)
-                if (content.size ?? source.utf8.count) > CompanionHTMLThumbnail.maximumSourceBytes || source.utf8.count > CompanionHTMLThumbnail.maximumSourceBytes {
-                    result.status = .overCap
-                } else if content.truncated || content.tooLarge || !content.permitsScriptedHTML || !CompanionHTMLPreviewPolicy.isHTML(content) {
-                    result.status = .rejected
-                } else {
-                    result.snapshot = await render(reference.id, source, dark)
-                    result.status = result.snapshot == nil ? .failed : .rendered
-                }
+            }
+            // Metadata refusals are permanent even when the bounded reader returns no source.
+            if (content.size ?? 0) > CompanionHTMLThumbnail.maximumSourceBytes ||
+                (content.text?.utf8.count ?? 0) > CompanionHTMLThumbnail.maximumSourceBytes {
+                result.status = .overCap
+            } else if content.truncated || content.tooLarge || !content.permitsScriptedHTML || !CompanionHTMLPreviewPolicy.isHTML(content) {
+                result.status = .rejected
+            } else if let source = content.text {
+                result.snapshot = await render(reference.id, source, dark)
+                result.status = result.snapshot == nil ? .failed : .rendered
             }
         }
         guard !Task.isCancelled, isCurrent(), state.wrappedValue.owns(operation) else { return nil }
