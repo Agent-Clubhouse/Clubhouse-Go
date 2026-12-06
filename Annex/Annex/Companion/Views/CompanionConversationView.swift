@@ -38,6 +38,7 @@ struct CompanionConversationView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionOpenAgent) private var openAgent
+    @Environment(\.companionOpenDispatcher) private var openDispatcher
     @Environment(\.companionAgentSettings) private var agentSettings
     @Environment(\.companionSendFeedback) private var sendFeedback
 
@@ -196,10 +197,12 @@ struct CompanionConversationView: View {
             if showsActions {
                 // A semantic reservation avoids the native Back/blank-item AX snapshot stall on iOS 26.
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Header alignment", systemImage: "circle") {}
+                    HStack(spacing: 0) {
+                        headerLeadingControl
+                        Spacer(minLength: 0)
+                    }
                         .frame(width: headerLeadingReservation, height: 44)
-                        .hidden()
-                        // Keep measurement outside the hidden content so UIKit lays out the measuring UIView.
+                        // Keep measurement outside the content, including the hidden alignment fallback.
                         .background {
                             CompanionToolbarIdentityCenter { frame, width in
                                 recordHeaderSide(frame, barWidth: width, leading: true)
@@ -207,7 +210,6 @@ struct CompanionConversationView: View {
                                 observeHeader(.leading, frame, barWidth: width, availableWidth: available.size.width)
                             }
                         }
-                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
                 .sharedBackgroundVisibility(.hidden)
                 // Identity and actions draw their own palette cards, independently of native bar glass.
@@ -369,6 +371,27 @@ struct CompanionConversationView: View {
             }
             .environment(\.companionComposerCompactHeight, compactHeight)
             .modifier(CompanionOfferedWidth())
+        }
+    }
+
+    @ViewBuilder private var headerLeadingControl: some View {
+        if let openDispatcher, !agent.isDispatcher, !store.isDispatcher(target) {
+            Button(action: openDispatcher) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .companionToolbarSecondary()
+            .companionFloatingSurface(Circle(), interactive: true)
+            .accessibilityLabel("Dispatcher")
+            .accessibilityHint("Opens your Dispatcher conversation")
+            .accessibilityIdentifier("companion-chat-dispatcher")
+        } else {
+            Button("Header alignment", systemImage: "circle") {}
+                .frame(width: 44, height: 44)
+                .hidden()
+                .allowsHitTesting(false).accessibilityHidden(true)
         }
     }
 

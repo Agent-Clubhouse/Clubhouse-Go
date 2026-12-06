@@ -88,6 +88,7 @@ struct CompanionRootView: View {
         .companionTheme(preferences.sharedTheme(hosts: store.hosts))
         .environment(\.companionHelperLabels, Dictionary(uniqueKeysWithValues: store.hosts.map { ($0.id, $0.helperRoutingLabels) }))
         .environment(\.companionOpenAgent) { target in open(target) }
+        .environment(\.companionOpenDispatcher, navigation.dispatcherDesktops.isEmpty ? nil : openDispatcherFromHeader)
         .environment(\.companionAgentSettings, .init(canOpen: { [store] in store.canEditSettings($0) }, open: { settingsTarget = $0 },
                                                       openDetails: { detailsTarget = $0 }))
         .environment(\.companionAgentWake, .init(choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
@@ -261,6 +262,13 @@ struct CompanionRootView: View {
         navigation.open(target, hosts: store.hosts)
         mirrorSelection()
         preferences.lastHostID = target.hostID
+    }
+
+    private func openDispatcherFromHeader() {
+        guard !navigation.dispatcherDesktops.isEmpty else { return }
+        navigation.select(.dispatcher)
+        mirrorSelection()
+        CompanionUIActions.record(.messageDispatcher, on: .conversation)
     }
 
     private func mirrorSelection() {
