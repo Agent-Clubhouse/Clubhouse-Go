@@ -154,6 +154,54 @@ import Testing
         store.shutdown()
     }
 
+    @Test func repeatedReplacementsAndMissingRepliesHaveABoundedRequestBudget() async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "repeated-missing.md"
+        service.suspended = true
+        var finished = false
+        let mounted = Task { await store.requestFileStats([path], in: scope); finished = true }
+        while service.reply == nil { await Task.yield() }
+        for sequence in 1...8 {
+            store.apply(.timeline(target, items: [.message(.init(id: "replacement-\(sequence)", role: .assistant, text: path))],
+                                  sequence: sequence, reset: true, sessionID: service.sessionID))
+            service.reply?.resume(returning: []); service.reply = nil
+            while service.reply == nil && !finished { await Task.yield() }
+            if finished { break }
+        }
+        service.suspended = false
+        service.reply?.resume(returning: []); service.reply = nil
+        await mounted.value
+        #expect(service.requests.count <= 3, "Replacement/missing interleaving must not create round-trip-rate stats")
+        #expect(store.confirmedFilePaths(in: scope).isEmpty)
+        store.shutdown()
+    }
+
+    @Test func referenceLossThenAuthoritativeDropCannotMakeAHeldMissDurable() async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "lost-reference.md"
+        var tool = CompanionTool(id: "reference-loss", name: "Write", summary: "Working", output: "`" + path + "`", state: .running)
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = true
+        let mounted = Task { await store.requestFileStats([path], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        tool.output = "Writing is still in progress"
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = false
+        service.missingPaths.insert(path)
+        service.reply?.resume(returning: []); service.reply = nil
+        await mounted.value
+        #expect(!store.confirmedFilePaths(in: scope).contains(path))
+        service.missingPaths.remove(path)
+        store.apply(.timeline(target, items: [.message(.init(id: "later-after-drop", role: .assistant, text: path))],
+                              sequence: 20, reset: true, sessionID: service.sessionID))
+        await store.requestFileStats([path], in: scope)
+        #expect(store.confirmedFilePaths(in: scope).contains(path), "A lost running-tool reference cannot leave a durable missing result")
+        #expect(service.requests.count <= 3)
+        store.shutdown()
+    }
+
     @Test(arguments: [false, true])
     func toolCompletionDoesNotAbandonAnotherVisibleRowsHeldStat(_ cachedMissing: Bool) async throws {
         let (store, service, target) = await fixture()
