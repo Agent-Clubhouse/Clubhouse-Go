@@ -77,7 +77,7 @@ class RuntimeObservationTests(unittest.TestCase):
         self.assertLess(artifacts, observation)
         self.assertLess(observation, upload)
         self.assertIn("continue-on-error: true", workflow[observation:upload])
-        self.assertIn("timeout-minutes: 6", workflow[observation:upload])
+        self.assertIn("timeout-minutes: 2", workflow[observation:upload])
         self.assertIn("build/isolated-deinit-runtime/*.log", workflow[upload:])
         self.assertIn("build/isolated-deinit-runtime/summary.json", workflow[upload:])
 

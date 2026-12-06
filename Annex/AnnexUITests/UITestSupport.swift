@@ -153,6 +153,26 @@ class ReliableUITestCase: XCTestCase {
         return (tabBar.exists ? tabBar.frame.minY : app.frame.maxY) - 12
     }
 
+    /// A hittable List row can still sit partly under navigation or the tab bar.
+    /// Finish bounded native travel before a caller checks or touches the whole row.
+    @discardableResult
+    func scrollToWholeRow(_ row: XCUIElement, in app: XCUIApplication, maxPans: Int = 6,
+                          file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        for _ in 0..<maxPans {
+            checkTimeLeft("fully revealing \(row)", file: file, line: line)
+            let top = app.navigationBars.firstMatch.frame.maxY + 12
+            let bottom = rowContentBottom(in: app)
+            let frame = row.frame
+            if row.exists && row.isHittable && frame.minY >= top && frame.maxY <= bottom { return true }
+            let distance = frame.minY < top ? min(120, max(24, top - frame.minY)) : -min(120, max(24, frame.maxY - bottom))
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)))
+        }
+        return row.exists && row.isHittable
+            && row.frame.minY >= app.navigationBars.firstMatch.frame.maxY + 12
+            && row.frame.maxY <= rowContentBottom(in: app)
+    }
+
     /// These pushed fixture chats hide their tab bar. The navigation bar starts
     /// immediately below the status bar; a fraction of the whole screen can land
     /// in navigation instead on iPad's shorter status bar.

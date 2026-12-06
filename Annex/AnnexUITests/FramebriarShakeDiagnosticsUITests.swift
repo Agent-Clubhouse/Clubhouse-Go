@@ -34,7 +34,7 @@ final class FramebriarShakeDiagnosticsUITests: ReliableUITestCase {
         // Settings states the requirement next to the toggle.
         waitAndTap(app.buttons["Settings"], until: app.navigationBars["Fixture settings"], timeout: 5)
         XCTAssertTrue(scrollTo(app.staticTexts["shake-enrollment-required"], in: app, maxSwipes: 5))
-        app.buttons["Done"].tap()
+        app.buttons["Close"].tap()
         XCTAssertTrue(shake.waitForExistence(timeout: 5))
 
         // Turning shake off from the prompt is honored.
@@ -48,7 +48,7 @@ final class FramebriarShakeDiagnosticsUITests: ReliableUITestCase {
         waitAndTap(app.buttons["Settings"], until: app.navigationBars["Fixture settings"], timeout: 5)
         XCTAssertTrue(scrollTo(toggle, in: app, maxSwipes: 4))
         XCTAssertEqual(toggle.value as? String, "0")
-        app.buttons["Done"].tap()
+        app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["fixture-counters"].label.contains("Queued: 0 · Network: 0"))
     }
 

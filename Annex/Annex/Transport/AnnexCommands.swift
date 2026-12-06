@@ -704,11 +704,8 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public struct Dispatcher: Decodable, Sendable, Equatable {
         public static let defaultProjectID = "__dispatcher__"
         public let version: Int
-        /// The Dispatcher's switch is on (and, on older desktops, the experimental flag too).
+        /// The desktop reports that the Dispatcher is on.
         public let enabled: Bool
-        /// Always true on current desktops, where the flag graduated and the Clubhouse MCP always runs (Clubhouse #2901).
-        /// Older desktops sent false for the experimental flag being off or the Clubhouse MCP being off at app level.
-        public let flagOn: Bool
         /// The desktop runs its New layout, which turning the Dispatcher on also needs. Older drafts don't say: assumed on.
         public let newLayout: Bool
         /// The project id its agent is listed under.
@@ -724,8 +721,8 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
             }
         }
         public let presence: Presence?
-        public init(version: Int = 1, enabled: Bool, flagOn: Bool, newLayout: Bool = true, projectID: String = Self.defaultProjectID, settings: Feature? = nil) {
-            self.version = version; self.enabled = enabled; self.flagOn = flagOn; self.newLayout = newLayout; self.projectID = projectID
+        public init(version: Int = 1, enabled: Bool, newLayout: Bool = true, projectID: String = Self.defaultProjectID, settings: Feature? = nil) {
+            self.version = version; self.enabled = enabled; self.newLayout = newLayout; self.projectID = projectID
             self.settings = settings
             self.presence = nil
         }
@@ -734,13 +731,12 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             version = (try? c.decode(Int.self, forKey: .version)) ?? 0
             enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? false
-            flagOn = (try? c.decode(Bool.self, forKey: .flagOn)) ?? false
             newLayout = (try? c.decode(Bool.self, forKey: .newLayout)) ?? true
             projectID = (try? c.decode(String.self, forKey: .projectId)).flatMap { $0.isEmpty ? nil : $0 } ?? Self.defaultProjectID
             settings = (try? c.decodeIfPresent(Feature.self, forKey: .settings)) ?? nil
             presence = (try? c.decodeIfPresent(Presence.self, forKey: .presence)) ?? nil
         }
-        private enum CodingKeys: String, CodingKey { case version, enabled, flagOn, newLayout, projectId, settings, presence }
+        private enum CodingKeys: String, CodingKey { case version, enabled, newLayout, projectId, settings, presence }
     }
     public let dispatcher: Dispatcher?
     public var supportsDispatcher: Bool { (dispatcher?.version ?? 0) >= 1 }

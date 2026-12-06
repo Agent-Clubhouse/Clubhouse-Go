@@ -7,7 +7,7 @@ import ClubhouseTransport
 #endif
 
 /// Validated v1 metadata; source bytes still require hash, MIME and ImageIO validation.
-nonisolated struct CompanionIconMetadata: Hashable, Sendable {
+nonisolated struct CompanionIconMetadata: Hashable, Codable, Sendable {
     let type: String
     let bytes: Int
     let width: Int
@@ -29,8 +29,8 @@ nonisolated struct CompanionIconMetadata: Hashable, Sendable {
 }
 
 /// Local identity only. The protocol adapter supplies the opaque version; these are not wire fields.
-nonisolated struct CompanionIconReference: Hashable, Sendable {
-    enum Kind: String, Sendable { case agent, project }
+nonisolated struct CompanionIconReference: Hashable, Codable, Sendable {
+    enum Kind: String, Codable, Sendable { case agent, project }
     let host: String
     let kind: Kind
     let id: String
@@ -129,7 +129,10 @@ actor CompanionIconStore {
     }
     func setFetcher(for host: String, _ fetcher: Fetcher?) { fetchers[host] = fetcher }
     func fileURL(for key: CompanionIconReference) -> URL {
-        directory.appendingPathComponent(key.hostDigest, isDirectory: true).appendingPathComponent(key.digest)
+        fileURL(hostDigest: key.hostDigest, imageDigest: key.digest)
+    }
+    private func fileURL(hostDigest: String, imageDigest: String) -> URL {
+        directory.appendingPathComponent(hostDigest, isDirectory: true).appendingPathComponent(imageDigest)
     }
 
     /// Inline data is consumed once; callers retain only the returned key, never its base64 or decoded bytes.
@@ -164,6 +167,14 @@ actor CompanionIconStore {
             evict(); metric()
             return true
         } catch { return false }
+    }
+
+    /// Cached launch chrome never opens a remote request or changes reference authorization.
+    func cachedImage(for key: CompanionIconReference, points: Double) -> CompanionIconImage? {
+        guard !removedHosts.contains(key.host), CompanionIconMetadata.validVersion(key.version) else { return nil }
+        prepare()
+        let pixels = max(1, min(384, Int((points.isFinite ? max(1, min(128, points)) : 32) * 3)))
+        return read(key, pixels: pixels)
     }
 
     func image(for key: CompanionIconReference, points: Double) async -> CompanionIconImage? {
@@ -321,9 +332,12 @@ actor CompanionIconStore {
             while let url = urls?.nextObject() as? URL {
                 guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]), values.isRegularFile == true else { continue }
                 let isDigest: (String) -> Bool = { $0.count == 64 && $0.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }
-                guard isDigest(url.lastPathComponent), isDigest(url.deletingLastPathComponent().lastPathComponent), let bytes = values.fileSize, bytes > 0, bytes <= limits.imageBytes else { try? FileManager.default.removeItem(at: url); continue }
+                guard urls?.level == 2, isDigest(url.lastPathComponent), isDigest(url.deletingLastPathComponent().lastPathComponent), let bytes = values.fileSize, bytes > 0, bytes <= limits.imageBytes else { try? FileManager.default.removeItem(at: url); continue }
                 let access = values.contentModificationDate?.timeIntervalSince1970 ?? 0
-                files[url] = .init(bytes: bytes, access: access); stats.totalBytes += bytes; lastAccess = max(lastAccess, access)
+                // Enumeration can return /private/var aliases for a configured /var URL.
+                // Reconstruct the key exactly as lookups do, retaining the caller's directory.
+                let indexed = fileURL(hostDigest: url.deletingLastPathComponent().lastPathComponent, imageDigest: url.lastPathComponent)
+                files[indexed] = .init(bytes: bytes, access: access); stats.totalBytes += bytes; lastAccess = max(lastAccess, access)
             }
             evict()
         } catch { /* A disk-cache failure cannot affect the host or chat. */ }

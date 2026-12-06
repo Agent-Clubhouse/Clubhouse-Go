@@ -75,7 +75,8 @@ import UIKit
         XCTAssertEqual(firstRows.count, 1, "The loaded native submenu has exactly one first permission action")
         guard backButtons.count == 1, firstRows.count == 1,
               let title = expectedPermissionTitle(sectionFrames: sections.map(\.frame),
-                  back: backButtons[0].frame, firstRow: firstRows[0].frame, pane: nativePane(app)) else {
+                  back: backButtons[0].frame, firstRow: firstRows[0].frame, pane: nativePane(app),
+                  shortAccessTitle: flags.contains("UICTContentSizeCategoryAccessibilityXXXL")) else {
             XCTFail("The native submenu's loaded top must distinguish an absent section from an ambiguous or clipped one: \(app.debugDescription)")
             return app
         }
@@ -85,7 +86,9 @@ import UIKit
         XCTAssertEqual(entryTitle, title, "The captured entry and presented permission section must agree")
         XCTAssertEqual(backButtons[0].label, title, "The native back title must match the independently classified section")
         print("PERMISSION_MENU_LAYOUT sectionCount=\(sections.count) expectedBackTitle=\(title) keyboard=\(String(describing: visibleKeyboardFrame(app)))")
-        if title == "Permissions" {
+        if title == "Access" {
+            XCTAssertEqual(entryTitle, "Access", "Accessibility menus keep #756’s short top-level Access title")
+        } else if title == "Permissions" {
             XCTAssertEqual(entryTitle, "Permissions", "The section-free compact menu names the permission context")
             // Native title-only layout trades the entry's current-level subtitle
             // for room. The circle above names it; the checked row below shows it.
@@ -124,7 +127,7 @@ import UIKit
 
     // Classify the loaded section, never a keyboard notification or either title.
     // A missing heading only proves compact layout when no heading-sized gap is hidden above the first row.
-    private func expectedPermissionTitle(sectionFrames: [CGRect], back: CGRect, firstRow: CGRect, pane: CGRect) -> String? {
+    private func expectedPermissionTitle(sectionFrames: [CGRect], back: CGRect, firstRow: CGRect, pane: CGRect, shortAccessTitle: Bool = false) -> String? {
         guard ([pane, back, firstRow] + sectionFrames).allSatisfy({ frame in
             frame.minX.isFinite && frame.minY.isFinite && frame.width.isFinite && frame.height.isFinite
                 && frame.width > 0 && frame.height > 0
@@ -135,10 +138,10 @@ import UIKit
             let section = sectionFrames[0]
             guard pixelContains(pane, section), section.minY >= back.maxY - 1,
                   section.maxY <= firstRow.minY + 1 else { return nil }
-            return "Auto-accept edits"
+            return shortAccessTitle ? "Access" : "Auto-accept edits"
         }
         guard sectionFrames.isEmpty, firstRow.minY - back.maxY <= 20 else { return nil }
-        return "Permissions"
+        return shortAccessTitle ? "Access" : "Permissions"
     }
 
     func testNativePermissionContextRejectsUnloadedClippedAndCrossedLayouts() {
@@ -151,6 +154,16 @@ import UIKit
         let roomyTitle = expectedPermissionTitle(sectionFrames: [section], back: back, firstRow: roomyRow, pane: pane)
         XCTAssertEqual(compactTitle, "Permissions")
         XCTAssertEqual(roomyTitle, "Auto-accept edits")
+        XCTAssertEqual(expectedPermissionTitle(sectionFrames: [section], back: back, firstRow: roomyRow,
+                                                pane: pane, shortAccessTitle: true), "Access")
+        XCTAssertEqual(expectedPermissionTitle(sectionFrames: [], back: back, firstRow: compactRow,
+                                                pane: pane, shortAccessTitle: true), "Access")
+        XCTAssertNil(expectedPermissionTitle(sectionFrames: [section.offsetBy(dx: -40, dy: 0)],
+                                              back: back, firstRow: roomyRow, pane: pane, shortAccessTitle: true),
+                     "The short Access title never admits clipped section geometry")
+        XCTAssertNil(expectedPermissionTitle(sectionFrames: [], back: back, firstRow: roomyRow,
+                                              pane: pane, shortAccessTitle: true),
+                     "Accessibility wording cannot classify an unloaded section as compact")
         XCTAssertNotEqual(compactTitle, "Auto-accept edits", "The original hosted compact capture rejects the roomy title")
         XCTAssertNotEqual(roomyTitle, "Permissions", "The observed roomy capture rejects the prospective compact title")
         XCTAssertNil(expectedPermissionTitle(sectionFrames: [], back: back, firstRow: .zero, pane: pane))

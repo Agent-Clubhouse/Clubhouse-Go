@@ -126,12 +126,16 @@ struct CompanionRecoveryFixtureConversation: View {
         .companionTheme(CompanionPreviewService.appearanceTheme ?? .clubhouse)
         // A plain list rather than a native menu, so UI tests can scroll to any action at large text sizes.
         .sheet(isPresented: $showsActions) {
-            List(actions, id: \.id) { action in
-                Button(action.title) {
-                    action.run()
-                    showsActions = false
+            NavigationStack {
+                List(actions, id: \.id) { action in
+                    Button(action.title) {
+                        action.run()
+                        showsActions = false
+                    }
+                    .accessibilityIdentifier("recovery-fixture-\(action.id)")
                 }
-                .accessibilityIdentifier("recovery-fixture-\(action.id)")
+                .navigationTitle("Recovery fixture")
+                .companionSheetChrome(kind: .readOnly, onDismiss: { showsActions = false })
             }
         }
     }

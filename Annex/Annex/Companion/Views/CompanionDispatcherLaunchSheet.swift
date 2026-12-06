@@ -25,7 +25,10 @@ struct CompanionDispatcherLaunchSheet: View {
             List { content }
                 .navigationTitle("Message Dispatcher")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { cancelButton } }
+                .companionSheetChrome(kind: .readOnly, size: .compact, onDismiss: {
+                    CompanionUIActions.record(.cancel, on: .dispatcher)
+                    dismiss()
+                })
         }
     }
     @ViewBuilder private var content: some View {
@@ -52,11 +55,5 @@ struct CompanionDispatcherLaunchSheet: View {
         }
         .accessibilityLabel(desktop.accessibilityLabel)
         .accessibilityIdentifier("dispatcher-launch-choose-" + desktop.id)
-    }
-    private var cancelButton: some View {
-        Button("Cancel", systemImage: "xmark") {
-            CompanionUIActions.record(.cancel, on: .dispatcher)
-            dismiss()
-        }
     }
 }

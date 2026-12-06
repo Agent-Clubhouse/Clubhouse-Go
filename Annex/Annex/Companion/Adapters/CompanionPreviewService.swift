@@ -145,13 +145,6 @@ import ClubhouseTransport
         self.showsLongBlocks = showsLongBlocks
         self.showsLongReply = showsLongReply
     }
-    #if DEBUG
-    private static var reportOnlyPolicy: CompanionOrchestration {
-        .init(mcpReportOnly: true, autoHelpers: true, autoHelpersEffective: false,
-              sources: ["orchestrate": .agent, "crossProjectHelpers": .agent, "connectToDispatcher": .default, "autoHelpers": .agent])
-    }
-    #endif
-
     func events() -> AsyncStream<CompanionEvent> {
         #if DEBUG
         events(homeRowHitAreaArguments: ProcessInfo.processInfo.arguments)
@@ -318,12 +311,6 @@ import ClubhouseTransport
                     hosts[0].dispatcher?.enabled = false
                     hosts[0].dispatcher?.canToggle = true
                 }
-            }
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-report-only"),
-               let project = hosts[0].projects.firstIndex(where: { $0.id == Self.sleepingTarget.projectID }),
-               let agent = hosts[0].projects[project].agents.firstIndex(where: { $0.id == Self.sleepingTarget }) {
-                hosts[0].projects[project].agents[agent].orchestration = Self.reportOnlyPolicy
-                hosts[0].projects[project].agents[agent].parentAgentID = Self.target.agentID
             }
             // Exercise Working independently of assistive layout; keep the default demo unchanged.
             if ProcessInfo.processInfo.arguments.contains("--companion-preview"),
@@ -682,7 +669,7 @@ import ClubhouseTransport
         agent.isDispatcher = true; agent.freeAgentMode = true; agent.color = "cyan"; agent.orchestrator = "claude-code"
         agent.access = .fullAccess
         agent.detail = .init(state: "idle", message: "Sent River the reconnect follow-up")
-        return .init(enabled: true, flagOn: true, canToggle: true, agent: agent)
+        return .init(enabled: true, canToggle: true, agent: agent)
     }
     /// The Dispatcher's chat: your request, and its report back.
     static let dispatcherHistory: [CompanionTimelineItem] = [
@@ -942,7 +929,8 @@ import ClubhouseTransport
         if CompanionContentAcceptanceFixture.enabled {
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
                 while !CompanionContentAcceptanceFixture.statReleased { try await Task.sleep(for: .milliseconds(20)) }
-                return Set(paths.filter { $0 == "sample.md" })
+                return Set(paths.filter { $0 == "sample.md" ||
+                    (ProcessInfo.processInfo.arguments.contains("--companion-preview-bare-file-stat") && $0 == CompanionContentAcceptanceFixture.barePath) })
             }
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-local-links") {
                 // Legacy preview cases model a positive file stat followed by a move, permission change,
@@ -1411,6 +1399,9 @@ import ClubhouseTransport
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting {
         guard showsHelperPresets else { throw previewError }
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-generic-quotas"), hostID == Self.target.hostID {
+            return try Self.genericQuotaPage()
+        }
         if ProcessInfo.processInfo.arguments.contains("--companion-context-sheet-fixture"), hostID == Self.target.hostID {
             return Self.planLimitsPage
         }
@@ -1522,10 +1513,6 @@ import ClubhouseTransport
         }
         if target == Self.target, ProcessInfo.processInfo.arguments.contains("--companion-preview-model-alias") {
             result.model.value = "claude-opus-5-5"
-        }
-        if sleeping, ProcessInfo.processInfo.arguments.contains("--companion-preview-report-only") {
-            result.orchestration = Self.reportOnlyPolicy
-            result.parentAgentID = Self.target.agentID
         }
         #endif
         #if DEBUG && canImport(UIKit)

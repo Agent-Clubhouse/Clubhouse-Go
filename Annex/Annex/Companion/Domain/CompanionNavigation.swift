@@ -13,6 +13,9 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
     var name: String
     var displayName: String
     var target: CompanionTarget?
+    var icon: CompanionIconReference?
+    var color: String?
+    var emoji: String?
 
     var accessibilityLabel: String { "\(displayName) on \(name)" }
 
@@ -22,9 +25,18 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
         name = host.name
         displayName = host.dispatcherDisplayName
         target = dispatcher.liveAgent?.id
+        icon = host.dispatcherAgent?.icon
+        color = host.dispatcherAgent?.color
+        emoji = host.dispatcherAgent?.emoji
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, displayName, target }
+    var clearingAppearance: Self {
+        var next = self
+        next.icon = nil; next.color = nil; next.emoji = nil
+        return next
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, displayName, target, icon, color, emoji }
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -33,6 +45,10 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
         // Older preferences cached only the machine name.
         displayName = CompanionDispatcher.chatDisplayName(try container.decodeIfPresent(String.self, forKey: .displayName))
         target = try container.decodeIfPresent(CompanionTarget.self, forKey: .target)
+        let savedIcon = try container.decodeIfPresent(CompanionIconReference.self, forKey: .icon)
+        icon = savedIcon.flatMap { $0.host == id && CompanionIconMetadata.validVersion($0.version) ? $0 : nil }
+        color = try container.decodeIfPresent(String.self, forKey: .color)
+        emoji = try container.decodeIfPresent(String.self, forKey: .emoji)
     }
 }
 
@@ -113,6 +129,10 @@ struct CompanionNavigation {
         for key in paths.keys { paths[key]?.removeAll { !ids.contains($0.hostID) } }
     }
 
+    mutating func clearAppearance(on hostIDs: Set<String>) {
+        dispatcherDesktops = dispatcherDesktops.map { hostIDs.contains($0.id) ? $0.clearingAppearance : $0 }
+    }
+
     mutating func update(hosts: [CompanionHost]) {
         let previousDispatcherHostID = dispatcherHostID
         let ids = Set(hosts.map(\.id))
@@ -126,7 +146,7 @@ struct CompanionNavigation {
             dispatcherDesktops.removeAll { $0.id == host.id }
             if var desktop = CompanionDispatcherDesktop(host: host) {
                 // During a reconnect the flags can arrive before the agent catalog.
-                if desktop.target == nil, host.dispatcher?.mcpOff == nil { desktop.target = previous?.target }
+                if desktop.target == nil { desktop.target = previous?.target }
                 dispatcherDesktops.append(desktop)
             }
         }
