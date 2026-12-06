@@ -255,6 +255,16 @@ import ClubhouseTransport
         #expect(counter.scanned == expected.utf8.count)
         #expect(retained == chunks.count - 1)
         #expect(published > 1)
+        let finalEvent = AnnexJSON.object([
+            "sessionId": .string("wire-session"), "seq": .integer(33), "type": .string("agent_message"),
+            "ts": .integer(9_999), "data": .object(["messageId": .string("wire"), "text": .string("Authoritative replacement")])
+        ])
+        projector.apply(finalEvent)
+        store.apply(projector.liveUpdate(for: finalEvent, target: target, previousSessionID: "wire-session"))
+        guard case .message(let finalMessage) = store.conversation(for: target).items.first else { Issue.record("Missing final"); return }
+        #expect(!finalMessage.isStreaming && finalMessage.text == "Authoritative replacement")
+        #expect(!generations.contains(finalMessage.streamRevision.generation))
+        #expect(finalMessage.timestamp == Date(timeIntervalSince1970: 1) && finalMessage.subagentID == "helper")
         print("WIRE_APPEND_PROOF chunks=\(chunks.count) generations=\(generations.count) scanned=\(counter.scanned) L=\(expected.utf8.count) retained=\(retained) published=\(published)")
     }
 
@@ -311,6 +321,33 @@ import ClubhouseTransport
         #expect(uiWork.parsed == 0)
         guard case .slice(_, let complete) = completed.entries.last else { Issue.record("Missing completed final"); return }
         #expect(!complete.awaitingUpdate && complete.blocks == receipt.slices.last?.blocks)
+    }
+
+    @Test @MainActor func synchronousIntentIsScopedAndDropsRowsNoLongerPrepared() {
+        let intent = CompanionStreamRenderIntent()
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let scope = CompanionStreamRenderIntent.Scope(target: target, sessionID: "s")
+        var message = CompanionMessage(id: "m", role: .assistant, text: "stream", isStreaming: true)
+        intent.beginFrame(scope: scope)
+        #expect(intent.reserve(id: "m", message: message))
+        #expect(intent.endFrame().count == 1)
+        message.isStreaming = false
+        intent.beginFrame(scope: scope)
+        #expect(intent.reserve(id: "m", message: message), "A final keeps its reservation without an acknowledgment")
+        #expect(intent.endFrame().first?.key.streaming == false)
+        intent.beginFrame(scope: scope)
+        #expect(intent.endFrame().isEmpty)
+        intent.beginFrame(scope: scope)
+        #expect(!intent.reserve(id: "m", message: message), "Hidden rows no longer retain deferred source values")
+        _ = intent.endFrame()
+        message.isStreaming = true
+        intent.beginFrame(scope: scope)
+        #expect(intent.reserve(id: "m", message: message))
+        _ = intent.endFrame()
+        message.isStreaming = false
+        intent.beginFrame(scope: .init(target: target, sessionID: "next-session"))
+        #expect(!intent.reserve(id: "m", message: message))
+        _ = intent.endFrame()
     }
 
     private func check(_ snapshot: CompanionDeferredMarkdown.Snapshot) throws {

@@ -37,3 +37,15 @@ published intermediate snapshot byte-for-byte with a fresh full parse, and requi
 latest final source. Advancing the clock proves delayed progress after input stops.
 These counters describe parser/scan work. Physical-device Release streaming and scrolling
 measurements remain pending under #828/#528; no device install or fps result is implied.
+
+The wire projector advances that witness on the existing message for each
+`agent_message_chunk`; LiveService's value upsert preserves it through the Store.
+Authoritative `agent_message` replacements still start a new generation and keep
+the established timestamp/subagent fallback rules.
+
+A non-observable, value-only intent ledger reserves a live row synchronously during
+visible row preparation, before SwiftUI starts the worker task. A following final
+upsert remains deferred even with no worker acknowledgment. The same frame emits
+the immutable input submitted to the worker, so startup cannot depend on a receipt
+that has not arrived. The exact final receipt clears Responding. Reservations and
+source values are pruned with the visible frame and reset on target/session changes.

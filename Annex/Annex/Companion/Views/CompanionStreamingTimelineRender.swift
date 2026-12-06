@@ -4,37 +4,32 @@ import SwiftUI
 /// visible entries; hidden history remains unprepared. Cancellation retires the worker
 /// and its source values when the transcript disappears or changes target.
 struct CompanionStreamingTimelineRender: ViewModifier {
-    let target: CompanionTarget
-    let entries: [CompanionTimelineEntry]
+    let scope: CompanionStreamRenderIntent.Scope
+    let inputs: [CompanionDeferredMarkdown.Input]
     @Binding var snapshots: CompanionDeferredMarkdown.Presentation
     @State private var session: CompanionStreamRenderSession?
     @State private var latestInputs: [CompanionDeferredMarkdown.Input]?
+    @State private var latestScope: CompanionStreamRenderIntent.Scope?
     @State private var sequence: UInt64 = 0
 
-    private var inputs: [CompanionDeferredMarkdown.Input] {
-        var seen: Set<String> = []
-        return entries.compactMap { entry in
-            guard case .slice(let message, _) = entry,
-                  message.isStreaming || snapshots.requestedIDs.contains(entry.rowID),
-                  seen.insert(entry.rowID).inserted else { return nil }
-            return .init(id: entry.rowID, message: message)
-        }
+    private struct RequestKey: Equatable {
+        var scope: CompanionStreamRenderIntent.Scope
+        var inputs: [CompanionDeferredMarkdown.Input.Key]
     }
 
     func body(content: Content) -> some View {
-        let inputs = inputs
         content
-            .onChange(of: inputs.map(\.key), initial: true) { _, _ in
-                sequence += 1; latestInputs = inputs
+            .onChange(of: RequestKey(scope: scope, inputs: inputs.map(\.key)), initial: true) { _, _ in
+                sequence += 1; latestInputs = inputs; latestScope = scope
                 session?.submit(inputs, sequence: sequence)
             }
-            .task(id: target) {
+            .task(id: scope) {
                 let local = CompanionStreamRenderSession()
                 let updates = await local.updates()
                 guard !Task.isCancelled else { await local.close(); return }
                 session = local
                 sequence += 1
-                local.submit(latestInputs ?? inputs, sequence: sequence)
+                local.submit(latestScope == scope ? latestInputs ?? inputs : inputs, sequence: sequence)
                 for await update in updates {
                     guard !Task.isCancelled else { break }
                     snapshots = update

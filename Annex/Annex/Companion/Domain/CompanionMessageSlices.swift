@@ -206,6 +206,7 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
         rows.flatMap { row -> [CompanionTimelineEntry] in
             guard case .item(.message(let message)) = row, message.role != .user else { return [.row(row)] }
             if let deferred {
+                let reserved = intent?.reserve(id: row.id, message: message) == true
                 if let snapshot = deferred.snapshots[row.id], snapshot.key.source.generation == message.streamRevision.generation {
                     var slices = snapshot.slices
                     if snapshot.key.source != message.streamRevision || snapshot.key.streaming != message.isStreaming {
@@ -213,7 +214,7 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
                     }
                     return slices.map { .slice(message, $0) }
                 }
-                if message.isStreaming || deferred.requestedIDs.contains(row.id) {
+                if message.isStreaming || reserved || deferred.requestedIDs.contains(row.id) {
                     // A typed pending state: no Markdown has been published yet. The message
                     // view supplies its existing Responding indicator, never a fabricated parse.
                     return [.slice(message, .init(id: row.id, index: 0, isLast: true, continuesBlock: false, blocks: [], awaitingUpdate: true))]
@@ -242,12 +243,12 @@ struct CompanionTimelineWindow: Equatable, Sendable {
     init?(rows: [CompanionTimelineRow], startingAt entryID: String, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) {
         let result: Self? = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
             guard let rowIndex = rows.lastIndex(where: { $0.contains(entryID: entryID) }) else { return nil }
-            let firstGroup = CompanionTimelineEntry.entries(for: [rows[rowIndex]], deferred: deferred)
+            let firstGroup = CompanionTimelineEntry.entries(for: [rows[rowIndex]], deferred: deferred, intent: intent)
             guard let canonical = CompanionTimelineEntry.jumpTarget(for: entryID, in: firstGroup),
                   let entryIndex = firstGroup.firstIndex(where: { $0.id == canonical.id }) else { return nil }
             var window = Self([], limit: 0)
             window.entries = Array(firstGroup[entryIndex...])
-            for row in rows.dropFirst(rowIndex + 1) { window.entries += CompanionTimelineEntry.entries(for: [row], deferred: deferred) }
+            for row in rows.dropFirst(rowIndex + 1) { window.entries += CompanionTimelineEntry.entries(for: [row], deferred: deferred, intent: intent) }
             window.hiddenCount = rowIndex + entryIndex
             window.preparedRowCount = rows.count - rowIndex
             return window
@@ -286,7 +287,7 @@ struct CompanionTimelineWindow: Equatable, Sendable {
             }
             while remaining > 0 && (count < max(0, limit) || retainedRow.map { remaining > $0 } == true) {
                 remaining -= 1
-                let group = CompanionTimelineEntry.entries(for: [rows[remaining]], deferred: deferred)
+                let group = CompanionTimelineEntry.entries(for: [rows[remaining]], deferred: deferred, intent: intent)
                 groups.append(group); count += group.count
             }
             var window = CompanionTimelineWindow([], limit: 0)

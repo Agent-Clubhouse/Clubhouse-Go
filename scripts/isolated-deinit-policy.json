@@ -1445,6 +1445,30 @@
         },
         "storageMacros": []
       }
+    },
+    "CompanionStreamRenderIntent": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionStreamRenderIntent.swift",
+      "reason": "NSLock plus optional target/session Scope values, a Set and ordering array of String IDs, and one visible frame of immutable Sendable inputs (String and UUID/UInt64/Int/Bool source metadata). No observable publisher, view, callback, task, continuation, Store or UIKit owner. The UI serializes frame preparation; all storage operations are locked and empty nonisolated teardown has no actor affinity.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {
+          "CompanionStreamRenderIntent.Scope": {
+            "sessionID": "String ?",
+            "target": "CompanionTarget"
+          }
+        },
+        "properties": {
+          "inputs": "[ String : CompanionDeferredMarkdown . Input ]",
+          "lock": "NSLock",
+          "order": "[ String ]",
+          "registered": "Set < String >",
+          "scope": "Scope ?"
+        },
+        "storageMacros": []
+      }
     }
   },
   "captureSites": {
