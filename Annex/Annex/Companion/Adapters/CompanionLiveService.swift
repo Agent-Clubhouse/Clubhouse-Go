@@ -203,6 +203,7 @@ import ClubhouseTransport
             let transport = try transport(for: target.hostID)
             let generation = UUID()
             let previousSessionID = projections[target]?.sessionID
+            let previousSequence = projections[target]?.lastSequence ?? 0
             let hostToken = projectionOrder[target.hostID]?.token
             let chatRevision = projectionOrder[target.hostID]?.chatRevision(target)
             historyGenerations[target] = generation
@@ -212,7 +213,7 @@ import ClubhouseTransport
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
                 guard projectionOrder[target.hostID]?.canInstallHistory(snapshot["sessionId"]?.string, target: target, since: chatRevision) != false else {
                     emit(.resyncRequired(hostID: target.hostID))
-                    throw CancellationError()
+                    throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
                 }
                 var projection = CompanionChatProjector()
                 // A dead transcript describes its own queue era; today's host capability cannot govern its fallback.
@@ -244,6 +245,11 @@ import ClubhouseTransport
                     readOnly.insert(target)
                     projection.capabilities = snapshot["canStart"].boolValue && capabilities[target.hostID]?.commands.contains("agent.start") == true ? [.chat, .wake] : []
                 } else { readOnly.remove(target) }
+                // A REST page must cover the state already observed when it began;
+                // later buffered deltas cannot repair a missing earlier prefix.
+                if projection.sessionID == previousSessionID, projection.lastSequence < previousSequence {
+                    throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
+                }
                 // Live events received while HTTP was in flight are applied after its snapshot.
                 let buffered = buffers.removeValue(forKey: target) ?? []
                 var needsRefresh = false
@@ -265,7 +271,7 @@ import ClubhouseTransport
                 }
                 if needsRefresh {
                     emit(.resyncRequired(hostID: target.hostID))
-                    throw CompanionServiceError.unavailable("The conversation changed while loading. Refresh to synchronize its current session.")
+                    throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
                 }
                 projectionOrder[target.hostID, default: .init()].installHistory(projection.sessionID, target: target)
                 projections[target] = projection
@@ -279,6 +285,7 @@ import ClubhouseTransport
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
                 let pending = buffers.removeValue(forKey: target) ?? []
                 for event in pending { project(event, target: target) }
+                if error is CompanionHistoryReadChanged { throw error }
                 // Kept apart so the store can read once more; its text is the generic one shown today.
                 if case .rejected(409, "chat_read_changed", _)? = error as? AnnexTransportError {
                     throw CompanionHistoryReadChanged(message: Self.readableError(error))
