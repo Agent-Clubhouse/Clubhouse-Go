@@ -257,7 +257,6 @@ import ClubhouseTransport
                 var needsRefresh = false
                 var startedDuringRead = false
                 for event in buffered {
-                    guard projectionOrder[target.hostID, default: .init()].admitChat(event, target: target, projectedSession: previousSessionID) else { continue }
                     if event["sessionId"]?.string == projection.sessionID {
                         let previousStart = projection.sessionStartSequence
                         projection.allowsHistoricalQueueInference = false
@@ -273,7 +272,7 @@ import ClubhouseTransport
                 }
                 if needsRefresh {
                     emit(.resyncRequired(hostID: target.hostID))
-                    throw CompanionServiceError.unavailable(message: "The conversation changed while loading. Refresh to synchronize its current session.")
+                    throw CompanionServiceError.unavailable("The conversation changed while loading. Refresh to synchronize its current session.")
                 }
                 if isReadOnly { readOnly.insert(target) } else { readOnly.remove(target) }
                 projectionOrder[target.hostID, default: .init()].installHistory(projection.sessionID, target: target, observedBeforeRead: observedBeforeRead)
