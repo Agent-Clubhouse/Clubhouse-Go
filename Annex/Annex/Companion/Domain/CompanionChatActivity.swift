@@ -3,22 +3,36 @@ import Foundation
 /// Mirrors desktop `chatActivity` (`ChatHeader.tsx`), except the phone keeps "Working"
 /// between tools when no turn timing exists, so its bottom-anchored footer stays stable.
 /// At the minimum footer floor, presentation omits the line and the header retains status.
-enum CompanionChatActivity {
+nonisolated enum CompanionChatActivity {
+    /// The activity line never reads assistant text or tool output. Retain only its display inputs.
+    struct Snapshot: Equatable, Sendable {
+        let currentToolName: String?
+        let approvals: [CompanionApproval]
+        init(items: [CompanionTimelineItem]) {
+            currentToolName = CompanionChatActivity.currentTool(in: items)?.name
+            approvals = items.compactMap { if case .approval(let value) = $0 { value } else { nil } }
+        }
+    }
     /// "1:05 · Run swift test" while working; "Working" bridges tool gaps on desktops without turn timing.
     /// `friendlyTools: false` keeps the raw tool identifier, for accessibility labels that should carry it in full.
     static func line(status: CompanionAgentStatus, turnStartedAt: Date?, items: [CompanionTimelineItem], now: Date = Date(),
+                     friendlyTools: Bool = true) -> String? {
+        line(status: status, turnStartedAt: turnStartedAt, snapshot: .init(items: items), now: now, friendlyTools: friendlyTools)
+    }
+
+    static func line(status: CompanionAgentStatus, turnStartedAt: Date?, snapshot: Snapshot, now: Date = Date(),
                      friendlyTools: Bool = true) -> String? {
         switch status {
         case .working:
             var parts: [String] = []
             if let turnStartedAt { parts.append(elapsed(now.timeIntervalSince(turnStartedAt))) }
-            if let tool = currentTool(in: items) {
-                let name = friendlyTools ? toolLabel(tool.name) : tool.name
+            if let tool = snapshot.currentToolName {
+                let name = friendlyTools ? toolLabel(tool) : tool
                 if !name.isEmpty { parts.append(name) }
             }
             return parts.isEmpty ? "Working" : parts.joined(separator: " · ")
         case .approval:
-            let approval = pendingApprovals(in: items, at: now).first
+            let approval = snapshot.approvals.first { $0.resolution == .pending && !$0.isExpired(at: now) }
             return approval.map { $0.title ?? $0.toolName } ?? "Waiting for approval"
         case .waiting:
             return "Has a question"

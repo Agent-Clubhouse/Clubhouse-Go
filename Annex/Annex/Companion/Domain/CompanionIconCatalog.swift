@@ -5,7 +5,7 @@ import ClubhouseTransport
 
 /// Only small references survive a snapshot. Protocol negotiation can replace this inline adapter
 /// without changing the store, row identity, or sender resolver.
-nonisolated struct CompanionIconCatalog: Sendable, Equatable {
+nonisolated struct CompanionIconCatalog: Codable, Sendable, Equatable {
     var projects: [String: CompanionIconReference] = [:]
     var agents: [String: CompanionIconReference] = [:]
 

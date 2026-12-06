@@ -708,7 +708,13 @@ private actor ControlsTransport: AnnexTransporting {
             "model": .string("opus"), "models": try #require(controls("opus", "opus")["models"])
         ]), to: harness)
         await harness.transport.resumeRead("chatHistory")
-        try await Task.sleep(for: .milliseconds(100))
+        if change == "snapshot" {
+            // A resumed transport read still has to publish its baseline through the service and store.
+            // Wait for that observable completion, rather than racing it with a 100 ms timer.
+            try await harness.waitUntil { harness.store.agent(for: harness.target)?.chatControls?.startModel == "sonnet" }
+        } else {
+            try await Task.sleep(for: .milliseconds(100))
+        }
         let live = try #require(harness.store.agent(for: harness.target)?.chatControls)
         #expect(live.model == "opus")
         #expect(live.startModel == (change == "snapshot" ? "sonnet" : nil),

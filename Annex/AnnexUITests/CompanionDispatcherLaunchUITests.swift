@@ -23,9 +23,16 @@ import XCTest
         func visibleIcon() -> XCUIElement? {
             icons.allElementsBoundByIndex.first { !$0.frame.isEmpty && $0.isHittable }
         }
+        XCTAssertTrue(springboard.wait(for: .runningForeground, timeout: 5))
+        let iconReady = NSPredicate { _, _ in visibleIcon() != nil }
         // One bounded navigation attempt, not another launch/action attempt. Cold Home can
         // expose an App Library placeholder with a zero frame before the app's actual page.
-        if visibleIcon() == nil { springboard.swipeLeft() }
+        // Home's return animation can expose a zero-frame placeholder. Observe its
+        // settled native target before the single allowed page navigation/action.
+        if !waitFor(springboard, iconReady, timeout: 5) {
+            springboard.swipeLeft()
+            _ = waitFor(springboard, iconReady, timeout: 5)
+        }
         let tree = XCTAttachment(data: Data(springboard.debugDescription.utf8), uniformTypeIdentifier: "public.plain-text")
         tree.name = "SpringBoard before native quick action"; tree.lifetime = .keepAlways; add(tree)
         guard let icon = visibleIcon() else {
@@ -100,19 +107,32 @@ import XCTest
         screenshot(app, "native-warm-action-draft-preserved")
     }
 
-    private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    /// `matching(identifier:)` also resolves labels/values (`IN identifiers`). Across Safari's
+    /// remote AX tree that requests page values while looking for an unrelated native control.
+    /// Match the actual identifier on its known UIKit type instead, retaining the native scope.
+    private func nativeElement(_ app: XCUIApplication, type: XCUIElement.ElementType, identifier: String) -> XCUIElement {
+        app.descendants(matching: type).matching(NSPredicate(format: "identifier == %@", identifier)).firstMatch
+    }
+
+    private func browserBar(_ app: XCUIApplication) -> XCUIElement {
+        nativeElement(app, type: .other, identifier: "TopBrowserBar")
+    }
+
+    private func browserDone(_ app: XCUIApplication) -> XCUIElement {
+        // Safari exposes a Done-labelled button with identifier Close. The terminal and
+        // guidance also have Close labels, so keep both its native identity and parent.
+        browserBar(app).buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Close", "Done")).firstMatch
     }
 
     /// The terminal from the project page, which stays where it was after the terminal is cleared from outside.
     private func openProjectTerminal(_ app: XCUIApplication) -> XCUIElement {
-        let terminal = app.buttons["project-terminal"]
+        let terminal = nativeElement(app, type: .button, identifier: "project-terminal")
         if !terminal.exists {
-            let header = element(app, "open-project-preview-studio-clubhouse")
+            let header = nativeElement(app, type: .button, identifier: "open-project-preview-studio-clubhouse")
             scrollTo(header, in: app, maxSwipes: 4)
             waitAndTap(header, until: terminal, timeout: 10, "The project page must offer Terminal")
         }
-        let output = element(app, "terminal-output")
+        let output = nativeElement(app, type: .textView, identifier: "terminal-output")
         waitAndTap(terminal, until: output, timeout: 10, "Terminal must open a full-screen terminal")
         return output
     }
@@ -120,14 +140,14 @@ import XCTest
     private func openLinkInTheInAppBrowser(_ app: XCUIApplication, _ output: XCUIElement, round: String) {
         app.typeText("links\n")
         XCTAssertTrue(waitFor(output, NSPredicate(format: "value CONTAINS %@", "Paste code here"), timeout: 10))
-        let links = element(app, "terminal-links")
+        let links = nativeElement(app, type: .button, identifier: "terminal-links")
         XCTAssertTrue(links.waitForExistence(timeout: 5), "\(round): a shown link adds the Links action")
         links.tap()
-        let open = element(app, "terminal-link-open-0")
+        let open = nativeElement(app, type: .button, identifier: "terminal-link-open-0")
         XCTAssertTrue(open.waitForExistence(timeout: 5), "\(round): Links offers Open")
         open.tap()
-        XCTAssertTrue(element(app, "TopBrowserBar").waitForExistence(timeout: 15), "\(round): Open shows the in-app browser")
-        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 5), "\(round): the in-app browser has its Done button")
+        XCTAssertTrue(browserBar(app).waitForExistence(timeout: 15), "\(round): Open shows the in-app browser")
+        XCTAssertTrue(browserDone(app).waitForExistence(timeout: 5), "\(round): the in-app browser has its Done button")
     }
 
     /// B1 in the real app, where presentations really complete (a hosted unit test cannot model an outside dismissal on
@@ -135,7 +155,9 @@ import XCTest
     /// outside while the real in-app Safari is up over the terminal; Safari never reports back, and Open must still
     /// work afterwards, in a fresh shell.
     func testClearingPresentationsFromOutsideLeavesOpenWorkingAndClosesTheOldShell() {
-        let app = launchApp(["--companion-preview"], attempts: 1)
+        // Two app sessions, two in-app Safari presentations and a real SpringBoard quick action. On hosted
+        // runners XCTest alone can spend 60 s per SpringBoard idle wait, so 240 s is not enough.
+        let app = launchApp(["--companion-preview"], allowance: 420, attempts: 1)
         var output = openProjectTerminal(app)
         XCTAssertTrue(waitFor(output, NSPredicate(format: "value CONTAINS %@", "clubhouse %"), timeout: 10))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -147,10 +169,10 @@ import XCTest
         nativeAction()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
         XCTAssertTrue(app.navigationBars["Message Dispatcher"].waitForExistence(timeout: 15), "The action reaches the dispatcher guidance")
-        XCTAssertTrue(element(app, "terminal-output").waitForNonExistence(timeout: 10), "The terminal went with the browser")
-        XCTAssertFalse(app.buttons["Close"].exists, "The in-app browser is gone")
+        XCTAssertTrue(nativeElement(app, type: .textView, identifier: "terminal-output").waitForNonExistence(timeout: 10), "The terminal went with the browser")
+        XCTAssertFalse(browserBar(app).exists, "The in-app browser is gone")
         screenshot(app, "after the outside clear")
-        app.buttons["Cancel"].tap()
+        nativeElement(app, type: .button, identifier: "sheet-dismiss").tap()
         XCTAssertTrue(app.navigationBars["Message Dispatcher"].waitForNonExistence(timeout: 10))
 
         // The stale-browser oracle: Open presents Safari again, though the old page never reported back.
@@ -160,7 +182,7 @@ import XCTest
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         openLinkInTheInAppBrowser(app, output, round: "Second")
         screenshot(app, "in-app browser after the outside clear")
-        app.buttons["Close"].tap()
+        browserDone(app).tap()
         XCTAssertTrue(output.waitForExistence(timeout: 10), "Done returns to the terminal")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The keyboard comes back with the terminal")
         app.typeText("echo after done\n")
@@ -209,8 +231,10 @@ import XCTest
         echo.tap()
         XCTAssertTrue(app.navigationBars["Echo"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        let focused = NSPredicate { _, _ in self.composer.debugDescription.contains("Keyboard Focused") }
+        XCTAssertTrue(waitFor(composer, focused, timeout: 5), "The selected native composer must own focus before the one typing action")
         app.typeText("Echo draft")
-        XCTAssertEqual(composer.value as? String, "Echo draft")
+        XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", "Echo draft"), timeout: 5), "The one typing action must deliver the complete exact draft")
     }
     func testChooserLight() { chooser(["--companion-preview-light"], name: "chooser-light") }
     func testChooserDark() { chooser(["--companion-preview-dark"], name: "chooser-dark") }

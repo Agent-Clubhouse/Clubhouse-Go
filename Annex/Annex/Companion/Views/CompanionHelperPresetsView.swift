@@ -64,7 +64,8 @@ struct CompanionHelperPresetsView: View {
                 if host?.helperRouting?.quota == true {
                     Section("Plan limits") {
                         ForEach(page.providers.keys.sorted(), id: \.self) { id in
-                            if let provider = page.providers[id], let quota = provider.quota {
+                            if let provider = page.providers[id] {
+                                let quota = provider.quota ?? CompanionHelperQuota(state: "unknown")
                                 DisclosureGroup {
                                     CompanionQuotaView(quota: quota, labels: page.labels, serverTime: page.serverTime, receivedAt: screen.receivedAt)
                                     if host?.helperRouting?.modes.contains("auto") == true, !provider.autoEligible, let reason = provider.reason {

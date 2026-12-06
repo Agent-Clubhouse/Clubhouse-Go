@@ -42,14 +42,9 @@ struct CompanionTerminalLinksSheet: View {
             }
             .navigationTitle("Links")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.accessibilityIdentifier("terminal-links-done")
-                }
-            }
+            .companionSheetChrome(kind: .readOnly, size: .compact, dismissIdentifier: "terminal-links-done")
             .sensoryFeedback(.success, trigger: copied)
         }
-        .presentationDetents([.medium, .large])
         .accessibilityIdentifier("terminal-links-sheet")
     }
 }

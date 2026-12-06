@@ -17,7 +17,7 @@ import XCTest
             XCTAssertFalse(app.buttons["Save to Files"].exists)
             XCTAssertFalse(app.buttons["Share"].exists)
             let done = app.buttons["companion-preview-done"]
-            XCTAssertEqual(done.label, "Done")
+            XCTAssertEqual(done.label, "Close")
             XCTAssertTrue(done.isHittable && app.frame.contains(done.frame))
             let screenshot = XCTAttachment(screenshot: app.screenshot())
             screenshot.name = "Explicit local preview refusal - \(scenario)"

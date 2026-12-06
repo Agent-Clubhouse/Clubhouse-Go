@@ -44,6 +44,23 @@ class PortableControls(unittest.TestCase):
         self.assertEqual(receipt['expected_declarations'], ['actual'])
         self.assertEqual(receipt['deferred_files'][0]['test_declarations'], ['deferred'])
 
+    def test_multiple_source_families_share_module_without_erasing_prior_files(self):
+        adapter = self.root / 'Annex/Annex/Companion/Adapters/Adapter.swift'
+        transport = self.root / 'Annex/Annex/Transport/Wire.swift'
+        support = self.root / 'Annex/Info.plist'
+        for path in [adapter, transport, support]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('unchanged')
+        self.scope.update(adapters=[str(adapter.relative_to(self.root))],
+                          transport_sources=[str(transport.relative_to(self.root))],
+                          support=[str(support.relative_to(self.root))])
+        receipt = self.prepare()
+        self.assertTrue((self.output / 'Sources/CompanionDomain/Real.swift').exists())
+        self.assertTrue((self.output / 'Sources/CompanionDomain/Adapter.swift').exists())
+        self.assertTrue((self.output / 'Sources/ClubhouseTransport/Wire.swift').exists())
+        self.assertEqual((self.output / 'Annex/Info.plist').read_bytes(), support.read_bytes())
+        self.assertEqual(len(receipt['selected']), 5)
+
     def test_rejects_escape_symlink_and_empty_tests(self):
         for name in ['../../else.swift', 'Tests/CompanionDomainTests/RealTests.swift']:
             with self.subTest(name=name):

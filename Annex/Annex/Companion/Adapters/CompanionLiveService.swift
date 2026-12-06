@@ -36,24 +36,26 @@ import ClubhouseTransport
     private var buffers: [CompanionTarget: [AnnexJSON]] = [:]
     private var historyGenerations: [CompanionTarget: UUID] = [:]
     private var quickCatalog: [String: AnnexJSON] = [:]
-    /// The snapshot's Dispatcher record, retained for MCP-off and catalog refreshes; REST catalogs never list it.
+    /// The snapshot's Dispatcher record, retained for catalog refreshes; REST catalogs never list it.
     private var dispatcherCatalog: [String: AnnexJSON] = [:]
-    /// Recognized MCP-off metadata, from the snapshot, change event or capability refresh.
-    private var dispatcherMCPOff: [String: CompanionDispatcherMCPOff] = [:]
-    /// The Dispatcher's on/off and flag per host, from capabilities and each `dispatcher:changed`.
-    private var dispatcherFlags: [String: (enabled: Bool, flagOn: Bool)] = [:]
+    /// The Dispatcher's enabled state per host, from capabilities and each `dispatcher:changed`.
+    private var dispatcherEnabled: [String: Bool] = [:]
     /// Hosts whose snapshot says `ptyHost.platform == "win32"`, for matching content roots.
     private var windowsHosts: Set<String> = []
     /// Lightweight references from the last complete snapshot; REST catalog refreshes reuse these.
     private var iconCatalog: [String: CompanionIconCatalog] = [:]
     private let iconStore: CompanionIconStore
+    private let appearanceCache: CompanionAppearanceCache
     private var helperLabelsCache: [String: (revision: String, labels: CompanionHelperRouting.Labels)] = [:]
     private var consumedHelperRequests: Set<String> = []
     /// Grant requests this connection saw resolved or answered, by host. A snapshot read before the answer can't bring
     /// one back; only its `grant_request:opened` (a lasting Allow that couldn't be saved) does. Cleared on reconnect.
     private var resolvedGrantRequests: [String: Set<String>] = [:]
 
-    init(iconStore: CompanionIconStore = .shared) { self.iconStore = iconStore }
+    init(iconStore: CompanionIconStore = .shared, appearanceCache: CompanionAppearanceCache = .init()) {
+        self.iconStore = iconStore
+        self.appearanceCache = appearanceCache
+    }
     /// A command as first sent, for its retries. Keyed by machine too: a command id names one command on one desktop,
     /// and the desktop ties its receipt to the command as sent, agent reference included.
     private var savedCommands: [CompanionCommandKey: AnnexCommand] = [:]
@@ -162,6 +164,12 @@ import ClubhouseTransport
                          version: CompanionIconMetadata.version(etag: response.etag))
         }
         guard !Task.isCancelled, registrationIntents[id] == intent else { return }
+        let appearance = appearanceCache.read()[id]
+        if hosts[id] == nil, let appearance {
+            iconCatalog[id] = appearance.icons
+        }
+        await iconStore.setReferences(iconCatalog[id]?.references ?? [], for: id)
+        guard !Task.isCancelled, registrationIntents[id] == intent else { return }
         invalidateEvents(hostID: id)
         policyReads = policyReads.filter { $0.key.target.hostID != id }
         quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != id }
@@ -170,6 +178,7 @@ import ClubhouseTransport
         registeredTransportIDs[id] = registration.transportID
         let endpoint = registration.host.endpoint
         var host = hosts[id] ?? .init(id: id, name: "", endpoint: "", connection: .connecting, projects: [])
+        if hosts[id] == nil, let appearance { host.theme = appearance.theme }
         host.contentPermissionScope = registration.contentPermissionScope
         host.name = registration.alias.isEmpty ? endpoint.host : registration.alias
         host.endpoint = "\(endpoint.host):\(endpoint.port)"
@@ -302,9 +311,6 @@ import ClubhouseTransport
     }
 
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
-        if let off = mcpOff(for: request.target), !off.allows("chat.send") || readOnly.contains(request.target) || projections[request.target]?.sessionID == nil {
-            throw CompanionServiceError.rejected(off.note)
-        }
         let kind: AnnexCommand.Kind
         if readOnly.contains(request.target) || projections[request.target]?.sessionID == nil {
             // `agent.start` carries text only; the desktop answers an image upload for a stopped agent with `not_chat`.
@@ -1127,6 +1133,45 @@ import ClubhouseTransport
             hosts[hostID]?.connection = .failed(Self.readableError(error)); emitHosts()
         }
     }
+    /// Re-pairing keeps navigation identities but cannot retain the previous pairing's chrome.
+    /// Invalidate the old subscription before an awaited replacement registration can yield.
+    func clearAppearance(hostID: String) {
+        invalidateEvents(hostID: hostID)
+        appearanceCache.remove(hostID: hostID)
+        iconCatalog.removeValue(forKey: hostID)
+        if case .object(var dispatcher)? = dispatcherCatalog[hostID], let agent = dispatcher["agent"] {
+            dispatcher["agent"] = Self.clearingCatalogAppearance(agent)
+            dispatcherCatalog[hostID] = .object(dispatcher)
+        }
+        if case .object(let projects)? = quickCatalog[hostID] {
+            quickCatalog[hostID] = .object(projects.mapValues { value in
+                guard case .array(let agents) = value else { return value }
+                return .array(agents.map(Self.clearingCatalogAppearance))
+            })
+        }
+        guard var host = hosts[hostID] else { return }
+        host.theme = nil
+        for project in host.projects.indices {
+            host.projects[project].icon = nil
+            host.projects[project].color = nil; host.projects[project].emoji = nil
+            for agent in host.projects[project].agents.indices {
+                host.projects[project].agents[agent].icon = nil
+                host.projects[project].agents[agent].color = nil; host.projects[project].agents[agent].emoji = nil
+            }
+        }
+        host.dispatcher?.agent?.icon = nil
+        host.dispatcher?.agent?.color = nil; host.dispatcher?.agent?.emoji = nil
+        hosts[hostID] = host
+        emitHosts()
+    }
+
+    /// Retain source identity/status while retiring the previous pairing's visual identity.
+    nonisolated private static func clearingCatalogAppearance(_ value: AnnexJSON) -> AnnexJSON {
+        guard case .object(var fields) = value else { return value }
+        for key in ["color", "emoji", "icon"] { fields.removeValue(forKey: key) }
+        return .object(fields)
+    }
+
     func remove(hostID: String) {
         registrationIntents.removeValue(forKey: hostID)
         roleOperations = roleOperations.filter { $0.key.hostID != hostID }
@@ -1150,10 +1195,10 @@ import ClubhouseTransport
         historyReadTokens.removeValue(forKey: hostID)
         windowsHosts.remove(hostID)
         iconCatalog.removeValue(forKey: hostID)
+        appearanceCache.remove(hostID: hostID)
         Task { await iconStore.remove(host: hostID) }
         dispatcherCatalog.removeValue(forKey: hostID)
-        dispatcherFlags.removeValue(forKey: hostID)
-        dispatcherMCPOff.removeValue(forKey: hostID)
+        dispatcherEnabled.removeValue(forKey: hostID)
         requestedUpdateVersions.removeValue(forKey: hostID)
         appUpdateCheckRevisions = appUpdateCheckRevisions.filter { $0.key.hostID != hostID }
         snapshotEpochs.removeValue(forKey: hostID)
@@ -1383,7 +1428,6 @@ import ClubhouseTransport
     }
 
     private func execute(_ kind: AnnexCommand.Kind, id: String, hostID: String, validateReceipt: Bool = true, expectedEpoch: String? = nil) async throws -> AnnexCommandReceipt {
-        try validateDispatcherCommand(kind, hostID: hostID)
         guard let caps = capabilities[hostID] else { throw CompanionServiceError.unavailable("This desktop does not support mobile control. Update Clubhouse on desktop and reconnect.") }
         let key = CompanionCommandKey(hostID: hostID, commandID: id)
         guard !expiredCommandIDs.contains(key) else {
@@ -1416,30 +1460,6 @@ import ClubhouseTransport
         let agentID = command.agentReference.map { AnnexAgentAddress(parsing: $0).agentID }
         let agent = agentID.flatMap { id in other?.allAgents.first { $0.id.agentID == id } }
         return .wrongMachine(.init(machine: machine, machineName: other?.name, agentName: agent?.name, target: agent?.id))
-    }
-    /// The off-state allowlist never authorizes a start, a wake, settings changes or enable=true.
-    private func validateDispatcherCommand(_ kind: AnnexCommand.Kind, hostID: String) throws {
-        guard let off = dispatcherMCPOff[hostID] else { return }
-        let agentID: String?
-        let allowed: Bool
-        switch kind {
-        case .send(let id, _, _, _, _): agentID = id; allowed = off.allows("chat.send")
-        case .interrupt(let id, _): agentID = id; allowed = off.allows("chat.interrupt")
-        case .stop(let id, _): agentID = id; allowed = off.allows("agent.stop")
-        case .permission(let id, _, _, _, _): agentID = id; allowed = off.allows("chat.permission")
-        case .question(let id, _, _, _): agentID = id; allowed = off.allows("chat.question")
-        case .removeQueued(let id, _, _): agentID = id; allowed = off.allows("chat.queue.remove")
-        case .start(let id, _, _, _, _), .setModel(let id, _, _, _), .setLevel(let id, _, _),
-             .providerPreview(let id, _), .providerChange(let id, _, _),
-             .providerPreviewV2(let id, _, _), .providerChangeV2(let id, _, _, _), .providerStartV2(let id, _, _): agentID = id; allowed = false
-        case .update(let update): agentID = update.agentID; allowed = false
-        case .setDispatcherEnabled(let enabled):
-            guard !enabled && off.commands.contains("dispatcher.setEnabled") else { throw CompanionServiceError.rejected(off.note) }
-            return
-        default: return
-        }
-        let dispatcherID = dispatcherCatalog[hostID]?["agent"]?["id"]?.string
-        if agentID == dispatcherID && !allowed { throw CompanionServiceError.rejected(off.note) }
     }
 
     /// What a receipt means for the user: nil when the command was dispatched. Image refusals keep their own recovery.
@@ -1567,6 +1587,9 @@ import ClubhouseTransport
                 hosts[hostID]?.idleDays = Self.idleDays(from: payload["idleDays"])
                 if let theme = Self.theme(from: payload["theme"], terminal: payload["terminalColors"]) { hosts[hostID]?.theme = theme }
                 refreshHelperRoutingLabels(hostID: hostID)
+                if let theme = hosts[hostID]?.theme {
+                    appearanceCache.remember(hostID: hostID, theme: theme, icons: icons)
+                }
                 emitHosts()
                 if dispatcherChanged { await refreshDispatcherSettings(hostID: hostID) }
             case "project-links:changed":
@@ -1580,7 +1603,11 @@ import ClubhouseTransport
                 }
             case "theme:changed":
                 // The payload is the color set itself, with terminal colors alongside.
-                if let theme = Self.theme(from: payload, terminal: payload["terminalColors"]) { hosts[hostID]?.theme = theme; emitHosts() }
+                if let theme = Self.theme(from: payload, terminal: payload["terminalColors"]) {
+                    hosts[hostID]?.theme = theme
+                    appearanceCache.remember(hostID: hostID, theme: theme, icons: iconCatalog[hostID] ?? .init())
+                    emitHosts()
+                }
             case "chat:event":
                 guard let agentID = payload["agentId"]?.string, let event = payload["event"], let target = target(agentID: agentID, hostID: hostID) else { return }
                 if envelope.replayed != true {
@@ -1616,8 +1643,8 @@ import ClubhouseTransport
                 scheduleRefresh(hostID: hostID)
             case "agent:deleted": scheduleRefresh(hostID: hostID)
             case "dispatcher:changed":
-                applyDispatcherChange(enabled: payload["enabled"].boolValue == true, flagOn: payload["flagOn"].boolValue == true,
-                                      agentID: payload["agentId"]?.string, agent: payload["agent"], mcpOff: CompanionDispatcherMCPOff(json: payload), hostID: hostID)
+                applyDispatcherChange(enabled: payload["enabled"].boolValue == true,
+                                      agentID: payload["agentId"]?.string, agent: payload["agent"], hostID: hostID)
                 scheduleRefresh(hostID: hostID)
                 await refreshDispatcherSettings(hostID: hostID, force: true)
             case "dispatcher:presence":
@@ -1734,17 +1761,10 @@ import ClubhouseTransport
                 }
                 hosts[hostID]?.terminal = Self.terminalSupport(newCapabilities)
                 if let dispatcher = newCapabilities?.dispatcher, newCapabilities?.supportsDispatcher == true {
-                    dispatcherFlags[hostID] = (dispatcher.enabled, dispatcher.flagOn)
-                    let off = !dispatcher.enabled || !dispatcher.flagOn ? CompanionDispatcherMCPOff(json: rawCaps?["dispatcher"]) : nil
-                    // New capabilities carry the record too, including on a cold reconnect before any snapshot.
-                    if off != nil, let value = rawCaps?["dispatcher"], value["agent"]?["id"]?.string?.isEmpty == false {
-                        dispatcherCatalog[hostID] = value
-                    }
-                    rememberMCPOff(off, hostID: hostID)
-                    if (!dispatcher.enabled || !dispatcher.flagOn) && dispatcherMCPOff[hostID] == nil { dropDispatcher(hostID: hostID) }
+                    dispatcherEnabled[hostID] = dispatcher.enabled
+                    if !dispatcher.enabled { dropDispatcher(hostID: hostID) }
                 } else {
-                    dispatcherFlags[hostID] = nil
-                    dispatcherMCPOff[hostID] = nil
+                    dispatcherEnabled[hostID] = nil
                     dropDispatcher(hostID: hostID)
                 }
                 if let routes = try? rawCaps?["routes"]?.decode(AnnexCapabilities.Routes.self) { onRoutes?(hostID, routes) }
@@ -2205,7 +2225,6 @@ import ClubhouseTransport
         // An agent running outside chat (it has an execution mode but no live chat) keeps its catalog status.
         let runsOutsideChat = readOnly.contains(target) && agent.executionMode != nil
         if !runsOutsideChat { agent.status = projection.status }
-        if let off = mcpOff(for: target), !off.running { agent.status = CompanionChatProjector.status(off.status ?? "sleeping") }
         agent.capabilities = availableCapabilities(projection.capabilities, target: target)
         if let model = projection.model { agent.model = model }
         agent.turnStartedAt = projection.turnStartedAt
@@ -2223,20 +2242,12 @@ import ClubhouseTransport
 
     // MARK: Dispatcher (`dispatcher` v1)
 
-    func sleepDispatcher(_ target: CompanionTarget, clientCommandID: String) async throws {
-        guard mcpOff(for: target)?.allows("agent.stop") == true else { throw CompanionServiceError.rejected("Sleep is not available for this session.") }
-        try await sleepAgent(target, clientCommandID: clientCommandID)
-    }
 
     func sleepAgent(_ target: CompanionTarget, clientCommandID: String) async throws {
-        if let off = mcpOff(for: target) {
-            guard off.allows("agent.stop") else { throw CompanionServiceError.rejected(off.note) }
-        } else {
-            guard capabilities[target.hostID]?.commands.contains("agent.stop") == true,
-                  let agent = hosts[target.hostID]?.agent(for: target), !agent.isQuick,
-                  agent.isSleepingOnDesktop == false else {
-                throw CompanionServiceError.rejected("Refresh the agent's status before putting it to sleep.")
-            }
+        guard capabilities[target.hostID]?.commands.contains("agent.stop") == true,
+              let agent = hosts[target.hostID]?.agent(for: target), !agent.isQuick,
+              agent.isSleepingOnDesktop == false else {
+            throw CompanionServiceError.rejected("Refresh the agent's status before putting it to sleep.")
         }
         _ = try await execute(.stop(agentID: target.agentID), id: clientCommandID, hostID: target.hostID)
     }
@@ -2255,7 +2266,7 @@ import ClubhouseTransport
               let caps = capabilities[target.hostID], caps.version == 1, caps.controlAuth == "mtls-pinned-client",
               caps.controlAvailable == true, caps.supportsProviderApplyV2,
               !starting || caps.supportsProviderStartV2,
-              mcpOff(for: target) == nil, let agent = hosts[target.hostID]?.agent(for: target),
+              let agent = hosts[target.hostID]?.agent(for: target),
               !agent.isQuick, agent.isSleepingOnDesktop == true, let generation = reviewGenerations[target.hostID] else {
             throw CompanionServiceError.unavailable("Reconnect to a desktop that offers this checked provider action, and confirm the agent is asleep. Unsupported v2 never falls back to a generic update or v1 command.")
         }
@@ -2264,7 +2275,6 @@ import ClubhouseTransport
     /// Never called to reconcile an old command. The target lock survives disconnect/epoch changes.
     private func providerV2Receipt(_ kind: AnnexCommand.Kind, target: CompanionTarget, epoch: String,
                                    clientCommandID: String) async throws -> AnnexCommandReceipt {
-        try validateDispatcherCommand(kind, hostID: target.hostID)
         let key = CompanionCommandKey(hostID: target.hostID, commandID: clientCommandID)
         guard providerV2Unresolved.contains(target) == false, !providerV2Attempted.contains(key) else {
             throw CompanionServiceError.uncertain("The previous provider action is unresolved. It will not be sent again. Review the desktop before another Apply or Start.")
@@ -2295,7 +2305,6 @@ import ClubhouseTransport
             throw CompanionServiceError.unavailable("Refresh this desktop's provider capabilities before previewing.")
         }
         let command = AnnexCommand(epoch: caps.epoch, kind: .providerPreviewV2(agentID: target.agentID, provider: provider, selection: .init()))
-        try validateDispatcherCommand(command.kind, hostID: target.hostID)
         let receipt = try await transport(for: target.hostID).execute(command)
         let (current, currentGeneration) = try providerV2Context(target)
         guard current.epoch == caps.epoch, currentGeneration == generation,
@@ -2391,14 +2400,13 @@ import ClubhouseTransport
     }
 
     private func requireProviderControl(_ target: CompanionTarget) throws {
-        guard capabilities[target.hostID]?.supportsProviderControl == true, mcpOff(for: target) == nil,
+        guard capabilities[target.hostID]?.supportsProviderControl == true,
               hosts[target.hostID]?.agent(for: target)?.isQuick == false else {
             throw CompanionServiceError.unavailable("This desktop does not offer the guided provider flow for this agent.")
         }
     }
     private func providerResult(_ kind: AnnexCommand.Kind, target: CompanionTarget, id: String) async throws -> AnnexJSON {
         try requireProviderControl(target)
-        try validateDispatcherCommand(kind, hostID: target.hostID)
         guard let caps = capabilities[target.hostID] else { throw CompanionServiceError.unavailable("Reconnect to the desktop.") }
         let key = CompanionCommandKey(hostID: target.hostID, commandID: id)
         guard !expiredCommandIDs.contains(key) else {
@@ -2484,8 +2492,8 @@ import ClubhouseTransport
         let receipt = try await execute(.setDispatcherEnabled(enabled), id: clientCommandID, hostID: hostID)
         // The receipt says where it ended up; `dispatcher:changed` and a snapshot with its agent follow.
         let result = receipt.result
-        applyDispatcherChange(enabled: result?["enabled"]?.boolOrNil ?? enabled, flagOn: result?["flagOn"]?.boolOrNil ?? dispatcherFlags[hostID]?.flagOn ?? true,
-                              agentID: result?["agentId"]?.string, mcpOff: CompanionDispatcherMCPOff(json: result), hostID: hostID)
+        applyDispatcherChange(enabled: result?["enabled"]?.boolOrNil ?? enabled,
+                              agentID: result?["agentId"]?.string, hostID: hostID)
     }
     private func retireRemoteReads(hostID: String) {
         handoffListGenerations = handoffListGenerations.filter { $0.key.hostID != hostID }
@@ -2518,8 +2526,7 @@ import ClubhouseTransport
         guard !isSuspended, hosts[target.hostID]?.connection.canOperate == true,
               let caps = capabilities[target.hostID], caps.supportsHandoffs,
               let owner = registeredTransportIDs[target.hostID],
-              hosts[target.hostID]?.allAgents.contains(where: { $0.id == target && !$0.isQuick }) == true,
-              mcpOff(for: target) == nil else {
+              hosts[target.hostID]?.allAgents.contains(where: { $0.id == target && !$0.isQuick }) == true else {
             throw CompanionServiceError.unavailable("Choose a saved agent on this connected desktop to use handoffs.")
         }
         return (caps, owner, try transport(for: target.hostID))
@@ -2905,10 +2912,10 @@ import ClubhouseTransport
         let base = caps?.dispatcher
         let value = dispatcherCatalog[hostID]
         guard base != nil || value != nil else { return hosts[hostID]?.dispatcher }
-        let flags = dispatcherFlags[hostID] ?? (base?.enabled ?? false, base?.flagOn ?? false)
-        var state = CompanionDispatcher(enabled: flags.enabled && flags.flagOn, flagOn: flags.flagOn, newLayout: base?.newLayout ?? true,
+        let enabled = dispatcherEnabled[hostID] ?? base?.enabled ?? false
+        var state = CompanionDispatcher(enabled: enabled, newLayout: base?.newLayout ?? true,
                                         projectID: value?["projectId"]?.string ?? value?["agent"]?["projectId"]?.string ?? base?.projectID ?? CompanionDispatcher.defaultProjectID,
-                                        canToggle: caps?.supportsDispatcherToggle == true, mcpOff: dispatcherMCPOff[hostID])
+                                        canToggle: caps?.supportsDispatcherToggle == true)
         if state.isVisible, let entry = value?["agent"], let id = entry["id"]?.string, !id.isEmpty {
             var agent = catalogAgent(entry, target: .init(hostID: hostID, projectID: state.projectID, agentID: id), isQuick: false,
                                      meta: meta?[id], icon: icons?[id])
@@ -2916,12 +2923,6 @@ import ClubhouseTransport
             agent.name = CompanionDispatcher.chatDisplayName(entry["name"]?.string)
             // Its orchestration is the desktop's, and locked.
             agent.orchestration = nil
-            if let off = state.mcpOff {
-                if !off.running { agent.status = CompanionChatProjector.status(off.status ?? "sleeping") }
-                if !off.running, let detail = off.detail { agent.detail = .init(message: detail) }
-                agent.capabilities = availableCapabilities(agent.capabilities, target: agent.id)
-                agent.chatControls = nil; agent.slashCommands = nil
-            }
             state.agent = agent
         }
         return state
@@ -2929,33 +2930,22 @@ import ClubhouseTransport
     /// Only an explicit null confirms shutdown. An omitted field never calls this method.
     private func rememberDispatcher(_ value: AnnexJSON, hostID: String) {
         if value == .null {
-            dispatcherMCPOff[hostID] = nil
-            dispatcherFlags[hostID] = (false, dispatcherFlags[hostID]?.flagOn ?? true)
+            dispatcherEnabled[hostID] = false
             dropDispatcher(hostID: hostID)
             return
         }
         guard case .object = value else { return }
         let enabled = value["enabled"]?.boolOrNil
-        let flagOn = value["flagOn"]?.boolOrNil
-        let previous = dispatcherFlags[hostID]
-        let resolved = (enabled: enabled ?? previous?.enabled ?? capabilities[hostID]?.dispatcher?.enabled ?? false,
-                        flagOn: flagOn ?? previous?.flagOn ?? capabilities[hostID]?.dispatcher?.flagOn ?? false)
-        rememberMCPOff((!resolved.enabled || !resolved.flagOn) ? CompanionDispatcherMCPOff(json: value) : nil, hostID: hostID)
-        if dispatcherMCPOff[hostID] != nil {
-            dispatcherCatalog[hostID] = value
-            rememberMCPOff(dispatcherMCPOff[hostID], hostID: hostID)
-            dispatcherFlags[hostID] = resolved
-        } else if !resolved.enabled || !resolved.flagOn {
-            dispatcherFlags[hostID] = resolved
+        let resolved = enabled ?? dispatcherEnabled[hostID] ?? capabilities[hostID]?.dispatcher?.enabled ?? false
+        if !resolved {
+            dispatcherEnabled[hostID] = false
             dropDispatcher(hostID: hostID)
         } else if value["agent"]?["id"]?.string?.isEmpty == false {
             dispatcherCatalog[hostID] = value
-            dispatcherFlags[hostID] = resolved
+            dispatcherEnabled[hostID] = true
         } else {
             // A starting or partial entry does not revoke the last known identity.
-            if enabled != nil || flagOn != nil {
-                dispatcherFlags[hostID] = (enabled ?? previous?.enabled ?? false, flagOn ?? previous?.flagOn ?? true)
-            }
+            if let enabled { dispatcherEnabled[hostID] = enabled }
             if dispatcherCatalog[hostID] == nil, enabled == true { dispatcherCatalog[hostID] = value }
         }
     }
@@ -2968,37 +2958,19 @@ import ClubhouseTransport
         dispatcher["agent"] = .object(agent)
         dispatcherCatalog[hostID] = .object(dispatcher)
     }
-    /// Change events and receipts preserve MCP-off records; legacy turn-off still removes their caches.
-    private func applyDispatcherChange(enabled: Bool, flagOn: Bool, agentID: String?, agent: AnnexJSON? = nil, mcpOff: CompanionDispatcherMCPOff?, hostID: String) {
+    /// Change events and receipts retain enabled identity; switching off removes its caches.
+    private func applyDispatcherChange(enabled: Bool, agentID: String?, agent: AnnexJSON? = nil, hostID: String) {
         guard capabilities[hostID]?.supportsDispatcher == true || !knownCapabilities.contains(hostID) else { return }
-        dispatcherFlags[hostID] = (enabled, flagOn)
-        let off = !enabled || !flagOn ? mcpOff : nil
+        dispatcherEnabled[hostID] = enabled
         let cachedID = dispatcherCatalog[hostID]?["agent"]?["id"]?.string
-        // Off events intentionally keep legacy agentId null. The additive agent record is authoritative.
         let reportedID = agent?["id"]?.string ?? agentID
-        if ((!enabled || !flagOn) && off == nil) || (reportedID != nil && cachedID != nil && reportedID != cachedID) { dropDispatcher(hostID: hostID) }
-        if (enabled && flagOn) || off != nil, let agent, agent["id"]?.string?.isEmpty == false {
+        if !enabled || (reportedID != nil && cachedID != nil && reportedID != cachedID) { dropDispatcher(hostID: hostID) }
+        if enabled, let agent, agent["id"]?.string?.isEmpty == false {
             dispatcherCatalog[hostID] = .object(["agent": agent, "projectId": .string(agent["projectId"]?.string
                 ?? hosts[hostID]?.dispatcher?.projectID ?? CompanionDispatcher.defaultProjectID)])
         }
-        rememberMCPOff(off, hostID: hostID)
-        let state = dispatcherState(hostID: hostID, icons: iconCatalog[hostID]?.agents, meta: nil)
-        hosts[hostID]?.dispatcher = state
+        hosts[hostID]?.dispatcher = dispatcherState(hostID: hostID, icons: iconCatalog[hostID]?.agents, meta: nil)
         emitHosts()
-    }
-    private func rememberMCPOff(_ off: CompanionDispatcherMCPOff?, hostID: String) {
-        dispatcherMCPOff[hostID] = off
-        guard let off, !off.running else { return }
-        let projectID = hosts[hostID]?.dispatcher?.projectID ?? capabilities[hostID]?.dispatcher?.projectID ?? CompanionDispatcher.defaultProjectID
-        for target in projections.keys where target.hostID == hostID && target.projectID == projectID {
-            projections[target]?.endSession(CompanionChatProjector.status(off.status ?? "sleeping"))
-            readOnly.insert(target)
-        }
-        if case .object(var block)? = dispatcherCatalog[hostID], case .object(var agent)? = block["agent"] {
-            agent["status"] = .string(off.status ?? "sleeping")
-            block["agent"] = .object(agent)
-            dispatcherCatalog[hostID] = .object(block)
-        }
     }
 
     private func dropDispatcher(hostID: String) {
@@ -3012,7 +2984,6 @@ import ClubhouseTransport
         }
     }
     private func slashCommands(_ projection: CompanionChatProjector, target: CompanionTarget) -> [CompanionSlashCommand]? {
-        guard mcpOff(for: target) == nil else { return nil }
         return Self.slashCommands(projection.slashCommands, live: !readOnly.contains(target) && projection.capabilities.contains(.chat),
                            session: projection.capabilities, capabilities: capabilities[target.hostID])
     }
@@ -3025,7 +2996,6 @@ import ClubhouseTransport
     }
     /// The composer's controls while the session is live, limited to the commands the desktop takes. Older desktops get none.
     private func chatControls(_ projection: CompanionChatProjector, target: CompanionTarget) -> CompanionChatControls? {
-        guard mcpOff(for: target) == nil else { return nil }
         return Self.chatControls(projection.controls, live: !readOnly.contains(target) && projection.capabilities.contains(.chat),
                           capabilities: capabilities[target.hostID])
     }
@@ -3051,22 +3021,9 @@ import ClubhouseTransport
         if !commands.contains("chat.permission") { result.remove(.approve) }
         if !commands.contains("chat.question") { result.remove(.answer) }
         if !commands.contains("chat.queue.remove") { result.remove(.removeQueued) }
-        if let off = mcpOff(for: target) {
-            guard off.running, !readOnly.contains(target) else { return [] }
-            let gates: [(CompanionCapabilities, String)] = [(.chat, "chat.send"), (.steer, "chat.send"), (.queue, "chat.send"),
-                (.images, "chat.send"), (.cancel, "chat.interrupt"), (.approve, "chat.permission"),
-                (.answer, "chat.question"), (.removeQueued, "chat.queue.remove")]
-            result.remove(.wake)
-            result.remove(.slashCommands)
-            for (flag, command) in gates where !off.allows(command) { result.remove(flag) }
-        }
         return result
     }
 
-    private func mcpOff(for target: CompanionTarget) -> CompanionDispatcherMCPOff? {
-        let projectID = hosts[target.hostID]?.dispatcher?.projectID ?? capabilities[target.hostID]?.dispatcher?.projectID ?? CompanionDispatcher.defaultProjectID
-        return target.projectID == projectID ? dispatcherMCPOff[target.hostID] : nil
-    }
 
     /// Images need the upload route and `chat.send`; an older desktop advertises neither and gets text only.
     nonisolated static func attachmentLimits(_ capabilities: AnnexCapabilities) -> CompanionAttachmentLimits? {
