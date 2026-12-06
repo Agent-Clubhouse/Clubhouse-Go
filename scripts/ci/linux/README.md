@@ -3,7 +3,7 @@
 CI builds byte-identical whole files listed in `scope.json`: 75 Domain files,
 30 Transport files and 22 Adapter files. UIKit-gated fixtures and Darwin-only
 localized presentation methods provide no Linux runtime coverage. The selected
-65 Domain and 20 Transport test/helper files contain 718 test declarations;
+64 Domain and 20 Transport test/helper files contain 710 test declarations;
 the receipt records actual discovery and execution, including parameterized cases.
 The closure includes the real Store, projector, markdown, decoding and value logic.
 It does not claim that the Darwin root package builds on Linux.
