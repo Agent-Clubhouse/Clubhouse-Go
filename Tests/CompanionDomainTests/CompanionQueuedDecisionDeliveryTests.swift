@@ -334,6 +334,80 @@ import Testing
         #expect(notice.message.contains("needs to refresh") && notice.message.hasPrefix("Not sent"))
     }
 
+    @Test(arguments: [false, true])
+    func aRefusedDirectOppositeAnswerRetiresAnOlderSwipe(afterDeferral: Bool) async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        let clock = AnnexManualClock()
+        let (events, signal) = AsyncStream<CompanionDecisionResponseOutcome>.makeStream()
+        defer { signal.finish() }
+        var commits = events.makeAsyncIterator()
+        let queue = queue(store, clock: clock, signal: signal)
+        queue.schedule(pending(allowing: true))
+        await clock.waitForSleepers()
+        if afterDeferral {
+            store.apply(.resyncRequired(hostID: target.hostID))
+            clock.advance(by: .seconds(3))
+            #expect(await commits.next() == .notSent(.needsResync))
+            await clock.waitForSleepers()
+            await refresh(store, service: service, approval: approval)
+        }
+        service.responseError = CompanionServiceError.rejected("Direct Deny refused")
+        #expect(await store.respond(approval, option: deny, target: target) == .attempted)
+        #expect(store.conversation(for: target).items.contains(.approval(approval)))
+        service.responseError = nil
+        store.operationErrors[target] = nil
+        clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .notSent(.alreadyHandled))
+        #expect(service.responses.map(\.optionID) == [deny.id], "An older Allow cannot follow a human's refused Deny")
+        #expect(queue.pending.isEmpty && clock.sleeperCount == 0)
+    }
+
+    @Test func swipesForDifferentTargetsWithTheSameRequestIDAreIndependentWhileOneIsInFlight() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        var otherHost = host()
+        otherHost.id = "other-computer"
+        var otherAgent = otherHost.projects[0].agents[0]
+        otherAgent.id = .init(hostID: otherHost.id, projectID: target.projectID, agentID: target.agentID)
+        otherHost.projects[0].agents = [otherAgent]
+        store.apply(.hosts([host(), otherHost]))
+        store.apply(.timeline(otherAgent.id, items: [.approval(approval)], sequence: 1, reset: true, sessionID: "session"))
+        service.holdResponse = true
+        let queue = CompanionDecisionQueue { await store.respond($0.presentation, option: $0.option) }
+        let first = pending()
+        queue.schedule(first)
+        let send = Task { await queue.send(first.id) }
+        await service.waitForResponse()
+        var second = pending(allowing: true)
+        second.target = otherAgent.id
+        queue.schedule(second)
+        #expect(queue.pending == [second], "An in-flight request on another computer must not consume this swipe")
+        service.holdResponse = false
+        await queue.send(second.id)
+        #expect(service.responses.map(\.target) == [target, otherAgent.id])
+        #expect(service.responses.map(\.optionID) == [deny.id, allow.id])
+        service.finishResponse(); await send.value
+        #expect(queue.pending.isEmpty)
+    }
+
+    @Test func aHeldDuplicateRawCallbackIsAlreadyHandledWithoutAFalseNotice() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        service.holdResponse = true
+        let first = Task { await store.respond(approval, option: deny, target: target) }
+        await service.waitForResponse()
+        #expect(await store.respond(approval, option: allow, target: target) == .notSent(.alreadyHandled))
+        #expect(service.responses.count == 1)
+        #expect(store.decisionNotices(for: target).isEmpty)
+        var replacement = approval
+        replacement.summary = "A genuinely changed payload"
+        #expect(await store.respond(replacement, option: deny, target: target) == .notSent(.requestChanged))
+        #expect(store.decisionNotices(for: target).count == 1, "Changed payloads still have an explicit refusal")
+        service.finishResponse(); await first.value
+        #expect(service.responses.count == 1)
+    }
+
     @Test func timerDoesNotCancelTheTaskThatCommitsTheDecision() async {
         let clock = AnnexManualClock()
         let (events, signal) = AsyncStream<Bool>.makeStream()
