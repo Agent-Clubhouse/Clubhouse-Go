@@ -11,6 +11,71 @@ import SwiftUI
         try await assertFirstLayout(reduceMotion: true)
     }
 
+    func testIdleWarmupLaysOutCachedContentWithoutExposingIt() async throws {
+        let clock = ClubhouseGo.AnnexManualClock()
+        let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
+        let root = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let recorder = DispatcherInitialLayoutRecorder()
+        let content = AnyView(DispatcherInitialLayoutMarker(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity))
+        owner.update(content: content, presented: false, reduceMotion: false,
+                     warmupContent: content, warmupKey: "cached-history")
+        for _ in 0..<100 where clock.sleeperCount == 0 { await Task.yield() }
+        XCTAssertEqual(clock.sleeperCount, 1)
+        clock.advance(by: .seconds(1))
+        await owner.warmup?.value
+        let hosting = try XCTUnwrap(owner.hosting)
+        XCTAssertTrue(hosting.parent === root)
+        XCTAssertTrue(recorder.sizes.contains(owner.anchor.bounds.size))
+        XCTAssertTrue(hosting.view.isHidden)
+        XCTAssertTrue(owner.anchor.accessibilityElementsHidden)
+        XCTAssertFalse(owner.anchor.accessibilityViewIsModal)
+        XCTAssertFalse(owner.anchor.isUserInteractionEnabled)
+        owner.update(content: content, presented: true, reduceMotion: false)
+        owner.reconcile()
+        XCTAssertTrue(owner.hosting === hosting, "The first tap reuses the warmed native controller")
+        await owner.stop().value
+    }
+
+    func testOpeningBeforeIdleWarmupCancelsItAndUsesTheLayoutFallback() async throws {
+        let clock = ClubhouseGo.AnnexManualClock()
+        let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
+        let root = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let content = AnyView(Text("Cached conversation"))
+        owner.update(content: content, presented: false, reduceMotion: false,
+                     warmupContent: content, warmupKey: "cached-history")
+        let warming = owner.warmup
+        owner.update(content: content, presented: true, reduceMotion: false)
+        owner.reconcile()
+        await warming?.value
+        XCTAssertTrue(warming?.isCancelled == true)
+        XCTAssertFalse(try XCTUnwrap(owner.hosting).view.isHidden)
+        XCTAssertEqual(clock.sleeperCount, 0)
+        await owner.stop().value
+    }
+
+    func testRetirementCancelsIdleWarmupWithoutRetainingTheOwner() async {
+        let clock = ClubhouseGo.AnnexManualClock()
+        var owner: CompanionDispatcherPresentationOwner? = CompanionDispatcherPresentationOwner(clock: clock.clock)
+        owner?.update(content: AnyView(Text("Hidden")), presented: false, reduceMotion: false,
+                      warmupContent: AnyView(Text("Cached")), warmupKey: "cached-history")
+        let warming = owner?.warmup
+        weak var released = owner
+        await owner?.stop().value
+        owner = nil
+        await warming?.value
+        XCTAssertNil(released)
+        XCTAssertTrue(warming?.isCancelled == true)
+        XCTAssertEqual(clock.sleeperCount, 0)
+    }
+
     private func assertFirstLayout(reduceMotion: Bool) async throws {
         let root = UIViewController()
         root.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
