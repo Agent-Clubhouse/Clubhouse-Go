@@ -99,6 +99,14 @@ import Testing
         }
     }
 
+    private func refresh(_ store: CompanionStore, service: QueuedDecisionService,
+                         approval: CompanionApproval, sessionID: String = "session") async {
+        let read = Task { await store.load(target, force: true) }
+        await service.waitForHistory()
+        service.finishHistory(.init(items: [.approval(approval)], sessionID: sessionID))
+        await read.value
+    }
+
     @Test(arguments: [false, true])
     func historyLoadAtUndoDeadlineDoesNotDropSwipedDecision(allowing: Bool) async throws {
         let service = QueuedDecisionService(), store = store(service)
@@ -146,7 +154,7 @@ import Testing
         #expect(await commits.next() == .notSent(.needsResync))
         await clock.waitForSleepers()
         #expect(queue.isPending(approval.id) && service.responses.isEmpty)
-        store.apply(.timeline(target, items: [.approval(approval)], sequence: 2, reset: true, sessionID: "session"))
+        await refresh(store, service: service, approval: approval)
         #expect(!store.conversation(for: target).requiresResync)
         clock.advance(by: .seconds(3))
         #expect(await commits.next() == .attempted)
@@ -190,7 +198,7 @@ import Testing
         #expect(await commits.next() == .notSent(.needsResync))
         await clock.waitForSleepers()
         queue.undo(approval.id)
-        store.apply(.timeline(target, items: [.approval(approval)], sequence: 2, reset: true, sessionID: "session"))
+        await refresh(store, service: service, approval: approval)
         clock.advance(by: .seconds(3))
         await queue.send(approval.id)
         #expect(queue.pending.isEmpty && service.responses.isEmpty)
@@ -214,8 +222,8 @@ import Testing
         if replacement == "epoch" { store.apply(.hosts([host(epoch: "replacement")])) }
         var current = approval
         if replacement == "request" { current.summary = "A different command with the same request identifier" }
-        store.apply(.timeline(target, items: [.approval(current)], sequence: 2, reset: true,
-                              sessionID: replacement == "session" ? "replacement" : "session"))
+        await refresh(store, service: service, approval: current,
+                      sessionID: replacement == "session" ? "replacement" : "session")
         let items = store.conversation(for: target).items
         clock.advance(by: .seconds(3))
         #expect(await commits.next() == .notSent(.requestChanged))
@@ -302,14 +310,15 @@ import Testing
         await clock.waitForSleepers(); clock.advance(by: .seconds(3))
         #expect(await commits.next() == .notSent(.needsResync))
         await clock.waitForSleepers()
-        store.apply(.timeline(target, items: [.approval(approval)], sequence: 2, reset: true, sessionID: "session"))
+        await refresh(store, service: service, approval: approval)
         await store.respond(approval, option: deny, target: target)
         let resolved = store.conversation(for: target).items
         clock.advance(by: .seconds(3))
-        #expect(await commits.next() == .notSent(.requestChanged))
+        #expect(await commits.next() == .notSent(.alreadyHandled))
         #expect(queue.pending.isEmpty && service.responses.count == 1)
         #expect(service.responses.first?.optionID == deny.id)
         #expect(store.conversation(for: target).items == resolved)
+        #expect(store.decisionNotices(for: target).isEmpty)
     }
 
     @Test func timerDoesNotCancelTheTaskThatCommitsTheDecision() async {

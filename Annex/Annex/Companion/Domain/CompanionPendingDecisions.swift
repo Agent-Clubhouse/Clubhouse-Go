@@ -56,7 +56,7 @@ enum CompanionDecisionResponseOutcome: Equatable, Sendable {
     case notSent(NotSentReason)
 
     enum NotSentReason: Equatable, Sendable {
-        case shutDown, requestChanged, reconnecting, loadingHistory, needsResync, commandInFlight, unavailable, reviewRequired
+        case shutDown, requestChanged, alreadyHandled, reconnecting, loadingHistory, needsResync, commandInFlight, unavailable, reviewRequired
         var canRetry: Bool {
             switch self {
             case .loadingHistory, .needsResync, .commandInFlight: true
@@ -70,6 +70,7 @@ enum CompanionDecisionResponseOutcome: Equatable, Sendable {
             case .commandInFlight: "was blocked by another command in progress. Answer again when ready."
             case .reviewRequired: "needs the current complete request reviewed before allowing it."
             case .requestChanged: "no longer matches the current pending request. Check the latest conversation."
+            case .alreadyHandled: "already has a response or an outcome shown in this conversation."
             case .unavailable: "cannot be sent with the current connection or permissions. Review the current request."
             case .reconnecting: "was blocked while reconnecting. Answer again."
             case .shutDown: "was blocked because this session has closed."
@@ -106,7 +107,20 @@ extension CompanionStore {
     @discardableResult
     func respond(_ presentation: CompanionDecisionPresentation, option: CompanionApprovalOption) async -> CompanionDecisionResponseOutcome {
         guard case .approval(let approval) = presentation.decision else { return .notSent(.requestChanged) }
+        guard host(for: presentation.target)?.controlEpoch == presentation.epoch,
+              conversationChrome(for: presentation.target).sessionID == presentation.sessionID else {
+            return approvalResponseNotSent(.requestChanged, approval: approval, option: option, target: presentation.target)
+        }
         guard currentDecision(for: presentation) == presentation.decision else {
+            // Duplicate callbacks cannot reopen a request or add a false refusal notice after its result.
+            // Match the entire original payload, changing only the resolution, inside the same presentation.
+            if let item = conversationChrome(for: presentation.target).decisionItems.first(where: { $0.id == "approval:\(approval.id)" }),
+               case .approval(let current) = item,
+               [.submitting, .allowed, .denied, .uncertain].contains(current.resolution) {
+                var original = approval
+                original.resolution = current.resolution
+                if original == current { return .notSent(.alreadyHandled) }
+            }
             return approvalResponseNotSent(.requestChanged, approval: approval, option: option, target: presentation.target)
         }
         return await respond(approval, option: option, target: presentation.target)
