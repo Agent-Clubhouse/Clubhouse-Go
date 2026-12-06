@@ -10,6 +10,9 @@ nonisolated public struct AnnexHTTPResponse: Sendable {
     public let retryAfter: Int?
     public let contentType: String?
     public let etag: String?
+    public var outputSequence: Int64? = nil
+    public var ptyColumns: Int? = nil
+    public var ptyRows: Int? = nil
     public var serverClient: AnnexPeerClientInfo? = nil
     public init(status: Int, data: Data, retryAfter: Int? = nil, contentType: String? = nil, etag: String? = nil) { self.status = status; self.data = data; self.retryAfter = retryAfter; self.contentType = contentType; self.etag = etag }
 }

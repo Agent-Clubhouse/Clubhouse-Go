@@ -631,7 +631,7 @@ struct CompanionAgentSettingsForm: View {
 
     @ViewBuilder private func accessRows(_ settings: CompanionAgentSettings) -> some View {
         let sleeping = settings.sleeping
-        if !hides("freeAgentMode", settings) && !hides("access", settings) {
+        if !hides("access", settings) {
             if let access = settings.access, canSetAccess {
                 if access.editable == .never {
                     LabeledContent("Access", value: "Set by the CLI")
@@ -661,10 +661,10 @@ struct CompanionAgentSettingsForm: View {
     }
 
     @ViewBuilder private func accessFooter(_ settings: CompanionAgentSettings) -> some View {
-        if !hides("freeAgentMode", settings) && !hides("access", settings) {
+        if !hides("access", settings) {
             VStack(alignment: .leading, spacing: 4) {
                 if let access = settings.access, canSetAccess {
-                    if access.editable == .never { Text(CompanionFreeAgentMode.unsupported) }
+                    if access.editable == .never { Text(CompanionSavedAccess.unsupported) }
                     else {
                         if let choice = access.choices.first(where: { $0.id == access.value }) { Text(choice.description) }
                         Text(CompanionSavedAccess.applicationNote)
@@ -931,7 +931,7 @@ struct CompanionAgentSettingsForm: View {
         else if change.model != nil { control = .selectModel }
         else if change.contextWindow != nil { control = .selectContextWindow }
         else if change.runtime != nil { control = .selectRuntime }
-        else if change.access != nil || change.freeAgentMode != nil { control = .selectAccess }
+        else if change.access != nil { control = .selectAccess }
         else if change.idleSleep != nil { control = .selectAutoSleep }
         else { control = .selectBehavior }
         if recordsIntent { AnnexTelemetry.shared.recordAction(screen: .agentSettings, control: selectedControl ?? control) }

@@ -72,6 +72,7 @@ import Testing
 @MainActor private final class ContentParityService: CompanionService {
     var policies: [CompanionTarget: CompanionContentRoots] = [:]
     var fetched: [CompanionContentReference] = []
+    var resolved: [String] = []
     var holdNextHistory = false
     var heldHistory: CheckedContinuation<Void, Never>?
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
@@ -87,6 +88,10 @@ import Testing
         fetched.append(reference)
         return .init(kind: "text", name: "a.txt", text: "synthetic")
     }
+    func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
+        resolved.append(href)
+        return .file(path: href, name: "a.txt", kind: "text", size: nil)
+    }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
     func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
@@ -101,7 +106,7 @@ import Testing
             .init(id: "p", name: "P", agents: ["a", "b"].map {
                 .init(id: .init(hostID: id, projectID: "p", agentID: $0), name: $0, subtitle: "", status: .working)
             })
-        ], richContentAvailable: rich)
+        ], richContentAvailable: rich, canResolveLinks: true)
     }
 
     @Test func homePathUsesOwnSnapshotAndPreservesRawReference() async throws {

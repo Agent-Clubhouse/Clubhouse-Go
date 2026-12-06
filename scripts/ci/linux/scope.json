@@ -54,6 +54,7 @@
     "Annex/Annex/Companion/Domain/CompanionProjectInfo.swift",
     "Annex/Annex/Companion/Domain/CompanionProjectOrdering.swift",
     "Annex/Annex/Companion/Domain/CompanionProviderFlow.swift",
+    "Annex/Annex/Companion/Domain/CompanionProviderIdentity.swift",
     "Annex/Annex/Companion/Domain/CompanionProviderV2Flow.swift",
     "Annex/Annex/Companion/Domain/CompanionQuotaBuckets.swift",
     "Annex/Annex/Companion/Domain/CompanionReadingPosition.swift",
@@ -77,6 +78,7 @@
   ],
   "adapters": [
     "Annex/Annex/Companion/Adapters/CompanionAgentSettingsDecoding.swift",
+    "Annex/Annex/Companion/Adapters/CompanionAntigravityPreview.swift",
     "Annex/Annex/Companion/Adapters/CompanionArchiveReader.swift",
     "Annex/Annex/Companion/Adapters/CompanionAutoQuotaDecoding.swift",
     "Annex/Annex/Companion/Adapters/CompanionBuildInfo.swift",
@@ -101,6 +103,7 @@
   ],
   "transport_sources": [
     "Annex/Annex/Transport/AnnexAgentAddress.swift",
+    "Annex/Annex/Transport/AnnexAgentBuffer.swift",
     "Annex/Annex/Transport/AnnexAppTelemetry.swift",
     "Annex/Annex/Transport/AnnexAppUpdate.swift",
     "Annex/Annex/Transport/AnnexClientInfo.swift",
@@ -350,6 +353,9 @@
     "Tests/Fixtures/IconRefs/icon-route.json",
     "Tests/Fixtures/IconRefs/snapshot-icon-refs-changed.json",
     "Tests/Fixtures/IconRefs/snapshot-icon-refs.json",
+    "Tests/Fixtures/ProviderHistoryContract/SOURCE.json",
+    "Tests/Fixtures/ProviderHistoryContract/rest-catalog.json",
+    "Tests/Fixtures/ProviderHistoryContract/snapshot.json",
     "Tests/ClubhouseTransportTests/Fixtures/ProviderControlV2/SOURCE.json",
     "Tests/ClubhouseTransportTests/Fixtures/ProviderControlV2/capabilities.json",
     "Tests/ClubhouseTransportTests/Fixtures/ProviderControlV2/provider-control-v2.json",

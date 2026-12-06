@@ -34,7 +34,7 @@ import Testing
         await harness.transport.emit(harness.snapshotEvent(["dispatcher": value]))
         try await harness.waitUntil { harness.store.agent(for: target) != nil }
         let agent = try #require(harness.store.agent(for: target))
-        #expect(agent.isDispatcher && agent.name == "Dispatcher" && agent.status == .sleeping && agent.hasSession == true && agent.freeAgentMode)
+        #expect(agent.isDispatcher && agent.name == "Dispatcher" && agent.status == .sleeping && agent.hasSession == true && agent.access == .fullAccess)
         #expect(agent.orchestration == nil && agent.orchestrator == "claude-code")
         #expect(harness.host?.projects.contains { $0.id == "__dispatcher__" } == false)
         #expect(harness.store.isDispatcher(target))
@@ -51,7 +51,12 @@ import Testing
         var previous = CompanionSenderResolver(agents: harness.host!.allAgents)
         let iconURL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
         let iconVersion = "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640"
-        #expect(CompanionIdentityColor.data(fromDataURL: iconURL).map(CompanionIconReference.digest) == iconVersion)
+        let bytes = try #require(CompanionIdentityColor.data(fromDataURL: iconURL))
+        #expect(CompanionIconReference.digest(bytes) == iconVersion)
+        let metadata: AnnexJSON = .object(["version": .string(iconVersion), "type": .string("image/png"),
+            "bytes": .integer(Int64(bytes.count)), "width": .integer(1), "height": .integer(1)])
+        let reference = CompanionIconReference(host: target.hostID, kind: .agent, id: target.agentID,
+            version: iconVersion, metadata: try #require(CompanionIconMetadata(metadata)))
         // Synthetic appearance updates retain an emoji-only control, then exercise Go's explicit
         // profile-image priority for coexistence, image alone, and complete image removal.
         for (emoji, icon, expected): (String?, String?, CompanionAgentFace) in [
@@ -65,11 +70,11 @@ import Testing
             entry["emoji"] = emoji.map(AnnexJSON.string) ?? .null
             entry["icon"] = icon == nil ? .null : .string("dispatcher.png")
             block["agent"] = .object(entry); value = .object(block)
-            let icons: AnnexJSON = .object(icon.map { [target.agentID: .string($0)] } ?? [:])
-            await harness.transport.emit(harness.snapshotEvent(["dispatcher": value, "agentIcons": icons]))
+            let icons: AnnexJSON = .object(icon == nil ? [:] : [target.agentID: metadata])
+            await harness.transport.emit(harness.snapshotEvent(["dispatcher": value, "iconRefs": .object(["agents": icons])]))
             try await harness.waitUntil {
                 guard let agent = harness.store.agent(for: target) else { return false }
-                return agent.color == "rose" && agent.emoji == emoji && agent.icon == CompanionIdentityColor.data(fromDataURL: icon).map { CompanionIconReference.inline(host: target.hostID, kind: .agent, id: target.agentID, data: $0) }
+                return agent.color == "rose" && agent.emoji == emoji && agent.icon == (icon == nil ? nil : reference)
             }
             let row = try #require(harness.host?.dispatcher?.liveAgent)
             let resolver = CompanionSenderResolver(agents: harness.host!.allAgents)
@@ -140,7 +145,7 @@ import Testing
         #expect(settings.name.editable == .never && settings.color.editable == .never && settings.emoji.editable == .never)
         #expect(settings.model.editable == .always && settings.orchestrator.editable == .always && settings.idleSleep.editable == .always)
         #expect(settings.orchestration == nil, "Its orchestration is locked")
-        #expect(settings.freeAgentMode.editable == .always && !settings.hasLockedSettings, "Nothing waits for it to sleep")
+        #expect(settings.access?.editable == .always && !settings.hasLockedSettings, "Nothing waits for it to sleep")
         #expect(settings.workspace?.changes == nil && settings.workspace?.branch == nil)
     }
 

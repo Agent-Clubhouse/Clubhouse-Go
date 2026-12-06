@@ -21,7 +21,7 @@ private func dispatcherFeature(enabled: Bool = true, newLayout: Bool? = nil) -> 
 private func dispatcherSnapshot(name: String = "Dispatcher", status: String = "running", detailed: AnnexJSON? = nil) -> AnnexJSON {
     var agent: [String: AnnexJSON] = ["id": .string(dispatcherID), "name": .string(name), "kind": .string("durable"), "status": .string(status),
                                       "projectId": .string(dispatcherProject), "isDispatcher": .bool(true), "color": .string("cyan"),
-                                      "freeAgentMode": .bool(true), "lastActivityAt": .integer(1_760_000_000_000)]
+                                      "access": .string("full_access"), "lastActivityAt": .integer(1_760_000_000_000)]
     if let detailed { agent["detailedStatus"] = detailed }
     return .object(["enabled": .bool(true), "flagOn": .bool(true), "projectId": .string(dispatcherProject), "agent": .object(agent)])
 }
@@ -317,7 +317,7 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         try await sendSnapshot(harness, dispatcher: dispatcherSnapshot(detailed: .object(["state": .string("working"), "message": .string("Asking River")])))
         try await harness.waitUntil { harness.host?.dispatcher?.agent != nil }
         let agent = try #require(harness.store.agent(for: dispatcherTarget))
-        #expect(agent.isDispatcher && agent.name == "Dispatcher" && agent.orchestration == nil && agent.freeAgentMode)
+        #expect(agent.isDispatcher && agent.name == "Dispatcher" && agent.orchestration == nil && agent.access == .fullAccess)
         #expect(agent.detail?.message == "Asking River")
         #expect(harness.host?.projects.map(\.id) == ["project"], "Not a project")
         #expect(harness.host?.dispatcher?.canToggle == true)

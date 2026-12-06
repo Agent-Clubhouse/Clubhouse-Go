@@ -29,6 +29,8 @@ import ClubhouseTransport
             accumulated[sequence] = event
         }
         var projection = CompanionChatProjector()
+        // Saved sessions may predate queue_state; preserve their original turn-boundary rendering.
+        projection.allowsHistoricalQueueInference = true
         for sequence in accumulated.keys.sorted() {
             if let event = accumulated[sequence] { projection.apply(event) }
         }

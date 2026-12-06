@@ -8,6 +8,8 @@ A standalone UIKit startup app, without XCTest or Swift Testing, reproduces SIGA
 
 CI run 41437573191, unit job 125261892396, observes **iOS 26.5 (23F77), Swift 6.3.2 (swiftlang-6.3.2.1.108)**. All eight standalone modes complete with pass/exit markers and no timeouts. The source controls with implicit default-isolated and explicit MainActor classes both pass inside the synchronous task-local scope, with main=true/currentTask=false. Outside completes in 9.465 seconds; inside 4.873, explicit 2.842, and the remaining controls 2.073–2.752. The runtime artifact and unit shard finish successfully. This proves the observed compiler/runtime pair passes these controls; it does not establish which iOS 26.1–26.4 runtime first fixed the bug or safety on real phones. The older 30-second timeout remains unexplained, although the same UIKit/exit path now completes on 26.5.
 
+The latest-desktop cleanup (#813) removes the boolean Access mirrors from value-only agent, settings, details, capability and command structs. It also makes historical queue inference an explicit Bool in the existing projector value; live projections never enable it. No reviewed class gains or loses a stored field, callback or owner, so its policy surface and teardown mode stay unchanged. Persisted finished-run names/missions and the historical transcript reducer remain supported.
+
 ## Production reachability and limits
 
 The source audit of Go plus pinned Framebriar v0.5.0 finds three `withValue` sites: AnnexTelemetry.measure, AnnexTransport.run, and SDK Telemetry.withSpan. All use async operations, so those scopes execute inside a Swift task. measurePerformance and measureRoutine install no task-local scope. No synchronous app-owned no-task scope was found. Re-audit after SDK adoption.
@@ -292,6 +294,9 @@ Their existing empty ARC-only deinits gain no cleanup work.
 The #644 re-pair appearance invalidation in `CompanionPreferences` retains only a `Set<String>` of host identifiers until a fresh authoritative appearance report; it adds no callback, UI owner or teardown resource.
 
 For #821, `CompanionDecisionQueue.Pending` retains optional String epoch/session witnesses. Its production commit still captures only the reviewed UI-free Store, and passes a value presentation. No UI owner or teardown effect is added.
+
+#910 adds only value metadata to retained graphs: optional `CompanionSessionHistorySupport` (a String enum) in an agent and optional numeric PTY snapshot headers in `AnnexHTTPResponse`. The buffer itself is a bounded Sendable String/value snapshot; no callback, UI owner or teardown effect is retained by the transport or service. New preview and presentation code uses structs/enums.
+The #910 DEBUG archive-reader construction injects a stateless `CompanionAntigravityArchiveTransport` actor plus target/session values. It has no credentials, socket, callbacks, mutable state or UI captures; command execution is refused. The existing reader's ARC-only policy is unchanged.
 
 File-stat liveness adds an observable scope-to-UInt64 revision map, with the same bounded
 scope lifetime as its cache. It contains no callbacks or UI owners. Mounted cooldowns use
