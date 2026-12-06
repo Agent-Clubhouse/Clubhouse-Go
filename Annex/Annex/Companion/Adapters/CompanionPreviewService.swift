@@ -183,6 +183,16 @@ import ClubhouseTransport
                 #endif
             }
             #if DEBUG
+            // Exercise the real cross-agent banner when the other desktop has no Dispatcher.
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-laptop-needs-you") {
+                for project in hosts[0].projects.indices {
+                    for agent in hosts[0].projects[project].agents.indices where hosts[0].projects[project].agents[agent].status.needsYou {
+                        hosts[0].projects[project].agents[agent].status = .idle
+                    }
+                }
+                hosts[1].connection = .connected
+                hosts[1].projects[0].agents[0].status = .approval
+            }
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-home-five-desktops") {
                 hosts += [
                     .init(id: "preview-office", name: "Office Mac", endpoint: "", connection: .connected, projects: []),

@@ -12,7 +12,16 @@ private struct CompanionOpenAgentKey: EnvironmentKey {
     static let defaultValue: @MainActor (CompanionTarget) -> Void = { _ in }
 }
 
+private struct CompanionOpenDispatcherKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (String) -> Void)? = nil
+}
+
 extension EnvironmentValues {
+    /// Present only while the root knows a paired desktop with a Dispatcher.
+    var companionOpenDispatcher: (@MainActor (String) -> Void)? {
+        get { self[CompanionOpenDispatcherKey.self] }
+        set { self[CompanionOpenDispatcherKey.self] = newValue }
+    }
     var companionPalette: CompanionPalette {
         get { self[CompanionPaletteKey.self] }
         set { self[CompanionPaletteKey.self] = newValue }
