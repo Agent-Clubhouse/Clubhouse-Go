@@ -29,7 +29,8 @@ The recognizer measures movement in the fixed anchor, so interactive scaling nev
 Its target/delegate holds only a weak owner pointer. The MainActor close callback captures root state bindings,
 with no reference back to the presentation owner. The scheduled task and animation callbacks capture the
 owner weakly; admission clears its task handle before reconciliation. The transition source is a weak UIView.
-Other fields are scalar values, an optional interaction-identity String and an animation generation
+The MainActor-only contentNeedsUpdate Bool coalesces root replacements during native motion; it adds no
+retained owner, callback or teardown work. Other fields are scalar values, an optional interaction-identity String and an animation generation
 that fences stale completion callbacks. No stored closure creates an owner/Store cycle.
 The nonisolated deinit transfers every strong UI field, target, close callback and appearance flag into
 one real MainActor task. Retirement removes the recognizer, awaits and dismisses any child-owned sheet,

@@ -33,6 +33,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     private(set) var hosting: UIHostingController<AnyView>?
     private(set) var transitionKind = "crossFade"
     private var content = AnyView(EmptyView())
+    private var contentNeedsUpdate = false
     private var presented = false
     private var shown = false
     private var reduceMotion = false
@@ -66,7 +67,8 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
 
     func update(content: AnyView, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }) {
         guard !disposed else { return }
-        self.content = content; self.presented = presented; self.reduceMotion = reduceMotion
+        self.content = content; contentNeedsUpdate = true
+        self.presented = presented; self.reduceMotion = reduceMotion
         self.canDismiss = canDismiss; self.closeRequested = close
         if self.interactionID != interactionID || !canDismiss || !active {
             suspendingGesture = true; pan?.isEnabled = false; suspendingGesture = false
@@ -76,8 +78,10 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         self.interactionID = interactionID
         installPanIfNeeded()
         pan?.isEnabled = active && presented && canDismiss
-        // Keep the currently visible graph through zoom-out; install the hidden snapshot after completion.
-        if presented || (!shown && !working) { updateHostedContent() }
+        // Native transforms move one stable graph. Coalesce root replacements until animation or
+        // interactive dismissal finishes; directly observed conversation state keeps its own updates.
+        // Closing retains visible content until completion installs the hidden snapshot.
+        if !working && dismissalProgress == 0 && (presented || !shown) { updateHostedContent() }
         if !active {
             scheduled?.cancel(); scheduled = nil
             cancelAnimation(); lastProgress = 0
@@ -167,14 +171,21 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         }
         guard !working else { return }
         if presented == shown && lastProgress == 0 {
-            if shown, let view = hosting?.view { anchor.bringSubviewToFront(view) }
+            if shown, let view = hosting?.view {
+                updateHostedContent()
+                anchor.bringSubviewToFront(view)
+            }
             return
         }
         CompanionDispatcherMotionTrace.begin(self, appearing: presented)
-        if hosting == nil { hosting = UIHostingController(rootView: content) }
+        if hosting == nil {
+            hosting = UIHostingController(rootView: content)
+            contentNeedsUpdate = false
+        }
         guard let hosting else { return }
         let appearing = presented
         if appearing && !shown {
+            updateHostedContent()
             cacheSource(in: anchor)
             let attaching = hosting.parent == nil
             if attaching { parent.addChild(hosting) }
@@ -270,7 +281,8 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         hosting.parent?.setNeedsStatusBarAppearanceUpdate()
     }
     private func updateHostedContent() {
-        guard let hosting else { return }
+        guard contentNeedsUpdate, let hosting else { return }
+        contentNeedsUpdate = false
         CompanionDispatcherMotionTrace.updateContent(self) { hosting.rootView = content }
     }
 
