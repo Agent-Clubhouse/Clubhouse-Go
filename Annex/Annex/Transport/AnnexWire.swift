@@ -144,6 +144,7 @@ nonisolated public protocol AnnexTransporting: Sendable {
     func connect() async throws
     func disconnect() async
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON
+    func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent
     func icon(kind: String, id: String, version: String, ifNoneMatch: String?) async throws -> AnnexHTTPResponse
     func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt
@@ -165,6 +166,7 @@ nonisolated public protocol AnnexTransporting: Sendable {
 }
 
 nonisolated public extension AnnexTransporting {
+    func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON { try await read(route) }
     func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws {
         throw AnnexTransportError.unsupportedCapability("groupRoles")
     }
