@@ -110,7 +110,7 @@ import ClubhouseTransport
         let window = UIWindow(windowScene: scene)
         window.frame = scene.screen.bounds
         window.rootViewController = UIHostingController(rootView: CompanionRootView(store: store, preferences: preferences,
-                                                                                   onPair: {}, onSettings: {}))
+                                                                                   onPair: {}, onSettings: {}).environment(\.scenePhase, .active))
         window.makeKeyAndVisible()
         defer {
             store.stop()

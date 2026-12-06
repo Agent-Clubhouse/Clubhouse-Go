@@ -57,6 +57,7 @@ import UIKit
             CompanionReadingOpeningProbe.record = nil
             CompanionReadingOpeningProbe.didComputeSeed = nil
             CompanionConversationBuildProbe.record = nil
+            CompanionConversationBuildProbe.recordMessage = nil
             CompanionReadingRestoreProbe.deliver = nil
             window.isHidden = true
             window.rootViewController = nil
@@ -164,14 +165,17 @@ import UIKit
         let first = try #require(samples.first { $0.phase == .body })
         let saved = bookmark.position
         #expect(seedCounts[target] == 1)
-        for _ in 0..<5 { f.navigation.revision += 1; try await f.settle() }
-        let beforeChunks = seedCounts[target, default: 0]
         let parentBefore = parentBodies
+        for _ in 0..<5 { f.navigation.revision += 1; try await f.settle() }
+        #expect(parentBodies > parentBefore, "This must observe real parent re-evaluation while paused")
+        let beforeChunks = seedCounts[target, default: 0]
+        var rowBodies = 0
+        CompanionConversationBuildProbe.recordMessage = { if $0 == "reading-helper" { rowBodies += 1 } }
         for _ in 0..<20 {
             f.store.apply(.textDelta(target, messageID: "reading-helper", text: " streamed", sequence: nil))
             try await f.settle()
         }
-        #expect(parentBodies > parentBefore, "This must observe real parent re-evaluation while paused")
+        #expect(rowBodies > 0, "The paused reader's changed message must actually render all delivered chunks")
         #expect(seedCounts[target] == beforeChunks && beforeChunks == 1,
                 "No opening seed or its candidate slicing may run per chunk or discarded initializer")
         print("READING_OPENING_SEED chunks=20 before=\(beforeChunks) after=\(seedCounts[target, default: 0]) parentBodyDelta=\(parentBodies - parentBefore)")
