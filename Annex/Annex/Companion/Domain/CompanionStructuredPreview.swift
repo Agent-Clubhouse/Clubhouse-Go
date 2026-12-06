@@ -143,16 +143,20 @@ nonisolated enum CompanionSyntaxPreview {
         var cancelled: Error?
         var exceededBudget = false
         // Progress callbacks also run during long unsuccessful matches, before there is a token.
-        regex.enumerateMatches(in: source, options: [.reportProgress], range: NSRange(location: 0, length: text.length)) { match, _, stop in
-            do { try checkCancellation() } catch { cancelled = error; stop.pointee = true; return }
-            guard clock.now < deadline else { exceededBudget = true; stop.pointee = true; return }
-            guard let match else { return }
-            guard result.count < 12_000 else { stop.pointee = true; return }
-            let token = text.substring(with: match.range)
-            let kind: Kind = token.hasPrefix("\"") || token.hasPrefix("'") ? .string :
-                token.hasPrefix("/") || token.hasPrefix("#") || token.hasPrefix("--") ? .comment :
-                token.first?.isNumber == true ? .number : .keyword
-            result.append(.init(range: match.range, kind: kind))
+        // Foundation on Linux declares this callback escaping. Enumeration is
+        // synchronous, so the temporary escape ends before this scope returns.
+        withoutActuallyEscaping(checkCancellation) { checkCancellation in
+            regex.enumerateMatches(in: source, options: [.reportProgress], range: NSRange(location: 0, length: text.length)) { match, _, stop in
+                do { try checkCancellation() } catch { cancelled = error; stop.pointee = true; return }
+                guard clock.now < deadline else { exceededBudget = true; stop.pointee = true; return }
+                guard let match else { return }
+                guard result.count < 12_000 else { stop.pointee = true; return }
+                let token = text.substring(with: match.range)
+                let kind: Kind = token.hasPrefix("\"") || token.hasPrefix("'") ? .string :
+                    token.hasPrefix("/") || token.hasPrefix("#") || token.hasPrefix("--") ? .comment :
+                    token.first?.isNumber == true ? .number : .keyword
+                result.append(.init(range: match.range, kind: kind))
+            }
         }
         if let cancelled { throw cancelled }
         // A deadline is a presentation downgrade, not a content error. Discard partial colors.
