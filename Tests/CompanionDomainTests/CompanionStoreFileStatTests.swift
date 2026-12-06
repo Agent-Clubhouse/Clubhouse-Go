@@ -4,9 +4,9 @@ import Testing
 @testable import CompanionDomain
 
 @Suite @MainActor struct CompanionStoreFileStatTests {
-    private func fixture() async -> (CompanionStore, StatService, CompanionTarget) {
+    private func fixture(clock: AnnexClock = .live) async -> (CompanionStore, StatService, CompanionTarget) {
         let service = StatService()
-        let store = CompanionStore(service: service)
+        let store = CompanionStore(service: service, clock: clock)
         store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
         let target = CompanionPreviewService.target
         await store.load(target)
@@ -202,6 +202,62 @@ import Testing
         await store.requestFileStats([path], in: scope)
         #expect(store.confirmedFilePaths(in: scope).contains(path), "A lost running-tool reference cannot leave a durable missing result")
         #expect(service.requests.count <= 3)
+        store.shutdown()
+    }
+
+    @Test(arguments: [false, true])
+    func cappedMountedDemandWakesWithoutAnotherGenerationOrRequest(_ cancelBeforeWake: Bool) async throws {
+        let time = AnnexManualClock()
+        let (store, service, target) = await fixture(clock: time.clock)
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "cooldown.md"
+        service.missingPaths.insert(path)
+        for generation in 1...3 {
+            store.apply(.timeline(target, items: [], sequence: generation, reset: true, sessionID: service.sessionID))
+            let read = Task { await store.requestFileStats([path], in: scope) }
+            await time.waitForSleepers(1); time.advance(by: .milliseconds(150))
+            await read.value
+        }
+        #expect(service.requests.count == 3)
+        store.apply(.timeline(target, items: [], sequence: 4, reset: true, sessionID: service.sessionID))
+        service.missingPaths.remove(path)
+        let mounted = Task { await store.requestFileStats([path], in: scope) }
+        await time.waitForSleepers(1); time.advance(by: .milliseconds(150))
+        await time.waitForSleepers(1) // the one monotonic cooldown wake
+        #expect(service.requests.count == 3)
+        if cancelBeforeWake { mounted.cancel(); await mounted.value }
+        time.advance(by: .seconds(60)) // no new generation and no second request call
+        await mounted.value
+        #expect(service.requests.count == (cancelBeforeWake ? 3 : 4))
+        #expect(store.confirmedFilePaths(in: scope).contains(path) == !cancelBeforeWake)
+        #expect(time.sleeperCount == 0)
+        store.shutdown()
+    }
+
+    @Test func projectedFinalMessageReplacementInvalidatesMissButStreamingAppendDoesNot() async throws {
+        let (store, service, target) = await fixture()
+        var projector = CompanionChatProjector()
+        let path = "replaced.md"
+        func message(_ seq: Int64, _ text: String) -> AnnexJSON {
+            .object(["sessionId": .string(service.sessionID), "seq": .integer(seq), "type": .string("agent_message"),
+                     "data": .object(["messageId": .string("final"), "text": .string(text)])])
+        }
+        for (seq, text) in [(Int64(1), "First `" + path + "`"), (Int64(2), "First `" + path + "` plus more")] {
+            let event = message(seq, text); projector.apply(event)
+            store.apply(projector.liveUpdate(for: event, target: target, previousSessionID: service.sessionID))
+            let scope = try #require(store.fileStatScope(for: target))
+            service.missingPaths.insert(path)
+            await store.requestFileStats([path], in: scope)
+        }
+        #expect(service.requests.count == 1, "Streaming appends retain the same missing generation")
+        let replacement = message(3, "Replacement: `" + path + "`")
+        projector.apply(replacement)
+        store.apply(projector.liveUpdate(for: replacement, target: target, previousSessionID: service.sessionID))
+        service.missingPaths.remove(path)
+        let scope = try #require(store.fileStatScope(for: target))
+        await store.requestFileStats([path], in: scope)
+        #expect(service.requests.count == 2)
+        #expect(store.confirmedFilePaths(in: scope).contains(path))
         store.shutdown()
     }
 
