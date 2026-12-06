@@ -103,6 +103,56 @@ import SwiftUI
         }
     }
 
+    func testZoomDefersRootReplacementUntilTheNativeTransitionCompletes() async throws {
+        try await assertRootReplacementWaitsForTransition(reduceMotion: false)
+    }
+
+    func testReduceMotionDefersRootReplacementUntilTheNativeTransitionCompletes() async throws {
+        try await assertRootReplacementWaitsForTransition(reduceMotion: true)
+    }
+
+    private func assertRootReplacementWaitsForTransition(reduceMotion: Bool) async throws {
+        let owner = CompanionDispatcherPresentationOwner()
+        let root = UIViewController()
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        owner.update(content: AnyView(DispatcherRevisionView(revision: "Initial")),
+                     presented: true, reduceMotion: reduceMotion)
+        await owner.scheduled?.value
+        let controller = try XCTUnwrap(owner.hosting)
+        let animator = try XCTUnwrap(owner.animator)
+        animator.pauseAnimation()
+        controller.view.layoutIfNeeded()
+        XCTAssertEqual(dispatcherRevisions(in: controller.view), ["Initial"])
+
+        for revision in ["Intermediate", "Latest"] {
+            owner.update(content: AnyView(DispatcherRevisionView(revision: revision)),
+                         presented: true, reduceMotion: reduceMotion)
+            await owner.scheduled?.value
+            controller.view.setNeedsLayout(); controller.view.layoutIfNeeded()
+        }
+        XCTAssertEqual(dispatcherRevisions(in: controller.view), ["Initial"],
+                       "Root invalidation must wait while Core Animation is moving the retained graph")
+        XCTAssertTrue(owner.hosting === controller)
+        animator.stopAnimation(false); animator.finishAnimation(at: .end)
+        await owner.settled()
+        controller.view.setNeedsLayout(); controller.view.layoutIfNeeded()
+        XCTAssertEqual(dispatcherRevisions(in: controller.view), ["Latest"],
+                       "The newest content must be installed after completion, without replaying intermediate roots")
+        XCTAssertTrue(owner.hosting === controller)
+        XCTAssertEqual(controller.view.transform, .identity)
+        await owner.stop().value
+    }
+
+    private func dispatcherRevisions(in view: UIView) -> [String] {
+        if let label = view as? UILabel, label.accessibilityIdentifier == "dispatcher-motion-revision" {
+            return [label.text ?? ""]
+        }
+        return view.subviews.flatMap { dispatcherRevisions(in: $0) }
+    }
+
     func testCrossFadeRetainsTheSameHostingControllerAcrossCloseAndReopenThenRetiresIt() async throws {
         let owner = CompanionDispatcherPresentationOwner()
         let root = UIViewController()
@@ -298,4 +348,14 @@ private nonisolated final class DispatcherReleaseMarker: @unchecked Sendable {
     private let released: @Sendable () -> Void
     init(_ released: @escaping @Sendable () -> Void) { self.released = released }
     deinit { released() }
+}
+
+@MainActor private struct DispatcherRevisionView: UIViewRepresentable {
+    let revision: String
+    func makeUIView(context: Context) -> UILabel {
+        let label = UILabel()
+        label.accessibilityIdentifier = "dispatcher-motion-revision"
+        return label
+    }
+    func updateUIView(_ label: UILabel, context: Context) { label.text = revision }
 }
