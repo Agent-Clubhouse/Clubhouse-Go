@@ -176,8 +176,6 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     var canRevokeSession = false
     /// The desktop answers "Allow always" and the other lasting options from a phone (`permissions.persistentApprovals`).
     var canAnswerPersistentApprovals = false
-    /// The desktop takes Free Agent Mode from a phone (`permissions.freeAgentMode`).
-    var canSetFreeAgentMode = false
     var canSetAccess = false
     var canSetContextWindow = false
     var helperRouting: AnnexCapabilities.HelperRouting?
@@ -466,7 +464,6 @@ struct CompanionAgent: Identifiable, Sendable, Equatable {
     var emoji: String? = nil
     var icon: CompanionIconReference? = nil
     /// Free Agent Mode bypasses every permission prompt, so nothing reaches Needs you. A safety signal.
-    var freeAgentMode = false
     var access: CompanionPermissionLevel?
     /// The desktop's app-wide Dispatcher (`isDispatcher`). It has no project, Changes or helpers settings.
     var isDispatcher = false
@@ -486,6 +483,7 @@ struct CompanionAgent: Identifiable, Sendable, Equatable {
     /// The snapshot's branch and CLI id, for Agent details.
     var branch: String? = nil
     var orchestrator: String? = nil
+    var sessionHistory: CompanionSessionHistorySupport? = nil
     /// What the agent's chat session reported about itself. Nil without one.
     var session: CompanionSessionFacts? = nil
     /// Model, effort and permission level, while a live session runs on a desktop that offers them. Nil hides the controls.
@@ -986,6 +984,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
 @MainActor protocol CompanionService: AnyObject {
     func events() -> AsyncStream<CompanionEvent>
     func history(for target: CompanionTarget) async throws -> CompanionHistory
+    func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer
     func sessions(for target: CompanionTarget) async throws -> [CompanionSessionSummary]
     func archive(for target: CompanionTarget, sessionID: String) throws -> any CompanionArchiveReading
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt
@@ -1065,6 +1064,9 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
 }
 
 @MainActor extension CompanionService {
+    func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer {
+        throw CompanionServiceError.unavailable("The terminal snapshot is unavailable from this desktop.")
+    }
     func handoffs(for target: CompanionTarget, cursor: String?) async throws -> CompanionHandoffListRead { throw CompanionServiceError.unavailable("Handoffs are not available on this desktop.") }
     func handoffTargets(for target: CompanionTarget, responseID: String?) async throws -> CompanionHandoffChoicesRead { throw CompanionServiceError.unavailable("Handoff choices are not available on this desktop.") }
     func performHandoff(_ intent: AnnexHandoffIntent, target: CompanionTarget, list: CompanionHandoffListRead?, choices: CompanionHandoffChoicesRead?, clientCommandID: String) async throws -> CompanionHandoffToolResult { throw CompanionServiceError.unavailable("Handoffs are not available on this desktop.") }

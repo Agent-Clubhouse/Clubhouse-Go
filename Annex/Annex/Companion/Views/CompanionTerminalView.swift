@@ -63,6 +63,11 @@ struct CompanionTerminalScreenView: View {
     @State private var keyboardWasUp = false
 
     var body: some View {
+        if case .agentPTY(let target) = scope, store.agent(for: target)?.usesReadOnlyAgentBuffer == true {
+            CompanionAgentBufferView(store: store, target: target)
+        } else { interactiveBody }
+    }
+    private var interactiveBody: some View {
         NavigationStack {
             Group {
                 if let session {
@@ -186,6 +191,11 @@ struct CompanionAgentTerminalPane: View {
     @State private var openError: String?
 
     var body: some View {
+        if store.agent(for: target)?.usesReadOnlyAgentBuffer == true {
+            CompanionAgentBufferView(store: store, target: target, embedded: true)
+        } else { interactiveBody }
+    }
+    private var interactiveBody: some View {
         Group {
             if let session {
                 CompanionTerminalPane(session: session, colors: (store.host(for: target)?.theme ?? .clubhouse).terminal)

@@ -29,7 +29,7 @@ import ClubhouseTransport
         await harness.transport.setRead("chat", LiveServiceHarness.chatSnapshot(session: sessionID, fields: ["events": .array([]), "capabilities": caps]))
         _ = try await harness.service.history(for: target)
         var projector = CompanionChatProjector()
-        projector.sessionID = sessionID; projector.queueStateEventsSupported = true; projector.updateCapabilities(caps)
+        projector.sessionID = sessionID; projector.updateCapabilities(caps)
         for event in events {
             // Read through the actual wire decoder before reducing or publishing the event.
             let frame: AnnexJSON = .object(["type": .string("chat:event"), "payload": .object(["agentId": .string(agentID), "event": event])])

@@ -323,7 +323,6 @@ nonisolated public struct AnnexOrchestrationPatch: Sendable, Equatable {
 }
 
 /// `agent.create`: a durable agent, as the desktop's New agent page makes one. Saved Access needs `access` v1.
-/// `freeAgentMode` is retained for recorded legacy requests, not used as a fallback for saved Access.
 /// There is no persona: personas were retired on the desktop (Clubhouse #2901), which refuses one (409 `managed_agent`).
 nonisolated public struct AnnexAgentCreate: Sendable, Equatable {
     /// Nil preserves the original plain command. `.plain` explicitly sends `managed: false`.
@@ -341,8 +340,6 @@ nonisolated public struct AnnexAgentCreate: Sendable, Equatable {
     public var color: String
     public var orchestrator: String?
     public var model: String?
-    /// Legacy wire compatibility only. Saved Access takes precedence when both fields are present.
-    public var freeAgentMode: Bool?
     /// Saved five-level Access (`access` v1). Omitted follows the desktop's Default access.
     public var access: String?
     public var useWorktree: Bool?
@@ -353,11 +350,11 @@ nonisolated public struct AnnexAgentCreate: Sendable, Equatable {
     /// Only to a desktop that advertises `orchestration` v1. Cleared fields are left out.
     public var orchestration: AnnexOrchestrationPatch?
     public init(projectID: String, name: String, color: String, orchestrator: String? = nil, model: String? = nil,
-                freeAgentMode: Bool? = nil, useWorktree: Bool? = nil, mcpIDs: [String]? = nil, branchName: String? = nil, branchFrom: String? = nil,
+                useWorktree: Bool? = nil, mcpIDs: [String]? = nil, branchName: String? = nil, branchFrom: String? = nil,
                 folderName: String? = nil, orchestration: AnnexOrchestrationPatch? = nil, access: String? = nil,
                 managedSelection: ManagedSelection? = nil, contextWindow: AnnexAgentUpdate.Clearable? = nil) {
         self.projectID = projectID; self.name = name; self.color = color; self.orchestrator = orchestrator; self.model = model
-        self.freeAgentMode = freeAgentMode; self.useWorktree = useWorktree; self.mcpIDs = mcpIDs
+        self.useWorktree = useWorktree; self.mcpIDs = mcpIDs
         self.branchName = branchName; self.branchFrom = branchFrom; self.folderName = folderName; self.orchestration = orchestration
         self.access = access
         self.managedSelection = managedSelection
@@ -376,7 +373,6 @@ nonisolated public struct AnnexAgentCreate: Sendable, Equatable {
         case .plain?: v["managed"] = .bool(false)
         case nil: break
         }
-        if let freeAgentMode { v["freeAgentMode"] = .bool(freeAgentMode) }
         if let access { v["access"] = .string(access) }
         if let useWorktree { v["useWorktree"] = .bool(useWorktree) }
         if let mcpIDs { v["mcpIds"] = .array(mcpIDs.map(AnnexJSON.string)) }
@@ -422,19 +418,18 @@ nonisolated public struct AnnexAgentUpdate: Sendable, Equatable {
     public var contextWindow: Clearable?
     public var runtime: Runtime?
     /// A spawn setting: the desktop refuses it while the agent is awake (409 `agent_running`).
-    public var freeAgentMode: Bool?
     /// Saved five-level Access for the next start (`access` v1).
     public var access: String?
     public var idleSleep: IdleSleep?
     /// Changes any time, even while the agent runs. Needs a desktop that advertises `orchestration` v1.
     public var orchestration: AnnexOrchestrationPatch?
     public init(agentID: String, name: String? = nil, color: String? = nil, emoji: Clearable? = nil, orchestrator: String? = nil, model: String? = nil, contextWindow: Clearable? = nil,
-                runtime: Runtime? = nil, freeAgentMode: Bool? = nil, idleSleep: IdleSleep? = nil,
+                runtime: Runtime? = nil, idleSleep: IdleSleep? = nil,
                 orchestration: AnnexOrchestrationPatch? = nil, access: String? = nil,
                 sandbox: Clearable? = nil, approvalPolicy: Clearable? = nil, expectedState: String? = nil) {
         self.agentID = agentID; self.name = name; self.color = color; self.emoji = emoji; self.orchestrator = orchestrator
         self.model = model; self.contextWindow = contextWindow; self.runtime = runtime
-        self.freeAgentMode = freeAgentMode; self.idleSleep = idleSleep; self.orchestration = orchestration
+        self.idleSleep = idleSleep; self.orchestration = orchestration
         self.access = access
         self.sandbox = sandbox; self.approvalPolicy = approvalPolicy; self.expectedState = expectedState
     }
@@ -452,7 +447,6 @@ nonisolated public struct AnnexAgentUpdate: Sendable, Equatable {
         if let approvalPolicy { v["approvalPolicy"] = approvalPolicy.json }
         if let expectedState { v["expectedState"] = .string(expectedState) }
         if let runtime { v["runtime"] = .string(runtime.rawValue) }
-        if let freeAgentMode { v["freeAgentMode"] = .bool(freeAgentMode) }
         if let access { v["access"] = .string(access) }
         if let idleSleep { v["idleSleep"] = idleSleep.json }
         if let orchestration, !orchestration.isEmpty { v["orchestration"] = orchestration.json }
@@ -547,7 +541,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public var supportsProviderControl: Bool {
         providerControl?.isSupported == true && ["agent.providerPreview", "agent.providerChange", "agent.stop", "agent.start"].allSatisfy(commands.contains)
     }
-    /// Every agent's live state in one read (`agentState` v1). Older desktops have no bulk read.
+    /// Every agent's live state in one read (`agentState` v1).
     public let agentState: Feature?
     public var supportsAgentState: Bool { (agentState?.version ?? 0) >= 1 }
     /// Project pins, inactive marks and the idle rule, owned by the desktop (`projectState` v1).
@@ -581,7 +575,7 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public var supportsLevelSwitch: Bool { commands.contains("chat.setLevel") && (chatControls?.version ?? 0) >= 1 }
     /// The composer's `/` menu: the chat snapshot's `slashCommands` and `commands_available` events (`slashCommands` v1).
     public let slashCommands: Feature?
-    /// What a chat link names, and a folder's listing (`chatLinks` v1). Older desktops only read files through `/content`.
+    /// What a chat link names, and a folder's listing (`chatLinks` v1).
     public struct RichContent: Decodable, Sendable {
         public let enabled: Bool
         public struct ZIPListing: Decodable, Sendable { public let version: Int; public let caps: AnnexZIPListingCaps }
@@ -594,24 +588,21 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public var supportsChatStat: Bool { (chatStat?.version ?? 0) >= 1 && chatStat?.path == "/api/v1/mobile/agents/{agentId}/stat" }
     public var supportsChatLinks: Bool { (chatLinks?.version ?? 0) >= 1 }
     public var supportsSlashCommands: Bool { commands.contains("chat.send") && (slashCommands?.version ?? 0) >= 1 }
-    /// What a paired phone may do with permissions. Older desktops have no block: one-off approvals only, and no Free Agent Mode.
+    /// What a paired phone may do with persistent approvals.
     public struct Permissions: Decodable, Sendable, Equatable {
         public let version: Int
         /// `chat.permission` answers `allow_session`, `allow_always` and `reject_always`.
         public let persistentApprovals: Bool
-        /// `agent.create` and `agent.update` take `freeAgentMode`.
-        public let freeAgentMode: Bool
-        public init(version: Int = 1, persistentApprovals: Bool, freeAgentMode: Bool) {
-            self.version = version; self.persistentApprovals = persistentApprovals; self.freeAgentMode = freeAgentMode
+        public init(version: Int = 1, persistentApprovals: Bool) {
+            self.version = version; self.persistentApprovals = persistentApprovals
         }
         /// A malformed block grants nothing rather than failing the whole capability document.
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             version = (try? c.decode(Int.self, forKey: .version)) ?? 0
             persistentApprovals = (try? c.decode(Bool.self, forKey: .persistentApprovals)) ?? false
-            freeAgentMode = (try? c.decode(Bool.self, forKey: .freeAgentMode)) ?? false
         }
-        private enum CodingKeys: String, CodingKey { case version, persistentApprovals, freeAgentMode }
+        private enum CodingKeys: String, CodingKey { case version, persistentApprovals }
     }
     public struct CommandReceipts: Decodable, Sendable {
         public let version: Int
@@ -654,7 +645,6 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public var supportsContextWindow: Bool { commands.contains("agent.update") && contextWindow?.version == 1 }
     public var supportsOrchestration: Bool { commands.contains("agent.update") && (orchestration?.version ?? 0) >= 1 }
     public var supportsPersistentApprovals: Bool { commands.contains("chat.permission") && (permissions?.version ?? 0) >= 1 && permissions?.persistentApprovals == true }
-    public var supportsFreeAgentMode: Bool { (permissions?.version ?? 0) >= 1 && permissions?.freeAgentMode == true }
     /// Helper starts and disposes waiting on the user, in the snapshot's `helperRequests`.
     public let helperRequests: Feature?
     /// Helper requests are listed and can be answered (`helper.approve` and `helper.decline` with helper requests v1).

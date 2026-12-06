@@ -25,8 +25,9 @@ struct CompanionChatProjector {
     var queuedMessageIDs: Set<String> = []
     /// Keep submission boundaries so a third join rebuilds the desktop's section labels, not a nested burst.
     private var queuedContentParts: [String: [[AnnexJSON]]] = [:]
-    /// Host capability; retained across session changes, unlike per-session ownership.
-    var queueStateEventsSupported = false
+    /// Old saved transcripts can predate queue_state and infer a native dispatch from turn_started.
+    /// Live projections always require the current explicit queue contract.
+    var allowsHistoricalQueueInference = false
     private var sessionQueue: String?
     private var runtimeOwnedMessageIDs: Set<String> = []
     var queueRemovalSupported = false
@@ -379,7 +380,7 @@ struct CompanionChatProjector {
 
     private mutating func consumeNativeQueueHead() {
         // Latest runtime queues have explicit dispatch boundaries. A client queue's first state may be in flight.
-        let legacy = sessionQueue == nil && !queueStateEventsSupported && runtimeOwnedMessageIDs.isEmpty
+        let legacy = sessionQueue == nil && allowsHistoricalQueueInference && runtimeOwnedMessageIDs.isEmpty
         guard sessionQueue == "native" || legacy,
               let index = items.firstIndex(where: {
                   if case .message(let message) = $0 {

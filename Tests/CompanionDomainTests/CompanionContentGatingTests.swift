@@ -94,7 +94,7 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
 
 @Suite @MainActor struct CompanionContentStoreTests {
     private let target = CompanionTarget(hostID: "studio", projectID: "p", agentID: "a")
-    private func store(rich: Bool, connection: CompanionConnection = .connected, canResolveLinks: Bool = false) -> (CompanionStore, ContentService) {
+    private func store(rich: Bool, connection: CompanionConnection = .connected, canResolveLinks: Bool = true) -> (CompanionStore, ContentService) {
         let service = ContentService()
         let store = CompanionStore(service: service)
         store.apply(.hosts([.init(id: "studio", name: "Studio Mac", endpoint: "studio.local", connection: connection, projects: [
@@ -115,12 +115,19 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
         _ = try await store.content(.file("large.html"), target: target)
         #expect(service.fetched == [.file("a.swift")] && service.boundedLimits.isEmpty)
     }
-    @Test func unknownSizeThumbnailUsesBoundedServiceForLinksAndLegacyFiles() async throws {
+    @Test func unknownSizeThumbnailUsesBoundedServiceAndUnsupportedResolverNeverFetches() async throws {
         for resolves in [false, true] {
             let (store, service) = store(rich: true, canResolveLinks: resolves)
-            _ = try await store.content(.file("small.html"), target: target, maximumFileBytes: 512 * 1024)
-            #expect(service.boundedLimits == [512 * 1024])
-            #expect(service.fetched.count == 1)
+            if resolves {
+                _ = try await store.content(.file("small.html"), target: target, maximumFileBytes: 512 * 1024)
+                #expect(service.boundedLimits == [512 * 1024])
+                #expect(service.fetched.count == 1)
+            } else {
+                await #expect(throws: CompanionServiceError.self) {
+                    try await store.content(.file("small.html"), target: target, maximumFileBytes: 512 * 1024)
+                }
+                #expect(service.boundedLimits.isEmpty && service.fetched.isEmpty && service.resolved.isEmpty)
+            }
         }
     }
 
@@ -162,11 +169,19 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
         #expect(service.fetched.isEmpty)
     }
 
+    @Test func missingLinkResolutionNeverFallsBackToAContentRead() async {
+        let (store, service) = store(rich: true, canResolveLinks: false)
+        let error = await message { _ = try await store.content(.file("src/a.swift"), target: target) }
+        #expect(error == CompanionContentReference.linksNeedUpdate)
+        #expect(service.resolved.isEmpty && service.fetched.isEmpty)
+    }
+
     @Test func allowedContentIsFetched() async throws {
         let (store, service) = store(rich: true)
         _ = try await store.content(.file("src/a.swift"), target: target)
         _ = try await store.content(.image(mediaRef), target: target)
-        #expect(service.fetched == [.file("src/a.swift"), .image(mediaRef)])
+        #expect(service.resolved == ["src/a.swift"])
+        #expect(service.fetched == [.file("a.swift"), .image(mediaRef)])
     }
 }
 

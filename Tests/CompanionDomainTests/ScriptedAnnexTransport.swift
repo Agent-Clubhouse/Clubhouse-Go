@@ -89,6 +89,14 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         continuation.resume(returning: receipt)
     }
     private(set) var executed: [AnnexCommand] = []
+    private(set) var bufferReads: [String] = []
+    func agentBuffer(agentID: String) throws -> AnnexAgentBuffer {
+        bufferReads.append(agentID)
+        if let error = nextReadErrors.removeValue(forKey: "agentBuffer") { throw error }
+        var response = AnnexHTTPResponse(status: 200, data: Data("Sample Antigravity terminal\r\n".utf8), contentType: "text/plain")
+        response.outputSequence = 7; response.ptyColumns = 80; response.ptyRows = 24
+        return try AnnexAgentBuffer(response: response)
+    }
     private var recoveryOutcomes: [Outcome] = []
     private(set) var recovered: [AnnexCommand] = []
     func enqueueRecovery(_ outcome: Outcome) { recoveryOutcomes.append(outcome) }
@@ -143,6 +151,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         case .capabilities: "capabilities"
         case .projects: "projects"
         case .agents: "agents"
+        case .agentState: "agentState"
         case .chat: "chat"
         case .chatSessions: "chatSessions"
         case .chatContent: "chatContent"

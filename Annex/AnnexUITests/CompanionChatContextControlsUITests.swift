@@ -39,9 +39,10 @@ import XCTest
         return app
     }
 
-    private func openMenu(_ app: XCUIApplication) {
+    private func openMenu(_ app: XCUIApplication, dispatcher: Bool = false) {
         waitAndTap(app.buttons["companion-level-menu"], until: element(app, "companion-context-menu"))
-        for id in ["companion-permissions-menu", "companion-model-menu", "companion-context-menu", "companion-effort-menu"] {
+        for id in ["companion-permissions-menu", "companion-model-menu", "companion-context-menu",
+                   dispatcher ? "companion-dispatcher-behavior-menu" : "companion-effort-menu"] {
             let row = element(app, id)
             XCTAssertTrue(row.exists, "Top-level \(id)")
         }
@@ -50,7 +51,8 @@ import XCTest
         let geometry = XCTAttachment(string: "System-owned Context menu row: \(element(app, "companion-context-menu").frame)")
         geometry.name = "Native menu row geometry"; geometry.lifetime = .keepAlways; add(geometry)
         XCTAssertTrue(element(app, "companion-context-menu").label.hasPrefix("Context:"))
-        XCTAssertTrue(element(app, "companion-effort-menu").label.hasPrefix("Reasoning effort:"))
+        XCTAssertTrue(element(app, dispatcher ? "companion-dispatcher-behavior-menu" : "companion-effort-menu")
+            .label.hasPrefix(dispatcher ? "Behavior:" : "Reasoning effort:"))
     }
 
     private func dismissMenu(_ app: XCUIApplication) {
@@ -88,7 +90,7 @@ import XCTest
 
     func testAwakeDispatcherHonorsAlwaysEditableContextMetadata() {
         let app = openChat(dispatcher: true)
-        openMenu(app)
+        openMenu(app, dispatcher: true)
         waitAndTap(element(app, "companion-context-menu"), until: element(app, "companion-context-choice-300000"))
         let choice = element(app, "companion-context-choice-300000")
         XCTAssertTrue(choice.isEnabled, "The desktop permits Dispatcher next-start settings while awake")
@@ -143,17 +145,22 @@ import XCTest
         XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(controls.frame), "The circle and summary stay inside the composer: \(controls.frame) in \(card)")
         XCTAssertLessThanOrEqual(controls.frame.height, 45)
         var previous: CGRect?
-        for id in ["companion-level-menu", "companion-attach", "companion-interrupt", "companion-send", "companion-dismiss-keyboard"] {
+        for id in ["companion-attach", "companion-level-menu", "companion-interrupt", "companion-send", "companion-dismiss-keyboard"] {
             let control = element(app, id)
             XCTAssertTrue(control.exists && control.isHittable, id)
             let frame = control.frame
             XCTAssertGreaterThanOrEqual(frame.width, 43.5)
             XCTAssertGreaterThanOrEqual(frame.height, 43.5)
-            XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(frame), "\(id): \(frame) outside \(card)")
+            if id == "companion-attach" {
+                XCTAssertLessThanOrEqual(frame.maxX + 6, card.minX, "Image attachment is outside the lens")
+            } else {
+                XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(frame), "\(id): \(frame) outside \(card)")
+            }
             if let previous { XCTAssertLessThanOrEqual(previous.maxX, frame.minX + 1, "Action targets must not overlap") }
             previous = frame
         }
-        XCTAssertLessThanOrEqual(controls.frame.maxX, element(app, "companion-attach").frame.minX + 1)
+        XCTAssertLessThanOrEqual(controls.frame.maxX, element(app, "companion-interrupt").frame.minX + 1)
+        XCTAssertEqual(controls.value as? String, "High", "Context token counts are absent from the visible caption")
         let capture = XCTAttachment(screenshot: app.screenshot())
         capture.name = name; capture.lifetime = .keepAlways; add(capture)
     }

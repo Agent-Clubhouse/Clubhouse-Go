@@ -147,6 +147,7 @@ nonisolated public protocol AnnexTransporting: Sendable {
     /// Content-only response bound, enforced by production IO while streaming, before JSON decoding.
     func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent
+    func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer
     func icon(kind: String, id: String, version: String, ifNoneMatch: String?) async throws -> AnnexHTTPResponse
     func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt
     /// Read the original disposition only. This entry point must never submit or replay a POST.
@@ -176,6 +177,7 @@ nonisolated public extension AnnexTransporting {
     }
     func desktopClientInfo() async -> AnnexPeerClientInfo? { nil }
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent { throw AnnexTransportError.unsupportedCapability("fullEvents") }
+    func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer { throw AnnexTransportError.unsupportedCapability("agent-buffer") }
     func icon(kind: String, id: String, version: String, ifNoneMatch: String? = nil) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("iconRefs") }
     func revokeSessionPairing() async throws { throw AnnexTransportError.unsupportedCapability("session-revocation") }
     func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload {

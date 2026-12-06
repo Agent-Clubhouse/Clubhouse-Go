@@ -314,6 +314,13 @@ import Observation
         }
     }
 
+    func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer {
+        guard !isShutDown, host(for: target)?.connection.canOperate == true,
+              agent(for: target)?.executionMode == "pty" else {
+            throw CompanionServiceError.unavailable("Reconnect to the agent's terminal on your desktop.")
+        }
+        return try await service.agentBuffer(for: target)
+    }
     func sessions(for target: CompanionTarget) async throws -> [CompanionSessionSummary] { try await service.sessions(for: target) }
     func archive(for target: CompanionTarget, sessionID: String) throws -> CompanionArchiveTranscript {
         CompanionArchiveTranscript(reader: try service.archive(for: target, sessionID: sessionID))
@@ -625,9 +632,8 @@ import Observation
         let reference = reference.markdownLineTarget?.reference ?? reference
         switch reference {
         case .link(let href): return try await linkContent(href, target: target, maximumFileBytes: maximumFileBytes)
-        // A code-span path resolves like a link, so a folder lists and a missing file says so. A desktop
-        // without the route still reads files through `/content`, as before.
-        case .file(let path) where host.canResolveLinks: return try await linkContent(path, target: target, maximumFileBytes: maximumFileBytes)
+        // Preserve the current resolver requirement for every code-span file path.
+        case .file(let path): return try await linkContent(path, target: target, maximumFileBytes: maximumFileBytes)
         default:
             if let maximumFileBytes { return try await service.content(reference, target: target, maximumBytes: maximumFileBytes) }
             return try await service.content(reference, target: target)
@@ -1133,6 +1139,11 @@ import Observation
     func setModel(_ model: String, effort: CompanionEffortChoice?, target: CompanionTarget) async {
         guard canChangeChatControls(target), let controls = agent(for: target)?.chatControls else { return }
         let switching = model != controls.model
+        // The Dispatcher owns models/effort through Behavior. A model switch may
+        // still be offered by its CLI, but must never pin a provider effort.
+        let dispatcher = isDispatcher(target)
+        guard !dispatcher || switching else { return }
+        let effort = dispatcher ? nil : effort
         guard switching ? controls.showsModelMenu && controls.models.contains(where: { $0.id == model }) : effort != nil && controls.showsEffortMenu,
               effort != .providerDefault || controls.effortDefault else { return }
         await runChatControl(target) { try await service.setModel(model, effort: effort, target: target, clientCommandID: $0) }

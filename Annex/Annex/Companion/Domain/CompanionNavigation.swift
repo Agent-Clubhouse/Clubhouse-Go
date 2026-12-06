@@ -110,6 +110,16 @@ struct CompanionNavigation {
         return .init(screen: screen, control: control)
     }
 
+    /// An agent header prefers its own desktop; the fallback still starts at the Dispatcher root.
+    /// Returns the chosen host for the root to persist before it switches presentation.
+    mutating func prepareDispatcher(fromHostID hostID: String) -> String? {
+        guard let desktop = dispatcherDesktops.first(where: { $0.id == hostID })
+            ?? dispatcherDesktops.first(where: { $0.id == dispatcherHostID })
+            ?? dispatcherDesktops.first else { return nil }
+        chooseDispatcher(hostID: desktop.id)
+        return desktop.id
+    }
+
     mutating func chooseDispatcher(hostID: String) {
         guard dispatcherDesktops.contains(where: { $0.id == hostID }) else { return }
         interact()
