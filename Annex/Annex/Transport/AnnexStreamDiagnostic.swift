@@ -43,13 +43,3 @@ nonisolated public final class AnnexStreamDiagnostic: @unchecked Sendable {
     }
     deinit { finish(.abandoned) }
 }
-
-/// Legacy text is deliberately discarded, not regex-redacted after retaining it.
-nonisolated public enum AnnexLegacyDiagnostic {
-    public static func category(_ value: String) -> String {
-        switch value {
-        case "API", "WS", "TLS", "Pairing", "Discovery", "Store", "Session", "Auth": value
-        default: "Other"
-        }
-    }
-}

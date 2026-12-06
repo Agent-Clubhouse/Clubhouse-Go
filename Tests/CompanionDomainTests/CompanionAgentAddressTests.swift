@@ -92,11 +92,11 @@ import Testing
         }
     }
 
-    @Test func theProviderFlowReportsWrongMachineToo() async throws {
-        let harness = try await CompanionProviderFlowTests().harness()
+    @Test func confirmedSleepReportsWrongMachineToo() async throws {
+        let harness = try await CompanionSleepConfirmationTests().harness()
         defer { harness.stop() }
         await harness.transport.enqueue(.receipt(try wrongMachine(Self.unknownID, commandID: "preview")))
-        #expect(await refusal { _ = try await harness.service.providerPreview(harness.target, provider: "codex-cli") }?.machine == Self.unknownID)
+        #expect(await refusal { try await harness.service.sleepAndWait(harness.target, clientCommandID: "preview") }?.machine == Self.unknownID)
     }
 
     @Test func theStoreShowsTheRefusalAndOpensTheAgentOnItsMachine() async throws {
