@@ -13,6 +13,7 @@
     "Annex/Annex/Companion/Domain/CompanionOrchestration.swift",
     "Annex/Annex/Companion/Domain/CompanionPairingLink.swift",
     "Annex/Annex/Companion/Domain/CompanionStateLifetime.swift",
+    "Annex/Annex/Companion/Domain/CompanionStreamWork.swift",
     "Annex/Annex/Companion/Domain/CompanionTerminalLinks.swift",
     "Annex/Annex/Companion/Domain/CompanionTerminalScreen.swift",
     "Annex/Annex/Companion/Domain/CompanionTextLinks.swift"

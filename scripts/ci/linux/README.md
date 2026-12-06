@@ -1,11 +1,17 @@
 # Required Linux leaf tests and the Mac remainder
 
-CI builds byte-identical whole files from `scope.json`: 14 Domain files, six
+CI builds byte-identical whole files from `scope.json`: 15 Domain files, six
 Transport files and three Adapters files. Two adapter fixtures are UIKit-gated
 and provide no Linux runtime coverage. Seven complete existing test files contain
 58 declarations; the receipt records discovery and the actual executed count.
 This is a dependency-closed leaf slice, not a claim that the Darwin root package
 builds on Linux. Larger portability seams are separate work.
+
+`CompanionStreamWork` is a Foundation-only dependency of the selected
+`CompanionTextLinks` source. The new `CompanionStreamingWorkTests.swift` remains
+on Mac as a whole file: it also exercises `CompanionStore` and
+`CompanionPreviewService`, whose dependency closure is outside this leaf slice.
+Its assertions are retained unchanged.
 
 `portable.py` copies the original production/tests without rewriting assertions,
 checks every copied hash before and after execution, requires every declaration
