@@ -37,6 +37,58 @@ import WebKit
         let recovered = await eventually { model.published[model.b.id] != nil }
         XCTAssertTrue(recovered, "Initial scope activation must not cancel and strand its first request")
     }
+    func testQueueWaitHasAnIndependentBound() async throws {
+        let held = expectation(description: "Renderer held")
+        var release: CheckedContinuation<Void, Never>?
+        let first = Task {
+            await CompanionHTMLThumbnail.render(path: UUID().uuidString, source: "<p>A</p>", dark: false,
+                timeout: 15, afterAdmission: { _ in
+                    held.fulfill()
+                    await withCheckedContinuation { release = $0 }
+                })
+        }
+        defer { release?.resume(); first.cancel() }
+        await fulfillment(of: [held], timeout: 5)
+        var finished = false
+        var admitted = false
+        let second = Task {
+            let result = await CompanionHTMLThumbnail.render(path: UUID().uuidString, source: "<p>B</p>",
+                dark: false, timeout: 15, queueTimeout: 0.1, afterAdmission: { _ in admitted = true })
+            XCTAssertNil(result)
+            finished = true
+        }
+        defer { second.cancel() }
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertTrue(finished, "Queue admission must have its own finite deadline")
+        XCTAssertFalse(admitted)
+    }
+    func testTransientRenderFailureRetriesOnNextAppearanceWithoutImmediateRestart() async {
+        var state = CompanionHTMLThumbnailState()
+        state.activate("fixture")
+        let binding = Binding(get: { state }, set: { state = $0 })
+        let reference = CompanionContentReference.file("transient.html")
+        var reads = 0
+        var renders = 0
+        func request() async -> Data? {
+            await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: false,
+                scope: "fixture", state: binding, isCurrent: { true }, read: {
+                    reads += 1
+                    return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
+                }, render: { _, _, _ in
+                    renders += 1
+                    return renders == 1 ? nil : Data([7])
+                })
+        }
+        let revision = state.revision
+        let first = await request()
+        XCTAssertNil(first)
+        XCTAssertTrue(state.ready.isEmpty, "A transient failure must not publish readiness and restart its own task")
+        XCTAssertEqual(state.revision, revision)
+        let nextAppearance = await request()
+        XCTAssertEqual(nextAppearance, Data([7]), "Next appearance must retry a transient timeout instead of reusing permanent failure")
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(renders, 2)
+    }
     func testQueuedCardGetsItsOwnRenderBudgetAfterAdmission() async throws {
         let held = expectation(description: "First renderer held")
         var release: CheckedContinuation<Void, Never>?

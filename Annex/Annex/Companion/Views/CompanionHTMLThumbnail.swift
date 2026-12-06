@@ -25,7 +25,7 @@ import CryptoKit
         while order.count > 24 { cache.removeValue(forKey: order.removeFirst()) }
         cache[key] = bytes
     }
-    static func render(path: String, source: String, dark: Bool, timeout: TimeInterval = 4,
+    static func render(path: String, source: String, dark: Bool, timeout: TimeInterval = 4, queueTimeout: TimeInterval = 12,
                        afterAdmission: @MainActor (CompanionHTMLSandbox.Coordinator) async -> Void = { _ in },
                        afterSnapshot: @MainActor () async -> Void = {}) async -> Data? {
         guard source.utf8.count <= maximumSourceBytes, timeout > 0 else { return nil }
