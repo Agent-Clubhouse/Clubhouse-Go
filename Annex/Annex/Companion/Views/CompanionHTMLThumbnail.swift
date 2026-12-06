@@ -32,13 +32,13 @@ import CryptoKit
         let key = key(path: path, source: source, dark: dark)
         if let hit = cache[key] { remember(hit, for: key); return hit }
         // Admission is bounded separately; other cards do not spend this card's execution budget.
-        let queueDeadline = Date().addingTimeInterval(queueTimeout)
+        let queueDeadline = ContinuousClock.now.advanced(by: .seconds(queueTimeout))
         while active != nil {
-            guard !Task.isCancelled, Date() < queueDeadline else { return nil }
+            guard !Task.isCancelled, ContinuousClock.now < queueDeadline else { return nil }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
-        guard !Task.isCancelled, Date() < queueDeadline, foregroundCoordinator?.retired != false else { return nil }
-        let deadline = Date().addingTimeInterval(timeout)
+        guard !Task.isCancelled, ContinuousClock.now < queueDeadline, foregroundCoordinator?.retired != false else { return nil }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         // Recheck after admission: another visible card may have populated this entry.
         if let hit = cache[key] { remember(hit, for: key); return hit }
         let token = UUID(); active = token
@@ -56,23 +56,23 @@ import CryptoKit
         await afterAdmission(coordinator)
         // The scheme handler reports receipt, then native loading must finish before snapshotting.
         while !coordinator.document.served || view.isLoading {
-            guard !Task.isCancelled, active == token, !coordinator.retired, Date() < deadline else { return nil }
+            guard !Task.isCancelled, active == token, !coordinator.retired, ContinuousClock.now < deadline else { return nil }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
-        guard !Task.isCancelled, active == token, !coordinator.retired, Date() < deadline else { return nil }
+        guard !Task.isCancelled, active == token, !coordinator.retired, ContinuousClock.now < deadline else { return nil }
         let configuration = WKSnapshotConfiguration()
         configuration.rect = view.bounds
         configuration.snapshotWidth = 195
         view.takeSnapshot(with: configuration) { image, _ in
-            guard active == token, !coordinator.retired, Date() < deadline else { return }
+            guard active == token, !coordinator.retired, ContinuousClock.now < deadline else { return }
             snapshot = image?.jpegData(compressionQuality: 0.65)
         }
         while snapshot == nil {
-            guard !Task.isCancelled, active == token, !coordinator.retired, Date() < deadline else { return nil }
+            guard !Task.isCancelled, active == token, !coordinator.retired, ContinuousClock.now < deadline else { return nil }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
         await afterSnapshot()
-        guard !Task.isCancelled, active == token, !coordinator.retired, Date() < deadline else { return nil }
+        guard !Task.isCancelled, active == token, !coordinator.retired, ContinuousClock.now < deadline else { return nil }
         guard let bytes = snapshot, bytes.count <= 64 * 1024 else { return nil }
         remember(bytes, for: key)
         return bytes
