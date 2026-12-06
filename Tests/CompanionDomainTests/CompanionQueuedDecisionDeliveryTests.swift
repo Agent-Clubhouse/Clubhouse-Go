@@ -52,9 +52,9 @@ import Testing
         let service = QueuedDecisionService(), store = store(service)
         defer { store.shutdown() }
         let clock = AnnexManualClock()
-        let (commits, signal) = AsyncStream<Void>.makeStream()
+        let (events, signal) = AsyncStream<Void>.makeStream()
         defer { signal.finish() }
-        var commits = commits.makeAsyncIterator()
+        var commits = events.makeAsyncIterator()
         let queue = CompanionDecisionQueue(clock: clock.clock) { decision in
             await store.respond(decision.presentation, option: decision.option)
             signal.yield(())
@@ -76,9 +76,9 @@ import Testing
 
     @Test func timerDoesNotCancelTheTaskThatCommitsTheDecision() async {
         let clock = AnnexManualClock()
-        let (commits, signal) = AsyncStream<Bool>.makeStream()
+        let (events, signal) = AsyncStream<Bool>.makeStream()
         defer { signal.finish() }
-        var commits = commits.makeAsyncIterator()
+        var commits = events.makeAsyncIterator()
         let queue = CompanionDecisionQueue(clock: clock.clock) { _ in signal.yield(Task.isCancelled) }
         queue.schedule(pending)
         await clock.waitForSleepers()
