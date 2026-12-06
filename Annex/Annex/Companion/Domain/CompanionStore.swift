@@ -1027,6 +1027,11 @@ import Observation
     func setModel(_ model: String, effort: CompanionEffortChoice?, target: CompanionTarget) async {
         guard canChangeChatControls(target), let controls = agent(for: target)?.chatControls else { return }
         let switching = model != controls.model
+        // The Dispatcher owns models/effort through Behavior. A model switch may
+        // still be offered by its CLI, but must never pin a provider effort.
+        let dispatcher = isDispatcher(target)
+        guard !dispatcher || switching else { return }
+        let effort = dispatcher ? nil : effort
         guard switching ? controls.showsModelMenu && controls.models.contains(where: { $0.id == model }) : effort != nil && controls.showsEffortMenu,
               effort != .providerDefault || controls.effortDefault else { return }
         await runChatControl(target) { try await service.setModel(model, effort: effort, target: target, clientCommandID: $0) }

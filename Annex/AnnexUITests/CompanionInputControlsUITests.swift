@@ -12,7 +12,7 @@ import XCTest
     private func waitValue(_ value: XCUIElement, contains text: String) {
         XCTAssertTrue(waitFor(value, NSPredicate { _, _ in (value.value as? String ?? "").contains(text) }, timeout: 10))
     }
-    private func open(_ largest: Bool = false, dispatcher: Bool = false, byHand: Bool = false) -> XCUIApplication {
+    private func open(_ largest: Bool = false, dispatcher: Bool = false, byHand: Bool = false, arguments: [String] = []) -> XCUIApplication {
         var flags = ["--companion-preview", "--companion-preview-context-window", "--companion-preview-chat-context",
                      "--companion-chat-controls-se-width", "--companion-sample-images", "--companion-preview-input-controls"]
         if largest { flags += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
@@ -20,7 +20,7 @@ import XCTest
             flags += ["--companion-preview-dispatcher", "--companion-preview-dispatcher-settings", "--companion-preview-start-dispatch"]
             if byHand { flags += ["--companion-preview-dispatcher-models-by-hand"] }
         } else { flags += ["--companion-preview-working-composer", "--companion-preview-assistive-keyboard"] }
-        let app = launchApp(flags, attempts: 1)
+        let app = launchApp(flags + arguments, attempts: 1)
         if !dispatcher {
             let home = app.buttons.matching(NSPredicate(format: "label == %@", "Home")).firstMatch
             if home.exists && !home.isSelected { home.tap() }
@@ -95,6 +95,14 @@ import XCTest
         let options = app.buttons["companion-level-menu"]
         capture(app, largest ? "Dispatcher SE AX XXXL" : "Dispatcher SE")
         waitValue(options, contains: "Behavior: Standard")
+        let editor = element(app, "companion-composer")
+        editor.tap(); editor.typeText("Keep Dispatcher draft")
+        requireVisibleKeyboard(app, for: editor)
+        let draft = editor.value as? String
+        for control in [options, element(app, "companion-attach"), element(app, "companion-send")] {
+            XCTAssertGreaterThanOrEqual(control.frame.width, 43.5)
+            XCTAssertGreaterThanOrEqual(control.frame.height, 43.5)
+        }
         waitAndTap(options, until: element(app, "companion-dispatcher-behavior-menu"), attempts: 1)
         XCTAssertFalse(element(app, "companion-effort-menu").exists, "Dispatcher never offers the provider effort list")
         waitAndTap(element(app, "companion-dispatcher-behavior-menu"), until: element(app, "companion-dispatcher-behavior-light"), attempts: 1)
@@ -118,8 +126,33 @@ import XCTest
         let command = evidence.value as? String ?? ""
         XCTAssertTrue(command.contains("\"behavior\":\"\(choice)\""), command)
         XCTAssertFalse(command.contains("\"effort\""), command)
+        XCTAssertEqual(editor.value as? String, draft, "Behavior leaves the message draft intact")
+        XCTAssertTrue(editor.debugDescription.contains("Keyboard Focused"), "Behavior keeps native editing focus")
         capture(app, largest ? "Dispatcher Behavior saved AX XXXL" : "Dispatcher Behavior saved")
     }
+    func testDispatcherShowsAuthoritativeReceiptWhenRefreshFails() {
+        let app = open(dispatcher: true, arguments: ["--companion-input-behavior-receipt-light", "--companion-input-behavior-refresh-fails"])
+        let options = app.buttons["companion-level-menu"]
+        waitValue(options, contains: "Behavior: Standard")
+        waitAndTap(options, until: element(app, "companion-dispatcher-behavior-menu"), attempts: 1)
+        waitAndTap(element(app, "companion-dispatcher-behavior-menu"), until: element(app, "companion-dispatcher-behavior-thorough"), attempts: 1)
+        element(app, "companion-dispatcher-behavior-thorough").tap()
+        waitValue(options, contains: "Behavior: Light")
+        let evidence = element(app, "companion-input-command-evidence")
+        waitValue(evidence, contains: "\"behavior\":\"thorough\"")
+        XCTAssertTrue(waitFor(evidence, NSPredicate { _, _ in
+            guard let value = evidence.value as? String,
+                  let prefix = value.components(separatedBy: ";").first,
+                  let count = prefix.components(separatedBy: ": ").last.flatMap(Int.init) else { return false }
+            return count > 0
+        }, timeout: 10), "The post-write read actually fails")
+        waitValue(options, contains: "Behavior: Light")
+        waitAndTap(options, until: element(app, "companion-dispatcher-behavior-menu"), attempts: 1)
+        waitAndTap(element(app, "companion-dispatcher-behavior-menu"), until: element(app, "companion-dispatcher-behavior-light"), attempts: 1)
+        XCTAssertFalse(app.staticTexts["Sample Behavior refresh failed."].exists, "Refresh failure cannot replace the saved receipt")
+        capture(app, "Dispatcher authoritative Behavior receipt after failed refresh")
+    }
+
     func testDispatcherUsesBehaviorInsteadOfProviderEffortSE() { behavior(false, byHand: false) }
     func testDispatcherUsesBehaviorAXXXXLWithModelsByHandNote() { behavior(true, byHand: true) }
 }
