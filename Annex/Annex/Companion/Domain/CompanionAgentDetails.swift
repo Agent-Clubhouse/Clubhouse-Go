@@ -130,7 +130,7 @@ struct CompanionAgentDetails: Equatable {
         status = agent.status
         isQuick = agent.isQuick
         let orchestrator = settings.map { $0.orchestrator.value ?? $0.resolvedOrchestrator } ?? agent.orchestrator
-        runsOn = settings?.orchestratorName ?? orchestrator.map { id in providers.first { $0.id == id }?.name ?? id }
+        runsOn = settings?.orchestratorName ?? orchestrator.map { id in CompanionProviderIdentity.label(id, reported: providers.first { $0.id == id }?.name) }
         if let mode = agent.executionMode { runtime = mode == "chat" ? "Chat" : "Terminal" }
         else if let settings { runtime = settings.resolvedRuntime == "terminal" ? "Terminal" : "Chat" }
         cliVersion = session?.cliVersion

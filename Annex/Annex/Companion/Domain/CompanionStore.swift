@@ -314,6 +314,13 @@ import Observation
         }
     }
 
+    func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer {
+        guard !isShutDown, host(for: target)?.connection.canOperate == true,
+              agent(for: target)?.executionMode == "pty" else {
+            throw CompanionServiceError.unavailable("Reconnect to the agent's terminal on your desktop.")
+        }
+        return try await service.agentBuffer(for: target)
+    }
     func sessions(for target: CompanionTarget) async throws -> [CompanionSessionSummary] { try await service.sessions(for: target) }
     func archive(for target: CompanionTarget, sessionID: String) throws -> CompanionArchiveTranscript {
         CompanionArchiveTranscript(reader: try service.archive(for: target, sessionID: sessionID))

@@ -279,6 +279,24 @@ import ClubhouseTransport
         }
     }
 
+    func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer {
+        guard hosts[target.hostID]?.connection.canOperate == true,
+              hosts[target.hostID]?.agent(for: target)?.executionMode == "pty" else {
+            throw CompanionServiceError.unavailable("Reconnect to the agent's terminal on your desktop.")
+        }
+        let identity = registeredTransportIDs[target.hostID]
+        let epoch = hosts[target.hostID]?.controlEpoch
+        let buffer: AnnexAgentBuffer
+        do { buffer = try await transport(for: target.hostID).agentBuffer(agentID: target.agentID) }
+        catch is CancellationError { throw CancellationError() }
+        catch let error as CompanionServiceError { throw error }
+        catch { throw CompanionServiceError.unavailable(Self.readableError(error)) }
+        guard registeredTransportIDs[target.hostID] == identity, hosts[target.hostID]?.controlEpoch == epoch,
+              hosts[target.hostID]?.connection.canOperate == true,
+              hosts[target.hostID]?.agent(for: target)?.executionMode == "pty" else { throw CancellationError() }
+        return buffer
+    }
+
     func sessions(for target: CompanionTarget) async throws -> [CompanionSessionSummary] {
         return try await AnnexTelemetry.shared.measure(.archive) {
             let value: AnnexJSON
@@ -2107,7 +2125,7 @@ import ClubhouseTransport
         host.dispatcher = dispatcherState(hostID: hostID, icons: agentIcons, meta: payload["agentsMeta"])
         if case .object(let orchestrators)? = payload["orchestrators"] {
             host.providers = orchestrators.map { id, value in
-                CompanionProvider(id: id, name: value["displayName"]?.string ?? value["shortName"]?.string ?? id)
+                CompanionProvider(id: id, name: CompanionProviderIdentity.label(id, reported: value["displayName"]?.string ?? value["shortName"]?.string))
             }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
         hosts[hostID] = host
@@ -2153,6 +2171,7 @@ import ClubhouseTransport
         if case .bool(let has)? = value["hasSession"] { agent.hasSession = has }
         agent.branch = value["branch"]?.string
         agent.orchestrator = value["orchestrator"]?.string
+        agent.sessionHistory = (value["sessionHistory"] ?? meta?["sessionHistory"])?.string.flatMap(CompanionSessionHistorySupport.init(rawValue:))
         agent.routing = capabilities[target.hostID]?.supportsHelperRouting == true ? CompanionHelperRoutingDecision(json: value["routing"]) : nil
         if !isQuick { agent.parentAgentID = value["parentAgentId"]?.string }
         agent.session = projection.map(\.session)

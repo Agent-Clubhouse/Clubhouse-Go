@@ -1,0 +1,10 @@
+{
+  "repository": "Agent-Clubhouse/Clubhouse",
+  "ref": "4996c31465f51846df65f248c09a6006d55f4fd7",
+  "path": "test/fixtures/annex-mobile",
+  "note": "Unmodified optional sessionHistory shapes from desktop PR #4696; isolated from the main fixture sync until that contract lands.",
+  "sha256": {
+    "snapshot.json": "630ea8c1cf8367cee417300700a8360e7e27495d8667cc58a2bb4f074461146d",
+    "rest-catalog.json": "d0cc2315b19cfa8bb2c1bd543232eb57dc462c54955b26722c919fa1aa760842"
+  }
+}

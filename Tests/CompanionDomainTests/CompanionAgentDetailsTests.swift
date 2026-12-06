@@ -192,7 +192,7 @@ private let providers = [CompanionProvider(id: "claude-code", name: "Claude Code
         agent.orchestrator = "codex-cli"
         agent.branch = "main"
         let details = CompanionAgentDetails(agent: agent, providers: providers)
-        #expect(details.runsOn == "codex-cli", "An unlisted CLI shows its id")
+        #expect(details.runsOn == "Codex CLI", "A known CLI keeps its named fallback when the desktop omits its provider catalog")
         #expect(details.runtime == nil)
         #expect(details.model == nil)
         #expect(details.access == nil, "Unknown without a level or the CLI's permission support")

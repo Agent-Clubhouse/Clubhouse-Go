@@ -292,6 +292,9 @@ The #644 re-pair appearance invalidation in `CompanionPreferences` retains only 
 
 For #821, `CompanionDecisionQueue.Pending` retains optional String epoch/session witnesses. Its production commit still captures only the reviewed UI-free Store, and passes a value presentation. No UI owner or teardown effect is added.
 
+#910 adds only value metadata to retained graphs: optional `CompanionSessionHistorySupport` (a String enum) in an agent and optional numeric PTY snapshot headers in `AnnexHTTPResponse`. The buffer itself is a bounded Sendable String/value snapshot; no callback, UI owner or teardown effect is retained by the transport or service. New preview and presentation code uses structs/enums.
+The #910 DEBUG archive-reader construction injects a stateless `CompanionAntigravityArchiveTransport` actor plus target/session values. It has no credentials, socket, callbacks, mutable state or UI captures; command execution is refused. The existing reader's ARC-only policy is unchanged.
+
 File-stat liveness adds an observable scope-to-UInt64 revision map, with the same bounded
 scope lifetime as its cache. It contains no callbacks or UI owners. Mounted cooldowns use
 the existing worker's cancellable Sendable clock sleep, not a new task or timer owner.

@@ -16,7 +16,7 @@ extension CompanionAgentOptions {
                 return .init(id: id, label: model["label"]?.string ?? id, contextWindow: .init(creationJSON: model["contextWindow"]))
             }
             let levels = value["accessLevels"].arrayValue.compactMap { $0.string.flatMap(CompanionPermissionLevel.init(rawValue:)) }
-            return .init(id: id, displayName: value["displayName"]?.string ?? id, shortName: value["shortName"]?.string ?? id,
+            return .init(id: id, displayName: CompanionProviderIdentity.label(id, reported: value["displayName"]?.string), shortName: CompanionProviderIdentity.label(id, reported: value["shortName"]?.string, short: true),
                          badge: value["badge"]?.string, available: value["available"]?.boolOrNil ?? true,
                          unavailableReason: value["unavailableReason"]?.string, permissions: value["permissions"].boolValue,
                          chat: value["chat"].boolValue, models: models,
