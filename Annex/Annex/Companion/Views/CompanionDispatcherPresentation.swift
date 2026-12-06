@@ -174,6 +174,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         if hosting == nil { hosting = UIHostingController(rootView: content) }
         guard let hosting else { return }
         let appearing = presented
+        var firstLayoutSeconds: CFTimeInterval = 0
         if appearing && !shown {
             cacheSource(in: anchor)
             let attaching = hosting.parent == nil
@@ -190,6 +191,11 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             anchor.isUserInteractionEnabled = true; anchor.accessibilityElementsHidden = false
             hosting.beginAppearanceTransition(true, animated: true)
             appearanceInFlight = true
+            if attaching {
+                // Prepare the real full-size graph before the native transform starts. Otherwise
+                // SwiftUI's first layout is deferred into the first animated display transaction.
+                firstLayoutSeconds = CompanionDispatcherMotionTrace.prepareLayout(self, view: hosting.view)
+            }
             applyProgress(1, in: anchor)
         } else if !appearing {
             cacheSource(in: anchor) // Rotation/sidebar adaptation may have moved the return slot.
@@ -227,7 +233,9 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             self.reconcile()
         }
         #if DEBUG
-        CompanionDispatcherMotionTrace.startFrames(self, appearing: appearing)
+        CompanionDispatcherMotionTrace.startFrames(self, appearing: appearing, preparationSeconds: firstLayoutSeconds)
+        #else
+        _ = firstLayoutSeconds
         #endif
         animation.startAnimation()
     }
@@ -403,13 +411,22 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
         update()
         os_signpost(.end, log: log, name: "DispatcherContentUpdate", signpostID: id)
     }
+    static func prepareLayout(_ owner: AnyObject, view: UIView) -> CFTimeInterval {
+        let id = OSSignpostID(log: log, object: owner)
+        os_signpost(.begin, log: log, name: "DispatcherPrepareLayout", signpostID: id)
+        let started = CACurrentMediaTime()
+        UIView.performWithoutAnimation { view.layoutIfNeeded() }
+        let elapsed = CACurrentMediaTime() - started
+        os_signpost(.end, log: log, name: "DispatcherPrepareLayout", signpostID: id)
+        return elapsed
+    }
     #if DEBUG
     private static var probes: [ObjectIdentifier: CompanionDispatcherFrameProbe] = [:]
-    static func startFrames(_ owner: AnyObject, appearing: Bool) {
+    static func startFrames(_ owner: AnyObject, appearing: Bool, preparationSeconds: CFTimeInterval = 0) {
         guard ProcessInfo.processInfo.arguments.contains("--dispatcher-motion-probe") else { return }
         let key = ObjectIdentifier(owner)
         probes.removeValue(forKey: key)?.finish(expired: true)
-        probes[key] = CompanionDispatcherFrameProbe(dispatcherMotionKind: appearing ? "open" : "close", ownerID: key)
+        probes[key] = CompanionDispatcherFrameProbe(dispatcherMotionKind: appearing ? "open" : "close", ownerID: key, preparationSeconds: preparationSeconds)
     }
     static func expire(_ probe: CompanionDispatcherFrameProbe, key: ObjectIdentifier) {
         guard probes[key] === probe else { return }
@@ -424,6 +441,7 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
 @MainActor private final class CompanionDispatcherFrameProbe: NSObject {
     private let kind: String
     private let ownerID: ObjectIdentifier
+    private let preparationSeconds: CFTimeInterval
     private let started: CFTimeInterval = CACurrentMediaTime()
     private var previous: CFTimeInterval
     private var frames = 0
@@ -433,9 +451,10 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
     // return edge. finish invalidates that link before releasing the trace registry's ownership.
     private weak var link: CADisplayLink?
 
-    init(dispatcherMotionKind: String, ownerID: ObjectIdentifier) {
+    init(dispatcherMotionKind: String, ownerID: ObjectIdentifier, preparationSeconds: CFTimeInterval) {
         kind = dispatcherMotionKind
         self.ownerID = ownerID
+        self.preparationSeconds = preparationSeconds
         previous = CACurrentMediaTime()
         super.init()
         let displayLink = CADisplayLink(target: self, selector: #selector(tick(_:)))
@@ -470,7 +489,7 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
             "case": ProcessInfo.processInfo.environment["GO_DISPATCHER_MOTION_CASE"] ?? "unknown",
             "kind": kind, "seconds": ended - started, "callbacks": frames,
             "estimatedDroppedFrames": dropped, "maximumGapMS": maximumGap * 1_000,
-            "requestedFPS": 60, "expired": expired
+            "requestedFPS": 60, "expired": expired, "prepareLayoutMS": preparationSeconds * 1_000
         ]
         // Numeric-only synthetic measurements, written after sampling has stopped, outside motion.
         // No host, transcript, draft, identity or other app data enters the file.

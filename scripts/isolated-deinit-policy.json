@@ -1389,6 +1389,7 @@
           "maximumGap": "CFTimeInterval",
           "ownerID": "ObjectIdentifier",
           "previous": "CFTimeInterval",
+        "preparationSeconds": "CFTimeInterval",
           "started": "CFTimeInterval"
         },
         "storageMacros": []
