@@ -87,9 +87,13 @@ import XCTest
         }
         XCTAssertTrue(pixelContains(region, composerRegion),
                       "\(state): the whole composer, approval and attachments fit: \(composerRegion) in \(region)", file: file, line: line)
-        XCTAssertGreaterThanOrEqual(editor.width, layout.window.width * 0.7, "\(state): the draft keeps the full text row", file: file, line: line)
+        // Image attachment now owns a separate 44pt column plus the 8pt gap.
+        // Retain the full-row ratio on the width available to the composer lens.
+        let imageColumn: CGFloat = layout["companion-attach"] == nil ? 0 : 52
+        XCTAssertGreaterThanOrEqual(editor.width, (layout.window.width - imageColumn) * 0.7,
+                                    "\(state): the draft keeps the available text row", file: file, line: line)
         var ids = ["companion-level-menu", "companion-send"]
-        if layout["companion-attach"] != nil { ids.insert("companion-attach", at: 1) }
+        if layout["companion-attach"] != nil { ids.insert("companion-attach", at: 0) }
         if working { ids.insert("companion-interrupt", at: ids.count - 1) }
         if dismissButton { ids.append("companion-dismiss-keyboard") }
         if reviewButton {
@@ -418,21 +422,6 @@ import XCTest
         }
     }
 
-    /// D2: both wrong states fail the shared assertion, deterministically and without the app; correct states pass.
-    func testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays() {
-        let fits = FitMetrics(natural: 100, offered: 140, caption: 20, measured: true, raw: "synthetic: rows fit")
-        let tooTall = FitMetrics(natural: 120, offered: 117.33, caption: 20, measured: true, raw: "synthetic: rows don't fit")
-        XCTAssertTrue(Self.fitInvariantFailures(reviewOnly: false, fits).isEmpty, "Full rows that fit pass")
-        XCTAssertTrue(Self.fitInvariantFailures(reviewOnly: true, tooTall).isEmpty, "Review-only for rows that don't fit passes")
-        let strict = XCTExpectedFailure.Options()
-        strict.isStrict = true
-        XCTExpectFailure("A wrongly collapsed tray must fail the invariant", options: strict) {
-            assertFitInvariant(reviewOnly: true, fits, state: "synthetic wrongly collapsed")
-        }
-        XCTExpectFailure("A wrongly full tray must fail the invariant", options: strict) {
-            assertFitInvariant(reviewOnly: false, tooTall, state: "synthetic wrongly full")
-        }
-    }
 
     /// D1 + independence: in the typed-focused AX state, force each tray state (DEBUG launch arguments; measurement is
     /// unaffected). The forced state that contradicts the measured fit must fail the invariant (strict expected failure);

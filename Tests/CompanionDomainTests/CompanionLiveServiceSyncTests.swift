@@ -14,13 +14,13 @@ import Testing
     @Test func aConnectRefusedOnRegisterOrReconnectMarksTheHostFailed() async throws {
         let harness = try await Harness.start(waitForConnection: false) { await $0.failNextConnect(.unauthorized) }
         defer { harness.stop() }
-        try await harness.waitUntil { harness.host?.connection == .failed("Pair this desktop again to restore access.") }
+        try await harness.waitUntil { harness.host?.connection == .failed("Pair this computer again to restore access.") }
 
         await harness.service.reconnect(hostID: Harness.hostID)
         try await harness.waitUntil { harness.host?.connection == .connected }
         await harness.transport.failNextConnect(.forbidden)
         await harness.service.reconnect(hostID: Harness.hostID)
-        try await harness.waitUntil { harness.host?.connection == .failed("This desktop has not granted mobile control. Pair again using the secure invitation.") }
+        try await harness.waitUntil { harness.host?.connection == .failed("This computer has not granted mobile control. Pair again using the secure invitation.") }
         #expect(await harness.transport.connectCount == 3)
     }
 
@@ -38,7 +38,7 @@ import Testing
         await harness.transport.emit(.connection(.reconnecting(attempt: 1, delaySeconds: 0.5)))
         try await harness.waitUntil { harness.host?.connection == .reconnecting }
         await harness.transport.emit(.connection(.failed(.disconnected)))
-        try await harness.waitUntil { harness.host?.connection == .failed("The desktop is offline. Reconnect to continue.") }
+        try await harness.waitUntil { harness.host?.connection == .failed("The computer is offline. Reconnect to continue.") }
         #expect(calls.hosts == [Harness.hostID, Harness.hostID])
 
         // An ordinary disconnect is not a reason to look for the desktop elsewhere.
@@ -52,7 +52,7 @@ import Testing
         let harness = try await Harness.start()
         defer { harness.stop() }
         await harness.transport.finishEvents(throwing: error)
-        let expected = error.map(CompanionLiveService.readableError) ?? "The desktop is offline. Reconnect to continue."
+        let expected = error.map(CompanionLiveService.readableError) ?? "The computer is offline. Reconnect to continue."
         try await harness.waitUntil { harness.host?.connection == .failed(expected) }
         await harness.service.reconnect(hostID: Harness.hostID)
         try await harness.waitUntil { harness.host?.connection == .connected }
@@ -66,7 +66,7 @@ import Testing
         })
         defer { harness.stop() }
         await harness.transport.emit(.connection(.retrying(attempt: 1, delaySeconds: 30, error: .responseTooLarge)))
-        let message = "The desktop sent more data than your phone can accept. We'll try again shortly."
+        let message = "The computer sent more data than your device can accept. We'll try again shortly."
         try await harness.waitUntil { harness.host?.connection == .failed(message) }
         #expect(harness.host?.connection.detail == message, "The existing host row shows this detail beside Retry")
         #expect(calls.hosts.isEmpty, "Rediscovery must not bypass the size retry delay for a reachable host")
@@ -80,7 +80,7 @@ import Testing
         defer { harness.stop() }
         await harness.transport.failProjects(.rejected(status: 500, code: nil))
         await harness.transport.emit(.resyncRequired(.serverRestart))
-        try await harness.waitUntil { harness.host?.connection == .failed("Desktop request failed (500).") }
+        try await harness.waitUntil { harness.host?.connection == .failed("Computer request failed (500).") }
         await harness.transport.failProjects(nil)
         try await harness.refreshCatalog()
     }
@@ -162,7 +162,7 @@ import Testing
             "agents": .object(["project": .array([.object(["id": .string("agent"), "name": .string("Custom"),
                 "emoji": .string("🧭"), "icon": .string("agent.png")])])]),
             "quickAgents": .object(["project": .array([.object(["id": .string("q"), "name": .string("flash-fox"), "kind": .string("quick")])])]),
-            "agentIcons": .object(["agent": .string("data:image/png;base64,AQID")])
+            "iconRefs": .object(["agents": .object(["agent": .object(["version": .string("invalid")])])])
         ]))
         try await harness.waitUntil { harness.host?.allAgents.count == 2 }
         let before = CompanionSenderResolver(agents: harness.host!.allAgents)
@@ -172,7 +172,7 @@ import Testing
             "agents": .object(["project": .array([.object(["id": .string("agent"), "name": .string("Updated"), "emoji": .null, "icon": .null])])]),
             "quickAgents": .object([:])
         ]
-        if includesEmptyIconMaps { removal["agentIcons"] = .object([:]) }
+        if includesEmptyIconMaps { removal["iconRefs"] = .object(["agents": .object([:]), "projects": .object([:])]) }
         await harness.transport.emit(harness.snapshotEvent(removal))
         try await harness.waitUntil { harness.host?.allAgents.first?.name == "Updated" }
         let after = CompanionSenderResolver(agents: harness.host!.allAgents)
@@ -190,12 +190,13 @@ import Testing
     @Test func iconsFromTheSnapshotSurviveCatalogRefreshes() async throws {
         let harness = try await Harness.start()
         defer { harness.stop() }
-        let png = try CompanionIconStoreTests.png()
-        let projectIcon = CompanionIconReference.inline(host: Harness.hostID, kind: .project, id: "project", data: png)
-        let agentIcon = CompanionIconReference.inline(host: Harness.hostID, kind: .agent, id: "agent", data: png)
+        let image = try CompanionIconRefsTests.fixture("icon-images.json")["images"].arrayValue[0]
+        let metadata = try #require(CompanionIconMetadata(image))
+        let version = try #require(image["version"]?.string)
+        let projectIcon = CompanionIconReference(host: Harness.hostID, kind: .project, id: "project", version: version, metadata: metadata)
+        let agentIcon = CompanionIconReference(host: Harness.hostID, kind: .agent, id: "agent", version: version, metadata: metadata)
         await harness.transport.emit(harness.snapshotEvent([
-            "projectIcons": .object(["project": .string("data:image/png;base64," + png.base64EncodedString())]),
-            "agentIcons": .object(["agent": .string("data:image/png;base64," + png.base64EncodedString())]),
+            "iconRefs": .object(["projects": .object(["project": image]), "agents": .object(["agent": image])])
         ]))
         try await harness.waitUntil { harness.host?.projects.first?.icon != nil }
         #expect(harness.host?.projects.first?.icon == projectIcon)
@@ -286,9 +287,9 @@ import Testing
 
         // Failures reach the archive as phone wording, never as a raw transport error.
         let failures: [(AnnexTransportError, String)] = [
-            (.disconnected, "The desktop is offline. Reconnect to continue."),
-            (.rejected(status: 404, code: "agent_not_found"), "This agent is no longer on the desktop."),
-            (.rejected(status: 500, code: "chat_sessions_failed"), "The desktop couldn't read this agent's past conversations. Try again later."),
+            (.disconnected, "The computer is offline. Reconnect to continue."),
+            (.rejected(status: 404, code: "agent_not_found"), "This agent is no longer on the computer."),
+            (.rejected(status: 500, code: "chat_sessions_failed"), "The computer couldn't read this agent's past conversations. Try again later."),
         ]
         for (failure, text) in failures {
             await harness.transport.failRead("chatSessions", failure)
@@ -338,6 +339,19 @@ import Testing
         }
     }
 
+    @Test func boundedThumbnailReadsKeepOversizeRefusalsPermanentAndOrdinaryReadsUnchanged() async throws {
+        let harness = try await richContentHarness()
+        defer { harness.stop() }
+        await harness.transport.failNextRead("chatContent", .responseTooLarge)
+        let refused = try await harness.service.content(.file("large.html"), target: harness.target, maximumBytes: 512)
+        #expect(refused.tooLarge && refused.text == nil && refused.bytes == nil)
+        await harness.transport.setRead("chatContent", .object(["kind": .string("text"), "name": .string("small.html"), "text": .string("<p>ok</p>")]))
+        let small = try await harness.service.content(.file("small.html"), target: harness.target, maximumBytes: 512)
+        #expect(small.text == "<p>ok</p>" && !small.tooLarge)
+        _ = try await harness.service.content(.file("small.html"), target: harness.target)
+        #expect(await harness.transport.contentReadLimits == [512, 512])
+    }
+
     @Test func imagesAndFilesArePreviewedFromTheirRoutes() async throws {
         let harness = try await richContentHarness()
         defer { harness.stop() }
@@ -363,7 +377,7 @@ import Testing
             #expect(await serviceErrorKind { _ = try await harness.service.content(reference, target: harness.target) } == .unavailable)
             // Read like the desktop's own 404 content_unavailable, never as an address problem.
             #expect(await serviceErrorText { _ = try await harness.service.content(reference, target: harness.target) }
-                    == "This image can't be previewed from Fixture. Open it on your desktop to check.")
+                    == "This image can't be previewed from Fixture. Open it on your computer to check.")
         }
         #expect(await !harness.transport.readRoutes.contains { $0.name == "chatContent" })
     }
@@ -371,7 +385,7 @@ import Testing
     @Test func unreadableOrOversizedPreviewsSayWhy() async throws {
         let harness = try await richContentHarness()
         defer { harness.stop() }
-        let unreadable = "Fixture sent a preview this phone can't read. Updating the desktop may help."
+        let unreadable = "Fixture sent a preview this device can't read. Updating the computer may help."
         func preview(_ value: AnnexJSON) async -> String? {
             await harness.transport.setRead("chatContent", value)
             return await serviceErrorText { _ = try await harness.service.content(.file("a.bin"), target: harness.target) }
@@ -381,7 +395,7 @@ import Testing
         #expect(await preview(.object(["kind": .string("other"), "name": .string("a.bin"), "base64": .string("not base64!")])) == unreadable)
         #expect(await preview(.object(["kind": .string("other"), "name": .string("a.bin"),
                                        "base64": .string(String(repeating: "A", count: 12 * 1024 * 1024 + 4))]))
-                == "This file is too large to preview on your phone. Open it on Fixture.")
+                == "This file is too large to preview on your device. Open it on Fixture.")
         // Within the encoded limit but over 8 MB once decoded.
         let decodedTooLarge = Data(count: 8 * 1024 * 1024 + 3).base64EncodedString()
         #expect(await preview(.object(["kind": .string("other"), "name": .string("a.bin"), "base64": .string(decodedTooLarge)])) == unreadable)
@@ -399,10 +413,10 @@ import Testing
             return await serviceErrorText { _ = try await harness.service.content(reference, target: harness.target) }
         }
         #expect(await refused(.rejected(status: 404, code: "agent_not_found"), .file("a.txt")) == "This agent is no longer on Fixture.")
-        #expect(await refused(.rejected(status: 404, code: "not_found"), .image(Self.mediaRef)) == "This image can't be previewed from Fixture. Open it on your desktop to check.")
+        #expect(await refused(.rejected(status: 404, code: "not_found"), .image(Self.mediaRef)) == "This image can't be previewed from Fixture. Open it on your computer to check.")
         #expect(await refused(.rejected(status: 404, code: nil), .file("a.txt"))
                 == CompanionContentReference.unavailableLinkMessage(hostName: "Fixture"))
-        #expect(await refused(.responseTooLarge, .file("a.txt")) == "This file is too large to preview on your phone. Open it on Fixture.")
-        #expect(await refused(.rateLimited(code: nil, retryAfterSeconds: 3), .file("a.txt")) == "The desktop is busy. Try again in a moment.")
+        #expect(await refused(.responseTooLarge, .file("a.txt")) == "This file is too large to preview on your device. Open it on Fixture.")
+        #expect(await refused(.rateLimited(code: nil, retryAfterSeconds: 3), .file("a.txt")) == "The computer is busy. Try again in a moment.")
     }
 }

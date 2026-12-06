@@ -21,12 +21,6 @@ import ClubhouseTransport
     private var providerV2FixtureAttempts: Set<String> = []
     private var providerV2FixtureStarts: Set<String> = []
     private var providerV2Fixture: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-v2") }
-    private var providerApplySaved = "claude-code"
-    private var providerApplyReceipts: [String: AnnexProviderChangeResult] = [:]
-    private var providerApplyStarts: Set<String> = []
-    private var providerApplyFixture: Bool {
-        ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-apply-fixture")
-    }
     #endif
     /// Shared synthetic desktop payloads for normal and recovery-fixture appearance evidence.
     static var appearanceTheme: CompanionDesktopTheme? {
@@ -170,6 +164,15 @@ import ClubhouseTransport
                 let hostID = hosts[1].id
                 hosts[1].dispatcher?.agent?.id.hostID = hostID
                 #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
+                    hosts[0].dispatcherSettings?.models.byHand = true
+                    hosts[0].dispatcherSettings?.behavior.setsModels = false
+                    hosts[0].dispatcherSettings?.behavior.note = "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in."
+                    hosts[0].dispatcherSettings?.behavior.choices = [
+                        .init(id: "light", label: "Light", description: "Doesn’t check in on its own. Keeps usage low."),
+                        .init(id: "standard", label: "Standard", description: "Checks in on your agents occasionally."),
+                        .init(id: "thorough", label: "Thorough", description: "Checks in on your agents frequently.")]
+                }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-named-dispatchers") {
                     hosts[0].dispatcher?.agent?.name = "Navi"
                     hosts[1].dispatcher?.agent?.name = "Echo"
@@ -183,6 +186,16 @@ import ClubhouseTransport
                 #endif
             }
             #if DEBUG
+            // Exercise the real cross-agent banner when the other desktop has no Dispatcher.
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-laptop-needs-you") {
+                for project in hosts[0].projects.indices {
+                    for agent in hosts[0].projects[project].agents.indices where hosts[0].projects[project].agents[agent].status.needsYou {
+                        hosts[0].projects[project].agents[agent].status = .idle
+                    }
+                }
+                hosts[1].connection = .connected
+                hosts[1].projects[0].agents[0].status = .approval
+            }
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-home-five-desktops") {
                 hosts += [
                     .init(id: "preview-office", name: "Office Mac", endpoint: "", connection: .connected, projects: []),
@@ -272,7 +285,6 @@ import ClubhouseTransport
                     hosts[1].projects[0].agents[0].name = "Cached offline request"
                 }
             }
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-control") { hosts[0].canControlProvider = true }
             #if canImport(UIKit)
             if providerV2Fixture {
                 hosts[0].providerV2Advertised = true
@@ -535,7 +547,7 @@ import ClubhouseTransport
                       contextWindow: Bool = false, helperPresets: Bool = false, autoQuota: Bool = false) -> [CompanionHost] {
         let host = target.hostID
         func agent(_ project: String, _ id: String, _ name: String, _ subtitle: String, _ status: CompanionAgentStatus, model: String? = nil,
-                   minutesAgo: Double, color: String? = nil, quick: Bool = false, freeAgent: Bool = false, extra: CompanionCapabilities = [],
+                   minutesAgo: Double, color: String? = nil, quick: Bool = false, access: CompanionPermissionLevel = .ask, extra: CompanionCapabilities = [],
                    turnStartedAt: Date? = nil, contextUsage: CompanionContextUsage? = nil, executionMode: String? = nil,
                    branch: String? = nil, orchestrator: String? = nil, session: CompanionSessionFacts? = nil,
                    chatControls: CompanionChatControls? = nil, slashCommands: [CompanionSlashCommand]? = nil, exitCode: Int? = nil) -> CompanionAgent {
@@ -547,8 +559,8 @@ import ClubhouseTransport
             var agent = CompanionAgent(id: .init(hostID: host, projectID: project, agentID: id), name: name, subtitle: subtitle, status: status, model: model,
                                        capabilities: capabilities.union(extra),
                                        lastActivity: now.addingTimeInterval(-minutesAgo * 60), turnStartedAt: turnStartedAt, contextUsage: contextUsage)
-            agent.color = color; agent.isQuick = quick; agent.freeAgentMode = freeAgent
-            agent.access = freeAgent ? .auto : .ask
+            agent.color = color; agent.isQuick = quick
+            agent.access = access
             if !quick { agent.isSleepingOnDesktop = status == .sleeping }
             agent.executionMode = executionMode; agent.branch = branch; agent.orchestrator = orchestrator; agent.session = session
             agent.chatControls = chatControls
@@ -567,7 +579,7 @@ import ClubhouseTransport
                                             color: "orange", executionMode: "pty", orchestrator: "claude-code")] : []),
                       color: "teal", emoji: "🌐"),
                 .init(id: "clubhouse", name: "Clubhouse", agents: [
-                    agent("clubhouse", "cedar", "Cedar", "Investigate reconnect behavior", .working, model: "Claude", minutesAgo: 4, color: "emerald", freeAgent: true,
+                    agent("clubhouse", "cedar", "Cedar", "Investigate reconnect behavior", .working, model: "Claude", minutesAgo: 4, color: "emerald", access: .auto,
                           turnStartedAt: now.addingTimeInterval(-65)),
                     agent("clubhouse", sleepingTarget.agentID, "Juniper", "Release notes", .sleeping, model: "Claude", minutesAgo: 60 * 30, color: "violet",
                           orchestrator: "claude-code"),
@@ -583,7 +595,7 @@ import ClubhouseTransport
                     agent("prototype", "birch", "Birch", "Spike the sync engine", .sleeping, minutesAgo: 60 * 24 * 21, color: "amber")
                 ], color: "amber", emoji: "🧪")
             ], richContentAvailable: true, canResolveLinks: true, canStatFiles: true, canSpawn: true, canCreateDurable: true, canEditSettings: true, canStopAgents: true,
-               canAnswerPersistentApprovals: true, canSetFreeAgentMode: true, canSetAccess: true, canSetContextWindow: contextWindow, canOrchestrate: true, providers: [.init(id: "claude-code", name: "Claude Code")], attachments: attachments,
+               canAnswerPersistentApprovals: true, canSetAccess: true, canSetContextWindow: contextWindow, canOrchestrate: true, providers: [.init(id: "claude-code", name: "Claude Code")], attachments: attachments,
                canAnswerHelperRequests: true, helperRequests: helperRequests,
                terminal: .init(projectShell: true, agentShell: true, agentAttach: true),
                dispatcher: dispatcher ? Self.dispatcher(now: now) : nil),
@@ -660,13 +672,17 @@ import ClubhouseTransport
             hosts[0].dispatcher?.agent?.chatControls = controls
             hosts[0].dispatcher?.agent?.contextUsage = .init(used: 99_000, size: 300_000)
         }
+        #if DEBUG
+        return CompanionAntigravityPreview.applying(to: hosts)
+        #else
         return hosts
+        #endif
     }
     /// The Dispatcher, idle after handing River a task.
     static func dispatcher(now: Date) -> CompanionDispatcher {
         var agent = CompanionAgent(id: dispatcherTarget, name: CompanionDispatcher.name, subtitle: "", status: .idle, model: "Opus",
                                    capabilities: [.chat, .steer, .cancel, .approve], executionMode: "chat", lastActivity: now.addingTimeInterval(-3 * 60))
-        agent.isDispatcher = true; agent.freeAgentMode = true; agent.color = "cyan"; agent.orchestrator = "claude-code"
+        agent.isDispatcher = true; agent.color = "cyan"; agent.orchestrator = "claude-code"
         agent.access = .fullAccess
         agent.detail = .init(state: "idle", message: "Sent River the reconnect follow-up")
         return .init(enabled: true, canToggle: true, agent: agent)
@@ -949,6 +965,13 @@ import ClubhouseTransport
         return Set(paths)
     }
 
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent {
+        var result = try await content(reference, target: target)
+        if (result.size ?? 0) > maximumBytes || (result.text?.utf8.count ?? 0) > maximumBytes || (result.bytes?.count ?? 0) > maximumBytes {
+            result.tooLarge = true; result.text = nil; result.bytes = nil
+        }
+        return result
+    }
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
         recordPreviewRead("content")
         guard case .file(let path) = reference else { throw previewError }
@@ -1016,43 +1039,6 @@ import ClubhouseTransport
         throw CompanionServiceError.unavailable("Reconnect to the desktop to check whether the agent is asleep.")
     }
     func sleepAndWait(_ target: CompanionTarget, clientCommandID: String) async throws { throw previewError }
-    func changeProvider(_ target: CompanionTarget, preview: AnnexProviderPreview, clientCommandID: String) async throws -> AnnexProviderChangeResult {
-        #if DEBUG && canImport(UIKit)
-        if providerApplyFixture, target == Self.sleepingTarget {
-            if let previous = providerApplyReceipts[clientCommandID] {
-                print("PROVIDER_APPLY_FIXTURE replay change id=\(clientCommandID)")
-                return previous
-            }
-            guard preview.outcome.permitsSave, preview.outcome.agentId == target.agentID,
-                  preview.expectedState == "preview-\(providerApplySaved)" else {
-                throw CompanionServiceError.rejected(CompanionProviderReason.message("stale_state"))
-            }
-            let same = providerApplySaved == preview.outcome.provider
-            providerApplySaved = preview.outcome.provider
-            let result = try providerApplyValue(target, provider: providerApplySaved, status: same ? "already_selected" : "changed")
-                .decode(AnnexProviderChangeResult.self)
-            providerApplyReceipts[clientCommandID] = result
-            print("PROVIDER_APPLY_FIXTURE change id=\(clientCommandID) saved=\(providerApplySaved) starts=\(providerApplyStarts.count)")
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-apply-lost") {
-                throw CompanionServiceError.uncertain("Synthetic reply lost. Check the previous result.")
-            }
-            return result
-        }
-        #endif
-        throw previewError
-    }
-    func startNewProvider(_ target: CompanionTarget, provider: String, clientCommandID: String) async throws {
-        #if DEBUG && canImport(UIKit)
-        if providerApplyFixture, target == Self.sleepingTarget {
-            guard provider == providerApplySaved else { throw CompanionServiceError.rejected(CompanionProviderReason.message("stale_state")) }
-            providerApplyStarts.insert(clientCommandID)
-            print("PROVIDER_APPLY_FIXTURE start id=\(clientCommandID) expected=\(provider) starts=\(providerApplyStarts.count)")
-            // A synthetic command receipt, deliberately no running-session claim.
-            return
-        }
-        #endif
-        throw previewError
-    }
     func providerV2WitnessIsCurrent(_ witness: CompanionProviderV2Preview, starting: Bool) -> Bool {
         #if DEBUG && canImport(UIKit)
         return providerV2Fixture && witness.target == Self.sleepingTarget && witness.epoch == "synthetic-v2"
@@ -1111,47 +1097,6 @@ import ClubhouseTransport
         #endif
         throw previewError
     }
-    func providerPreview(_ target: CompanionTarget, provider: String) async throws -> AnnexProviderPreview {
-        #if DEBUG
-        #if canImport(UIKit)
-        if providerApplyFixture, target == Self.sleepingTarget {
-            print("PROVIDER_APPLY_FIXTURE preview proposed=\(provider) saved=\(providerApplySaved) starts=\(providerApplyStarts.count)")
-            return try providerApplyValue(target, provider: provider).decode(AnnexProviderPreview.self)
-        }
-        #endif
-        if ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-control") {
-            let same = provider == "claude-code"
-            return try AnnexJSON.object([
-                "agentId": .string(target.agentID), "savedProvider": .string("claude-code"), "activeProvider": .null,
-                "provider": .string(provider), "state": .string("sleeping"), "expectedState": .string("preview-only"),
-                "available": .bool(true), "availabilityMeaning": .string("local_cli_only"), "instructions": .string("equivalent"),
-                "instructionScope": .string("native_primary_only"), "targetRuntime": .string("chat"), "blocked": .null,
-                "canSave": .bool(true), "historyRetained": .bool(true), "contextTransferred": .bool(false),
-                "nextStart": .string(same ? "resume_requires_validation" : "new_session"),
-                "settingsReset": .array(same ? [] : ["model", "effort", "contextWindow", "routing", "resumePointer"].map(AnnexJSON.string)),
-            ]).decode(AnnexProviderPreview.self)
-        }
-        #endif
-        throw previewError
-    }
-    #if DEBUG && canImport(UIKit)
-    private func providerApplyValue(_ target: CompanionTarget, provider: String, status: String? = nil) -> AnnexJSON {
-        let same = provider == providerApplySaved
-        var value: [String: AnnexJSON] = [
-            "agentId": .string(target.agentID), "savedProvider": .string(providerApplySaved), "activeProvider": .null,
-            "provider": .string(provider), "state": .string("sleeping"), "available": .bool(true),
-            "availabilityMeaning": .string("local_cli_only"), "instructions": .string("equivalent"),
-            "instructionScope": .string("native_primary_only"),
-            "targetRuntime": .string(ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-apply-runtime-mismatch") ? "terminal" : "chat"),
-            "blocked": .null, "canSave": .bool(true), "historyRetained": .bool(true), "contextTransferred": .bool(false),
-            "nextStart": .string(status == "changed" || !same ? "new_session" : "resume_requires_validation"),
-            "settingsReset": .array(same && status != "changed" ? [] : ["model", "effort", "contextWindow", "routing", "resumePointer"].map(AnnexJSON.string)),
-        ]
-        if status != "changed" { value["expectedState"] = .string("preview-\(providerApplySaved)") }
-        if let status { value["status"] = .string(status) }
-        return .object(value)
-    }
-    #endif
     /// River's composer controls, matching its session: every level is live, and model and effort changes apply from the next message.
     /// River's `/` menu: the CLI's own commands (start only), a skill and a custom command.
     static let slashCommands: [CompanionSlashCommand] = [
@@ -1215,7 +1160,7 @@ import ClubhouseTransport
         var options = CompanionCreateOptions(options: Self.agentOptions,
               mcpCatalog: [.init(id: "github", name: "GitHub", description: "Issues and pull requests"), .init(id: "ado", name: "Azure DevOps", description: nil)],
               mcpDefaults: ["github"], isGitRepo: true, suggestedName: "brave-otter", defaultOrchestrator: "claude-code",
-              defaultColor: "indigo", defaultModel: "default", defaultUseWorktree: true, freeAgentModeAllowed: true, defaultAccess: .ask)
+              defaultColor: "indigo", defaultModel: "default", defaultUseWorktree: true, defaultAccess: .ask)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-quick-spawn-v2") { options.quickSpawnContractVersion = 2 }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-create") ||
@@ -1463,7 +1408,6 @@ import ClubhouseTransport
                      model: .init(value: routed ? "gpt-6.1-sol" : "opus", editable: .sleeping),
                      contextWindow: showsContextWindow ? Self.previewContext(editable: .sleeping) : nil,
                      runtime: .init(value: "default", editable: .sleeping), resolvedRuntime: "chat",
-                     freeAgentMode: .init(value: false, editable: .sleeping),
                      access: Self.savedAccess,
                      idleSleep: .init(value: .inherit, editable: .always),
                      options: options, idleSleepMinutes: [15, 30, 60, 240], appIdleMinutes: 30,
@@ -1489,9 +1433,6 @@ import ClubhouseTransport
         #if DEBUG && canImport(UIKit)
         if sleeping, providerV2Fixture {
             result.runtime.value = "terminal"; result.resolvedRuntime = "terminal"
-        }
-        if sleeping, providerApplyFixture, ProcessInfo.processInfo.arguments.contains("--companion-preview-provider-apply-runtime-mismatch") {
-            result.runtime.value = "chat"
         }
         #endif
         #if DEBUG && canImport(UIKit)
@@ -1520,12 +1461,12 @@ import ClubhouseTransport
         #endif
         return result
     }
-    /// What the desktop lets you change on the Dispatcher: its CLI, model, runtime, Free Agent Mode and auto-sleep.
+    /// What the desktop lets you change on the Dispatcher: its CLI, model, runtime, Access and auto-sleep.
     static let dispatcherSettings = CompanionAgentSettings(
         state: "running", sleeping: false, name: .init(value: CompanionDispatcher.name, editable: .never), color: .init(value: "cyan", editable: .never),
         emoji: .init(value: nil, editable: .never), orchestrator: .init(value: "claude-code", editable: .always), resolvedOrchestrator: "claude-code",
         model: .init(value: "opus", editable: .always), runtime: .init(value: "chat", editable: .always), resolvedRuntime: "chat",
-        freeAgentMode: .init(value: true, editable: .always), access: .init(value: .fullAccess, editable: .always, choices: accessChoices, startsAt: .fullAccess, defaultLevel: .ask),
+        access: .init(value: .fullAccess, editable: .always, choices: accessChoices, startsAt: .fullAccess, defaultLevel: .ask),
         idleSleep: .init(value: .never, editable: .always),
         options: agentOptions, idleSleepMinutes: [15, 30, 60, 240], appIdleMinutes: 30)
     /// Juniper orchestrates, asking before each helper starts; River doesn't.
@@ -1614,13 +1555,6 @@ import ClubhouseTransport
     }
     func diff(of file: CompanionChangedFile, in project: CompanionProjectTarget) async throws -> CompanionFileDiff {
         try await Task.sleep(for: .milliseconds(200))
-        #if DEBUG && canImport(UIKit)
-        if CompanionPinnedBarsFixture.showsDiff, file.status == .modified {
-            let original = (1...80).map { "let sample\($0) = \($0)" }.joined(separator: "\n")
-            let modified = (1...80).map { "let sample\($0) = \($0 + 100)" }.joined(separator: "\n")
-            return .make(path: file.path, original: original, modified: modified)
-        }
-        #endif
         switch file.status {
         case .added: return .make(path: file.path, original: "", modified: "struct ProjectPage {\n    var finished: [Run]\n}\n")
         case .deleted: return .make(path: file.path, original: "# Old notes\n\nNothing to keep.\n", modified: nil)
@@ -1696,6 +1630,9 @@ extension CompanionPreviewService {
         }
     }
     func dispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
+        #if DEBUG && canImport(UIKit)
+        try CompanionComposerInputFixture.read()
+        #endif
         guard let settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
         if sentHosts.first(where: { $0.id == hostID })?.dispatcher?.enabled == false {
             throw CompanionDispatcherSettingsError.off(expectedState: settings.forgetEverything.expectedState)
@@ -1705,9 +1642,18 @@ extension CompanionPreviewService {
     func updateDispatcher(_ update: AnnexDispatcherUpdate, hostID: String, clientCommandID: String) async throws -> CompanionDispatcherSettings {
         #if DEBUG && canImport(UIKit)
         if CompanionUnicodeFocusFixture.enabled, let name = update.name { throw CompanionUnicodeFocusFixture.requestError(name) }
+        try CompanionComposerInputFixture.record(update, commandID: clientCommandID)
         #endif
         guard var settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
-        if let behavior = update.behavior { settings.behavior.value = behavior }
+        if let behavior = update.behavior {
+            settings.behavior.value = behavior
+            #if DEBUG && canImport(UIKit)
+            if CompanionComposerInputFixture.enabled,
+               ProcessInfo.processInfo.arguments.contains("--companion-input-behavior-receipt-light") {
+                settings.behavior.value = "light"
+            }
+            #endif
+        }
         if let name = update.name { settings.identity.name = name }
         if let color = update.color { settings.identity.color = color }
         switch update.emoji { case .set(let emoji)?: settings.identity.emoji = emoji; case .clear?: settings.identity.emoji = nil; case nil: break }

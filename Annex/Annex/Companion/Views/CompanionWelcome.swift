@@ -18,7 +18,7 @@ struct CompanionWelcomeView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                         .accessibilityHidden(true)
                     Text("Your agents, within reach").font(.largeTitle.bold()).multilineTextAlignment(.center)
-                    Text("Clubhouse Go connects to Clubhouse on your Mac. Chat with your agents, answer what they ask, and keep work moving when you're away from your desk.")
+                    Text("Clubhouse Go connects to Clubhouse on your computer. Chat with your agents, answer what they ask, and keep work moving when you're away from your desk.")
                         .font(.body).foregroundStyle(Color(palette.secondaryLabel)).multilineTextAlignment(.center)
                 }
                 VStack(spacing: 0) {
@@ -26,14 +26,14 @@ struct CompanionWelcomeView: View {
                     Divider().padding(.leading, 56)
                     step("hand.raised", "Answer from anywhere", "Approve requests and answer questions from Needs you.")
                     Divider().padding(.leading, 56)
-                    step("lock.shield", "Connects directly to your Mac", "Your phone talks directly to your paired Mac. Developer feedback is optional; review notes and images before sharing them.")
+                    step("lock.shield", "Connects directly to your computer", "Your device talks directly to your paired computer. Developer feedback is optional; review notes and images before sharing them.")
                 }
                 .background(Color(palette.card), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 VStack(spacing: 12) {
                     Button {
                         CompanionUIActions.record(.connectDesktop, on: .welcome)
                         onPair()
-                    } label: { Text("Pair your Mac").frame(maxWidth: .infinity) }
+                    } label: { Text("Pair your computer").frame(maxWidth: .infinity) }
                         .buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large)
                     Button("Look around first") {
                         CompanionUIActions.record(.openDemo, on: .welcome)
@@ -41,7 +41,7 @@ struct CompanionWelcomeView: View {
                     }.buttonStyle(.glass).controlSize(.large)
                 }
                 VStack(spacing: 4) {
-                    Text("Don't have Clubhouse on your Mac yet?").foregroundStyle(Color(palette.secondaryLabel))
+                    Text("Don't have Clubhouse on your computer yet?").foregroundStyle(Color(palette.secondaryLabel))
                     Link("Get it at agent-clubhouse.com", destination: Self.site)
                 }
                 .font(.footnote)
@@ -80,10 +80,10 @@ struct CompanionDemoView: View {
                 GlassEffectContainer(spacing: 4) {
                     // Floats above the tab bar so it never collides with a screen's own toolbar.
                     HStack(spacing: 10) {
-                        Label("Sample desktop", systemImage: "sparkles").font(.subheadline.weight(.semibold))
+                        Label("Sample computer", systemImage: "sparkles").font(.subheadline.weight(.semibold))
                             .padding(.leading, 6)
                         Spacer(minLength: 8)
-                        Button("Pair your Mac") {
+                        Button("Pair your computer") {
                             CompanionUIActions.record(.connectDesktop, on: .demo)
                             onPair()
                         }.buttonStyle(.borderedProminent).companionProminentLabel().buttonBorderShape(.capsule)

@@ -34,7 +34,7 @@ struct CompanionDispatcherLaunchSheet: View {
     @ViewBuilder private var content: some View {
         if desktops.isEmpty {
             ContentUnavailableView("No Dispatcher available", systemImage: "point.3.connected.trianglepath.dotted",
-                description: Text("Pair a desktop and enable its Dispatcher in Clubhouse, then try again."))
+                description: Text("Pair a computer and enable its Dispatcher in Clubhouse, then try again."))
                 .listRowBackground(Color.clear)
                 .accessibilityIdentifier("dispatcher-launch-unavailable")
                 .accessibilityValue(diagnostics ?? "")

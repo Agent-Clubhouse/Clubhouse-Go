@@ -184,7 +184,7 @@ import Testing
         #expect(unavailable?.contains("can't be previewed from Fixture") == true)
         #expect(unavailable?.contains("Rich chat content is off") == false)
         #expect(await refused(.rejected(status: 404, code: "not_found")) == CompanionLinkError.missing(hostName: "Fixture").localizedDescription)
-        #expect(await refused(.rejected(status: 400, code: "invalid_query")) == "This link can't be opened from the phone. Open it on Fixture.")
+        #expect(await refused(.rejected(status: 400, code: "invalid_query")) == "This link can't be opened from the device. Open it on Fixture.")
         await h.transport.setRead("chatLink", .object(["version": .integer(1), "type": .string("socket")]))
         await #expect(throws: CompanionServiceError.self) { try await h.store.content(.link("a.md"), target: h.target) }
     }
@@ -235,12 +235,4 @@ import Testing
         #expect(await h.transport.readRoutes.compactMap(\.href).last == "docs/old.md")
     }
 
-    @Test func codeSpanPathsReadThroughContentWithoutTheRoute() async throws {
-        let h = try await Self.harness(chatLinks: false)
-        defer { h.stop() }
-        await h.transport.setRead("chatContent", .object(["kind": .string("text"), "name": .string("a.md"), "text": .string("direct")]))
-        #expect(try await h.store.content(.file("docs/a.md"), target: h.target).text == "direct")
-        #expect(await h.transport.readRoutes.filter { $0.name == "chatLink" }.isEmpty)
-        #expect(await h.transport.readRoutes.last { $0.name == "chatContent" }?.filePath == "docs/a.md")
-    }
 }

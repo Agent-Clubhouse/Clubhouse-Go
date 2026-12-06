@@ -267,14 +267,15 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
             XCTAssertTrue(scrollTo(send, in: app, maxSwipes: 6)); send.tap()
             XCTAssertTrue(app.textViews["framebriar-notes"].waitForExistence(timeout: 5))
             if failed {
-                XCTAssertFalse(app.images["framebriar-attachment"].exists)
+                materializeFeedbackAttachmentRegion(in: app)
+                XCTAssertFalse(app.descendants(matching: .any)["framebriar-attachment"].exists)
                 let add = app.buttons["Add screenshot"]
                 XCTAssertTrue(scrollTo(add, in: app, maxSwipes: 4)); add.tap()
                 let photos = app.navigationBars["Photos"]
                 XCTAssertTrue(photos.waitForExistence(timeout: 20)); photos.buttons["Cancel"].tap()
                 XCTAssertTrue(app.staticTexts["framebriar-screenshot-unavailable"].exists)
             } else {
-                XCTAssertTrue(app.images["framebriar-attachment"].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.descendants(matching: .any)["framebriar-attachment"].waitForExistence(timeout: 5))
                 XCTAssertTrue(app.buttons["Replace screenshot"].exists)
             }
             app.buttons["Cancel"].tap()
@@ -448,7 +449,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         XCTAssertEqual(prompt.label, "Send feedback with this screenshot?")
         prompt.tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.images["framebriar-attachment"].waitForExistence(timeout: 5), "The screen is pre-attached for review")
+        XCTAssertTrue(app.descendants(matching: .any)["framebriar-attachment"].waitForExistence(timeout: 5), "The screen is pre-attached for review")
         XCTAssertFalse(app.buttons["Submit reviewed feedback"].exists, "Opening never submits")
         app.buttons["Cancel"].tap()
         XCTAssertTrue(screenshot.waitForExistence(timeout: 5))
@@ -528,7 +529,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         XCTAssertTrue(scrollTo(send, in: app, maxSwipes: 6))
         send.tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "Settings opens the feedback form")
-        XCTAssertTrue(app.images["framebriar-attachment"].exists, "The underlying screen starts attached for review")
+        XCTAssertTrue(app.descendants(matching: .any)["framebriar-attachment"].exists, "The underlying screen starts attached for review")
         app.buttons["Cancel"].tap()
         XCTAssertFalse(composer.waitForExistence(timeout: 2))
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
@@ -542,7 +543,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         waitAndTap(actions, until: app.buttons["Send feedback"], timeout: 5)
         app.buttons["Send feedback"].tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "The chat ⋯ menu opens the feedback form")
-        XCTAssertTrue(app.images["framebriar-attachment"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["framebriar-attachment"].exists)
         app.buttons["Cancel"].tap()
         XCTAssertTrue(actions.waitForExistence(timeout: 5))
     }

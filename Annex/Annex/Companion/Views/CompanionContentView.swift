@@ -17,6 +17,10 @@ struct CompanionContentPresenter {
     var details: [String: CompanionContentChipDetails] = [:]
     var loadDetails: @MainActor (CompanionContentReference) async -> Void = { _ in }
     /// The bytes for an image in a user message, for its inline thumbnail.
+    var loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { _, _ in nil }
+    var htmlReady = Set<String>()
+    var htmlRevision = 0
+    var computerName: String = "Computer"
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
 }
 
@@ -48,6 +52,7 @@ private struct CompanionContentPreviews: ViewModifier {
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
+    @State private var htmlState = CompanionHTMLThumbnailState()
     @State private var detailsLoading = false
     @State private var detailsEpoch = UUID()
     @State private var fullEvent: CompanionEventReference?
@@ -87,6 +92,20 @@ private struct CompanionContentPreviews: ViewModifier {
                         if details.count >= 24 { details.removeAll() }
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
+                                                             loadHTMLThumbnail: { reference, dark in
+                    let epoch = detailsEpoch
+                    return await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
+                        scope: scope.map(AnyHashable.init), state: $htmlState,
+                        isCurrent: {
+                            epoch == detailsEpoch && store.richContentAvailable(for: target) &&
+                            store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope
+                        }, read: {
+                            try? await store.content(reference, target: target, contentRoots: archiveRoots, maximumFileBytes: CompanionHTMLThumbnail.maximumSourceBytes)
+                        }, didRead: { content in
+                            if details.count >= 24 { details.removeAll() }
+                            details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
+                        })
+                }, htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: store.host(for: target)?.name ?? "Computer",
                                                              loadImage: { await store.imageData($0, target: target) }))
             #if DEBUG
             .overlay(alignment: .topTrailing) {
@@ -98,16 +117,29 @@ private struct CompanionContentPreviews: ViewModifier {
             #endif
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
             .onChange(of: roots) { _, _ in invalidateDetails() }
+            .companionHTMLThumbnailScope(scope.map(AnyHashable.init), state: $htmlState)
             .onChange(of: scope) { previous, current in
                 // Navigation keeps cached sessions. Only replacing this snapshot's roots retires it.
                 guard let previous, let current, previous.target == current.target,
                       previous.sessionID == current.sessionID, previous.roots != current.roots else { return }
                 store.retireFileStatScope(previous)
             }
+            .onChange(of: completedHTMLPaths) { previous, current in
+                for (event, paths) in current where previous[event] != paths {
+                    for path in paths {
+                        for reference in [CompanionContentReference.file(path), .link(path)] {
+                            for dark in [false, true] {
+                                let key = reference.id + ":" + String(dark)
+                                htmlState.invalidate([key])
+                            }
+                        }
+                    }
+                }
+            }
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                detailsEpoch = UUID(); details.removeAll()
+                detailsEpoch = UUID(); details.removeAll(); htmlState.reset()
             }
             .sheet(item: $fullEvent) { reference in
                 CompanionFullEventReview(reference: reference, target: target, store: store)
@@ -117,7 +149,11 @@ private struct CompanionContentPreviews: ViewModifier {
                     .interactiveDismissDisabled(false)
             }
     }
+    private var completedHTMLPaths: [String: [String]] {
+        CompanionHTMLThumbnailState.completedPaths(in: store.conversation(for: target).items)
+    }
     private func invalidateDetails() {
+        htmlState.reset()
         detailsEpoch = UUID()
         details.removeAll()
         selected = nil
@@ -229,16 +265,16 @@ private struct CompanionContentPage: View {
     var body: some View {
         GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 16) {
-                if loading { ProgressView("Loading from your desktop…") }
+                if loading { ProgressView("Loading from your computer…") }
                 if let linkError {
                     switch linkError {
                     case .missing:
                         ContentUnavailableView(linkError.localizedDescription, systemImage: "questionmark.folder",
-                                               description: Text("Your desktop has no file at this path. It may have moved or been deleted, or this text wasn't a file name."))
+                                               description: Text("Your computer has no file at this path. It may have moved or been deleted, or this text wasn't a file name."))
                             .accessibilityIdentifier("companion-link-missing")
                     case .notAllowed:
                         ContentUnavailableView(linkError.localizedDescription, systemImage: "lock",
-                                               description: Text("The target may be unreadable, unsupported, or outside shared locations. Open it on your desktop to check."))
+                                               description: Text("The target may be unreadable, unsupported, or outside shared locations. Open it on your computer to check."))
                             .accessibilityIdentifier("companion-link-not-allowed")
                     }
                 }
@@ -246,7 +282,7 @@ private struct CompanionContentPage: View {
                     Text("\(content.typeLabel) • \(content.sizeLabel)")
                         .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("companion-content-metadata")
-                    Text("\(store.host(for: target)?.name ?? "Desktop") • \(store.agent(for: target)?.name ?? target.agentID)")
+                    Text("\(store.host(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         .accessibilityIdentifier("companion-content-origin")
                 }
@@ -263,12 +299,12 @@ private struct CompanionContentPage: View {
                     } else if let listing = content.zipListing {
                         CompanionZIPListingView(listing: listing)
                     } else if content.kind == "folder" {
-                        Text("This folder can't be listed on this iPhone. Open it on your desktop.")
+                        Text("This folder can't be listed on this device. Open it on your computer.")
                     } else if content.tooLarge {
-                        Text("This file exceeds a preview size or image-dimension limit. Open it on your desktop.")
+                        Text("This file exceeds a preview size or image-dimension limit. Open it on your computer.")
                     } else if let image {
                         ScrollView([.vertical, .horizontal]) { Image(uiImage: image).resizable().scaledToFit().frame(width: max(0, geometry.size.width - 40)) }
-                            .accessibilityLabel({ if case .localImage = reference { "Image you sent" } else { "Chat image from your desktop" } }())
+                            .accessibilityLabel({ if case .localImage = reference { "Image you sent" } else { "Chat image from your computer" } }())
                         HStack {
                             Button("Copy image", systemImage: "doc.on.doc") { UIPasteboard.general.image = image }
                         }.buttonStyle(.bordered)
@@ -286,12 +322,12 @@ private struct CompanionContentPage: View {
                         } else if content.permitsScriptedHTML, CompanionHTMLPreviewPolicy.enabled, CompanionHTMLPreviewPolicy.isHTML(content) {
                             CompanionHTMLFileView(content: content, identity: store.host(for: target)?.contentPermissionScope.map {
                                 .init(hostID: target.hostID, pairingScope: $0, projectID: target.projectID, desktopPath: content.desktopPath)
-                            }, origin: "\(store.host(for: target)?.name ?? "Desktop") • \(store.agent(for: target)?.name ?? target.agentID)")
+                            }, origin: "\(store.host(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)")
                         } else if CompanionSyntaxPreview.extensions.contains((content.name as NSString).pathExtension.lowercased()) || (content.name as NSString).pathExtension.lowercased() == "csv" {
                             CompanionStructuredFileView(content: content)
                         } else {
                             CompanionSourceReader(source: text)
-                            if content.truncated { Text("Preview truncated by desktop.").font(.caption).foregroundStyle(.secondary) }
+                            if content.truncated { Text("Preview truncated by computer.").font(.caption).foregroundStyle(.secondary) }
                             Button(content.truncated ? "Copy partial source" : "Copy exact source", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
                         }
                     } else if let player {
@@ -299,7 +335,7 @@ private struct CompanionContentPage: View {
                             .accessibilityIdentifier("companion-media-player")
                         Text("Playback starts only when you press Play.").font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Text("This format cannot be previewed on this iPhone. Open it on your desktop.")
+                        Text("This format cannot be previewed on this device. Open it on your computer.")
                     }
                     if loadedSource == source, !content.tooLarge, !content.truncated, content.bytes != nil,
                        image != nil || pdf != nil || content.kind == "image" && content.mimeType == "image/svg+xml" {
@@ -316,7 +352,7 @@ private struct CompanionContentPage: View {
             }.padding(compactHTML ? 0 : 20).frame(maxWidth: 900).frame(maxWidth: .infinity).frame(height: geometry.size.height)
         }
         .privacySensitive()
-        .navigationTitle(content?.name ?? "Desktop preview")
+        .navigationTitle(content?.name ?? "Computer preview")
         .navigationBarTitleDisplayMode(.inline)
         .companionSheetChrome(kind: .readOnly, dismissIdentifier: "companion-preview-done", onDismiss: close)
         .task(id: source) { if loadedSource != source { await load() } }
@@ -404,7 +440,7 @@ private struct CompanionContentPage: View {
                 // Only local, complete bytes. No playlists, external references or network fallback.
                 let asset = AVURLAsset(url: file, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
                 guard try await asset.load(.isPlayable) else {
-                    throw CompanionContentError.unavailable("This media codec can't be played on this iPhone. Open it on your desktop.")
+                    throw CompanionContentError.unavailable("This media codec can't be played on this device. Open it on your computer.")
                 }
                 guard !Task.isCancelled, loadID == id else { clearPlayback(); return }
                 player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
@@ -435,9 +471,9 @@ struct CompanionPDFPreview: UIViewRepresentable {
     /// Nil when this response has no PDF to open: another kind, metadata only, or over the phone limit.
     static func document(for content: CompanionContent) throws -> PDFDocument? {
         guard let bytes = content.pdfBytes else { return nil }
-        guard let document = PDFDocument(data: bytes) else { throw CompanionServiceError.unavailable("This PDF can't be opened on this iPhone. Open it on your desktop.") }
+        guard let document = PDFDocument(data: bytes) else { throw CompanionServiceError.unavailable("This PDF can't be opened on this device. Open it on your computer.") }
         // A locked document's properties can't be read until it's unlocked; the phone never asks for its password.
-        guard !document.isLocked else { throw CompanionServiceError.unavailable("This PDF is password-protected. Open it on your desktop.") }
+        guard !document.isLocked else { throw CompanionServiceError.unavailable("This PDF is password-protected. Open it on your computer.") }
         guard document.pageCount > 0 else { throw CompanionServiceError.unavailable("This PDF has no pages to preview.") }
         return document
     }

@@ -49,7 +49,7 @@ import XCTest
         openHeaderMenu(app)
         XCTAssertTrue(app.buttons["Project info"].exists)
         app.buttons["project-wake"].tap()
-        XCTAssertTrue(app.navigationBars["Choose a desktop"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Choose a computer"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "wake-message").firstMatch.exists)
         let studio = app.buttons["project-machine-choice-preview-studio-clubhouse"]
         let laptop = app.buttons["project-machine-choice-preview-laptop-notes"]
@@ -57,7 +57,7 @@ import XCTest
         XCTAssertFalse(laptop.isEnabled, "A desktop with no sleeping agent cannot receive Wake")
         capture(app, "Home All Wake chooses an explicit available machine")
         app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.navigationBars["Choose a desktop"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Choose a computer"].waitForNonExistence(timeout: 5))
         let chip = app.buttons["desktop-chip-host-preview-studio"]
         reveal(chip, in: app)
         chip.tap()
@@ -65,7 +65,7 @@ import XCTest
         app.buttons["project-wake"].tap()
         let message = app.descendants(matching: .any).matching(identifier: "wake-message").firstMatch
         XCTAssertTrue(message.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.navigationBars["Choose a desktop"].exists)
+        XCTAssertFalse(app.navigationBars["Choose a computer"].exists)
         XCTAssertTrue(app.buttons["wake-agent-picker"].label.contains("Juniper"))
         capture(app, "Home selected Studio Wake opens only Studio's sleeping agents")
         app.buttons["Cancel"].tap()
@@ -76,7 +76,7 @@ import XCTest
         XCTAssertTrue(app.buttons["desktop-chip-all"].waitForExistence(timeout: 15))
         openHeaderMenu(app)
         app.buttons["Terminal"].tap()
-        XCTAssertTrue(app.navigationBars["Choose a desktop"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Choose a computer"].waitForExistence(timeout: 5))
         let output = app.descendants(matching: .any).matching(identifier: "terminal-output").firstMatch
         XCTAssertFalse(output.exists, "All never opens an arbitrary member's terminal")
         let studio = app.buttons["project-machine-choice-preview-studio-clubhouse"]

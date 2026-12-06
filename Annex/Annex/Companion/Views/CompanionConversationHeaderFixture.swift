@@ -189,13 +189,7 @@ struct CompanionConversationHeaderFixture: View {
             }
             agent.turnStartedAt = agent.status == .working && !arguments.contains("--companion-header-activity-transitions")
                 ? Date().addingTimeInterval(-65) : nil
-            agent.freeAgentMode = true
-            if arguments.contains("--companion-header-boolean-access") {
-                // Only the desktop's Auto-or-Full boolean, with no known live level.
-                agent.chatControls = nil
-                agent.session = nil
-                agent.access = nil
-            }
+
             if let raw = arguments.first(where: { $0.hasPrefix("--companion-header-saved-access=") })?.split(separator: "=").last,
                let level = CompanionPermissionLevel(rawValue: String(raw)) {
                 agent.access = level

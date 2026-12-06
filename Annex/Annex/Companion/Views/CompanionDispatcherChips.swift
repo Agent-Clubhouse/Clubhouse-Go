@@ -217,8 +217,8 @@ struct CompanionDispatcherPreviewReports: View {
             Button("Resume turn") { report(status: .working) }.accessibilityIdentifier("dispatcher-preview-resume-turn")
           }
           HStack {
-            Button("Disconnect desktop") { report(connection: .offline) }.accessibilityIdentifier("dispatcher-preview-disconnect")
-            Button("Reconnect desktop") { report(connection: .connected) }.accessibilityIdentifier("dispatcher-preview-reconnect")
+            Button("Disconnect computer") { report(connection: .offline) }.accessibilityIdentifier("dispatcher-preview-disconnect")
+            Button("Reconnect computer") { report(connection: .connected) }.accessibilityIdentifier("dispatcher-preview-reconnect")
             Button("Report Dispatcher off") { report(enabled: false) }.accessibilityIdentifier("dispatcher-preview-off")
           }
           HStack {

@@ -16,7 +16,7 @@ import XCTest
             let summary = app.descendants(matching: .any).matching(identifier: "companion-desktop-questions").firstMatch
             XCTAssertTrue(summary.waitForExistence(timeout: 10))
             XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "companion-desktop-questions").count, 1)
-            XCTAssertTrue(summary.label.contains("2 questions this phone can't answer"), summary.label)
+            XCTAssertTrue(summary.label.contains("2 questions this device can't answer"), summary.label)
             XCTAssertTrue(summary.label.contains("Answer them in Clubhouse on Studio Mac."), summary.label)
             let transcript = app.scrollViews["companion-transcript"]
             let show = app.buttons["companion-decision-show-in-chat"]

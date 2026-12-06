@@ -7,17 +7,22 @@ import Testing
 /// Regression coverage for go-icon-cache/frame-over-limit-audit's canvas and omitted-text cases.
 /// Incoming payloads are the desktop's canonical fixture; only its documented variable seq is filled.
 @MainActor struct AnnexContractFrameLimitTests {
-    @Test func omittedInlineIconsKeepCachedAgentAndProjectAvatarsUntilCompleteReplacement() async throws {
+    @Test func omittedIconReferencesKeepCachedAgentAndProjectAvatarsUntilCompleteReplacement() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let icons = CompanionIconStore(directory: root)
         let h = try await LiveServiceHarness.start(iconStore: icons)
         defer { h.stop() }
         let data = try CompanionIconStoreTests.png()
-        let image = AnnexJSON.string("data:image/png;base64," + data.base64EncodedString())
-        let maps: [String: AnnexJSON] = [
-            "agentIcons": .object(["agent": image]), "projectIcons": .object(["project": image])
-        ]
+        let version = CompanionIconReference.digest(data)
+        let image: AnnexJSON = .object(["version": .string(version), "type": .string("image/png"),
+            "bytes": .integer(Int64(data.count)), "width": .integer(12), "height": .integer(12)])
+        let maps: [String: AnnexJSON] = ["iconRefs": .object([
+            "agents": .object(["agent": image]), "projects": .object(["project": image])
+        ])]
+        await icons.setFetcher(for: LiveServiceHarness.hostID) { _, _ in
+            .init(status: 200, contentType: "image/png", data: data, version: version)
+        }
         await h.transport.emit(h.snapshotEvent(maps))
         try await h.waitUntil { h.host?.projects.first?.agents.first?.icon != nil && h.host?.projects.first?.icon != nil }
         let agent = try #require(h.host?.projects.first?.agents.first?.icon)
@@ -33,7 +38,7 @@ import Testing
         try await h.waitUntil { h.host?.helperRoutingRevision == "canvas-only" }
         #expect(h.host?.snapshotTruncationNotice == nil)
 
-        for fields in [["agentIcons"], ["projectIcons"], ["agentIcons", "projectIcons"]] {
+        for fields in [["iconRefs"]] {
             guard case .object(var marker)? = fixture["snapshotTruncated"] else { Issue.record("Missing truncation"); return }
             marker["omitted"] = .array(fields.map(AnnexJSON.string))
             var omitted = maps
@@ -50,7 +55,7 @@ import Testing
             #expect(await icons.image(for: agent, points: 32) != nil)
             #expect(await icons.image(for: project, points: 32) != nil)
         }
-        await h.transport.emit(h.snapshotEvent(["agentIcons": .object([:]), "projectIcons": .object([:])]))
+        await h.transport.emit(h.snapshotEvent(["iconRefs": .object(["agents": .object([:]), "projects": .object([:])])]))
         try await h.waitUntil { h.host?.projects.first?.agents.first?.icon == nil && h.host?.projects.first?.icon == nil }
         #expect(h.host?.snapshotTruncationNotice == nil)
     }

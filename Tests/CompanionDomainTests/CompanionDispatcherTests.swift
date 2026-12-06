@@ -21,7 +21,7 @@ private func dispatcherFeature(enabled: Bool = true, newLayout: Bool? = nil) -> 
 private func dispatcherSnapshot(name: String = "Dispatcher", status: String = "running", detailed: AnnexJSON? = nil) -> AnnexJSON {
     var agent: [String: AnnexJSON] = ["id": .string(dispatcherID), "name": .string(name), "kind": .string("durable"), "status": .string(status),
                                       "projectId": .string(dispatcherProject), "isDispatcher": .bool(true), "color": .string("cyan"),
-                                      "freeAgentMode": .bool(true), "lastActivityAt": .integer(1_760_000_000_000)]
+                                      "access": .string("full_access"), "lastActivityAt": .integer(1_760_000_000_000)]
     if let detailed { agent["detailedStatus"] = detailed }
     return .object(["enabled": .bool(true), "flagOn": .bool(true), "projectId": .string(dispatcherProject), "agent": .object(agent)])
 }
@@ -169,7 +169,6 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         var navigation = CompanionNavigation(lastTab: .dispatcher, cached: [restored])
         navigation.update(hosts: [host])
         #expect(navigation.dispatcherTitle(hosts: [host]) == "Dispatcher controller")
-        #expect(CompanionDispatcherSwitcherRow.rows(desktops: [desktop], hosts: []).first?.label == "Dispatcher controller on Studio")
     }
 
     @Test func policyDecodesConnectToDispatcherAndCrossProjectHelpers() throws {
@@ -229,8 +228,6 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         #expect(host.agent(for: dispatcherTarget)?.isDispatcher == true)
         #expect(host.isDispatcher(dispatcherTarget) && !host.isDispatcher(.init(hostID: host.id, projectID: "project", agentID: "agent")))
         #expect(!host.isDispatcher(.init(hostID: "other", projectID: dispatcherProject, agentID: dispatcherID)))
-        #expect(host.placeName(for: dispatcherTarget) == "Dispatcher")
-        #expect(host.placeName(for: .init(hostID: host.id, projectID: "project", agentID: "agent")) == "Project")
         var off = host
         off.dispatcher?.enabled = false
         #expect(off.allAgents.count == 1 && off.agent(for: dispatcherTarget) == nil, "Turned off, its agent is gone everywhere")
@@ -317,7 +314,7 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         try await sendSnapshot(harness, dispatcher: dispatcherSnapshot(detailed: .object(["state": .string("working"), "message": .string("Asking River")])))
         try await harness.waitUntil { harness.host?.dispatcher?.agent != nil }
         let agent = try #require(harness.store.agent(for: dispatcherTarget))
-        #expect(agent.isDispatcher && agent.name == "Dispatcher" && agent.orchestration == nil && agent.freeAgentMode)
+        #expect(agent.isDispatcher && agent.name == "Dispatcher" && agent.orchestration == nil && agent.access == .fullAccess)
         #expect(agent.detail?.message == "Asking River")
         #expect(harness.host?.projects.map(\.id) == ["project"], "Not a project")
         #expect(harness.host?.dispatcher?.canToggle == true)

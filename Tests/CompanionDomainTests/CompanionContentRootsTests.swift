@@ -75,11 +75,16 @@ import Testing
 @MainActor private final class RootsService: CompanionService {
     var roots = CompanionContentRoots()
     var fetched: [CompanionContentReference] = []
+    var resolved: [String] = []
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: [], contentRoots: roots) }
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
         fetched.append(reference)
         return .init(kind: "text", name: "a.swift", text: "let a = 1")
+    }
+    func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
+        resolved.append(href)
+        return .file(path: href, name: "a.txt", kind: "text", size: nil)
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
@@ -96,7 +101,7 @@ import Testing
         let store = CompanionStore(service: service)
         store.apply(.hosts([.init(id: "studio", name: "Studio Mac", endpoint: "studio.local", connection: .connected, projects: [
             .init(id: "p", name: "P", agents: [.init(id: target, name: "A", subtitle: "", status: .working)])
-        ], richContentAvailable: true)]))
+        ], richContentAvailable: true, canResolveLinks: true)]))
         service.roots = .init(paths: ["/a/proj"])
         await store.load(target)
         #expect(store.contentRoots(for: target) == .init(paths: ["/a/proj"]))

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 @testable import ClubhouseTransport
 import OpenTelemetryApi
@@ -72,7 +75,7 @@ private final class DiagnosticClock: @unchecked Sendable {
     #expect(record.measurements["responseBytes"] == 1_000_000_000)
     let json = String(decoding: try telemetry.exportJSON(), as: UTF8.self)
     #expect(!json.contains(secret)); #expect(!json.contains("private-host"))
-    #expect(AnnexLegacyDiagnostic.category(secret) == "Other")
+    #expect(AnnexDiagnosticOperation(rawValue: secret) == nil)
     #expect(AnnexDiagnosticFailure.classify(AnnexTransportError.rejected(status: 503, code: secret)) == .server)
     #expect(AnnexDiagnosticFailure.classify(URLError(.timedOut)) == .timeout)
     #expect(AnnexDiagnosticFailure.classify(URLError(.serverCertificateUntrusted)) == .tls)

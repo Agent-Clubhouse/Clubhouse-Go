@@ -24,7 +24,7 @@ import os
 }
 
 @Test func clientInfoCacheComputesOnlyOnce() {
-    let cache = OSAllocatedUnfairLock<String?>(initialState: nil)
+    let cache = AnnexClientInfoLock(initialState: nil)
     let computations = OSAllocatedUnfairLock(initialState: 0)
     let first = AnnexClientInfo.cachedHeader(using: cache) {
         computations.withLock { $0 += 1 }

@@ -267,7 +267,6 @@ struct CompanionConversationDetailsCard: View {
                 CompanionStatusText(status: agent.status).font(.caption.weight(.semibold))
                     .accessibilityIdentifier("companion-chat-details-status")
                 if let level = agent.displayedChatAccess { CompanionLevelBadge(level: level) }
-                else if agent.freeAgentMode { CompanionElevatedAccessBadge(label: CompanionFreeAgentMode.title) }
             }
             if let model = agent.model {
                 Text(model).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
@@ -322,7 +321,7 @@ struct CompanionConversationUsageSheet: View {
                     }
                     .padding(.vertical, 8)
                     if store.host(for: target)?.connection.canOperate != true {
-                        Text("Desktop unavailable. Reported values may be out of date.")
+                        Text("Computer unavailable. Reported values may be out of date.")
                             .font(.subheadline).foregroundStyle(.secondary)
                             .accessibilityIdentifier("companion-context-offline-note")
                     }
@@ -338,7 +337,7 @@ struct CompanionConversationUsageSheet: View {
                 }
                 CompanionAgentPlanLimitsSection(store: store, scope: scope)
                 Section {
-                    Text("Every desktop and provider: Settings › Plan limits.")
+                    Text("Every computer and provider: Settings › Plan limits.")
                         .font(.footnote).foregroundStyle(.secondary)
                         .accessibilityIdentifier("companion-context-plan-limits-footer")
                 }

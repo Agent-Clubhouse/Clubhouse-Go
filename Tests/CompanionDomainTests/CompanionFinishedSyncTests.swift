@@ -175,7 +175,7 @@ struct CompanionFinishedMergeTests {
 
     @Test func aRefusedDismissComesBackWithTheReason() async {
         let service = FinishedService()
-        service.failure = .rejected("Your desktop is still setting up its finished list. Try again in a moment.")
+        service.failure = .rejected("Your computer is still setting up its finished list. Try again in a moment.")
         let store = CompanionStore(service: service)
         store.apply(.hosts([host(list: [run("a", minutesAgo: 1)])]))
         await store.dismissFinished(.init(hostID: "mac", projectID: "p", agentID: "a"))

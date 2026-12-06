@@ -10,8 +10,8 @@ struct CompanionDispatcherRecovery: Equatable {
     let canStartNewChat: Bool
     let unavailableReason: String?
 
-    static let controllerUnavailable = "This desktop doesn't offer controller history or Restart Dispatcher from this phone. Use Clubhouse on that desktop. Restart is different from stopping this chat or starting a new chat."
-    static let unknownReset = "The new-chat reply was lost or couldn't be verified. Check this Dispatcher on its desktop before another action. Refreshing or reopening does not repeat the request."
+    static let controllerUnavailable = "This computer doesn't offer controller history or Restart Dispatcher from this device. Use Clubhouse on that computer. Restart is different from stopping this chat or starting a new chat."
+    static let unknownReset = "The new-chat reply was lost or couldn't be verified. Check this Dispatcher on its computer before another action. Refreshing or reopening does not repeat the request."
 }
 
 struct CompanionDispatcherChatPrompt: Equatable, Identifiable {
@@ -29,6 +29,6 @@ struct CompanionDispatcherChatPrompt: Equatable, Identifiable {
         if action == .interrupt {
             return "Interrupt the current turn in \(name) on \(hostName)? Its conversation stays. This does not restart the work controller."
         }
-        return "Request a stop of \(name)'s visible chat on \(hostName). Its saved conversation stays. Wait for the desktop to report Sleeping. The work controller is separate; this does not restart it."
+        return "Request a stop of \(name)'s visible chat on \(hostName). Its saved conversation stays. Wait for the computer to report Sleeping. The work controller is separate; this does not restart it."
     }
 }

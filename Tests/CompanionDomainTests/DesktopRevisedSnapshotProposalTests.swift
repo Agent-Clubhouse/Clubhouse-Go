@@ -10,7 +10,13 @@ import Testing
 
     @Test(arguments: [false, true], [false, true])
     func streamingChatCannotAdvanceAnInitialCheckpointPastUndeliveredState(initial: Bool, currentAtSend: Bool) async throws {
-        let harness = try await LiveServiceHarness.start()
+        let harness = try await LiveServiceHarness.start { transport in
+            await transport.setCapability("agentState", .object(["version": .integer(1)]))
+            await transport.setRead("agentState", .object(["version": .integer(1), "agents": .array([.object([
+                "agentId": .string("agent"), "status": .string("running"), "sessionState": .string("waiting_permission"),
+                "pendingPermission": .bool(true), "pendingQuestion": .bool(false),
+            ])])]))
+        }
         defer { harness.stop() }
         let baseEvents = [
             chat("session_started", 1, ["capabilities": .object(["chat": .bool(true)])]),
@@ -48,7 +54,8 @@ import Testing
         // snapshot belongs to a new connection, unlike a same-socket refresh.
         // #216 deliberately ignores redundant connected events on an established socket.
         if initial { await harness.transport.emit(.connection(.connecting)) }
-        let statusReadsBeforeSnapshot = await harness.transport.readRoutes.filter { $0.name == "chatHistory" }.count
+        let statusReadsBeforeSnapshot = await harness.transport.readRoutes.filter { $0.name == "agentState" }.count
+        let historyReadsBeforeSnapshot = await harness.transport.readRoutes.filter { $0.name == "chatHistory" }.count
         let snapshotDecision = cursor.accept(snapshot)
         if case .resync(let reason) = snapshotDecision { await harness.transport.emit(.resyncRequired(reason)) }
         await harness.transport.emit(.connection(.connected))
@@ -70,8 +77,10 @@ import Testing
                 && harness.host?.projects.first?.agents.contains { $0.id.agentID == "q5" } == true
         }
         if initial && currentAtSend {
-            #expect(await harness.transport.readRoutes.filter { $0.name == "chatHistory" }.count == statusReadsBeforeSnapshot + 1,
-                    "The new connection performs status-only catch-up; it does not replace the transcript")
+            #expect(await harness.transport.readRoutes.filter { $0.name == "agentState" }.count == statusReadsBeforeSnapshot + 1,
+                    "The new connection performs one bulk status-only catch-up; it does not replace the transcript")
+            #expect(await harness.transport.readRoutes.filter { $0.name == "chatHistory" }.count == historyReadsBeforeSnapshot,
+                    "Bulk catch-up must not silently recover this lost transcript through a per-agent history page")
         }
         let items = harness.store.conversation(for: harness.target).items
         let answer = items.compactMap { if case .message(let message) = $0, message.id == "answer" { message.text } else { nil } }.first

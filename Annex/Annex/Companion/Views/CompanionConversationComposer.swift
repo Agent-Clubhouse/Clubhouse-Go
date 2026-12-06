@@ -45,6 +45,13 @@ struct CompanionConversationComposer: View {
     @State private var modelSettingsIdentity: [String]?
     @State private var modelSettingsScopeGeneration = UUID()
     @State private var modelSettingsReadGeneration = UUID()
+    @State private var behavior: CompanionDispatcherSettings.Behavior?
+    @State private var behaviorScope: [String]?
+    @State private var behaviorGeneration = UUID()
+    @State private var behaviorLoading = false
+    @State private var behaviorSaving = false
+    @State private var behaviorError: String?
+    @State private var behaviorRetry = 0
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControlEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -115,8 +122,8 @@ struct CompanionConversationComposer: View {
                         get: { store.wakeMessageChoices[target] }, set: { store.wakeMessageChoices[target] = $0 }))
                         .disabled(store.pendingCommands.contains(target))
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { CompanionWakeButtons(store: store, target: target, onGlass: true) }
-                        VStack(alignment: .leading, spacing: 8) { CompanionWakeButtons(store: store, target: target, onGlass: true) }
+                        HStack(spacing: 8) { CompanionWakeButtons(store: store, target: target) }
+                        VStack(alignment: .leading, spacing: 8) { CompanionWakeButtons(store: store, target: target) }
                     }
                 }
                 .padding(12)
@@ -128,7 +135,14 @@ struct CompanionConversationComposer: View {
                 CompanionSlashMenuView(commands: matches, highlighted: min(slashHighlight, matches.count - 1), pick: pickSlashCommand)
                     .layoutValue(key: CompanionComposerFlexibleHeight.self, value: true)
             }
-            HStack(alignment: .bottom, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 8) {
+                if let limits = attachmentLimits {
+                    // A separate full target beside the lens, aligned with its action row.
+                    // Keep the editor subtree and its selection/focus bindings intact.
+                    CompanionAttachButton(store: store, target: target, limits: limits)
+                        .background(Color(palette.fill), in: Circle())
+                        .padding(.bottom, actionBottomInset)
+                }
                 inputRowLayout {
                     HStack(alignment: .bottom, spacing: 6) {
                         // The theme's secondary label keeps the prompt at 4.5:1 on the composer card; the system placeholder
@@ -147,7 +161,7 @@ struct CompanionConversationComposer: View {
                             .frame(minHeight: composerRowHeight - actionInsetFromEditor)
                             .focused($composerFocused)
                             .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Steering message" : "Queued message") : "Message")
-                            .accessibilityHint("Runs on your desktop. With a hardware keyboard, Return sends, Shift Return inserts a new line, and Command Return also sends.")
+                            .accessibilityHint("Runs on your computer. With a hardware keyboard, Return sends, Shift Return inserts a new line, and Command Return also sends.")
                             .accessibilityIdentifier("companion-composer")
                             // Pasted or dropped images join the attachments; text pastes as usual. Added after the
                             // accessibility modifiers so the hook doesn't appear as a second composer element.
@@ -157,9 +171,6 @@ struct CompanionConversationComposer: View {
                     .frame(maxWidth: .infinity)
                     HStack(alignment: .bottom, spacing: 6) {
                         chatControls.frame(height: actionRowHeight)
-                        if let limits = attachmentLimits {
-                            CompanionAttachButton(store: store, target: target, limits: limits).frame(height: actionRowHeight)
-                        }
                         Spacer(minLength: 0)
                         HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 0 : 6) {
                             if agent.status == .working {
@@ -367,6 +378,11 @@ struct CompanionConversationComposer: View {
                 enabled: store.canChangeChatControls(target) && !isAsleep && !savingContext,
                 setLevel: { level in Task { await store.setLevel(level, target: target) } },
                 setModel: { model, effort in Task { await store.setModel(model, effort: effort, target: target) } },
+                controlTarget: target, isDispatcher: store.isDispatcher(target),
+                dispatcherBehavior: displayedBehavior, canSetBehavior: canSetBehavior,
+                behaviorLoading: behaviorLoading, behaviorError: behaviorScope == dispatcherBehaviorScope ? behaviorError : nil,
+                setBehavior: { value in Task { await saveBehavior(value) } },
+                retryBehavior: { behaviorRetry += 1 },
                 compact: true, availableHeight: permissionMenuAvailableHeight,
                 keyboardVisible: permissionMenuKeyboardVisible, requestLevel: { pendingLevel = $0 },
                 modelDifference: agent.modelDifference(from: settings),
@@ -383,8 +399,15 @@ struct CompanionConversationComposer: View {
                 setContext: { value in Task { await saveContext(value) } })
                 .equatable()
                 .task(id: modelSettingsKey) { await loadModelSettings() }
+                .task(id: behaviorReadKey) { await loadBehavior() }
                 #if DEBUG
                 .background {
+                    if CompanionComposerInputFixture.enabled {
+                        Color.clear.allowsHitTesting(false).accessibilityElement()
+                            .accessibilityLabel("Sample input command evidence")
+                            .accessibilityValue("refresh failures: \(CompanionComposerInputFixture.refreshFailures); \(CompanionComposerInputFixture.commandJSON)")
+                            .accessibilityIdentifier("companion-input-command-evidence")
+                    }
                     if CompanionChatContextFixture.enabled {
                         Color.clear.allowsHitTesting(false).accessibilityElement()
                             .accessibilityLabel("Sample context command evidence")
@@ -393,6 +416,84 @@ struct CompanionConversationComposer: View {
                     }
                 }
                 #endif
+        }
+    }
+
+    private var dispatcherBehaviorScope: [String]? {
+        guard store.isDispatcher(target), let host = store.host(for: target),
+              host.dispatcher?.agent?.id == target else { return nil }
+        return [target.hostID, target.projectID, target.agentID, host.controlEpoch ?? "", host.connection.label,
+                String(store.canEditDispatcherSettings(hostID: target.hostID))]
+    }
+
+    private struct BehaviorReadKey: Equatable {
+        var scope: [String]?
+        var cached: CompanionDispatcherSettings.Behavior?
+        var retry: Int
+    }
+    private var behaviorReadKey: BehaviorReadKey {
+        .init(scope: dispatcherBehaviorScope, cached: store.dispatcherSettings(hostID: target.hostID)?.behavior, retry: behaviorRetry)
+    }
+    private var displayedBehavior: CompanionDispatcherSettings.Behavior? {
+        guard dispatcherBehaviorScope != nil else { return nil }
+        return behaviorScope == dispatcherBehaviorScope ? behavior : store.dispatcherSettings(hostID: target.hostID)?.behavior
+    }
+    private var canSetBehavior: Bool {
+        dispatcherBehaviorScope != nil && connection.canOperate && store.canEditDispatcherSettings(hostID: target.hostID)
+            && displayedBehavior?.editable == true && !behaviorLoading && !behaviorSaving && !store.pendingCommands.contains(target)
+    }
+
+    private func loadBehavior() async {
+        let scope = dispatcherBehaviorScope
+        if behaviorScope != scope {
+            behaviorScope = scope
+            behaviorGeneration = UUID()
+            behavior = scope == nil ? nil : store.dispatcherSettings(hostID: target.hostID)?.behavior
+            behaviorError = nil
+            behaviorLoading = false
+            behaviorSaving = false
+        }
+        guard scope != nil, !behaviorSaving, connection.canOperate,
+              store.canEditDispatcherSettings(hostID: target.hostID) else { return }
+        let generation = UUID()
+        behaviorGeneration = generation
+        behaviorLoading = true
+        defer { if behaviorGeneration == generation { behaviorLoading = false } }
+        do {
+            let settings = try await store.loadDispatcherSettings(hostID: target.hostID)
+            guard !Task.isCancelled, dispatcherBehaviorScope == scope, behaviorGeneration == generation,
+                  settings.agentID == target.agentID else { return }
+            behavior = settings.behavior
+            behaviorError = nil
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled, dispatcherBehaviorScope == scope, behaviorGeneration == generation else { return }
+            // Never replace a confirmed value with a failed refresh's error.
+            if behavior == nil { behaviorError = error.localizedDescription }
+        }
+    }
+
+    private func saveBehavior(_ value: String) async {
+        guard canSetBehavior, let current = displayedBehavior, current.value != value,
+              current.choices.contains(where: { $0.id == value }), let scope = dispatcherBehaviorScope else { return }
+        let generation = UUID()
+        behaviorGeneration = generation
+        behaviorSaving = true
+        behaviorError = nil
+        defer {
+            if behaviorGeneration == generation { behaviorSaving = false }
+        }
+        do {
+            let receipt = try await store.updateDispatcher(AnnexDispatcherUpdate(behavior: value), hostID: target.hostID)
+            guard dispatcherBehaviorScope == scope, behaviorGeneration == generation, receipt.agentID == target.agentID else { return }
+            behavior = receipt.behavior
+            behaviorScope = scope
+            behaviorSaving = false
+            // Reconcile later, retaining the authoritative receipt if this read fails.
+            behaviorRetry += 1
+        } catch {
+            guard dispatcherBehaviorScope == scope, behaviorGeneration == generation else { return }
+            behaviorError = error.localizedDescription
         }
     }
 
@@ -657,7 +758,7 @@ struct CompanionConversationComposer: View {
         }
         if conversation.isLoading { return nil }
         if !store.canSend(target) && connection.canOperate && !store.pendingCommands.contains(target) && !conversation.requiresResync {
-            return "This desktop does not support chat control for this agent yet."
+            return "This computer does not support chat control for this agent yet."
         }
         return defaultCaption
     }

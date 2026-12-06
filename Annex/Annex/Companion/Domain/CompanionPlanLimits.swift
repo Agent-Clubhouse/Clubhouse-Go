@@ -11,7 +11,7 @@ struct CompanionPlanLimitsGroup: Identifiable, Sendable {
     var canRead: Bool { host.connection.canOperate && host.helperRouting?.version == 1 && host.helperRouting?.quota == true }
     var unavailableText: String? {
         if !host.connection.canOperate { return host.connection.sentence(hostName: host.name) }
-        if !canRead { return "This desktop doesn’t report plan limits." }
+        if !canRead { return "This computer doesn’t report plan limits." }
         return nil
     }
     static func groups(_ hosts: [CompanionHost]) -> [Self] { hosts.map { Self(host: $0) } }

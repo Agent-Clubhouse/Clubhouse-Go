@@ -90,22 +90,26 @@ import SwiftUI
     }
 
     /// Reproduces the old eager State(initialValue: CompanionRuntime()) side effect. The
-    /// discarded runtime replaces the only sink with telemetry backed by a forever-paused client.
+    /// discarded runtime replaced its observer with telemetry backed by a forever-paused client.
+    /// Explicit removal below models that historical single-owner mistake through the current observer API.
     @Test func discardedEagerRuntimeStealsSinkFromForegroundedFeedbackModel() async throws {
+        let testCaptureOwner = UUID()
         let network = TelemetryMockTransport(), enrollment = TelemetryMemoryEnrollment()
         let source = AnnexTelemetry()
         let retainedClient = try Client(configuration: config, transport: network, enrollmentStore: enrollment, feedbackStore: TelemetryMemoryQueue())
         let retained = try Telemetry(client: retainedClient, configuration: config, transport: network, observeAppLifecycle: false)
         let model = FeedbackModel(client: retainedClient, telemetry: retained)
-        defer { retained.dispose(); source.setRecordSink(nil) }
+        defer { retained.dispose() }
         await model.setActive(true)
         await model.connect(String(repeating: "i", count: 43))
-        source.setEnrolledCapture(true)
-        source.setRecordSink { CompanionTelemetryForwarder.forward(AnnexAppTelemetry.signals(for: $0), to: retained) }
+        source.setEnrolledCapture(true, owner: testCaptureOwner)
+        let retainedToken = source.observeRecords { CompanionTelemetryForwarder.forward(AnnexAppTelemetry.signals(for: $0), to: retained) }
         let discardedClient = try Client(configuration: config, transport: network, enrollmentStore: enrollment, feedbackStore: TelemetryMemoryQueue())
         let discarded = try Telemetry(client: discardedClient, configuration: config, transport: network, observeAppLifecycle: false)
         defer { discarded.dispose() }
-        source.setRecordSink { CompanionTelemetryForwarder.forward(AnnexAppTelemetry.signals(for: $0), to: discarded) }
+        source.removeRecordObserver(retainedToken) // Deliberately reproduce the former replace-only sink.
+        let discardedToken = source.observeRecords { CompanionTelemetryForwarder.forward(AnnexAppTelemetry.signals(for: $0), to: discarded) }
+        defer { source.removeRecordObserver(discardedToken) }
         await model.setActive(false)
         await model.setActive(true)
         recordRetry(on: source)
@@ -541,10 +545,11 @@ import SwiftUI
     }
 
     @Test func boundedProviderMatchesTaggedFixtureAndHasAReasonWhenCaptureIsOff() throws {
+        let testCaptureOwner = UUID()
         let off = CompanionFeedback.diagnosticsSnapshot(from: AnnexTelemetry())
         #expect(off.state == .none && off.reason == "empty")
-        let source = AnnexTelemetry(); source.setEnrolledCapture(true)
-        defer { source.setEnrolledCapture(false) }
+        let source = AnnexTelemetry(); source.setEnrolledCapture(true, owner: testCaptureOwner)
+        defer { source.setEnrolledCapture(false, owner: testCaptureOwner) }
         for _ in 0..<220 { recordRetry(on: source) }
         let started = ContinuousClock.now
         let result = CompanionFeedback.diagnosticsSnapshot(from: source)

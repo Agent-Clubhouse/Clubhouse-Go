@@ -211,6 +211,17 @@ public actor AnnexTransport: AnnexTransporting {
         return try await io.perform(request, maximumBytes: 72 * 1024)
     }
 
+    public func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer {
+        guard !agentID.isEmpty else { throw AnnexTransportError.invalidEndpoint }
+        let current = generation
+        var request = try await authorizedRequest(path: ["api", "v1", "agents", agentID, "buffer"])
+        request.timeoutInterval = 10
+        let response = try await io.perform(request, maximumBytes: AnnexAgentBuffer.maximumBytes)
+        try Task.checkCancellation()
+        guard generation == current else { throw AnnexTransportError.disconnected }
+        return try AnnexAgentBuffer(response: response)
+    }
+
     public func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent {
         guard let capabilities, capabilities.controlAvailable == true, capabilities.supportsFullEvents,
               let feature = capabilities.fullEvents else { throw AnnexTransportError.unsupportedCapability("fullEvents") }
@@ -233,6 +244,13 @@ public actor AnnexTransport: AnnexTransporting {
     }
 
     public func read(_ route: AnnexReadRoute) async throws -> AnnexJSON {
+        try await readResponse(route, maximumBytes: nil)
+    }
+    public func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON {
+        guard case .chatContent = route, maximumBytes > 0 else { throw AnnexTransportError.invalidEndpoint }
+        return try await readResponse(route, maximumBytes: maximumBytes)
+    }
+    private func readResponse(_ route: AnnexReadRoute, maximumBytes: Int?) async throws -> AnnexJSON {
         return try await telemetry.measure(route.diagnosticOperation) {
             let requestedGeneration = generation
             let path: [String]; var query: [URLQueryItem] = []; var encodedQuery: String?
@@ -305,7 +323,10 @@ public actor AnnexTransport: AnnexTransporting {
             guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
             try Task.checkCancellation()
             if let epoch = route.workflowEpoch, capabilities?.epoch != epoch { throw AnnexTransportError.disconnected }
-            let response = try await io.perform(request)
+            let response: AnnexHTTPResponse
+            if let maximumBytes { response = try await io.performContent(request, maximumBytes: maximumBytes) }
+            else { response = try await io.perform(request) }
+            if let maximumBytes, response.data.count > maximumBytes { throw AnnexTransportError.responseTooLarge }
             guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
             if let epoch = route.workflowEpoch, capabilities?.epoch != epoch { throw AnnexTransportError.disconnected }
             if let limit = route.workflowResponseLimit {

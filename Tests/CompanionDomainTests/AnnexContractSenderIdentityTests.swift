@@ -70,7 +70,13 @@ import Testing
         for case .array(let rows) in durable.values { count += rows.count }
         for case .array(let rows) in quick.values { count += rows.count }
         if case .object(let icons)? = catalog["agentIcons"] {
-            catalog["agentIcons"] = .object(icons.mapValues { _ in .string(Self.validIconURL) })
+            // This identity fixture supplies stub image bytes. Feed its same image-bearing identities
+            // through the current versioned-reference socket shape; retain the raw recorded expectation below.
+            let bytes = try #require(CompanionIdentityColor.data(fromDataURL: Self.validIconURL))
+            let metadata: AnnexJSON = .object(["version": .string(Self.validIconVersion), "type": .string("image/png"),
+                "bytes": .integer(Int64(bytes.count)), "width": .integer(1), "height": .integer(1)])
+            catalog["iconRefs"] = .object(["agents": .object(icons.mapValues { _ in metadata })])
+            catalog.removeValue(forKey: "agentIcons")
         }
         await harness.transport.emit(harness.snapshotEvent(catalog))
         try await harness.waitUntil { harness.host?.allAgents.count == count }

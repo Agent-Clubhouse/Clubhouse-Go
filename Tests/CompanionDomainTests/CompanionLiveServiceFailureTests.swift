@@ -76,10 +76,10 @@ import Testing
         await harness.transport.enqueue(.failed(message: nil))
         #expect(await serviceErrorText { try await send("f") } == "The command may have partially run. Refresh to check its result.")
         await harness.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "g")))
-        #expect(await serviceErrorText { try await send("g") } == "The desktop may have received this command, but its reply was lost.")
+        #expect(await serviceErrorText { try await send("g") } == "The computer may have received this command, but its reply was lost.")
         // A disconnect before the command left is a plain refusal the user can retry.
         await harness.transport.enqueue(.thrown(.disconnected))
-        #expect(await serviceErrorText { try await send("h") } == "The desktop is offline. Reconnect to continue.")
+        #expect(await serviceErrorText { try await send("h") } == "The computer is offline. Reconnect to continue.")
         #expect(await harness.transport.executed.count == 8)
     }
 
@@ -90,7 +90,7 @@ import Testing
         await harness.transport.enqueue(.rejected(code: "too_large", message: "too_large"))
         #expect(await serviceErrorText {
             try await harness.service.answer("q", answers: ["name": .text("Otter")], target: harness.target, clientCommandID: "oversize")
-        } == "The desktop rejected this command because it is too large.")
+        } == "The computer rejected this command because it is too large.")
         #expect(await harness.transport.executed.count == 1)
     }
 
@@ -106,7 +106,7 @@ import Testing
         await harness.transport.setEpoch("epoch-2")
         try await harness.refreshCatalog()
         #expect(await serviceErrorText { try await harness.service.cancel(target, clientCommandID: "stop") }
-                == "The desktop restarted. Refresh the conversation to check the previous command.")
+                == "The computer restarted. Refresh the conversation to check the previous command.")
         #expect(await harness.transport.executed.count == 1)
 
         // A new logical command goes out under the new epoch.
@@ -119,7 +119,7 @@ import Testing
         defer { harness.stop() }
         try await harness.loadSession()
         #expect(await serviceErrorText { try await harness.service.cancel(harness.target, clientCommandID: "c") }
-                == "This desktop does not support mobile control. Update Clubhouse on desktop and reconnect.")
+                == "This computer does not support mobile control. Update Clubhouse on computer and reconnect.")
         #expect(await harness.transport.executed.isEmpty)
         #expect(harness.host?.canSpawn == false)
     }
@@ -200,19 +200,19 @@ import Testing
 
         let service = harness.service, target = harness.target, project = harness.project
         #expect(await serviceErrorText { _ = try await service.setProject(project, pinned: true, clientCommandID: "1") }
-                == "Update Clubhouse on your desktop to share pins with your phone.")
+                == "Update Clubhouse on your computer to share pins with your device.")
         #expect(await serviceErrorText { _ = try await service.clearFinishedQuick(project, clientCommandID: "2") }
-                == "Update Clubhouse on your desktop to share its finished list with your phone.")
+                == "Update Clubhouse on your computer to share its finished list with your device.")
         let request = CompanionHelperRequest(id: "h1", hostID: Harness.hostID, projectID: "project", kind: .start, requesterID: "agent",
                                              requesterName: "Agent", helperID: nil, helperName: "helper", requestedAt: nil, expiresAt: nil,
                                              summary: "Start", task: nil, dispose: nil)
         #expect(await serviceErrorText { try await service.answerHelperRequest(request, approve: true, force: false, clientCommandID: "3") }
-                == "Update Clubhouse on your desktop to answer helper requests from your phone.")
+                == "Update Clubhouse on your computer to answer helper requests from your device.")
         #expect(await serviceErrorKind { _ = try await service.settings(for: target) } == .unavailable)
         #expect(await serviceErrorKind { _ = try await service.createOptions(for: project) } == .unavailable)
         let image = CompanionImageAttachment(bytes: .init(Data([1, 2, 3])), mimeType: "image/png", width: 1, height: 1)
         #expect(await serviceErrorText { _ = try await service.upload(image, target: target) }
-                == "This desktop can't take images. Update Clubhouse on your desktop.")
+                == "This computer can't take images. Update Clubhouse on your computer.")
         #expect(await harness.transport.executed.isEmpty)
     }
 
@@ -257,7 +257,7 @@ import Testing
 
         await harness.transport.enqueue(.completed(.object(["finishedQuickAgents": .string("not a list")])))
         #expect(await serviceErrorText { _ = try await harness.service.clearFinishedQuick(harness.project, clientCommandID: "clear-2") }
-                == "The desktop took the change but didn't confirm it. It will show when the desktop next updates.")
+                == "The computer took the change but didn't confirm it. It will show when the computer next updates.")
         #expect(await kinds(harness) == [.clearFinishedQuick(projectID: "project"), .clearFinishedQuick(projectID: "project")])
     }
 
@@ -273,25 +273,21 @@ import Testing
         let service = harness.service, target = harness.target, project = harness.project
 
         await harness.transport.failRead("agentSettings", .rejected(status: 404, code: "agent_not_found"))
-        #expect(await serviceErrorText { _ = try await service.settings(for: target) } == "This agent is no longer on the desktop.")
+        #expect(await serviceErrorText { _ = try await service.settings(for: target) } == "This agent is no longer on the computer.")
         await harness.transport.setRead("agentSettings", .object(["settings": .object([:])]))
         #expect(await serviceErrorText { _ = try await service.settings(for: target) }
-                == "The desktop sent settings this phone can't read. Updating the desktop may help.")
+                == "The computer sent settings this device can't read. Updating the computer may help.")
         await harness.transport.failRead("agentSettings", .disconnected)
-        #expect(await serviceErrorText { _ = try await service.settings(for: target) } == "The desktop is offline. Reconnect to continue.")
+        #expect(await serviceErrorText { _ = try await service.settings(for: target) } == "The computer is offline. Reconnect to continue.")
 
         await harness.transport.failRead("createOptions", .rejected(status: 404, code: "project_not_found"))
-        #expect(await serviceErrorText { _ = try await service.createOptions(for: project) } == "This project is no longer on the desktop.")
+        #expect(await serviceErrorText { _ = try await service.createOptions(for: project) } == "This project is no longer on the computer.")
         await harness.transport.failRead("createOptions", .rejected(status: 404, code: nil))
-        #expect(await serviceErrorText { _ = try await service.createOptions(for: project) } == "Desktop request failed (404).")
+        #expect(await serviceErrorText { _ = try await service.createOptions(for: project) } == "Computer request failed (404).")
         await harness.transport.setRead("createOptions", .object([:]))
         #expect(await serviceErrorText { _ = try await service.createOptions(for: project) }
-                == "The desktop sent new agent options this phone can't read. Updating the desktop may help.")
+                == "The computer sent new agent options this device can't read. Updating the computer may help.")
 
-        // Free Agent Mode isn't offered by this desktop: refused before anything is sent.
-        var change = CompanionSettingsChange(); change.freeAgentMode = true
-        #expect(await serviceErrorText { _ = try await service.updateSettings(change, target: target, clientCommandID: "u1") }
-                == "Free Agent Mode can only be changed on the desktop.")
         #expect(await serviceErrorText { _ = try await service.updateSettings(.init(), target: target, clientCommandID: "u0") } == "Nothing to change.")
 
         // A reply without the saved settings is followed by a fresh read.
@@ -312,18 +308,18 @@ import Testing
         let file = CompanionChangedFile(path: "a.txt", originalPath: nil, code: "M", staged: false)
 
         await harness.transport.failRead("gitStatus", .rejected(status: 404, code: nil))
-        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "The desktop no longer has this project.")
+        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "The computer no longer has this project.")
         await harness.transport.failRead("gitStatus", .rejected(status: 500, code: "git_failed"))
-        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "The desktop couldn't read this project's changes.")
+        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "The computer couldn't read this project's changes.")
         await harness.transport.failRead("gitStatus", .unauthorized)
-        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "Pair this desktop again to restore access.")
+        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "Pair this computer again to restore access.")
         await harness.transport.setRead("gitStatus", .object(["branch": .string("main")]))
-        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "The desktop sent changes this phone can't read.")
+        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "The computer sent changes this device can't read.")
 
         await harness.transport.failRead("gitDiff", .responseTooLarge)
-        #expect(await serviceErrorText { _ = try await service.diff(of: file, in: project) } == "This file is too large to show on your phone.")
+        #expect(await serviceErrorText { _ = try await service.diff(of: file, in: project) } == "This file is too large to show on your device.")
         await harness.transport.setRead("gitDiff", .object(["original": .string("a\n")]))
-        #expect(await serviceErrorText { _ = try await service.diff(of: file, in: project) } == "The desktop sent a diff this phone can't read.")
+        #expect(await serviceErrorText { _ = try await service.diff(of: file, in: project) } == "The computer sent a diff this device can't read.")
         await harness.transport.setRead("gitDiff", .object(["original": .string("a\n"), "modified": .string("a\nb\n")]))
         let diff = try await service.diff(of: file, in: project)
         #expect(diff.added == 1 && diff.removed == 0 && !diff.isDeleted)
@@ -354,10 +350,11 @@ import Testing
 
 extension CompanionLiveServiceFailureTests {
     @Test func aStopThatNeverConnectedReportsNotSentAndDoesNotLockTheAgent() async throws {
+        let apply = try CompanionSleepConfirmationTests.capability()
         let h = try await LiveServiceHarness.start { transport in
-            await transport.setAgents(CompanionProviderFlowTests.catalog("running"))
+            await transport.setAgents(CompanionSleepConfirmationTests.catalog("running"))
             await transport.addCommands(["agent.stop", "agent.providerPreview", "agent.providerChange"])
-            await transport.setFeature("providerControl", CompanionProviderFlowTests.capability)
+            await transport.setFeature("providerControlV2", apply)
         }
         defer { h.stop() }
         await h.transport.enqueue(.thrown(.commandNotSent))

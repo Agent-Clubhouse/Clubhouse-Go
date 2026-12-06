@@ -25,7 +25,7 @@ import XCTest
                 XCTAssertTrue(indicator.label.contains("Restart to update"))
                 attach(app, "Home - restart update entry point")
             }
-            waitAndTap(indicator, until: app.navigationBars["Desktop update"])
+            waitAndTap(indicator, until: app.navigationBars["Computer update"])
         }
         XCTAssertTrue(scrollTo(app.staticTexts["app-update-status"], in: app, up: false))
         return app
@@ -57,7 +57,7 @@ import XCTest
         XCTAssertTrue(app.buttons["app-update-restart-now"].exists)
         XCTAssertTrue(app.buttons["app-update-decline"].exists)
         XCTAssertFalse(app.buttons["grant-request-allow"].exists)
-        XCTAssertTrue(app.navigationBars["Desktop update"].exists)
+        XCTAssertTrue(app.navigationBars["Computer update"].exists)
         attach(app, "Desktop update - approval choices")
         // Reaching Cancel says nothing about the control above it: one swipe can leave Restart when idle under the
         // navigation bar, depending on the stack's geometry. Bring the control that is tapped on screen first.
@@ -147,15 +147,15 @@ import XCTest
         let app = openUpdate(state: "none")
         XCTAssertEqual(app.staticTexts["app-update-status"].label, "No update known (running 1.0.0)")
         XCTAssertFalse(app.images["arrow.down.circle"].exists)
-        XCTAssertTrue(app.staticTexts["Verified desktop identity"].exists)
+        XCTAssertTrue(app.staticTexts["Verified computer identity"].exists)
         XCTAssertTrue(app.buttons["desktop-connection-forget"].exists)
         XCTAssertTrue(app.buttons["desktop-connection-retry"].exists)
         attach(app, "Settings desktop - tinted Retry and red Forget - bf215c26")
         app.buttons["desktop-connection-forget"].tap()
-        XCTAssertTrue(app.buttons["Forget desktop"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Forget computer"].waitForExistence(timeout: 5))
         if app.buttons["Cancel"].exists { app.buttons["Cancel"].tap() }
         else {
-            waitAndTap(app.otherElements["PopoverDismissRegion"], untilGone: app.buttons["Forget desktop"])
+            waitAndTap(app.otherElements["PopoverDismissRegion"], untilGone: app.buttons["Forget computer"])
         }
         XCTAssertTrue(app.staticTexts["app-update-status"].exists, "Cancelling forget retains the desktop")
     }
@@ -168,7 +168,7 @@ import XCTest
         let indicators = app.buttons.matching(identifier: "app-update-preview-studio")
         XCTAssertTrue(indicators.firstMatch.waitForExistence(timeout: 10))
         let indicator = try XCTUnwrap(indicators.allElementsBoundByIndex.first(where: \.isHittable))
-        waitAndTap(indicator, until: app.navigationBars["Desktop update"])
+        waitAndTap(indicator, until: app.navigationBars["Computer update"])
         XCTAssertTrue(app.progressIndicators["app-update-progress"].exists)
         XCTAssertFalse(app.buttons["app-update-check"].exists)
         attach(app, "Desktop update - live check download")
@@ -179,7 +179,7 @@ import XCTest
         XCTAssertTrue(scrollTo(app.buttons["app-update-decline"], in: app))
         XCTAssertTrue(app.buttons["app-update-restart-now"].exists)
         XCTAssertTrue(app.buttons["app-update-restart-when-idle"].exists)
-        XCTAssertTrue(app.navigationBars["Desktop update"].exists)
+        XCTAssertTrue(app.navigationBars["Computer update"].exists)
     }
 
     func testOlderDesktopHidesCheckAndAlreadyCheckingIsDisabled() {

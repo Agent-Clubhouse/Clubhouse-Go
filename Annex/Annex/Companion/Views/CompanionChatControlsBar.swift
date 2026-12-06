@@ -9,6 +9,14 @@ struct CompanionChatControlsBar: View, Equatable {
     let enabled: Bool
     let setLevel: @MainActor (CompanionPermissionLevel) -> Void
     let setModel: @MainActor (String, CompanionEffortChoice?) -> Void
+    var controlTarget: CompanionTarget?
+    var isDispatcher = false
+    var dispatcherBehavior: CompanionDispatcherSettings.Behavior?
+    var canSetBehavior = false
+    var behaviorLoading = false
+    var behaviorError: String?
+    var setBehavior: @MainActor (String) -> Void = { _ in }
+    var retryBehavior: @MainActor () -> Void = {}
     var compact = false
     var availableHeight: CGFloat = .infinity
     var keyboardVisible = false
@@ -27,7 +35,10 @@ struct CompanionChatControlsBar: View, Equatable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.agentName == rhs.agentName && lhs.controls == rhs.controls && lhs.enabled == rhs.enabled && lhs.compact == rhs.compact
+        lhs.controlTarget == rhs.controlTarget && lhs.isDispatcher == rhs.isDispatcher
+            && lhs.dispatcherBehavior == rhs.dispatcherBehavior && lhs.canSetBehavior == rhs.canSetBehavior
+            && lhs.behaviorLoading == rhs.behaviorLoading && lhs.behaviorError == rhs.behaviorError
+            && lhs.agentName == rhs.agentName && lhs.controls == rhs.controls && lhs.enabled == rhs.enabled && lhs.compact == rhs.compact
             && lhs.keyboardVisible == rhs.keyboardVisible
             && lhs.usesCompactPermissionHeader == rhs.usesCompactPermissionHeader
             && lhs.modelDifference == rhs.modelDifference && lhs.savedModelError == rhs.savedModelError
@@ -57,7 +68,7 @@ struct CompanionChatControlsBar: View, Equatable {
                         levelMenu
                         modelMenu(controls.modelLabel ?? "Model not reported")
                         contextMenu
-                        effortMenu
+                        if isDispatcher { behaviorMenu } else { effortMenu }
                     } label: {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 20))
@@ -75,8 +86,8 @@ struct CompanionChatControlsBar: View, Equatable {
                     .accessibilityLabel(["Chat controls", "Permissions: \(controls.currentLevel.label)", controls.modelLabel.map { "Model: \($0)" }]
                         .compactMap { $0 }.joined(separator: ", "))
                     .accessibilityInputLabels(["Chat controls", "Options"])
-                    .accessibilityValue([contextAccessibilityValue ?? "Context: Not reported", "Reasoning effort: \(spokenEffortValue)"].joined(separator: ", "))
-                    .accessibilityHint("Permissions, model, context and reasoning effort")
+                    .accessibilityValue([contextAccessibilityValue ?? "Context: Not reported", isDispatcher ? "Behavior: \(behaviorValue)" : "Reasoning effort: \(spokenEffortValue)"].joined(separator: ", "))
+                    .accessibilityHint(isDispatcher ? "Permissions, model, context and Dispatcher behavior" : "Permissions, model, context and reasoning effort")
                     .accessibilityIdentifier("companion-level-menu")
                     if !valueSummary.isEmpty {
                         // A plain caption beside the circle, never another pill or a wide glass button.
@@ -84,8 +95,8 @@ struct CompanionChatControlsBar: View, Equatable {
                         // the shorter spelling wins when the full words don't fit at accessibility sizes.
                         ViewThatFits(in: .horizontal) {
                             Text(valueSummary).fixedSize()
-                            // At AX XXXL + SE width, preserve both the numeric context
-                            // and effort initial instead of truncating away the latter.
+                            // Keep the effort/Behavior initial when AX text exhausts the row.
+                            // Context values remain in the menu, never in the input caption.
                             Text(shortValueSummary).lineLimit(1).minimumScaleFactor(0.5)
                         }
                         .font(.caption2.weight(.medium)).monospacedDigit()
@@ -100,7 +111,7 @@ struct CompanionChatControlsBar: View, Equatable {
                 HStack(spacing: 8) {
                     levelMenu
                     if let label = controls.modelLabel { modelMenu(label) }
-                    if controls.showsEffortChip { effortMenu }
+                    if isDispatcher { behaviorMenu } else if controls.showsEffortChip { effortMenu }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -137,7 +148,7 @@ struct CompanionChatControlsBar: View, Equatable {
     }
 
     private var valueSummary: String {
-        [contextValue, controls.effortReported ? effortValue : nil].compactMap { $0 }.joined(separator: " · ")
+        isDispatcher ? behaviorValue : (controls.effortReported ? effortValue : "")
     }
 
     private var spokenEffortValue: String {
@@ -146,8 +157,8 @@ struct CompanionChatControlsBar: View, Equatable {
     }
 
     private var shortValueSummary: String {
-        let effort = controls.effortReported ? (controls.effort == "xhigh" ? "XH" : String(effortValue.prefix(1))) : nil
-        return [contextValue, effort].compactMap { $0 }.joined(separator: "·")
+        if isDispatcher { return String(behaviorValue.prefix(1)) }
+        return controls.effortReported ? (controls.effort == "xhigh" ? "XH" : String(effortValue.prefix(1))) : ""
     }
 
     private var contextAccessibilityValue: String? {
@@ -186,7 +197,7 @@ struct CompanionChatControlsBar: View, Equatable {
                     if let notice = context.notice { Text(notice) }
                 }
             } else if contextLoading { Text("Loading saved context…") }
-            else if contextError == nil { Text("No saved context setting reported by this desktop.") }
+            else if contextError == nil { Text("No saved context setting reported by this computer.") }
             if let context = controls.context {
                 Section(sleeping ? "Last reported session" : "Current session") {
                     if let tokens = context.effectiveTokens { Text("Effective context: \(tokens.formatted()) tokens") }
@@ -283,7 +294,7 @@ struct CompanionChatControlsBar: View, Equatable {
                 ForEach(controls.models) { model in
                     Button {
                         guard model.id != controls.model else { return }
-                        setModel(model.id, controls.keptEffort)
+                        setModel(model.id, isDispatcher ? nil : controls.keptEffort)
                     } label: {
                         if model.id == controls.model { Label(model.label, systemImage: "checkmark") } else { Text(model.label) }
                         if let detail = modelDetail(model) { Text(detail) }
@@ -295,7 +306,7 @@ struct CompanionChatControlsBar: View, Equatable {
                     Button("Try again", action: retrySavedModel)
                 }
             }
-            note
+            if !isDispatcher { note }
         } label: {
             if compact { Label(dynamicTypeSize.isAccessibilitySize ? "Model" : label, systemImage: "cpu") }
             else { chip(label, systemImage: "cpu", menu: controls.showsModelMenu) }
@@ -311,6 +322,46 @@ struct CompanionChatControlsBar: View, Equatable {
         }
         if let savedModelError { return "Model\nSaved model unavailable. \(savedModelError)" }
         return "Model"
+    }
+
+    private var behaviorValue: String { dispatcherBehavior?.selected?.label ?? "Not reported" }
+
+    /// The host owns these choices and their descriptions, including models-by-hand notes.
+    private var behaviorMenu: some View {
+        Menu {
+            if let behavior = dispatcherBehavior {
+                ForEach(behavior.choices) { choice in
+                    Button {
+                        if choice.id != behavior.value { setBehavior(choice.id) }
+                    } label: {
+                        if choice.id == behavior.value { Label(choice.label, systemImage: "checkmark") }
+                        else { Text(choice.label) }
+                        if let description = choice.description { Text(description) }
+                    }
+                    .disabled(!canSetBehavior)
+                    .accessibilityLabel([choice.label, choice.description].compactMap { $0 }.joined(separator: ", "))
+                    .accessibilityAddTraits(choice.id == behavior.value ? .isSelected : [])
+                    .accessibilityIdentifier("companion-dispatcher-behavior-\(choice.id)")
+                }
+                if let note = behavior.note {
+                    Section {
+                        Text(note).accessibilityIdentifier("companion-dispatcher-behavior-note")
+                    }
+                }
+            } else if behaviorLoading { Text("Loading Dispatcher behavior…") }
+            else if behaviorError == nil { Text("Dispatcher behavior is not reported by this computer.") }
+            if let behaviorError {
+                Section {
+                    Text(behaviorError)
+                    Button("Try again", action: retryBehavior)
+                }
+            }
+        } label: {
+            Label(dynamicTypeSize.isAccessibilitySize ? "Behavior" : "Behavior: \(behaviorValue)",
+                  systemImage: "gauge.with.dots.needle.50percent")
+        }
+        .accessibilityLabel("Behavior: \(behaviorValue)")
+        .accessibilityIdentifier("companion-dispatcher-behavior-menu")
     }
 
     private var effortMenu: some View {

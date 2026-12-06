@@ -4,14 +4,9 @@ import Testing
 
 /// Actual merged desktop wire fixtures, not a running desktop or provider.
 @Suite struct ProviderControlV2ValueTests {
-    private func data(_ name: String) throws -> Data {
-        let url = try #require(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures/ProviderControlV2"))
-        return try Data(contentsOf: url)
-    }
-    private func fixture() throws -> AnnexJSON { try JSONDecoder().decode(AnnexJSON.self, from: data("provider-control-v2")) }
-    private func capabilities() throws -> AnnexJSON {
-        try #require(JSONDecoder().decode(AnnexJSON.self, from: data("capabilities"))["response"]?["body"])
-    }
+    private func data(_ name: String) throws -> Data { try AnnexContract.data(name + ".json") }
+    private func fixture() throws -> AnnexJSON { try AnnexContract.json("provider-control-v2.json") }
+    private func capabilities() throws -> AnnexJSON { try #require(AnnexContract.json("capabilities.json")["response"]?["body"]) }
     private func at(_ value: AnnexJSON, _ path: String) throws -> AnnexJSON {
         var result = value
         for part in path.split(separator: "/") { result = try #require(result[String(part)]) }
@@ -37,8 +32,8 @@ import Testing
     }
 
     @Test func mergedCanonicalInputsMatchTheirFrozenDigests() throws {
-        #expect(try AnnexCertificatePin.digest(data("provider-control-v2")) == "5e2da9b877b3038066e25c7d54b866977657dedc3713f5b8a170f8daf1fbf44e")
-        #expect(try AnnexCertificatePin.digest(data("capabilities")) == "ef486b9c51eb4743c8e3c61f9b5335f5deae2e36d049a0e5dcc7f610942a360e")
+        #expect(try AnnexCertificatePin.digest(data("provider-control-v2")) == "4de3b060b6c3bf58706c53905d9132db6c8a79284768c21cd2e67a115780370c")
+        #expect(try AnnexCertificatePin.digest(data("capabilities")) == "ee0c475b0b5cdf8f6bf2e05949aec7e02e9da9d9fcfe42bb137a353e685fb5ef")
     }
 
     @Test func everyCanonicalEnvelopeRetainsFailedEvidenceBeforeClassification() throws {
@@ -75,15 +70,13 @@ import Testing
 
     @Test func applyAndStartAreSeparatelyNegotiatedAndMalformedIsNotAbsent() throws {
         let raw = try capabilities(), caps = try raw.decode(AnnexCapabilities.self)
-        #expect(caps.supportsProviderControl && caps.supportsProviderApplyV2 && caps.supportsProviderStartV2)
+        #expect(caps.supportsProviderApplyV2 && caps.supportsProviderStartV2)
         let noStart = try replace(raw, key: "providerStartV2", with: nil).decode(AnnexCapabilities.self)
         #expect(noStart.supportsProviderApplyV2 && !noStart.supportsProviderStartV2)
         let malformed = try replace(raw, key: "providerControlV2", with: .string("unknown")).decode(AnnexCapabilities.self)
         #expect(malformed.providerControlV2Advertised && !malformed.supportsProviderApplyV2)
-        #expect(malformed.supportsProviderControl, "Malformed V2 must not alter legacy capability decoding, or authorize a downgrade")
-        let oldRaw = try at(fixture(), "oldHost/capabilities/response/body")
-        let old = try oldRaw.decode(AnnexCapabilities.self)
-        #expect(!old.providerControlV2Advertised && !old.supportsProviderApplyV2 && old.supportsProviderControl)
+        let absent = try replace(raw, key: "providerControlV2", with: nil).decode(AnnexCapabilities.self)
+        #expect(!absent.providerControlV2Advertised && !absent.supportsProviderApplyV2)
     }
 
     @Test func missingUnknownOrMalformedPlatformCannotGrantManagedStart() throws {
@@ -145,7 +138,7 @@ import Testing
 
     @Test func platformRefusalsDoNotEraseIndependentlySupportedUnmanagedEditing() throws {
         let fixture = try fixture(), caps = try at(fixture, "windowsRefusals/capabilities/body").decode(AnnexCapabilities.self)
-        #expect(caps.supportsProviderControl && caps.supportsProviderApplyV2 && !caps.supportsProviderStartV2)
+        #expect(caps.supportsProviderApplyV2 && !caps.supportsProviderStartV2)
         let capability = try #require(caps.providerControlV2)
         let managed = try at(fixture, "preview/body/result").decode(AnnexProviderPreviewV2.self)
         #expect(!managed.permitsApply(capability: capability))
