@@ -369,3 +369,23 @@ private var revokeCapabilities: String {
     #expect(full["text"]?.string?.count == 1024)
     #expect(await io.limits == [512, 512])
 }
+
+private actor UnboundedOnlyContentIO: AnnexIO {
+    private(set) var calls = 0
+    func perform(_ request: URLRequest) throws -> AnnexHTTPResponse {
+        calls += 1
+        return AnnexHTTPResponse(status: 200, data: Data(repeating: 32, count: 1024))
+    }
+    func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket { throw AnnexTransportError.disconnected }
+}
+@Test func boundedContentRefusesUnboundedOnlyIOWithoutInvokingPlainPerform() async throws {
+    let io = UnboundedOnlyContentIO()
+    let host = try testHost()
+    let credentials = MemoryAnnexCredentialStore()
+    await credentials.save(try AnnexCredential(bearerToken: "fake-token"), for: host.hostID)
+    let transport = AnnexTransport(host: host, credentials: credentials, io: io)
+    await #expect(throws: Error.self) {
+        try await transport.read(.chatContent(agentID: "agent", mediaRef: nil, filePath: "a.html"), maximumBytes: 512)
+    }
+    #expect(await io.calls == 0, "Fail before unbounded IO starts or buffers any response")
+}
