@@ -353,6 +353,15 @@ public actor AnnexTransport: AnnexTransporting {
                     return value
                 } catch { capabilities = nil; throw error }
             }
+            // This one read intentionally carries an actionable body while off (#4688).
+            if case .dispatcherSettings = route, response.status == 404,
+               let value = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+               value["error"]?.string == "dispatcher_off" {
+                let confirmation = value["forgetEverything"]
+                if confirmation == nil || confirmation?["expectedState"] == .null || confirmation?["expectedState"]?.string != nil {
+                    return value
+                }
+            }
             guard (200...299).contains(response.status) else { throw AnnexHTTPValidation.error(response) }
             guard let value = try? JSONDecoder().decode(AnnexJSON.self, from: response.data) else { throw AnnexTransportError.malformedResponse }
             return value
