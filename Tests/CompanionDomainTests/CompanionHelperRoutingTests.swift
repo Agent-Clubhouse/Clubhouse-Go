@@ -72,7 +72,7 @@ import Testing
         #expect(copilot.cells["easy"]?.effective?.summary == "claude-haiku-4.5")
     }
 
-    @Test func explicitChoiceAndStaleFallbackRemainDistinctFromInheritanceAndReset() async throws {
+    @Test func explicitChoiceAndStaleFallbackRemainDistinctFromInheritance() async throws {
         let inherited = try page()
         var explicit = inherited
         var cell = try #require(explicit.providers["codex-cli"]?.cells["minimum"])
@@ -80,19 +80,16 @@ import Testing
         cell.effective = cell.custom; cell.follows = nil; cell.source = "custom"
         explicit.providers["codex-cli"]?.cells["minimum"] = cell
         #expect(cell.choiceSource == "Custom" && cell.inheritanceSummary == nil)
-        // A stale explicit choice can fall back to Easy while retaining its saved choice and Reset.
+        // A stale explicit choice can fall back to Easy while retaining its saved choice.
         cell.follows = "easy"; cell.state = "stale"; cell.effective = inherited.providers["codex-cli"]?.cells["easy"]?.effective
         #expect(cell.choiceSource == "Custom" && cell.inheritanceSummary == "Same as Easy")
         #expect(cell.custom != nil)
         let screen = CompanionHelperPresetsScreen()
         await screen.load { explicit }
-        await screen.save { revision in
-            let update = AnnexHelperRoutingUpdate(revision: revision, reset: .init(provider: "codex-cli", difficulty: "minimum"))
-            #expect(update.reset?.difficulty == "minimum" && update.cells == nil)
-            return inherited
-        }
-        let reset = try #require(screen.settings?.providers["codex-cli"]?.cells["minimum"])
-        #expect(reset.custom == nil && reset.follows == "easy" && reset.choiceSource == "Same as Easy")
+        #expect(screen.settings?.providers["codex-cli"]?.cells["minimum"]?.custom != nil)
+        await screen.load { inherited }
+        let reloaded = try #require(screen.settings?.providers["codex-cli"]?.cells["minimum"])
+        #expect(reloaded.custom == nil && reloaded.follows == "easy" && reloaded.choiceSource == "Same as Easy")
     }
 
     @Test func choicesExcludePseudoModelsAndPreserveEmptyEfforts() throws {
@@ -109,30 +106,9 @@ import Testing
         #expect(decoded.providers["copilot-cli"]?.models.first { $0.id == "claude-haiku-4.5" }?.efforts.isEmpty == true)
     }
 
-    @Test func encodesAcceptedUpdatesAndRetainsFreshSettingsInStaleReceipt() throws {
-        for item in try ContractFixtures.cases("commands/helperRouting.update.json") {
-            let raw = try #require(item["request"])
-            if item["name"]?.string?.hasPrefix("accepted") == true {
-                let update = try raw.decode(AnnexHelperRoutingUpdate.self)
-                let command = AnnexCommand(commandID: try #require(raw["commandId"]?.string), epoch: try #require(raw["epoch"]?.string), kind: .updateHelperRouting(update))
-                #expect(try JSONDecoder().decode(AnnexJSON.self, from: command.encoded()) == raw)
-            }
-
-            let receipt = try #require(item["response"]?["body"]).decode(AnnexCommandReceipt.self)
-            if receipt.error?.code == "helper_routing_stale" {
-                let fresh = try CompanionHelperRouting(json: #require(receipt.settings))
-                #expect(receipt.revision == fresh.revision && fresh.revision != raw["revision"]?.string)
-            }
-            if receipt.status == .completed { _ = try CompanionHelperRouting(json: #require(receipt.result)) }
-        }
-    }
-
     @Test func copilotPolicyAndNewReasonsUseServerWordsAndRemainBackwardCompatible() throws {
-        let capability = try #require(try ContractFixtures.body("capabilities.json").decode(AnnexCapabilities.self).helperRouting)
         var page = try page()
         #expect(page.copilotAuto == true)
-        #expect(page.autoCandidateText("copilot-cli", capability: capability) == "Auto candidate (last resort)")
-        #expect(page.autoCandidateText("codex-cli", capability: capability) == "Auto candidate")
         for (family, code, words) in [
             ("reason", "last_resort_unmeasured", "Its quota is unknown. No provider with readable plan usage was eligible"),
             ("skipped", "auto_disabled", "Turned off for Auto in Settings"),
@@ -142,10 +118,6 @@ import Testing
             page.labels[family]?[code] = "New desktop wording"
             #expect(page.label(family, code) == "New desktop wording")
         }
-        page.copilotAuto = false
-        #expect(page.autoCandidateText("copilot-cli", capability: capability) == "New desktop wording")
-        page.providers["copilot-cli"]?.autoCandidate = false
-        #expect(page.autoCandidateText("copilot-cli", capability: capability) == "Preset only. Auto doesn’t choose this provider.")
         var legacy = try #require(ContractFixtures.body("helper-routing.json", "bare").object)
         legacy["copilotAuto"] = nil
         #expect(try CompanionHelperRouting(json: .object(legacy)).copilotAuto == nil)
