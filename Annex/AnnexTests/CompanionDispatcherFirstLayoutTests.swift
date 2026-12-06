@@ -23,7 +23,7 @@ import SwiftUI
         let content = AnyView(DispatcherInitialLayoutMarker(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity))
         owner.update(content: content, presented: false, reduceMotion: false,
                      warmupContent: content, warmupKey: "cached-history")
-        for _ in 0..<100 where clock.sleeperCount == 0 { await Task.yield() }
+        for _ in 0..<100 where clock.sleeperCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(clock.sleeperCount, 1)
         clock.advance(by: .seconds(1))
         await owner.warmup?.value
