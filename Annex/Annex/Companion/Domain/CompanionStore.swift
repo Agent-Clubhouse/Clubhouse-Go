@@ -296,6 +296,8 @@ import Observation
         appUpdateCheckAttempts.removeAll()
         appUpdateChecksAlreadyRunning.removeAll()
         decisionNotices.removeAll()
+        for target in approvalResponseOwners.keys { pendingCommands.remove(target) }
+        approvalResponseOwners.removeAll()
         approvalAttempts.removeAll()
         grantAnswerAttempts.removeAll()
         grantRequestsInFlight.removeAll()
@@ -1039,6 +1041,7 @@ import Observation
     // A value-only witness shared by queued presentations and every direct/raw answer.
     // Retain the last attempt while this chat exists: even a refused answer supersedes old intent.
     private var approvalAttempts: [CompanionTarget: [String: UUID]] = [:]
+    private var approvalResponseOwners: [CompanionTarget: UUID] = [:]
     // Lifetime tombstones: unlike request records, these are never cleared or reset.
     // Checked increment refuses overflow instead of ever reusing a captured scope.
     private var approvalScopeGenerations: [CompanionTarget: UInt64] = [:]
@@ -1080,25 +1083,33 @@ import Observation
         guard !option.allows || canApprove(approval, target: target) else {
             return approvalResponseNotSent(.reviewRequired, approval: approval, option: option, target: target)
         }
-        approvalAttempts[target, default: [:]]["approval:\(approval.id)"] = UUID()
+        let attemptID = UUID()
+        approvalAttempts[target, default: [:]]["approval:\(approval.id)"] = attemptID
         dismissDecisionNotice(hostID: target.hostID, action: action, target: target)
         var submitted = approval
         submitted.resolution = .submitting
         upsert(.approval(submitted), target: target)
+        let owner = decisionPresentation(.approval(submitted), target: target)
+        approvalResponseOwners[target] = attemptID
         pendingCommands.insert(target)
         operationErrors[target] = nil
-        defer { pendingCommands.remove(target) }
+        defer {
+            if approvalResponseOwners[target] == attemptID {
+                approvalResponseOwners[target] = nil
+                pendingCommands.remove(target)
+            }
+        }
         do {
             try await service.respond(to: approval.id, optionID: option.id, reviewedDigest: option.allows && fullReviews[target]?[approval.id]?.reference == approval.eventReference ? fullReviews[target]?[approval.id]?.digest : nil, target: target, clientCommandID: UUID().uuidString)
-            guard approvalIsSubmitting(approval.id, target: target) else { return .attempted }
+            guard ownsApprovalResponse(owner) else { return .attempted }
             submitted.resolution = option.allows ? .allowed : .denied
             upsert(.approval(submitted), target: target)
         } catch {
+            guard ownsApprovalResponse(owner) else { return .attempted }
             fullReviews[target]?[approval.id] = nil
             if option.allows, case CompanionServiceError.incompleteRepresentation = error {
                 fullReviewFailures[target, default: [:]][approval.id] = "Review the full request before allowing it, or review it on the computer."
             }
-            guard approvalIsSubmitting(approval.id, target: target) else { return .attempted }
             if case CompanionServiceError.rejected = error {
                 upsert(.approval(approval), target: target)
             } else if case CompanionServiceError.incompleteRepresentation = error {
@@ -2728,6 +2739,7 @@ import Observation
         }
         for target in gone {
             approvalAttempts[target] = nil
+            approvalResponseOwners[target] = nil
             conversations[target] = nil; historyGenerations[target] = nil; pendingCommands.remove(target)
             settingsMutationOwners[target] = nil
             if homeDecisionItems[target] != nil { homeDecisionItems[target] = nil }
@@ -2740,9 +2752,12 @@ import Observation
         }
     }
 
-    private func approvalIsSubmitting(_ id: String, target: CompanionTarget) -> Bool {
-        guard let item = conversation(for: target).items.first(where: { $0.id == "approval:\(id)" }), case .approval(let current) = item else { return false }
-        return current.resolution == .submitting
+    /// Native completion belongs only to this attempt's exact submitting presentation.
+    private func ownsApprovalResponse(_ owner: CompanionDecisionPresentation) -> Bool {
+        guard !isShutDown, let attemptID = owner.attemptID else { return false }
+        return approvalResponseOwners[owner.target] == attemptID
+            && approvalAttemptID(owner.decision.id, target: owner.target) == attemptID
+            && currentDecision(for: owner) == owner.decision
     }
     private func questionIsSubmitting(_ id: String, target: CompanionTarget) -> Bool {
         guard let item = conversation(for: target).items.first(where: { $0.id == "question:\(id)" }), case .question(let current) = item else { return false }

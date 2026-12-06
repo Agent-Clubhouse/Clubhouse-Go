@@ -22,7 +22,8 @@ import Testing
     var holdResponse = false
     var responseError: Error?
     var holdEachResponse = false
-    let heldResponseCalls = AsyncStream<String>.makeStream()
+    enum ResponseSignal: Sendable { case invoked(String), returned }
+    let heldResponseCalls = AsyncStream<ResponseSignal>.makeStream()
     var responseGates: [String: CheckedContinuation<Void, Error>] = [:]
     var fullEventValue: AnnexFullEvent?
     var responses: [Response] = []
@@ -63,7 +64,7 @@ import Testing
         if holdEachResponse {
             try await withCheckedThrowingContinuation { continuation in
                 responseGates[clientCommandID] = continuation
-                heldResponseCalls.continuation.yield(clientCommandID)
+                heldResponseCalls.continuation.yield(.invoked(clientCommandID))
             }
         } else if holdResponse {
             await withCheckedContinuation {
@@ -81,6 +82,11 @@ import Testing
     func finishResponse(_ commandID: String, error: Error? = nil) {
         let gate = responseGates.removeValue(forKey: commandID)
         if let error { gate?.resume(throwing: error) } else { gate?.resume() }
+    }
+    func finishAllResponses() {
+        let gates = Array(responseGates.values)
+        responseGates.removeAll()
+        for gate in gates { gate.resume(throwing: CancellationError()) }
     }
     func fullEvent(_ reference: CompanionEventReference, target: CompanionTarget) async throws -> AnnexFullEvent {
         guard let fullEventValue else { throw CompanionServiceError.unavailable("No full event configured") }
@@ -574,6 +580,23 @@ import Testing
         #expect(service.responses.map(\.optionID) == [deny.id])
     }
 
+    private func heldAnswer(_ store: CompanionStore, service: QueuedDecisionService,
+                            request: CompanionApproval) -> Task<CompanionDecisionResponseOutcome, Never> {
+        Task {
+            let outcome = await store.respond(request, option: allow, target: target)
+            service.heldResponseCalls.continuation.yield(.returned)
+            return outcome
+        }
+    }
+
+    private func heldCommandID(_ signal: QueuedDecisionService.ResponseSignal?) throws -> String {
+        guard case .invoked(let id) = signal else {
+            Issue.record("Answer returned before entering its held service call")
+            throw CancellationError()
+        }
+        return id
+    }
+
     private func oldAnswerError(_ outcome: String) -> Error? {
         switch outcome {
         case "rejected": CompanionServiceError.rejected("Old answer refused")
@@ -586,11 +609,11 @@ import Testing
     @Test(arguments: ["success", "rejected", "uncertain", "incomplete"], ["epoch", "session", "reviewedPayload", "identical"])
     func aRetiredAnswerCannotFinalizeOverANewerSubmittingAnswer(outcome: String, replacement: String) async throws {
         let service = QueuedDecisionService(), store = store(service)
-        defer { store.shutdown() }
+        defer { store.shutdown(); service.finishAllResponses() }
         service.holdEachResponse = true
         var calls = service.heldResponseCalls.stream.makeAsyncIterator()
-        let first = Task { await store.respond(approval, option: allow, target: target) }
-        let firstID = try #require(await calls.next())
+        let first = heldAnswer(store, service: service, request: approval)
+        let firstID = try heldCommandID(await calls.next())
         store.apply(.hosts([]))
         store.apply(.hosts([host(epoch: replacement == "epoch" ? "new-epoch" : "epoch")]))
         let session = replacement == "session" ? "new-session" : "session"
@@ -612,8 +635,8 @@ import Testing
             #expect(store.acknowledgeFullReview(full, reference: reference, target: target))
             #expect(store.canApprove(fresh, target: target))
         }
-        let second = Task { await store.respond(fresh, option: allow, target: target) }
-        let secondID = try #require(await calls.next())
+        let second = heldAnswer(store, service: service, request: fresh)
+        let secondID = try heldCommandID(await calls.next())
         #expect(firstID != secondID)
         let submitting = store.conversation(for: target).items
         let review = store.fullReviews[target]?[fresh.id]
@@ -639,10 +662,11 @@ import Testing
     @Test(arguments: ["success", "rejected", "uncertain", "incomplete"])
     func shutdownFencesEveryLateAnswerFinalization(outcome: String) async throws {
         let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown(); service.finishAllResponses() }
         service.holdEachResponse = true
         var calls = service.heldResponseCalls.stream.makeAsyncIterator()
-        let answer = Task { await store.respond(approval, option: allow, target: target) }
-        let id = try #require(await calls.next())
+        let answer = heldAnswer(store, service: service, request: approval)
+        let id = try heldCommandID(await calls.next())
         store.shutdown()
         let retired = store.conversation(for: target).items
         service.finishResponse(id, error: oldAnswerError(outcome))
@@ -652,6 +676,31 @@ import Testing
         #expect(store.fullReviewFailures[target]?[approval.id] == nil)
         #expect(!store.conversation(for: target).requiresResync)
         #expect(!store.pendingCommands.contains(target))
+        #expect(service.responses.count == 1)
+    }
+
+    @Test(arguments: ["success", "rejected", "uncertain", "incomplete"], ["epoch", "session", "payload"])
+    func aChangedPresentationFencesCompletionWhileTheOriginalCallStillOwnsItsReservation(outcome: String, replacement: String) async throws {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown(); service.finishAllResponses() }
+        service.holdEachResponse = true
+        var calls = service.heldResponseCalls.stream.makeAsyncIterator()
+        let answer = heldAnswer(store, service: service, request: approval)
+        let id = try heldCommandID(await calls.next())
+        var fresh = approval
+        if replacement == "payload" { fresh.summary = "A new pending request payload" }
+        if replacement == "epoch" { store.apply(.hosts([host(epoch: "new-epoch")])) }
+        await refresh(store, service: service, approval: fresh, sessionID: replacement == "session" ? "new-session" : "session")
+        #expect(store.pendingCommands.contains(target))
+        let authoritative = store.conversation(for: target).items
+        service.finishResponse(id, error: oldAnswerError(outcome))
+        #expect(await answer.value == .attempted)
+        #expect(store.conversation(for: target).items == authoritative)
+        #expect(store.operationErrors[target] == nil)
+        #expect(store.fullReviewFailures[target]?[fresh.id] == nil)
+        #expect(!store.conversation(for: target).requiresResync)
+        #expect(!store.pendingCommands.contains(target), "The original owner still releases its own obsolete reservation")
+        #expect(store.canApprove(fresh, target: target))
         #expect(service.responses.count == 1)
     }
 
