@@ -244,10 +244,12 @@ import SwiftUI
         try await Task.sleep(for: .milliseconds(200))
         _ = source.drainSummaries()
         CompanionChatPerformance.edit(target: agent.id, messageCount: 1)
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
         XCTAssertNil(source.drainSummaries().first { $0.operation == .composerEditTurnDelay })
         phase.prewarming = false
         try await Task.sleep(for: .milliseconds(200))
         CompanionChatPerformance.edit(target: agent.id, messageCount: 1)
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
         XCTAssertEqual(source.drainSummaries().first { $0.operation == .composerEditTurnDelay }?.count, 1,
                        "A warm-to-open transition must restart the performance task")
     }
