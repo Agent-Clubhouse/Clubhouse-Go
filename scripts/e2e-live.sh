@@ -163,7 +163,7 @@ if [[ "$BUILD_IOS" == 1 ]]; then
 fi
 
 # --- Desktop checkout and build --------------------------------------------------------------------------------
-if [[ ! -d "$DESKTOP_DIR/.git" ]]; then
+if ! git -C "$DESKTOP_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   log "Cloning $DESKTOP_REPO into $DESKTOP_DIR"
   git clone --quiet --filter=blob:none "$DESKTOP_REPO" "$DESKTOP_DIR"
 fi

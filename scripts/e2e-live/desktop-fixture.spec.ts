@@ -241,7 +241,7 @@ test('Clubhouse Go live E2E desktop fixture', async () => {
     env: {
       CLUBHOUSE_ANNEX_LOOPBACK_ONLY: '1',
       CLUBHOUSE_ANNEX_EPHEMERAL: '1',
-      CLUBHOUSE_TEST_CLI_BINARIES: JSON.stringify({ 'claude-code': claude, 'codex-cli': missing('codex'), 'copilot-cli': missing('copilot') }),
+      CLUBHOUSE_TEST_CLI_BINARIES: JSON.stringify({ 'claude-code': claude, 'codex-cli': missing('codex'), 'copilot-cli': missing('copilot'), 'antigravity-cli': missing('antigravity') }),
       PATH: `${path.dirname(claude)}${path.delimiter}${process.env.PATH ?? ''}`,
     },
   });
