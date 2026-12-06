@@ -1,0 +1,1442 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clubhouse Go — UI Comparison Comps (Current vs Proposed)</title>
+<style>
+  :root {
+    --page-bg: #0b0d12;
+    --page-surface: #131722;
+    --page-border: rgba(255,255,255,0.09);
+    --page-text: #eef1f7;
+    --page-muted: #939bb0;
+
+    --phone-bg: #000000;
+    --phone-wash-1: rgba(98, 86, 232, 0.34);
+    --phone-wash-2: rgba(20, 148, 166, 0.24);
+    --phone-card: #161822;
+    --phone-card-2: #1e2130;
+    --phone-fill: rgba(255,255,255,0.09);
+    --phone-border: rgba(255,255,255,0.11);
+    --phone-glass: rgba(28, 31, 44, 0.66);
+    --phone-glass-hi: rgba(255,255,255,0.18);
+    --phone-text: #f5f7fc;
+    --phone-sub: #a0a8bd;
+    --phone-dim: #6f778c;
+    --tint: #7b6ef6;
+    --tint-soft: rgba(123,110,246,0.20);
+    --green: #34d399;
+    --green-soft: rgba(52,211,153,0.16);
+    --amber: #f59e0b;
+    --amber-soft: rgba(245,158,11,0.16);
+    --red: #f87171;
+    --red-soft: rgba(248,113,113,0.16);
+    --cyan: #38bdf8;
+    --bezel: #1f222d;
+  }
+
+  [data-theme="light"] {
+    --page-bg: #f1f3f8;
+    --page-surface: #ffffff;
+    --page-border: rgba(15,23,42,0.10);
+    --page-text: #0f172a;
+    --page-muted: #556077;
+
+    --phone-bg: #f5f6fa;
+    --phone-wash-1: rgba(114, 102, 240, 0.16);
+    --phone-wash-2: rgba(20, 168, 186, 0.12);
+    --phone-card: #ffffff;
+    --phone-card-2: #eef0f7;
+    --phone-fill: rgba(15,23,42,0.06);
+    --phone-border: rgba(15,23,42,0.09);
+    --phone-glass: rgba(255, 255, 255, 0.72);
+    --phone-glass-hi: rgba(255,255,255,0.92);
+    --phone-text: #0f172a;
+    --phone-sub: #4b556b;
+    --phone-dim: #7b8499;
+    --tint: #5b4ce6;
+    --tint-soft: rgba(91,76,230,0.13);
+    --green: #059669;
+    --green-soft: rgba(5,150,105,0.13);
+    --amber: #d97706;
+    --amber-soft: rgba(217,119,6,0.13);
+    --red: #dc2626;
+    --red-soft: rgba(220,38,38,0.13);
+    --cyan: #0284c7;
+    --bezel: #272b38;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
+    background: var(--page-bg);
+    color: var(--page-text);
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Top control bar */
+  .topbar {
+    position: sticky; top: 0; z-index: 50;
+    background: color-mix(in srgb, var(--page-surface) 88%, transparent);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--page-border);
+    padding: 12px 24px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .brand { display: flex; flex-direction: column; gap: 2px; }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+  .brand span { font-size: 12px; color: var(--page-muted); }
+  .nav-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .nav-pill {
+    border: 1px solid var(--page-border);
+    background: transparent;
+    color: var(--page-muted);
+    padding: 6px 12px; border-radius: 999px;
+    font-size: 12.5px; font-weight: 600; cursor: pointer;
+    transition: all .15s ease;
+  }
+  .nav-pill:hover { color: var(--page-text); border-color: var(--tint); }
+  .nav-pill.active { background: var(--tint); color: #fff; border-color: var(--tint); }
+  .theme-btn {
+    border: 1px solid var(--page-border);
+    background: var(--page-surface);
+    color: var(--page-text);
+    padding: 6px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+
+  .wrap { max-width: 1260px; margin: 0 auto; padding: 28px 20px 80px; }
+
+  .screen-section {
+    margin-bottom: 52px;
+    padding: 26px;
+    background: var(--page-surface);
+    border: 1px solid var(--page-border);
+    border-radius: 22px;
+  }
+  .screen-section.hidden { display: none; }
+  .sec-head {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 12px;
+    margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid var(--page-border);
+  }
+  .sec-head h2 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+  .sec-head p { margin: 4px 0 0; font-size: 13.5px; color: var(--page-muted); max-width: 780px; }
+  .issue-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag {
+    font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px;
+    background: var(--tint-soft); color: var(--tint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .compare-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 28px;
+    align-items: start;
+  }
+  .side { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  .side-label {
+    width: 100%; max-width: 375px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+  }
+  .badge-cur { color: var(--amber); background: var(--amber-soft); padding: 4px 10px; border-radius: 999px; }
+  .badge-pro { color: var(--green); background: var(--green-soft); padding: 4px 10px; border-radius: 999px; }
+
+  /* Callout list under each phone */
+  .notes {
+    width: 100%; max-width: 375px;
+    margin: 0; padding: 12px 14px; list-style: none;
+    background: color-mix(in srgb, var(--page-bg) 75%, transparent);
+    border: 1px solid var(--page-border); border-radius: 14px;
+    display: flex; flex-direction: column; gap: 7px; font-size: 12.5px; color: var(--page-muted);
+  }
+  .notes li { display: flex; gap: 8px; align-items: flex-start; }
+  .dot-bad, .dot-good {
+    flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; margin-top: 6px;
+  }
+  .dot-bad { background: var(--red); }
+  .dot-good { background: var(--green); }
+  .notes strong { color: var(--page-text); font-weight: 600; }
+
+  /* iPhone frame */
+  .phone {
+    width: 375px; height: 730px;
+    border-radius: 46px;
+    border: 7px solid var(--bezel);
+    background: var(--phone-bg);
+    color: var(--phone-text);
+    position: relative;
+    overflow: hidden;
+    display: flex; flex-direction: column;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.42), inset 0 0 0 1px rgba(255,255,255,0.08);
+    font-size: 13.5px;
+  }
+  .phone::before {
+    content: ""; position: absolute; inset: 0 0 auto 0; height: 340px; pointer-events: none;
+    background:
+      radial-gradient(circle at 16% 0%, var(--phone-wash-1), transparent 62%),
+      radial-gradient(circle at 92% 6%, var(--phone-wash-2), transparent 55%);
+    z-index: 0;
+  }
+  .phone > * { position: relative; z-index: 1; }
+
+  .status-bar {
+    height: 44px; padding: 12px 24px 0;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 13px; font-weight: 600; flex-shrink: 0;
+  }
+  .island {
+    width: 96px; height: 24px; background: #000; border-radius: 999px;
+    position: absolute; left: 50%; transform: translateX(-50%); top: 10px;
+  }
+  .status-icons { display: flex; gap: 5px; align-items: center; font-size: 11px; opacity: 0.9; }
+
+  /* iOS 26 Liquid Glass primitives */
+  .glass {
+    background: var(--phone-glass);
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    border: 1px solid var(--phone-glass-hi);
+    box-shadow: 0 6px 20px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.14);
+  }
+  .glass-btn {
+    height: 34px; min-width: 34px; padding: 0 10px; border-radius: 999px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    font-size: 13px; font-weight: 600; color: var(--phone-text);
+  }
+  .circle-btn {
+    width: 36px; height: 36px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 15px;
+    color: var(--phone-text);
+  }
+  .plain-circle {
+    width: 34px; height: 34px; border-radius: 50%; background: var(--phone-fill);
+    display: inline-flex; align-items: center; justify-content: center; font-size: 14px; color: var(--phone-sub);
+  }
+  .send-circle {
+    width: 34px; height: 34px; border-radius: 50%; background: var(--tint); color: #fff;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 700;
+  }
+  .stop-circle {
+    width: 34px; height: 34px; border-radius: 50%; background: var(--amber); color: #111;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 800;
+  }
+
+  .nav-bar {
+    padding: 6px 16px 8px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
+  }
+  .nav-title-lg { padding: 2px 18px 8px; font-size: 26px; font-weight: 750; letter-spacing: -0.025em; }
+  .nav-sub { font-size: 12px; color: var(--phone-sub); font-weight: 500; margin-top: 1px; }
+
+  .scroll-body {
+    flex: 1; overflow: hidden; padding: 4px 14px 12px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+
+  /* Chips & Badges */
+  .chip-row { display: flex; gap: 7px; overflow: hidden; padding: 2px 0; flex-shrink: 0; }
+  .chip {
+    padding: 6px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+    background: var(--phone-card); color: var(--phone-text); border: 1px solid var(--phone-border);
+    display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  }
+  .chip.active { background: var(--tint); color: #fff; border-color: var(--tint); }
+  .chip.subtle { background: var(--phone-fill); border-color: transparent; font-size: 12px; color: var(--phone-sub); }
+
+  /* Cards & Lists */
+  .card {
+    background: var(--phone-card); border: 1px solid var(--phone-border);
+    border-radius: 16px; overflow: hidden;
+  }
+  .card-sharp {
+    background: #141418; border: 1px solid rgba(245,158,11,0.35);
+    border-radius: 4px; padding: 9px 11px; font-size: 12px;
+  }
+  .sec-cap {
+    font-size: 11.5px; font-weight: 600; color: var(--phone-sub);
+    padding: 0 4px; display: flex; justify-content: space-between; align-items: center;
+  }
+  .row {
+    padding: 10px 12px; display: flex; align-items: center; gap: 10px;
+    border-bottom: 1px solid var(--phone-border);
+  }
+  .row:last-child { border-bottom: none; }
+  .row-main { flex: 1; min-width: 0; }
+  .row-title { font-weight: 600; font-size: 13.5px; display: flex; align-items: center; gap: 6px; }
+  .row-sub { font-size: 11.5px; color: var(--phone-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-val { font-size: 12.5px; color: var(--phone-sub); white-space: nowrap; }
+  .chev { color: var(--phone-dim); font-size: 12px; }
+
+  .avatar {
+    width: 32px; height: 32px; border-radius: 50%; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 13px; color: #fff; position: relative;
+  }
+  .avatar.sm { width: 22px; height: 22px; font-size: 10px; }
+  .avatar .sdot {
+    position: absolute; right: -2px; bottom: -2px;
+    width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--phone-card);
+  }
+  .s-work { background: var(--cyan); }
+  .s-need { background: var(--amber); }
+  .s-idle { background: var(--green); }
+  .s-sleep { background: var(--phone-dim); }
+
+  .pill-btn {
+    padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 650;
+    display: inline-flex; align-items: center; gap: 4px; border: none;
+  }
+  .btn-allow { background: var(--green-soft); color: var(--green); }
+  .btn-deny { background: var(--red-soft); color: var(--red); }
+  .btn-primary { background: var(--tint); color: #fff; }
+  .btn-sec { background: var(--phone-fill); color: var(--phone-text); }
+
+  /* Floating problem annotation inside phone */
+  .callout-flag {
+    font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 5px;
+    background: var(--red-soft); color: var(--red); border: 1px solid color-mix(in srgb, var(--red) 40%, transparent);
+    letter-spacing: 0.01em; white-space: nowrap;
+  }
+  .callout-ok {
+    font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 5px;
+    background: var(--green-soft); color: var(--green); border: 1px solid color-mix(in srgb, var(--green) 40%, transparent);
+    white-space: nowrap;
+  }
+
+  /* Bottom Tab Bars */
+  .tabbar-wrap {
+    padding: 8px 14px 16px; display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+  }
+  .tabbar {
+    flex: 1; height: 54px; border-radius: 999px; padding: 4px 8px;
+    display: flex; align-items: center; justify-content: space-around;
+  }
+  .tab-item {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    font-size: 10px; font-weight: 600; color: var(--phone-sub); padding: 4px 9px; border-radius: 999px; position: relative;
+  }
+  .tab-item.active { color: var(--tint); background: var(--tint-soft); }
+  .tab-item .ico { font-size: 16px; line-height: 1; }
+  .tab-badge {
+    position: absolute; top: 1px; right: 2px; min-width: 15px; height: 15px; padding: 0 4px;
+    border-radius: 999px; background: var(--red); color: #fff; font-size: 9.5px; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .fab-dispatch {
+    width: 54px; height: 54px; border-radius: 50%; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center; font-size: 20px; position: relative;
+    background: linear-gradient(145deg, color-mix(in srgb, var(--tint) 88%, #fff), var(--tint));
+    color: #fff; box-shadow: 0 10px 24px rgba(123,110,246,0.42), inset 0 1px 0 rgba(255,255,255,0.35);
+    border: 1px solid rgba(255,255,255,0.28);
+  }
+  .fab-dot {
+    position: absolute; top: 5px; right: 5px; width: 10px; height: 10px; border-radius: 50%;
+    background: var(--amber); border: 2px solid var(--phone-bg);
+  }
+
+  /* Chat bubbles */
+  .msg-user {
+    align-self: flex-end; max-width: 82%;
+    background: var(--tint); color: #fff;
+    padding: 9px 12px; border-radius: 18px 18px 5px 18px; font-size: 13px;
+  }
+  .msg-agent {
+    align-self: flex-start; max-width: 94%;
+    font-size: 13px; color: var(--phone-text); padding: 2px 2px;
+  }
+  .msg-agent.low-contrast { color: #787d8b; }
+  .tool-card {
+    background: var(--phone-card); border: 1px solid var(--phone-border);
+    border-radius: 12px; padding: 8px 10px; font-size: 12px; color: var(--phone-sub);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .code-pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+    background: var(--phone-fill); padding: 1px 5px; border-radius: 5px; color: var(--phone-text);
+  }
+
+  /* Composer stacks */
+  .composer-area { padding: 6px 12px 16px; display: flex; flex-direction: column; gap: 7px; flex-shrink: 0; }
+  .composer-box { border-radius: 24px; padding: 10px 12px 9px; display: flex; flex-direction: column; gap: 8px; }
+  .composer-input { font-size: 14px; color: var(--phone-sub); display: flex; align-items: center; justify-content: space-between; }
+  .composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .composer-left { display: flex; align-items: center; gap: 6px; }
+  .composer-right { display: flex; align-items: center; gap: 6px; }
+  .tray-card { border-radius: 18px; padding: 9px 11px; display: flex; flex-direction: column; gap: 7px; }
+  .tray-mismatched { border-radius: 12px; padding: 8px 10px; background: rgba(120,125,140,0.22); border: 1px solid rgba(255,255,255,0.25); }
+
+  /* Sheet inside phone */
+  .sheet-backdrop {
+    flex: 1; display: flex; flex-direction: column; margin-top: 8px;
+    background: var(--phone-bg); border-top-left-radius: 26px; border-top-right-radius: 26px;
+    border-top: 1px solid var(--phone-border); overflow: hidden;
+    box-shadow: 0 -10px 30px rgba(0,0,0,0.35);
+  }
+  .grabber { width: 38px; height: 4px; border-radius: 999px; background: var(--phone-dim); margin: 8px auto 2px; opacity: 0.5; }
+  .seg-bar {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+    background: var(--phone-fill); padding: 3px; border-radius: 10px;
+  }
+  .seg { text-align: center; padding: 5px 4px; border-radius: 8px; font-size: 11.5px; font-weight: 600; color: var(--phone-sub); }
+  .seg.active { background: var(--phone-card-2); color: var(--phone-text); box-shadow: 0 1px 4px rgba(0,0,0,0.2); }
+
+  .summary-strip {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+  }
+  .stat-tile {
+    background: var(--phone-card); border: 1px solid var(--phone-border); border-radius: 12px;
+    padding: 8px 9px;
+  }
+  .stat-k { font-size: 10px; color: var(--phone-sub); text-transform: uppercase; letter-spacing: 0.04em; }
+  .stat-v { font-size: 12.5px; font-weight: 700; margin-top: 2px; }
+
+  .avatar-stack { display: inline-flex; align-items: center; }
+  .avatar-stack .avatar { margin-left: -8px; border: 2px solid var(--phone-bg); }
+  .avatar-stack .avatar:first-child { margin-left: 0; }
+
+  .menu-pop {
+    background: var(--phone-card-2); border: 1px solid var(--phone-glass-hi);
+    border-radius: 14px; padding: 6px; box-shadow: 0 12px 28px rgba(0,0,0,0.45);
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .menu-row {
+    padding: 6px 8px; border-radius: 9px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px;
+  }
+  .menu-row.selected { background: var(--tint-soft); }
+
+  .footer-note {
+    text-align: center; color: var(--page-muted); font-size: 12px; margin-top: 20px;
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <h1>Clubhouse Go — Current vs. Proposed UI Comps</h1>
+    <span>Strategic review (sample data only · iOS 26 Liquid Glass · zero personal info)</span>
+  </div>
+  <nav class="nav-pills" id="nav">
+    <button class="nav-pill active" data-target="all">All 6 Screens</button>
+    <button class="nav-pill" data-target="home">1. Home</button>
+    <button class="nav-pill" data-target="needs-you">2. Needs you</button>
+    <button class="nav-pill" data-target="chat">3. Chat &amp; Composer</button>
+    <button class="nav-pill" data-target="dispatcher">4. Dispatcher</button>
+    <button class="nav-pill" data-target="agent">5. Agent Details &amp; Settings</button>
+    <button class="nav-pill" data-target="settings">6. App Settings</button>
+  </nav>
+  <button class="theme-btn" id="themeToggle">Switch to Light</button>
+</header>
+
+<main class="wrap">
+
+  <!-- ==================== 1. HOME ==================== -->
+  <section class="screen-section" data-screen="home">
+    <div class="sec-head">
+      <div>
+        <h2>1. Home &amp; Root Navigation</h2>
+        <p>Simplifying root navigation from 4 competing tabs + look-alike pill rows to a calm 3-tab bar with a bottom-right Liquid Glass Dispatcher launcher (#805), unified computer filter, and zero frozen-snapshot churn (#837).</p>
+      </div>
+      <div class="issue-tags">
+        <span class="tag">#805</span><span class="tag">#800</span><span class="tag">#837</span><span class="tag">#864</span><span class="tag">#867</span>
+      </div>
+    </div>
+
+    <div class="compare-grid">
+      <!-- CURRENT HOME -->
+      <div class="side">
+        <div class="side-label"><span>Current Clubhouse Go</span><span class="badge-cur">Today</span></div>
+        <div class="phone">
+          <div class="island"></div>
+          <div class="status-bar"><span>9:41</span><span class="status-icons">5G · 100%</span></div>
+          <div class="nav-bar">
+            <div class="glass circle-btn">⚙</div>
+            <div style="display:flex;gap:6px">
+              <div class="glass glass-btn" style="font-size:12px">Review</div>
+              <div class="glass circle-btn">＋</div>
+            </div>
+          </div>
+          <div class="nav-title-lg" style="display:flex;justify-content:space-between;align-items:center">
+            <span>Home</span>
+            <span class="callout-flag">Look-alike pills</span>
+          </div>
+
+          <div class="scroll-body">
+            <div class="chip-row">
+              <span class="chip active">All</span>
+              <span class="chip">Studio Mac</span>
+              <span class="chip">Workstation</span>
+            </div>
+
+            <div class="card-sharp">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px">
+                <strong style="color:var(--amber)">Desktop update ready</strong>
+                <span class="callout-flag">#800 sharp box</span>
+              </div>
+              <div style="color:var(--phone-sub);font-size:11.5px">Clubhouse 0.44 on Studio Mac · Restart required</div>
+            </div>
+
+            <div class="sec-cap"><span>Needs attention (2)</span><span class="callout-flag">Dupes Needs you</span></div>
+            <div class="card">
+              <div class="row">
+                <div class="avatar" style="background:#d97706">A<span class="sdot s-need"></span></div>
+                <div class="row-main">
+                  <div class="row-title">Atlas <span style="font-size:11px;color:var(--amber)">· Approval</span></div>
+                  <div class="row-sub">Run npm test · Checkout API</div>
+                </div>
+                <span class="chev">›</span>
+              </div>
+            </div>
+
+            <div class="sec-cap"><span>Checkout API · Studio Mac</span><span>Recent ⌄</span></div>
+            <div class="card">
+              <div class="row">
+                <div class="avatar" style="background:#6366f1">A<span class="sdot s-work"></span></div>
+                <div class="row-main">
+                  <div class="row-title">Atlas</div>
+                  <div class="row-sub">Working · Updating payment retries…</div>
+                </div>
+                <span class="row-val">2m</span>
+              </div>
+              <div class="row">
+                <div class="avatar" style="background:#0ea5e9">R<span class="sdot s-idle"></span></div>
+                <div class="row-main">
+                  <div class="row-title">River</div>
+                  <div class="row-sub">Idle · Ready on branch fix/webhooks</div>
+                </div>
+                <span class="row-val">14m</span>
+              </div>
+              <div class="row">
+                <div class="avatar" style="background:#64748b">M<span class="sdot s-sleep"></span></div>
+                <div class="row-main">
+                  <div class="row-title">Mira</div>
+                  <div class="row-sub">Sleeping · 2h ago</div>
+                </div>
+                <span class="chev">›</span>
+              </div>
+            </div>
+
+            <div class="sec-cap"><span>Web App · Workstation</span><span>Offline</span></div>
+            <div class="card">
+              <div class="row">
+                <div class="avatar" style="background:#475569">K<span class="sdot s-sleep"></span></div>
+                <div class="row-main">
+                  <div class="row-title">Kite</div>
+                  <div class="row-sub">Desktop unreachable · Retry in Settings</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="tabbar-wrap">
+            <div class="glass tabbar">
+              <div class="tab-item active"><span class="ico">⌂</span><span>Home</span></div>
+              <div class="tab-item"><span class="ico">✦</span><span>Dispatch</span><span class="tab-badge">1</span></div>
+              <div class="tab-item"><span class="ico">📥</span><span>Needs you</span><span class="tab-badge">2</span></div>
+              <div class="tab-item"><span class="ico">⌕</span><span>Search</span></div>
+            </div>
+          </div>
+        </div>
+        <ul class="notes">
+          <li><span class="dot-bad"></span><span><strong>Crowded 4-tab bar:</strong> Dispatch sits as a peer tab, then morphs its own header when working.</span></li>
+          <li><span class="dot-bad"></span><span><strong>Ambiguous pills:</strong> Home's desktop filter pills look identical to Dispatcher switcher pills (#806).</span></li>
+          <li><span class="dot-bad"></span><span><strong>Visual drift:</strong> Sharp dark update banner (#800) clashes with rounded glass chrome; "desktop" vs "computer" wording drifts (#867).</span></li>
+          <li><span class="dot-bad"></span><span><strong>Rebuilds + freeze hack:</strong> Any chat chunk triggers Home invalidation, requiring frozen-snapshot code (#837).</span></li>
+        </ul>
+      </div>
+
+      <!-- PROPOSED HOME -->
+      <div class="side">
+        <div class="side-label"><span>Proposed Clubhouse Go</span><span class="badge-pro">Proposed</span></div>
+        <div class="phone">
+          <div class="island"></div>
+          <div class="status-bar"><span>9:41</span><span class="status-icons">5G · 100%</span></div>
+          <div class="nav-bar">
+            <div class="glass circle-btn">⚙</div>
+            <div class="glass glass-btn" style="font-size:12px">Showing: All ⌄</div>
+            <div class="glass circle-btn">＋</div>
+          </div>
+          <div class="nav-title-lg" style="display:flex;justify-content:space-between;align-items:center">
+            <span>Home</span>
+            <span class="callout-ok">Equatable model</span>
+          </div>
+
+          <div class="scroll-body">
+            <!-- Unified glass notice banner -->
+            <div class="glass" style="border-radius:16px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <div style="display:flex;align-items:center;gap:9px;min-width:0">
+                <span style="font-size:15px;color:var(--amber)">●</span>
+                <div style="min-width:0">
+                  <div style="font-size:12.5px;font-weight:650">2 waiting on you</div>
+                  <div style="font-size:11px;color:var(--phone-sub)">Atlas (approval) · Nova (question)</div>
+                </div>
+              </div>
+              <span class="pill-btn btn-primary">Open</span>
+            </div>
+
+            <div class="sec-cap"><span>Checkout API</span><span>Studio Mac · Connected</span></div>
+            <div class="card">
+              <div class="row">
+                <div class="avatar" style="background:#6366f1">A<span class="sdot s-need"></span></div>
+                <div class="row-main">
+                  <div class="row-title">Atlas</div>
+                  <div class="row-sub">Waiting on you · Run npm test</div>
+                </div>
+                <span class="pill-btn btn-allow" style="font-size:11px">Review</span>
+              </div>
+              <div class="row">
+                <div class="avatar" style="background:#0ea5e9">R<span class="sdot s-idle"></span></div>
+                <div class="row-main">
+                  <div class="row-title">River</div>
+                  <div class="row-sub">Idle · fix/webhooks</div>
+                </div>
+                <span class="row-val">14m</span>
+              </div>
+              <div class="row">
+                <div class="avatar" style="background:#64748b">M<span class="sdot s-sleep"></span></div>
+                <div class="row-main">
+                  <div class="row-title">Mira</div>
+                  <div class="row-sub">Sleeping</div>
+                </div>
+                <span class="row-val">2h</span>
+              </div>
+            </div>
+
+            <div class="sec-cap"><span>Web App</span><span style="color:var(--amber)">Workstation · Offline</span></div>
+            <div class="card">
+              <div class="row">
+                <div class="avatar" style="background:#475569">K<span class="sdot s-sleep"></span></div>
+                <div class="row-main">
+                  <div class="row-title">Kite</div>
+                  <div class="row-sub">Last seen 18m ago</div>
+                </div>
+                <span class="pill-btn btn-sec" style="font-size:11px">Retry</span>
+              </div>
+            </div>
+
+            <div class="sec-cap"><span>Idle projects (3)</span><span>Show ⌄</span></div>
+          </div>
+
+          <div class="tabbar-wrap">
+            <div class="glass tabbar">
+              <div class="tab-item active"><span class="ico">⌂</span><span>Home</span></div>
+              <div class="tab-item"><span class="ico">📥</span><span>Needs you</span><span class="tab-badge">2</span></div>
+              <div class="tab-item"><span class="ico">⌕</span><span>Search</span></div>
+            </div>
+            <div class="fab-dispatch" title="Open Dispatcher (zooms full screen)">✦<span class="fab-dot"></span></div>
+          </div>
+        </div>
+        <ul class="notes">
+          <li><span class="dot-good"></span><span><strong>3-tab bar + Dispatcher FAB (#805):</strong> Home, Needs you, Search; Dispatcher sits bottom-right and zooms full screen from every root tab.</span></li>
+          <li><span class="dot-good"></span><span><strong>Explicit filter menu:</strong> "Showing: All ⌄" replaces look-alike pill rows; zero confusion with Dispatcher switcher.</span></li>
+          <li><span class="dot-good"></span><span><strong>One compact triage pill:</strong> Points to Needs you instead of duplicating full cards; inline Retry on offline computers.</span></li>
+          <li><span class="dot-good"></span><span><strong>No freeze machinery:</strong> Pure Domain <code>HomeProjection</code> emits Equatable sections only on real state changes.</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 2. NEEDS YOU ==================== -->
+  <section class="screen-section" data-screen="needs-you">
+    <div class="sec-head">
+      <div>
+        <h2>2. Needs You (Approvals &amp; Questions Inbox)</h2>
+        <p>One calm triage surface with consistent vocabulary ("Waiting on you"), swipe-to-decide with undo toast in a single GlassEffectContainer, consistent top-left Settings gear (#872), and removal of the redundant Review pager.</p>
+      </div>
+      <div class="issue-tags">
+        <span class="tag">#865</span><span class="tag">#872</span><span class="tag">#822</span><span class="tag">#874</span><span class="tag">R6</span>
+      </div>
+    </div>
+
+    <div class="compare-grid">
+      <!-- CURRENT NEEDS YOU -->
+      <div class="side">
+        <div class="side-label"><span>Current Clubhouse Go</span><span class="badge-cur">Today</span></div>
+        <div class="phone">
+          <div class="island"></div>
+          <div class="status-bar"><span>9:41</span><span class="status-icons">5G · 100%</span></div>
+          <div class="nav-bar">
+            <span class="callout-flag">No Settings gear</span>
+            <div class="glass glass-btn" style="font-size:12px">Review all</div>
+          </div>
+          <div class="nav-title-lg">
+            Needs you
+            <div class="nav-sub">2 requests · Workstation offline</div>
+          </div>
+
+          <div class="scroll-body">
+            <div class="sec-cap"><span>Checkout API</span></div>
+            <div class="card">
+              <div style="padding:11px 12px;display:flex;flex-direction:column;gap:8px">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <div class="avatar sm" style="background:#6366f1">A</div>
+                  <div style="font-weight:650;font-size:13px">Atlas</div>
+                  <span style="font-size:11px;color:var(--phone-sub)">· Permission request</span>
+                </div>
+                <div style="font-size:12.5px">Run shell command: <span class="code-pill">npm test -- --watch=false</span></div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  <span class="pill-btn btn-allow">Allow once</span>
+                  <span class="pill-btn btn-sec">Allow session</span>
+                  <span class="pill-btn btn-deny">Deny</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="sec-cap"><span>Dispatcher · Studio Mac</span></div>
+            <div class="card">
+              <div style="padding:11px 12px;display:flex;flex-direction:column;gap:7px">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <div class="avatar sm" style="background:#7b6ef6">✦</div>
+                  <div style="font-weight:650;font-size:13px">Nova</div>
+                  <span style="font-size:11px;color:var(--amber)">· Input needed</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--phone-sub)">Deploy staging build to TestFlight after checks pass?</div>
+                <div style="display:flex;gap:6px">
+                  <span class="pill-btn btn-sec">Open chat to answer</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="sec-cap"><span>Offline</span><span class="callout-flag">#864 4th wording</span></div>
+            <div class="card" style="padding:10px 12px;background:transparent">
+              <div style="font-size:12.5px;color:var(--phone-sub)">Workstation is not reachable. Its requests show up when it reconnects.</div>
+            </div>
+          </div>
+
+          <!-- Undo toast -->
+          <div style="padding:0 14px 4px">
+            <div class="glass" style="border-radius:999px;padding:7px 10px 7px 14px;display:flex;align-items:center;justify-content:space-between;font-size:12px">
+              <span>✓ Allowing bash for River</span>
+              <span class="glass" style="padding:3px 9px;border-radius:999px;font-weight:650">Undo</span>
+            </div>
+          </div>
+
+          <div class="tabbar-wrap">
+            <div class="glass tabbar">
+              <div class="tab-item"><span class="ico">⌂</span><span>Home</span></div>
+              <div class="tab-item"><span class="ico">✦</span><span>Dispatch</span></div>
+              <div class="tab-item active"><span class="ico">📥</span><span>Needs you</span><span class="tab-badge">2</span></div>
+              <div class="tab-item"><span class="ico">⌕</span><span>Search</span></div>
+            </div>
+          </div>
+        </div>
+        <ul class="notes">
+          <li><span class="dot-bad"></span><span><strong>Settings disappears (#872):</strong> Top-left gear is present on Home/Dispatch but missing on Needs you and Search.</span></li>
+          <li><span class="dot-bad"></span><span><strong>Glass-on-glass undo (#744) &amp; dropped swipes (#822):</strong> Undo button inside glass toast; swipe queue can silently drop on expiry.</span></li>
+          <li><span class="dot-bad"></span><span><strong>Redundant Review pager (R6):</strong> "Review all" duplicates opening the chats directly (+197 SLOC + UI tests).</span></li>
+          <li><span class="dot-bad"></span><span><strong>Wording drift (#865):</strong> Mixes "Needs attention", "Permission request", "Input needed", and "waiting on you".</span></li>
+        </ul>
+      </div>
+
+      <!-- PROPOSED NEEDS YOU -->
+      <div class="side">
+        <div class="side-label"><span>Proposed Clubhouse Go</span><span class="badge-pro">Proposed</span></div>
+        <div class="phone">
+          <div class="island"></div>
+          <div class="status-bar"><span>9:41</span><span class="status-icons">5G · 100%</span></div>
+          <div class="nav-bar">
+            <div class="glass circle-btn">⚙</div>
+            <span class="callout-ok">Settings always here</span>
+          </div>
+          <div class="nav-title-lg">
+            Needs you
+            <div class="nav-sub">2 waiting on you · Swipe to allow or deny</div>
+          </div>
+
+          <div class="scroll-body">
+            <div class="sec-cap"><span>Studio Mac · Checkout API</span></div>
+            <div class="card">
+              <div style="padding:12px;display:flex;flex-direction:column;gap:9px">
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <div class="avatar sm" style="background:#6366f1">A</div>
+                    <strong style="font-size:13.5px">Atlas</strong>
+                    <span style="font-size:11px;color:var(--phone-sub)">2m ago</span>
+                  </div>
+                  <span style="font-size:11px;font-weight:650;color:var(--amber)">Approval</span>
+                </div>
+                <div style="font-size:12.5px">Run <span class="code-pill">npm test -- --watch=false</span></div>
+                <div style="display:flex;gap:7px">
+                  <span class="pill-btn btn-allow" style="flex:1;justify-content:center;padding:7px">Allow</span>
+                  <span class="pill-btn btn-deny" style="flex:1;justify-content:center;padding:7px">Deny</span>
+                  <span class="pill-btn btn-sec" style="padding:7px 10px">Chat ›</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="sec-cap"><span>Studio Mac · Dispatcher</span></div>
+            <div class="card">
+              <div style="padding:12px;display:flex;flex-direction:column;gap:9px">
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <div class="avatar sm" style="background:#7b6ef6">✦</div>
+                    <strong style="font-size:13.5px">Nova</strong>
+                    <span style="font-size:11px;color:var(--phone-sub)">5m ago</span>
+                  </div>
+                  <span style="font-size:11px;font-weight:650;color:var(--cyan)">Question</span>
+                </div>
+                <div style="font-size:12.5px">Deploy staging build to TestFlight after checks pass?</div>
+                <div style="display:flex;gap:7px">
+                  <span class="pill-btn btn-primary" style="flex:1;justify-content:center;padding:7px">Yes, deploy</span>
+                  <span class="pill-btn btn-sec" style="flex:1;justify-content:center;padding:7px">Hold off</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="glass" style="border-radius:14px;padding:9px 12px;display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--phone-sub)">
+              <span>Workstation is offline · Requests sync on reconnect</span>
+              <span style="color:var(--tint);font-weight:650">Retry</span>
+            </div>
+          </div>
+
+          <!-- Clean single glass toast with non-glass Undo button -->
+          <div style="padding:0 14px 4px">
+            <div class="glass" style="border-radius:999px;padding:7px 8px 7px 14px;display:flex;align-items:center;justify-content:space-between;font-size:12px">
+              <span>✓ Allowing bash for River</span>
+              <span class="pill-btn btn-sec" style="padding:4px 10px">Undo</span>
+            </div>
+          </div>
+
+          <div class="tabbar-wrap">
+            <div class="glass tabbar">
+              <div class="tab-item"><span class="ico">⌂</span><span>Home</span></div>
+              <div class="tab-item active"><span class="ico">📥</span><span>Needs you</span><span class="tab-badge">2</span></div>
+              <div class="tab-item"><span class="ico">⌕</span><span>Search</span></div>
+            </div>
+            <div class="fab-dispatch">✦</div>
+          </div>
+        </div>
+        <ul class="notes">
+          <li><span class="dot-good"></span><span><strong>Consistent chrome:</strong> Same top-left Settings gear and bottom-right Dispatcher FAB on every root tab.</span></li>
+          <li><span class="dot-good"></span><span><strong>Inline quick answers:</strong> Both approvals and binary questions answer in one tap, or jump straight to Chat.</span></li>
+          <li><span class="dot-good"></span><span><strong>True Liquid Glass rules:</strong> Non-glass bordered Undo inside a single glass capsule; relayed host attribution fixed (#874).</span></li>
+          <li><span class="dot-good"></span><span><strong>Deterministic DecisionStore:</strong> Pure state machine guarantees swipes commit reliably on timer expiry (#822).</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 3. CHAT & COMPOSER ==================== -->
+  <section class="screen-section" data-screen="chat">
+    <div class="sec-head">
+      <div>
+        <h2>3. Chat &amp; Composer</h2>
+        <p>Eliminating 7-way height computation (#835), 10 scroll owners (#834), cluttered context-window labels in the composer (#933), add-image inside the text box (#932), and low-contrast transcript greys (#749).</p>
+      </div>
+      <div class="issue-tags">
+        <span class="tag">#834</span><span class="tag">#835</span><span class="tag">#745</span><span class="tag">#749</span><span class="tag">#932</span><span class="tag">#933</span>
+      </div>
+    </div>
+
+    <div class="compare-grid">
+      <!-- CURRENT CHAT -->
+      <div class="side">
+        <div class="side-label"><span>Current Clubhouse Go</span><span class="badge-cur">Today</span></div>
+        <div class="phone">
+          <div class="island"></div>
+          <div class="status-bar"><span>9:41</span><span class="status-icons">5G · 100%</span></div>
+          <div class="nav-bar">
+            <div class="glass circle-btn">‹</div>
+            <div style="display:flex;flex-direction:column;align-items:center;gap:2px">
+              <div class="avatar sm" style="background:#6366f1">A<span class="sdot s-work"></span></div>
+              <div class="glass" style="padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:650">Atlas ›</div>
+            </div>
+            <div class="glass glass-btn" style="padding:0 8px"><span style="font-size:11px;color:var(--cyan)">◌</span><span>···</span></div>
+          </div>
+
+          <div class="scroll-body" style="gap:9px">
+            <div class="msg-user">Add exponential backoff to webhook retries and run the test suite.</div>
+            <div class="msg-agent low-contrast">
+              <span class="callout-flag" style="margin-bottom:4px;display:inline-block">#749 system grey</span><br>
+              I updated <span class="code-pill">retryPolicy.ts</span> to cap jittered backoff at 30s and added unit coverage for 429 responses.
+            </div>
+            <div class="tool-card"><span>⚙ Edited retryPolicy.ts (+42 −9)</span><span class="chev">›</span></div>
+            <div class="msg-agent low-contrast">Running the webhook test suite now — waiting on shell approval.</div>
+          </div>
+
+          <!-- Cluttered multi-recipe composer stack -->
+          <div class="composer-area">
+            <div class="tray-mismatched">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+                <strong style="font-size:12px">Approval: npm test</strong>
+                <span class="callout-flag">Different radius/glass</span>
+              </div>
+              <div style="display:flex;gap:6px">
+                <span class="pill-btn btn-allow">Allow</span>
+                <span class="pill-btn btn-deny">Deny</span>
+                <span class="pill-btn btn-sec">Review</span>
+              </div>
+            </div>
+
+            <div class="glass composer-box">
+              <div class="composer-input">
+                <span>Queue a message…</span>
+                <span class="callout-flag">#932 inside box</span>
+              </div>
+              <div class="composer-actions">
+                <div class="composer-left">
+                  <div class="plain-circle">≡</div>
+                  <span style="font-size:10.5px;color:var(--phone-sub);font-family:ui-monospace,monospace">200k · High</span>
+                  <div class="plain-circle" style="font-size:13px">🖼</div>
+                </div>
+                <div class="composer-right">
+                  <div class="stop-circle">■</div>
+                  <div class="send-circle">↱</div>
+                </div>
+              </div>
+              <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--amber)">
+                <span>Working · 0:42</span>
+                <span class="callout-flag">#933 context clutter · #835 jumps</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <ul class="notes">
+          <li><span class="dot-bad"></span><span><strong>Fragile composer layout (#835):</strong> 7 height calculators + activity line cause 51pt jumps (#555) and clipped approval buttons (#543).</span></li>
+          <li><span class="dot-bad"></span><span><strong>Composer clutter (#932, #933):</strong> Context-window label (`200k · High`) and attachment icon crowd the input area.</span></li>
+          <li><span class="dot-bad"></span><span><strong>Scroll fights (#834):</strong> 10 scroll owners cause first-paint jumps (#287, #582) and prefix-trim shifts (#569).</span></li>
+          <li><span class="dot-bad"></span><span><strong>Low contrast &amp; per-chunk re-parse (#749, #828):</strong> Transcript uses un-fitted greys and re-parses full Markdown every token.</span></li>
+        </ul>
+      </div>
+
+      <!-- PROPOSED CHAT -->
+      <div class="side">
+        <div class="side-label"><span>Proposed Clubhouse Go</span><span class="badge-pro">Proposed</span></div>
+        <div class="phone">
+          <div class="island"></div>
+          <div class="status-bar"><span>9:41</span><span class="status-icons">5G · 100%</span></div>
+          <div class="nav-bar">
+            <div class="glass circle-btn">‹</div>
+            <div class="glass" style="padding:5px 12px 5px 6px;border-radius:999px;display:flex;align-items:center;gap:7px">
+              <div class="avatar sm" style="background:#6366f1">A<span class="sdot s-work"></span></div>
+              <div style="line-height:1.15">
+                <div style="font-size:12.5px;font-weight:700">Atlas</div>
+                <div style="font-size:10px;color:var(--cyan)">Working · 0:42</div>
+              </div>
+              <span class="chev">›</span>
+            </div>
+            <div class="glass circle-btn">···</div>
+          </div>
+
+          <div class="scroll-body" style="gap:10px">
+            <div class="msg-user">Add exponential backoff to webhook retries and run the test suite.</div>
+            <div class="msg-agent">
+              I updated <span class="code-pill">retryPolicy.ts</span> to cap jittered backoff at 30s and added unit coverage for 429 responses.
+            </div>
+            <div class="tool-card">
+              <span>⚙ Edited <strong>retryPolicy.ts</strong> (+42 −9)</span>
+              <span class="callout-ok">Fitted contrast</span>
+            </div>
+            <div class="msg-agent">Running the webhook test suite now — waiting on shell approval.</div>
+          </div>
+
+          <!-- Single concentric Liquid Glass family + single Layout allocator -->
+          <div class="composer-area">
+            <div class="glass tray-card" style="border-radius:20px">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <div style="font-size:12.5px;font-weight:650">Allow <span class="code-pill">npm test</span>?</div>
+                <span style="font-size:11px;color:var(--amber);font-weight:600">Approval</span>
+              </div>
+              <div style="display:flex;gap:7px">
+                <span class="pill-btn btn-allow" style="flex:1;justify-content:center;padding:6px">Allow once</span>
+                <span class="pill-btn btn-deny" style="flex:1;justify-content:center;padding:6px">Deny</span>
+                <span class="pill-btn btn-sec" style="padding:6px 10px">Details</span>
+              </div>
+            </div>
+
+            <div class="glass composer-box" style="border-radius:24px">
+              <div class="composer-input" style="padding:2px 4px">
+                <span>Queue a message for Atlas…</span>
+              </div>
+              <div class="composer-actions">
+                <div class="composer-left">
+                  <div class="plain-circle" title="Attach image">＋</div>
+                  <div class="plain-circle" title="Access, Model, Context, Effort">≡</div>
+                </div>
+                <div class="composer-right">
+                  <div class="stop-circle" title="Interrupt turn">■</div>
+                  <div class="send-circle" title="Queue message">↱</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <ul class="notes">
+          <li><span class="dot-good"></span><span><strong>One clean header pill:</strong> Identity + live working timer in one compact glass capsule (zero activity line jitter in the composer!).</span></li>
+          <li><span class="dot-good"></span><span><strong>Uncluttered composer (#932, #933):</strong> Clean two-button left group (<code>＋</code> attach, <code>≡</code> controls), no cramped context string; single concentric glass recipe.</span></li>
+          <li><span class="dot-good"></span><span><strong>One Layout allocator (#835):</strong> Priority order guarantees action row never clips; keyboard-up/AX uses fixed Review-only bar.</span></li>
+          <li><span class="dot-good"></span><span><strong>One scroll owner (#834) + incremental Markdown (#828):</strong> Zero jump on open; smooth streaming at 60/120fps.</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 4. DISPATCHER ==================== -->
+  <section class="screen-section" data-screen="dispatcher">
+    <div class="sec-head">
+      <div>
+        <h2>4. The Dispatcher</h2>
+        <p>Replacing three morphing switcher states (#806) and a cramped middle tab (#805) with a full-screen Liquid Glass zoom view, one constant header switcher pill, stable Settings access, and the Dispatcher's 3 Behavior choices (#934).</p>
+      </div>
+      <div class="issue-tags">
+        <span class="tag">#805</span><span class="tag">#806</span><span class="tag">#642</span><span class="tag">#934</span>
+      </div>
+    </div>
+
+    <div class="compare-grid">
+      <!-- CURRENT DISPATCHER -->
+      <div class="side">
+        <div class="side-label"><span>Current Clubhouse Go</span><span class="badge-cur">Today</span></div>
+        <div class="phone">
+          <div class="island"></div>
+          <div class="status-bar"><span>9:41</span><span class="status-icons">5G · 100%</span></div>
+          <!-- Morphing header (working state swallows Settings into avatar stack) -->
+          <div class="nav-bar">
+            <div style="display:flex;align-items:center;gap:6px">
+              <div class="avatar-stack">
+                <div class="avatar sm" style="background:#0ea5e9">W</div>
+                <div class="avatar sm" style="background:#10b981">M</div>
+              </div>
+              <span class="callout-flag">#806 Settings hidden!</span>
+            </div>
+            <div class="glass" style="padding:3px 10px;border-radius:999px;font-size:12px;font-weight:650">Nova ›</div>
+            <div class="glass circle-btn">···</div>
+          </div>
+
+          <!-- Idle pill row that appears/disappears and shifts transcript -->
+          <div style="padding:0 14px 6px;border-bottom:1px dashed rgba(248,113,113,0.45)">
+            <div class="chip-row" style="align-items:center">
+              <span class="chip active"><span class="avatar sm" style="width:16px;height:16px;background:#4f46e5">N</span> Nova</span>
+              <span class="chip"><span class="avatar sm" style="width:16px;height:16px;background:#0ea5e9">O</span> Orion <span style="width:6px;height:6px;border-radius:50%;background:var(--tint)"></span></span>
+              <span style="font-size:11px;color:var(--phone-dim)">⌃</span>
+            </div>
+            <div style="font-size:10px;color:var(--red);margin-top:2px">▲ Disappears mid-turn, shifting transcript &amp; moving Settings into avatar menu</div>
+          </div>
+
+          <div class="scroll-body">
+            <div class="msg-user">Check if all PRs on Checkout API are green and wake River if any need rebase.</div>
+            <div class="msg-agent">Checking 3 open PRs on Studio Mac. PR #418 needs a rebase onto main; waking River now…</div>
+            <div class="tool-card"><span>⚡ Woke River on Checkout API</span><span class="chev">›</span></div>
+          </div>
+
+          <div class="composer-area">
+            <div class="glass composer-box">
+              <div class="composer-input"><span>Message Nova…</span></div>
+              <div class="composer-actions">
+                <div class="composer-left">
+                  <div class="plain-circle">≡</div>
+                  <span class="callout-flag">#934 raw efforts</span>
+                </div>
+                <div class="composer-right">
+                  <div class="send-circle">↑</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="tabbar-wrap">
+            <div class="glass tabbar">
+              <div class="tab-item"><span class="ico">⌂</span><span>Home</span></div>
+              <div class="tab-item active"><span class="ico">✦</span><span>Dispatch</span></div>
+              <div class="tab-item"><span class="ico">📥</span><span>Needs you</span></div>
+              <div class="tab-item"><span class="ico">⌕</span><span>Search</span></div>
+            </div>
+          </div>
+        </div>
+        <ul class="notes">
+          <li><span class="dot-bad"></span><span><strong>3 competing switcher UIs (#806):</strong> Pill bar when idle, avatar stack when working (swallowing Settings!), none for 1 computer.</span></li>
+          <li><span class="dot-bad"></span><span><strong>Layout jumps:</strong> Transcript shifts vertically every time a turn starts or ends.</span></li>
+          <li><span class="dot-bad"></span><span><strong>Tab bar steals vertical height:</strong> Full tab bar stays below the composer in a chat-first screen.</span></li>
+          <li><span class="dot-bad"></span><span><strong>Wrong controls (#934):</strong> Exposes raw provider effort levels instead of the Dispatcher's 3 Behavior choices.</span></li>
+        </ul>
+      </div>
+
+      <!-- PROPOSED DISPATCHER -->
+      <div class="side">
+        <div class="side-label"><span>Proposed Clubhouse Go</span><span class="badge-pro">Proposed</span></div>
+        <div class="phone">
+          <div class="island"></div>
+          <div class="status-bar"><span>9:41</span><span class="status-icons">5G · 100%</span></div>
+          <div class="nav-bar">
+            <div class="glass circle-btn" title="Close zoom cover">✕</div>
+            <!-- Single constant switcher pill -->
+            <div class="glass" style="padding:5px 12px 5px 6px;border-radius:999px;display:flex;align-items:center;gap:7px">
+              <div class="avatar sm" style="background:#7b6ef6">✦<span class="sdot s-idle"></span></div>
+              <div style="line-height:1.15">
+                <div style="font-size:12.5px;font-weight:700">Nova <span style="font-weight:500;color:var(--phone-sub)">· Studio Mac</span></div>
+              </div>
+              <span style="width:6px;height:6px;border-radius:50%;background:var(--amber)" title="New reply on Orion"></span>
+              <span style="font-size:11px;color:var(--phone-sub)">⌄</span>
+            </div>
+            <div class="glass circle-btn" title="Dispatcher details & settings">···</div>
+          </div>
+
+          <div class="scroll-body">
+            <!-- Popover preview showing the single switcher menu -->
+            <div class="menu-pop" style="width:245px;align-self:center;margin-bottom:2px">
+              <div class="menu-row selected">
+                <div style="display:flex;align-items:center;gap:7px">
+                  <div class="avatar sm" style="background:#7b6ef6">✦</div>
+                  <div><strong>Nova</strong> <span style="color:var(--phone-sub);font-size:11px">on Studio Mac</span></div>
+                </div>
+                <span style="color:var(--tint);font-weight:700">✓</span>
+              </div>
+              <div class="menu-row">
+                <div style="display:flex;align-items:center;gap:7px">
+                  <div class="avatar sm" style="background:#0ea5e9">O</div>
+                  <div><strong>Orion</strong> <span style="color:var(--phone-sub);font-size:11px">on Workstation</span></div>
+                </div>
+                <span style="font-size:10px;font-weight:700;color:var(--amber)">● New</span>
+              </div>
+            </div>
+
+            <div class="msg-user">Check if all PRs on Checkout API are green and wake River if any need rebase.</div>
+            <div class="msg-agent">Checking 3 open PRs on Studio Mac. PR #418 needs a rebase onto main; waking River now…</div>
+            <div class="tool-card"><span>⚡ Woke River on Checkout API</span><span class="chev">›</span></div>
+          </div>
+
+          <div class="composer-area">
+            <div class="glass composer-box" style="border-radius:24px">
+              <div class="composer-input" style="padding:2px 4px"><span>Message Nova…</span></div>
+              <div class="composer-actions">
+                <div class="composer-left">
+                  <div class="plain-circle">＋</div>
+                  <div class="chip subtle" style="padding:5px 10px">Behavior: Balanced ⌄</div>
+                </div>
+                <div class="composer-right">
+                  <div class="send-circle">↑</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <ul class="notes">
+          <li><span class="dot-good"></span><span><strong>Full-screen Liquid Glass zoom (#805):</strong> Opens from the bottom-right FAB with <code>.navigationTransition(.zoom)</code>; full vertical room for chat, no bottom tab bar.</span></li>
+          <li><span class="dot-good"></span><span><strong>One switcher, zero jumps (#806):</strong> Header pill stays identical height whether idle or working; amber dot flags unread replies on other computers.</span></li>
+          <li><span class="dot-good"></span><span><strong>Behavior choices (#934):</strong> Shows the Dispatcher's 3 real Behavior choices (Quick / Balanced / Deep) instead of raw provider effort strings.</span></li>
+          <li><span class="dot-good"></span><span><strong>Deletes ~250 SLOC:</strong> Removes <code>CompanionDispatcherChips</code> collapse state, avatar-stack menu, and 5-appearance chip tests.</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 5. AGENT DETAILS & SETTINGS ==================== -->
+  <section class="screen-section" data-screen="agent">
+    <div class="sec-head">
+      <div>
+        <h2>5. Agent Details &amp; Settings</h2>
+        <p>Merging three overlapping surfaces ("Agent details" sheet, "Agent settings" sheet, and "Conversation details" menu section — #872) into one clean Agent Sheet with a live summary strip, Access persistence (#877), and Codex execution policy (#760).</p>
+      </div>
+      <div class="issue-tags">
+        <span class="tag">#872</span><span class="tag">#748</span><span class="tag">#760</span><span class="tag">#866</span><span class="tag">#877</span>
+      </div>
+    </div>
+
+    <div class="compare-grid">
+      <!-- CURRENT AGENT SHEETS -->
+      <div class="side">
+        <div class="side-label"><span>Current: 2 Separate Sheets + Menu</span><span class="badge-cur">Today</span></div>
+        <div class="phone">
+          <div class="island"></div>
+          <div class="status-bar"><span>9:41</span><span class="status-icons">5G · 100%</span></div>
+          <div class="sheet-backdrop">
+            <div class="grabber"></div>
+            <div class="nav-bar">
+              <div class="plain-circle">✕</div>
+              <div style="font-weight:700;font-size:15px">Atlas</div>
+              <span class="callout-flag">2 sheets!</span>
+            </div>
+
+            <div class="scroll-body">
+              <div class="card">
+                <div class="row"><div class="row-main"><div class="row-title">Status</div></div><span class="row-val">Working</span></div>
+              </div>
+
+              <div class="sec-cap"><span>RUNS ON</span></div>
+              <div class="card">
+                <div class="row"><div class="row-main"><div class="row-title">CLI</div></div><span class="row-val">Codex</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Runtime</div></div><span class="row-val">v0.94</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Model</div></div><span class="row-val">gpt-5-codex</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Effort</div></div><span class="row-val">High</span></div>
+              </div>
+
+              <div class="sec-cap"><span>WORKSPACE</span></div>
+              <div class="card">
+                <div class="row"><div class="row-main"><div class="row-title">Branch</div></div><span class="row-val" style="font-family:ui-monospace,monospace;font-size:11.5px">atlas/retries</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Worktree</div></div><span class="row-val">.clubhouse/agents/atlas</span></div>
+              </div>
+
+              <div class="sec-cap"><span>ACCESS (read-only here)</span></div>
+              <div class="card">
+                <div class="row"><div class="row-main"><div class="row-title">Access</div></div><span class="row-val" style="color:var(--amber)">Auto</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Auto-sleep</div></div><span class="row-val">30 min</span></div>
+              </div>
+
+              <div class="card">
+                <div class="row">
+                  <div class="row-main"><div class="row-title" style="color:var(--tint)">≡ Agent settings (pushes 2nd form)</div></div>
+                  <span class="chev">›</span>
+                </div>
+              </div>
+              <div style="font-size:11px;color:var(--red);padding:0 4px">
+                Same agent also has a separate "Agent settings" sheet from long-press + "Conversation details" inside chat menu (#872).
+              </div>
+            </div>
+          </div>
+        </div>
+        <ul class="notes">
+          <li><span class="dot-bad"></span><span><strong>3 duplicate destinations (#872):</strong> "Agent details" sheet, "Agent settings" sheet (both titled with the agent's name!), and "Conversation details" in the chat menu.</span></li>
+          <li><span class="dot-bad"></span><span><strong>Split read vs write:</strong> You read Access/Model/Effort in Details, then push into a 1,119-line Settings form to change them.</span></li>
+          <li><span class="dot-bad"></span><span><strong>Inconsistent sheets (#748):</strong> Close/Confirm built 4 different ways across 33 sheets; few detents; opaque half-height backgrounds.</span></li>
+          <li><span class="dot-bad"></span><span><strong>Inconsistent Wake/Sleep (#866):</strong> Labels, icons, and confirmations differ by entry point.</span></li>
+        </ul>
+      </div>
+
+      <!-- PROPOSED AGENT SHEET -->
+      <div class="side">
+        <div class="side-label"><span>Proposed: One Unified Agent Sheet</span><span class="badge-pro">Proposed</span></div>
+        <div class="phone">
+          <div class="island"></div>
+          <div class="status-bar"><span>9:41</span><span class="status-icons">5G · 100%</span></div>
+          <div class="sheet-backdrop">
+            <div class="grabber"></div>
+            <div class="nav-bar">
+              <div class="plain-circle">✕</div>
+              <div style="font-weight:700;font-size:15px">Atlas</div>
+              <span class="pill-btn btn-primary" style="padding:5px 12px">Save</span>
+            </div>
+
+            <div class="scroll-body">
+              <!-- Compact identity + lifecycle bar -->
+              <div class="card" style="padding:11px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px">
+                <div style="display:flex;align-items:center;gap:10px">
+                  <div class="avatar" style="background:#6366f1">A<span class="sdot s-work"></span></div>
+                  <div>
+                    <div style="font-weight:700;font-size:14px">Atlas</div>
+                    <div style="font-size:11.5px;color:var(--phone-sub)">Checkout API · Studio Mac</div>
+                  </div>
+                </div>
+                <span class="pill-btn btn-sec">☾ Sleep</span>
+              </div>
+
+              <!-- Live summary strip -->
+              <div class="summary-strip">
+                <div class="stat-tile"><div class="stat-k">CLI</div><div class="stat-v">Codex</div></div>
+                <div class="stat-tile"><div class="stat-k">Context</div><div class="stat-v">200k</div></div>
+                <div class="stat-tile"><div class="stat-k">MCP</div><div class="stat-v" style="color:var(--green)">3 active</div></div>
+              </div>
+
+              <div class="sec-cap"><span>CONTROLS &amp; EXECUTION POLICY</span></div>
+              <div class="card">
+                <div class="row">
+                  <div class="row-main"><div class="row-title">Model &amp; Effort</div><div class="row-sub">gpt-5-codex · High</div></div>
+                  <span class="chev">›</span>
+                </div>
+                <div class="row">
+                  <div class="row-main"><div class="row-title">Access</div><div class="row-sub">Persist for this agent</div></div>
+                  <span class="row-val" style="color:var(--amber);font-weight:600">Auto ⌄</span>
+                </div>
+                <div class="row">
+                  <div class="row-main"><div class="row-title">Sandbox</div><div class="row-sub">Independent Codex override</div></div>
+                  <span class="row-val">Workspace ⌄</span>
+                </div>
+                <div class="row">
+                  <div class="row-main"><div class="row-title">Approval policy</div></div>
+                  <span class="row-val">On request ⌄</span>
+                </div>
+              </div>
+
+              <div class="sec-cap"><span>WORKSPACE &amp; RUNTIME</span></div>
+              <div class="card">
+                <div class="row">
+                  <div class="row-main"><div class="row-title">Branch</div></div>
+                  <span class="row-val" style="font-family:ui-monospace,monospace;font-size:11.5px">atlas/retries</span>
+                </div>
+                <div class="row">
+                  <div class="row-main"><div class="row-title">MCP servers</div></div>
+                  <span class="row-val">clubhouse, github, linear ›</span>
+                </div>
+                <div class="row">
+                  <div class="row-main"><div class="row-title">Git changes</div></div>
+                  <span class="row-val">+42 −9 (2 files)</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <ul class="notes">
+          <li><span class="dot-good"></span><span><strong>One Agent Sheet, everywhere (#872):</strong> Tapping header pill, chat menu, or row long-press opens one unified sheet (read-only rows automatically when durable settings aren't applicable).</span></li>
+          <li><span class="dot-good"></span><span><strong>Compact summary strip:</strong> CLI, Context, and MCP status visible at a glance without 12 rows of boilerplate.</span></li>
+          <li><span class="dot-good"></span><span><strong>Full Codex &amp; Access parity (#760, #877):</strong> Explicit Sandbox, Approval Policy, and Persist-for-agent scope with optimistic <code>expectedState</code>.</span></li>
+          <li><span class="dot-good"></span><span><strong>Domain form model (#841):</strong> Save/dirty/validation logic moves to Linux-tested Core package; ~450 View SLOC deleted.</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 6. APP SETTINGS ==================== -->
+  <section class="screen-section" data-screen="settings">
+    <div class="sec-head">
+      <div>
+        <h2>6. App Settings</h2>
+        <p>Unifying vocabulary ("Computers", "This device" — #867), making Settings reachable from every root tab (#872), and pruning low-value admin/diagnostic bloat (OTLP collector, Diagnostics share, desktop-only editors) from the phone.</p>
+      </div>
+      <div class="issue-tags">
+        <span class="tag">#867</span><span class="tag">#872</span><span class="tag">#817</span><span class="tag">R4</span><span class="tag">R5</span><span class="tag">R12</span>
+      </div>
+    </div>
+
+    <div class="compare-grid">
+      <!-- CURRENT SETTINGS -->
+      <div class="side">
+        <div class="side-label"><span>Current Clubhouse Go</span><span class="badge-cur">Today</span></div>
+        <div class="phone">
+          <div class="island"></div>
+          <div class="status-bar"><span>9:41</span><span class="status-icons">5G · 100%</span></div>
+          <div class="sheet-backdrop">
+            <div class="grabber"></div>
+            <div class="nav-bar">
+              <div class="plain-circle">✕</div>
+              <div style="font-weight:700;font-size:15px">Settings</div>
+              <div style="width:34px"></div>
+            </div>
+
+            <div class="scroll-body" style="gap:8px">
+              <div class="sec-cap"><span>DESKTOPS</span><span class="callout-flag">#867 wording</span></div>
+              <div class="card">
+                <div class="row"><div class="row-main"><div class="row-title">Studio Mac</div></div><span class="row-val" style="color:var(--green)">Connected ›</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Workstation</div></div><span class="row-val">Offline ›</span></div>
+                <div class="row"><div class="row-main"><div class="row-title" style="color:var(--tint)">＋ Pair another desktop</div></div></div>
+              </div>
+
+              <div class="sec-cap"><span>AGENTS</span><span class="callout-flag">R12 admin sprawl</span></div>
+              <div class="card">
+                <div class="row"><div class="row-main"><div class="row-title">Plan limits &amp; usage</div></div><span class="chev">›</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Helper presets (Studio Mac)</div></div><span class="chev">›</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Nova on Studio Mac</div></div><span class="row-val">On ›</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Orion on Workstation</div></div><span class="row-val">On ›</span></div>
+              </div>
+
+              <div class="sec-cap"><span>THIS PHONE (even on iPad!)</span></div>
+              <div class="card">
+                <div class="row"><div class="row-main"><div class="row-title">HTML remote permissions</div></div><span class="chev">›</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Fold idle projects</div></div><span class="row-val">7 days ›</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Name on desktops</div></div><span class="row-val">My iPhone ›</span></div>
+              </div>
+
+              <div class="sec-cap"><span>ADVANCED</span><span class="callout-flag">R4/R5 OTel bloat</span></div>
+              <div class="card">
+                <div class="row"><div class="row-main"><div class="row-title">Connection diagnostics &amp; OTLP</div></div><span class="chev">›</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Direct connection</div></div><span class="chev">›</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <ul class="notes">
+          <li><span class="dot-bad"></span><span><strong>Terminology mismatch (#867):</strong> "Desktops" vs desktop app's "Computers"; "This phone" even on iPad; 460 mixed strings.</span></li>
+          <li><span class="dot-bad"></span><span><strong>Desktop-admin bloat:</strong> Full Helper Presets editor, OTLP collector pump + OpenTelemetry SDK (~1,206 SLOC), and static "Direct connection" info page.</span></li>
+          <li><span class="dot-bad"></span><span><strong>Deep nesting:</strong> Group projects, desktop updates, and unpairing are buried 2–3 levels down.</span></li>
+        </ul>
+      </div>
+
+      <!-- PROPOSED SETTINGS -->
+      <div class="side">
+        <div class="side-label"><span>Proposed Clubhouse Go</span><span class="badge-pro">Proposed</span></div>
+        <div class="phone">
+          <div class="island"></div>
+          <div class="status-bar"><span>9:41</span><span class="status-icons">5G · 100%</span></div>
+          <div class="sheet-backdrop">
+            <div class="grabber"></div>
+            <div class="nav-bar">
+              <div class="plain-circle">✕</div>
+              <div style="font-weight:700;font-size:15px">Settings</div>
+              <div style="width:34px"></div>
+            </div>
+
+            <div class="scroll-body" style="gap:9px">
+              <div class="sec-cap"><span>COMPUTERS</span><span class="callout-ok">Matches desktop</span></div>
+              <div class="card">
+                <div class="row">
+                  <div class="row-main"><div class="row-title">Studio Mac</div><div class="row-sub">Direct LAN · Remembered</div></div>
+                  <span style="font-size:11.5px;color:var(--green);font-weight:600">Connected ›</span>
+                </div>
+                <div class="row">
+                  <div class="row-main"><div class="row-title">Workstation</div><div class="row-sub">Tailscale · Last seen 18m ago</div></div>
+                  <span style="font-size:11.5px;color:var(--amber);font-weight:600">Offline ›</span>
+                </div>
+                <div class="row">
+                  <div class="row-main"><div class="row-title" style="color:var(--tint)">＋ Pair another computer</div></div>
+                </div>
+              </div>
+
+              <div class="sec-cap"><span>DISPATCHER &amp; USAGE</span></div>
+              <div class="card">
+                <div class="row">
+                  <div class="row-main"><div class="row-title">Usage &amp; plan limits</div><div class="row-sub">Claude 42% · Codex 18% · Antigravity OK</div></div>
+                  <span class="chev">›</span>
+                </div>
+                <div class="row">
+                  <div class="row-main"><div class="row-title">Dispatchers</div><div class="row-sub">Nova, Orion active</div></div>
+                  <span class="chev">›</span>
+                </div>
+              </div>
+
+              <div class="sec-cap"><span>THIS DEVICE</span></div>
+              <div class="card">
+                <div class="row"><div class="row-main"><div class="row-title">Device name</div></div><span class="row-val">My iPhone ›</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Fold idle projects</div></div><span class="row-val">After 7 days ›</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">Appearance</div></div><span class="row-val">Follow computer ›</span></div>
+              </div>
+
+              <div class="sec-cap"><span>SUPPORT</span></div>
+              <div class="card">
+                <div class="row"><div class="row-main"><div class="row-title">Send feedback</div><div class="row-sub">Shake to report · On</div></div><span class="chev">›</span></div>
+                <div class="row"><div class="row-main"><div class="row-title">About Clubhouse Go</div></div><span class="row-val">v1.0 ›</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <ul class="notes">
+          <li><span class="dot-good"></span><span><strong>One vocabulary (#867):</strong> "Computers" and "This device" match Clubhouse desktop everywhere (iPhone &amp; iPad).</span></li>
+          <li><span class="dot-good"></span><span><strong>At-a-glance Usage summary:</strong> Generic per-CLI quota summary (#919) right on the row; desktop-admin preset editing stays on desktop.</span></li>
+          <li><span class="dot-good"></span><span><strong>Zero telemetry bloat (#817, R4, R5):</strong> Drops OpenTelemetry SDK + OTLP exporter + Diagnostics settings (~1,000+ SLOC &amp; 1 external SwiftPM dep).</span></li>
+          <li><span class="dot-good"></span><span><strong>Clear Computer detail page:</strong> Connection status, unpair/revoke (#876), and group projects live cleanly under each computer.</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <div class="footer-note">
+    Clubhouse Go Strategic Remake Review · Self-contained HTML/CSS mockup · All names, projects, and metrics in screens are synthetic sample data.
+  </div>
+</main>
+
+<script>
+  const nav = document.getElementById('nav');
+  const sections = [...document.querySelectorAll('.screen-section')];
+  nav.addEventListener('click', (e) => {
+    const btn = e.target.closest('.nav-pill');
+    if (!btn) return;
+    nav.querySelectorAll('.nav-pill').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    const target = btn.dataset.target;
+    sections.forEach(s => {
+      s.classList.toggle('hidden', target !== 'all' && s.dataset.screen !== target);
+    });
+  });
+
+  const themeBtn = document.getElementById('themeToggle');
+  themeBtn.addEventListener('click', () => {
+    const html = document.documentElement;
+    const next = html.dataset.theme === 'dark' ? 'light' : 'dark';
+    html.dataset.theme = next;
+    themeBtn.textContent = next === 'dark' ? 'Switch to Light' : 'Switch to Dark';
+  });
+</script>
+</body>
+</html>
