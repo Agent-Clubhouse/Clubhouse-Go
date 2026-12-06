@@ -6,7 +6,9 @@ from pathlib import Path
 import re
 import subprocess
 
-ROOTS = ("Annex/Annex/Companion/Domain/", "Annex/Annex/Transport/")
+ROOTS = ("Annex/Annex/Companion/Domain/", "Annex/Annex/Companion/Adapters/", "Annex/Annex/Transport/")
+SCOPE = "scripts/ci/linux/scope.json"
+LITERAL_RE = re.compile(r'(#{0,})("""|")')
 
 
 def code(source):
@@ -31,7 +33,7 @@ def code(source):
                 else:
                     i += 1
         else:
-            literal = re.match(r'(#{0,})("""|")', source[i:])
+            literal = LITERAL_RE.match(source, i)
             if not literal:
                 i += 1
                 continue
@@ -76,30 +78,37 @@ def top_types(text):
     return found
 
 
-def violations(root, added):
+def violations(root, added, changed=None):
     root = Path(root)
-    scope = json.loads((root / "scripts/ci/linux/scope.json").read_text())
+    added = set(added)
+    changed = set(added if changed is None else changed)
+    if not any(path.endswith(".swift") or path == SCOPE for path in changed):
+        return []
+    scope = json.loads((root / SCOPE).read_text())
     scoped = {path for key in ("sources", "adapters", "transport_sources") for path in scope.get(key, [])}
     texts = {p.relative_to(root).as_posix(): code(p.read_text())
              for prefix in ROOTS for p in (root / prefix).rglob("*.swift")}
+    types = {path: top_types(text) for path, text in texts.items()}
     owners = {}
-    for path, text in texts.items():
-        for symbol in top_types(text):
+    for path, symbols in types.items():
+        for symbol in symbols:
             owners.setdefault(symbol, set()).add(path)
     findings = []
-    for path in sorted(set(added) - scoped):
-        if path not in texts:
+    scope_changed = SCOPE in changed
+    for caller in sorted(scoped):
+        text = texts.get(caller)
+        if text is None:
             continue
-        for symbol in sorted(top_types(texts[path])):
-            if len(owners[symbol]) != 1:
-                continue
-            for caller in sorted(scoped):
-                text = texts.get(caller)
-                if text is None and (root / caller).is_file():
-                    text = code((root / caller).read_text())
-                match = re.search(r"\b" + re.escape(symbol) + r"\b", text or "")
+        # Changed callers must close over existing files too (#920). New files
+        # must also be checked against unchanged callers (#927 extraction).
+        candidates = set(texts) - scoped if scope_changed or caller in changed else added - scoped
+        for path in sorted(candidates):
+            for symbol in sorted(types.get(path, set())):
+                if len(owners[symbol]) != 1:
+                    continue
+                match = re.search(r"\\b" + re.escape(symbol) + r"\\b", text)
                 if match:
-                    findings.append((caller, text.count("\n", 0, match.start()) + 1, symbol, path))
+                    findings.append((caller, text.count("\\n", 0, match.start()) + 1, symbol, path))
     return findings
 
 
@@ -111,11 +120,11 @@ def main():
     added = subprocess.check_output(
         ["git", "diff", "--name-only", "--diff-filter=A", "-z", args.base, "HEAD"],
         cwd=args.root).decode().split("\0")
-    findings = violations(args.root, added)
+    changed = subprocess.check_output(\n        ["git", "diff", "--name-only", "-z", args.base, "HEAD"],\n        cwd=args.root).decode().split("\\0")\n    findings = violations(args.root, added, changed)
     for caller, line, symbol, owner in findings:
-        print(f"::error file={caller},line={line}::{symbol} is declared in new unscoped file {owner}. "
+        print(f"::error file={caller},line={line}::{symbol} is declared in unscoped file {owner}. "
               "Add its portable file to scripts/ci/linux/scope.json, or keep Darwin-only use conditional.")
-    print(f"Linux scope dependency check: {len(findings)} missing new-file dependencies")
+    print(f"Linux scope dependency check: {len(findings)} missing dependencies")
     return bool(findings)
 
 
