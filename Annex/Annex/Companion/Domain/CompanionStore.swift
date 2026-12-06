@@ -431,7 +431,7 @@ import Observation
         return confirmedFileStats[scope] ?? []
     }
     func retireFileStatScope(_ scope: CompanionFileStatScope) {
-        fileStatWork.removeValue(forKey: scope)?.worker?.cancel()
+        if let work = fileStatWork.removeValue(forKey: scope) { work.worker?.cancel(); work.queuedWorker?.cancel() }
         if confirmedFileStats[scope] != nil { confirmedFileStats[scope] = nil }
     }
     /// Visible-row leases share one bounded worker. Cached returns have no debounce or writes.
@@ -451,27 +451,45 @@ import Observation
         let lease = UUID()
         fileStatWork[scope]?.lastUsed = fileStatClock
         fileStatWork[scope]?.requests[lease] = paths
-        if fileStatWork[scope]?.worker == nil {
-            let generation = fileStatWork[scope]!.generation
-            fileStatWork[scope]?.worker = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-                await self?.performFileStats(in: scope, generation: generation)
-            }
-        }
-        let worker = fileStatWork[scope]?.worker
+        scheduleFileStats(in: scope)
         await withTaskCancellationHandler {
-            await worker?.value
+            // A generation event can queue one new demand while this lease is
+            // mounted. Join that demand too; replies themselves schedule nothing.
+            while fileStatWork[scope]?.requests[lease] != nil,
+                  let worker = fileStatWork[scope]?.queuedWorker ?? fileStatWork[scope]?.worker {
+                await worker.value
+                if Task.isCancelled { break }
+            }
         } onCancel: { [self] in
-            // Capture the Sendable actor reference, not a shared mutable weak-capture slot.
             Task { @MainActor [weak self] in self?.releaseFileStatLease(lease, in: scope) }
         }
         releaseFileStatLease(lease, in: scope)
     }
-    private func invalidateMissingFileStats(_ paths: Set<String>, target: CompanionTarget) {
-        guard !paths.isEmpty else { return }
-        for scope in Array(fileStatWork.keys) where scope.target == target {
-            fileStatWork[scope]?.cache.invalidateMissing(paths)
+    private func advanceFileStats(for target: CompanionTarget) {
+        for scope in Array(fileStatWork.keys) where scope.target == target && scope.sessionID == conversation(for: target).sessionID {
+            fileStatWork[scope]?.cache.advanceRevision()
+            scheduleFileStats(in: scope)
         }
+    }
+    private func scheduleFileStats(in scope: CompanionFileStatScope) {
+        guard let work = fileStatWork[scope], !work.requests.isEmpty, work.queuedWorker == nil else { return }
+        if work.worker != nil && work.workerRevision == work.cache.revision { return }
+        let previous = work.worker
+        let generation = work.generation
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard let self, self.fileStatWork[scope]?.generation == generation,
+                  let queued = self.fileStatWork[scope]?.queuedWorker else { return }
+            self.fileStatWork[scope]?.worker = queued
+            self.fileStatWork[scope]?.queuedWorker = nil
+            self.fileStatWork[scope]?.workerID = id
+            let revision = self.fileStatWork[scope]!.cache.revision
+            self.fileStatWork[scope]?.workerRevision = revision
+            await self.performFileStats(in: scope, generation: generation, workerID: id, revision: revision)
+        }
+        fileStatWork[scope]?.queuedWorker = task
     }
     private static func filePaths(in items: [CompanionTimelineItem], completed: Bool) -> Set<String> {
         Set(items.flatMap { item -> [String] in
@@ -499,25 +517,31 @@ import Observation
     }
     private func reconcileFileStatsAfterHistory(_ previous: [CompanionTimelineItem], target: CompanionTarget, replacement: Bool = true) {
         let items = conversation(for: target).items
-        let previouslyCompleted = Set(previous.compactMap { item -> String? in
-            guard case .tool(let tool) = item, tool.state == .completed else { return nil }
-            return item.id
-        })
-        let newlyCompleted = items.filter { !previouslyCompleted.contains($0.id) }
-        let paths = Self.filePaths(in: newlyCompleted, completed: true)
-        for scope in Array(fileStatWork.keys) where scope.target == target && scope.sessionID == conversation(for: target).sessionID {
-            if replacement {
-                fileStatWork[scope]?.cache.retirePendingForHistoryReplacement()
-                fileStatWork[scope]?.cache.invalidateProvisionalMissing()
+        if replacement || Self.fileStatToolsChanged(previous, items) { advanceFileStats(for: target) }
+    }
+    private static func fileStatToolsChanged(_ previous: [CompanionTimelineItem], _ next: [CompanionTimelineItem]) -> Bool {
+        let old = Dictionary(previous.compactMap { item -> (String, CompanionTool)? in
+            guard case .tool(let tool) = item else { return nil }; return (tool.id, tool)
+        }, uniquingKeysWith: { _, newer in newer })
+        for item in next {
+            guard case .tool(let tool) = item else { continue }
+            if tool.state == .completed && old[tool.id]?.state != .completed { return true }
+            if tool.state == .running {
+                let before = old[tool.id].map { Self.filePaths(in: [.tool($0)], completed: false) } ?? []
+                if before != Self.filePaths(in: [item], completed: false) { return true }
             }
-            fileStatWork[scope]?.cache.invalidateMissing(paths)
         }
+        return false
     }
     private func releaseFileStatLease(_ lease: UUID, in scope: CompanionFileStatScope) {
         guard fileStatWork[scope]?.requests.removeValue(forKey: lease) != nil else { return }
         if fileStatWork[scope]?.requests.isEmpty == true {
             fileStatWork[scope]?.worker?.cancel()
+            fileStatWork[scope]?.queuedWorker?.cancel()
             fileStatWork[scope]?.worker = nil
+            fileStatWork[scope]?.queuedWorker = nil
+            fileStatWork[scope]?.workerID = nil
+            fileStatWork[scope]?.workerRevision = nil
             if var work = fileStatWork[scope] {
                 work.cache.cancel(generation: work.generation)
                 work.generation = work.cache.begin()
@@ -525,23 +549,24 @@ import Observation
             }
         }
     }
-    private func performFileStats(in scope: CompanionFileStatScope, generation: UUID) async {
+    private func performFileStats(in scope: CompanionFileStatScope, generation: UUID, workerID: UUID, revision: UInt64) async {
         defer {
-            if fileStatWork[scope]?.generation == generation { fileStatWork[scope]?.worker = nil }
+            if fileStatWork[scope]?.workerID == workerID {
+                fileStatWork[scope]?.worker = nil
+                fileStatWork[scope]?.workerID = nil
+                fileStatWork[scope]?.workerRevision = nil
+            }
         }
         while !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation {
             let paths = fileStatWork[scope]?.requests.values.flatMap { $0 } ?? []
-            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation) ?? []
+            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation, revision: revision) ?? []
             guard !batch.isEmpty else { return }
             let authority = fileStatWork[scope]?.cache.authority(for: batch) ?? [:]
             let confirmed: Set<String>
             do { confirmed = try await service.statFiles(batch, target: scope.target) }
             catch { confirmed = [] } // unavailable remains plain text, without retry storms
             guard !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation else { return }
-            let current = conversation(for: scope.target)
-            let pendingWrites = scope.sessionID == current.sessionID ? Self.filePaths(in: current.items, completed: false) : []
-            fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation, authority: authority,
-                                               provisional: pendingWrites)
+            fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation, authority: authority)
             let next = fileStatWork[scope]?.cache.confirmedPaths ?? []
             if (confirmedFileStats[scope] ?? []) != next { confirmedFileStats[scope] = next }
         }
@@ -2359,21 +2384,14 @@ import Observation
             default: nil
             }
             let previousRevision = (assistant ?? tool).flatMap { conversations[$0.0]?.itemsRevision }
-            let completedFiles: (CompanionTarget, Set<String>)? = {
-                guard case .upsert(let target, .tool(let incoming), _) = event, incoming.state == .completed,
-                      !conversation(for: target).items.contains(where: {
-                          if case .tool(let old) = $0 { return old.id == incoming.id && old.state == .completed }
-                          return false
-                      }) else { return nil }
-                let paths = CompanionContentReference.references(in: .tool(incoming)).flatMap { reference -> [String] in
-                    guard case .file = reference else { return [] }
-                    return reference.statPaths()
-                }
-                return (target, Set(paths))
+            let statToolChange: CompanionTarget? = {
+                guard case .upsert(let target, .tool(let incoming), _) = event,
+                      Self.fileStatToolsChanged(conversation(for: target).items, [.tool(incoming)]) else { return nil }
+                return target
             }()
             let selectedHostBefore: CompanionHost?? = if case .hosts = event { .some(selection.flatMap(host(for:))) } else { nil }
             applyEvent(event)
-            if let (target, paths) = completedFiles { invalidateMissingFileStats(paths, target: target) }
+            if let target = statToolChange { advanceFileStats(for: target) }
             if case .some(let before) = selectedHostBefore, let after = selection.flatMap(host(for:)),
                (after.canReadHistory && before?.canReadHistory != true) || (after.connection.canOperate && before?.connection.canOperate != true) {
                 reloadSelectionIfStale()

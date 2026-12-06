@@ -55,7 +55,8 @@ import Testing
         await store.requestFileStats([path], in: scope)
         #expect(!store.confirmedFilePaths(in: scope).contains(path))
         await store.requestFileStats([path], in: scope)
-        #expect(service.requests.count == 1, "Pending writes must not trigger retries on render")
+        let beforeRecovery = missingPredatesTool ? 2 : 1
+        #expect(service.requests.count == beforeRecovery, "A running write changes the generation once; re-rendering does not retry")
         service.missingPaths.remove(path)
         tool.state = .completed
         let mention = CompanionTimelineItem.message(.init(id: "later", role: .assistant, text: path))
@@ -70,7 +71,7 @@ import Testing
         #expect(store.fileStatScope(for: target) == scope, "Recovery must exercise the same-session cache")
         await store.requestFileStats([path], in: scope)
         #expect(store.confirmedFilePaths(in: scope).contains(path), "Authoritative recovery must retire the pre-write missing result")
-        #expect(service.requests.count == 2)
+        #expect(service.requests.count == beforeRecovery + 1)
         store.shutdown()
     }
 
@@ -103,7 +104,9 @@ import Testing
         #expect(service.requests.filter { $0.contains(path) }.count == 2, "The pre-write miss must be fenced and freshly checked")
         #expect(service.requests.filter { $0.contains(other) }.count == 1, "A retired positive reply is good news and must not be fetched again")
         await store.requestFileStats([oldMissing, "already-confirmed.md"], in: scope)
-        #expect(service.requests.filter { $0.contains(oldMissing) }.count == 1, "Older durable negatives remain cached")
+        #expect(service.requests.filter { $0.contains(oldMissing) }.count == 2, "An older miss is rechecked once in the new generation")
+        await store.requestFileStats([oldMissing], in: scope)
+        #expect(service.requests.filter { $0.contains(oldMissing) }.count == 2, "The same generation never retries a missing answer")
         #expect(service.requests.filter { $0.contains("already-confirmed.md") }.count == 1, "Confirmed positives survive replacement without another stat")
         store.shutdown()
     }

@@ -111,81 +111,74 @@ import Testing
     }
 }
 
-@Test func fileCompletionInvalidatesOnlyItsMissingAnswers() throws {
+@Test func aNewGenerationStalesMissesButKeepsConfirmedAnswers() {
     var cache = CompanionFileStatCache()
-    let generation = cache.begin()
-    let paths = cache.nextBatch(["created.md", "unrelated.md", "confirmed.md"], generation: generation)
-    cache.complete(paths, confirmed: ["confirmed.md"], generation: generation)
-    let invalidated = cache.invalidateMissing(["created.md"])
-    #expect(invalidated)
-    let fresh = generation
+    let owner = cache.begin()
+    let paths = cache.nextBatch(["created.md", "unrelated.md", "confirmed.md"], generation: owner, now: 0)
+    cache.complete(paths, confirmed: ["confirmed.md"], generation: owner)
+    cache.advanceRevision()
     #expect(cache.isConfirmed("confirmed.md"))
-    #expect(cache.hasAnswer("unrelated.md"))
+    #expect(!cache.hasAnswer("unrelated.md"), "Every live miss is generation-scoped, never durable")
     #expect(!cache.hasAnswer("created.md"))
-    #expect(cache.nextBatch(paths, generation: fresh) == ["created.md"])
-    let authority = cache.authority(for: ["created.md"])
-    cache.complete(["created.md"], confirmed: [], generation: generation, authority: [:])
-    cache.complete(["created.md"], confirmed: ["created.md"], generation: fresh, authority: authority)
-    #expect(cache.isConfirmed("created.md"))
-    let invalidatedConfirmed = cache.invalidateMissing(["confirmed.md"])
-    #expect(!invalidatedConfirmed)
+    let next = cache.nextBatch(paths, generation: owner, now: 1)
+    #expect(next == ["created.md", "unrelated.md"])
+    cache.complete(next, confirmed: ["created.md"], generation: owner)
+    let sameGeneration = cache.nextBatch(paths, generation: owner, now: 2)
+    #expect(sameGeneration.isEmpty)
 }
 
-@Test func completedPathCannotPublishWithItsRetiredLookupToken() {
+@Test func newLookupUUIDRejectsAReplayEvenWhenItsGenerationOwnerIsUnchanged() {
     var cache = CompanionFileStatCache()
-    let generation = cache.begin()
-    let first = cache.nextBatch(["written.md", "other.md"], generation: generation)
-    let old = cache.authority(for: first)
-    cache.invalidateMissing(["written.md"])
-    cache.complete(first, confirmed: Set(first), generation: generation, authority: old)
-    #expect(cache.isConfirmed("other.md"))
-    #expect(!cache.isConfirmed("written.md"), "Even a positive stale result must not authorize the written path")
-    let next = cache.nextBatch(first, generation: generation)
+    let owner = cache.begin()
+    let paths = cache.nextBatch(["written.md", "other.md"], generation: owner, now: 0)
+    let old = cache.authority(for: paths)
+    cache.advanceRevision()
+    cache.complete(paths, confirmed: ["other.md"], generation: owner, authority: old)
+    #expect(cache.isConfirmed("other.md"), "A positive remains good news across generations")
+    #expect(!cache.hasAnswer("written.md"), "A reply is stamped with its admission generation")
+    let next = cache.nextBatch(paths, generation: owner, now: 1)
     #expect(next == ["written.md"])
     let current = cache.authority(for: next)
-    cache.complete(first, confirmed: [], generation: generation, authority: old)
-    cache.complete(next, confirmed: Set(next), generation: generation, authority: current)
+    cache.complete(paths, confirmed: Set(paths), generation: owner, authority: old)
+    #expect(!cache.isConfirmed("written.md"), "An old UUID cannot answer a newer lookup")
+    cache.complete(next, confirmed: Set(next), generation: owner, authority: current)
     #expect(cache.isConfirmed("written.md") && cache.isConfirmed("other.md"))
 }
 
-@Test func provisionalMissingAnswersWaitForRecoveryWithoutRetryingOnRender() {
+@Test func missingRepliesNeverScheduleRetriesAndAreRecheckedOncePerDemandGeneration() {
     var cache = CompanionFileStatCache()
-    let generation = cache.begin()
-    let paths = cache.nextBatch(["writing.md", "absent.md", "exists.md"], generation: generation)
-    cache.complete(paths, confirmed: ["exists.md"], generation: generation, provisional: ["writing.md"])
-    #expect(cache.hasAnswer("writing.md"))
-    #expect(!cache.isConfirmed("writing.md"))
-    let renderBatch = cache.nextBatch(paths, generation: generation)
-    #expect(renderBatch.isEmpty, "Provisional must not mean a per-render retry")
-    cache.invalidateProvisionalMissing()
-    #expect(!cache.hasAnswer("writing.md"))
-    #expect(cache.hasAnswer("absent.md"), "Unrelated missing answers remain durable")
+    let owner = cache.begin()
+    let firstRevision = cache.revision
+    let paths = cache.nextBatch(["writing.md", "absent.md", "exists.md"], generation: owner, now: 0)
+    cache.advanceRevision()
+    cache.advanceRevision() // several invalidations can coalesce behind the existing request
+    cache.complete(paths, confirmed: ["exists.md"], generation: owner)
+    let originalDemand = cache.nextBatch(paths, generation: owner, revision: firstRevision, now: 1)
+    #expect(originalDemand.isEmpty, "Reply handling cannot upgrade a demand to a newer generation")
     #expect(cache.isConfirmed("exists.md"))
-    let recoveryBatch = cache.nextBatch(paths, generation: generation)
-    #expect(recoveryBatch == ["writing.md"])
-    cache.complete(recoveryBatch, confirmed: ["writing.md"], generation: generation)
-    cache.invalidateProvisionalMissing()
-    #expect(cache.isConfirmed("writing.md"))
+    #expect(!cache.hasAnswer("writing.md"))
+    let mountedDemand = cache.nextBatch(paths, generation: owner, now: 2)
+    #expect(mountedDemand == ["writing.md", "absent.md"])
+    cache.complete(mountedDemand, confirmed: ["writing.md"], generation: owner)
+    let rerender = cache.nextBatch(paths, generation: owner, now: 3)
+    #expect(rerender.isEmpty)
 }
 
-@Test func authoritativeReplacementRetiresPendingAuthorityWithoutDiscardingAnswers() {
+@Test func missingAdmissionIsLimitedToThreeAttemptsPerMinuteAcrossGenerations() {
     var cache = CompanionFileStatCache()
-    let generation = cache.begin()
-    let durable = cache.nextBatch(["positive.md", "negative.md"], generation: generation)
-    cache.complete(durable, confirmed: ["positive.md"], generation: generation)
-    let paths = cache.nextBatch(["writing.md", "exists.md"], generation: generation)
-    let authority = cache.authority(for: paths)
-    cache.retirePendingForHistoryReplacement()
-    cache.retirePendingForHistoryReplacement() // coalesce repeated replacements behind one held reply
-    cache.complete(paths, confirmed: ["exists.md"], generation: generation, authority: authority)
-    #expect(!cache.hasAnswer("writing.md"), "The old missing reply is no longer authoritative")
-    #expect(cache.isConfirmed("exists.md"), "A retired positive reply is still authoritative good news")
-    #expect(cache.isConfirmed("positive.md"))
-    #expect(cache.hasAnswer("negative.md"))
-    let next = cache.nextBatch(paths, generation: generation)
-    #expect(next == ["writing.md"], "Only the retired missing reply is re-requested once")
-    cache.complete(next, confirmed: Set(paths), generation: generation)
-    #expect(cache.isConfirmed("writing.md") && cache.isConfirmed("exists.md"))
+    let owner = cache.begin()
+    for tick in 0..<10 {
+        cache.advanceRevision()
+        let next = cache.nextBatch(["missing.md"], generation: owner, now: Double(tick))
+        #expect(next.count == (tick < 3 ? 1 : 0))
+        cache.complete(next, confirmed: [], generation: owner)
+    }
+    let afterBackoff = cache.nextBatch(["missing.md"], generation: owner, now: 61)
+    #expect(afterBackoff == ["missing.md"], "A mounted demand can retry after the bounded window")
+    cache.complete(afterBackoff, confirmed: ["missing.md"], generation: owner)
+    cache.advanceRevision()
+    let durablePositive = cache.nextBatch(["missing.md"], generation: owner, now: 62)
+    #expect(durablePositive.isEmpty)
 }
 
 @Test @MainActor func fileStatReplacementDistinguishesStreamingAndProgressFromReplacedContent() {

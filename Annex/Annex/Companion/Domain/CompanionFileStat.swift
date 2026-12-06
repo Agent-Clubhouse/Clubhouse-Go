@@ -7,67 +7,60 @@ import ClubhouseTransport
 struct CompanionFileStatCache: Sendable {
     static let batchLimit = 200
     static let capacity = 2_000
-    private var answers: [String: Bool] = [:]
-    private var pending: [String: UUID] = [:]
-    private var retiredPending: Set<String> = []
-    private var provisionalMissing: Set<String> = []
-    private var generation = UUID()
+    private struct Lookup: Sendable { var id: UUID; var revision: UInt64 }
+    private var positives: Set<String> = []
+    private var misses: [String: UInt64] = [:]
+    private var pending: [String: Lookup] = [:]
+    private var attempts: [String: [TimeInterval]] = [:]
+    private var lastAttemptRevision: [String: UInt64] = [:]
+    private var owner = UUID()
+    private(set) var revision: UInt64 = 0
+
     mutating func begin() -> UUID {
-        pending.removeAll(); retiredPending.removeAll(); generation = UUID(); return generation
+        if !pending.isEmpty { advanceRevision() }
+        pending.removeAll(); owner = UUID(); return owner
     }
     mutating func cancel(generation token: UUID) {
-        guard generation == token else { return }
-        pending.removeAll(); retiredPending.removeAll(); generation = UUID()
+        guard owner == token else { return }
+        if !pending.isEmpty { advanceRevision() }
+        pending.removeAll(); owner = UUID()
     }
-    var confirmedPaths: Set<String> { Set(answers.compactMap { $0.value ? $0.key : nil }) }
-    func hasAnswer(_ path: String) -> Bool { answers[path] != nil }
-    func isConfirmed(_ path: String) -> Bool { answers[path] == true }
-    /// Retire only these paths' answers/lookup tokens; unrelated in-flight results stay authoritative.
-    @discardableResult mutating func invalidateMissing(_ paths: Set<String>) -> Bool {
-        var changed = false
-        for path in paths {
-            provisionalMissing.remove(path)
-            retiredPending.remove(path)
-            if answers[path] == false { answers[path] = nil; changed = true }
-            if pending.removeValue(forKey: path) != nil { changed = true }
-        }
-        return changed
+    mutating func advanceRevision() { revision &+= 1 }
+    var confirmedPaths: Set<String> { positives }
+    func hasAnswer(_ path: String, revision requested: UInt64? = nil) -> Bool {
+        positives.contains(path) || misses[path].map { $0 >= (requested ?? revision) } == true
     }
-    /// Keep a pending write's missing answer render-stable, but never durable
-    /// across an authoritative history refresh that may replace its lost completion.
-    mutating func invalidateProvisionalMissing() {
-        invalidateMissing(provisionalMissing)
-    }
-    /// An authoritative transcript supersedes every outstanding observation,
-    /// regardless of when a tool appeared. Keep durable answers and row leases.
-    mutating func retirePendingForHistoryReplacement() {
-        // Keep the request coalesced until its reply: repeated replacements
-        // cannot enqueue parallel work. Only a retired missing answer needs a retry.
-        retiredPending.formUnion(pending.keys)
-    }
+    func isConfirmed(_ path: String) -> Bool { positives.contains(path) }
     func authority(for paths: [String]) -> [String: UUID] {
-        pending.filter { paths.contains($0.key) }
+        pending.filter { paths.contains($0.key) }.mapValues(\.id)
     }
-    mutating func nextBatch(_ paths: [String], generation token: UUID) -> [String] {
-        guard token == generation else { return [] }
+    /// A revision is a demand, not an instruction to retry on a reply. The mounted
+    /// request scheduler chooses the revision; this cache only admits bounded work.
+    mutating func nextBatch(_ paths: [String], generation token: UUID, revision requested: UInt64? = nil,
+                            now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [String] {
+        guard token == owner else { return [] }
+        let requested = requested ?? revision
         var batch: [String] = []
-        for path in paths where answers[path] == nil && pending[path] == nil {
-            guard answers.count + pending.count < Self.capacity, batch.count < Self.batchLimit else { break }
-            pending[path] = UUID()
+        for path in paths where !hasAnswer(path, revision: requested) && pending[path] == nil {
+            if lastAttemptRevision[path].map({ $0 >= requested }) == true { continue }
+            let recent = (attempts[path] ?? []).filter { now - $0 < 60 }
+            guard recent.count < 3 else { continue }
+            if attempts[path] == nil && attempts.count >= Self.capacity { continue }
+            guard batch.count < Self.batchLimit else { break }
+            attempts[path] = recent + [now]
+            lastAttemptRevision[path] = requested
+            pending[path] = .init(id: UUID(), revision: requested)
             batch.append(path)
         }
         return batch
     }
-    mutating func complete(_ paths: [String], confirmed: Set<String>, generation token: UUID, authority: [String: UUID]? = nil, provisional pathsBeingWritten: Set<String> = []) {
-        guard token == generation else { return }
+    mutating func complete(_ paths: [String], confirmed: Set<String>, generation token: UUID, authority: [String: UUID]? = nil) {
+        guard token == owner else { return }
         for path in paths {
-            guard let pendingToken = pending[path], authority == nil || authority?[path] == pendingToken else { continue }
-            let retired = retiredPending.remove(path) != nil
+            guard let lookup = pending[path], authority == nil || authority?[path] == lookup.id else { continue }
             pending[path] = nil
-            if retired && !confirmed.contains(path) { continue }
-            answers[path] = confirmed.contains(path)
-            if !confirmed.contains(path), pathsBeingWritten.contains(path) { provisionalMissing.insert(path) }
-            else { provisionalMissing.remove(path) }
+            if confirmed.contains(path) { positives.insert(path); misses[path] = nil }
+            else { misses[path] = lookup.revision }
         }
     }
 }
@@ -121,6 +114,9 @@ struct CompanionFileStatWork: Sendable {
     var generation: UUID
     var requests: [UUID: [String]] = [:]
     var worker: Task<Void, Never>?
+    var queuedWorker: Task<Void, Never>?
+    var workerID: UUID?
+    var workerRevision: UInt64?
     var lastUsed: UInt64 = 0
     init() { generation = cache.begin() }
 }
