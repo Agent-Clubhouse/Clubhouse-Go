@@ -110,6 +110,18 @@ import Testing
         #expect(h.store.conversation(for: h.target).sessionID == "s2")
     }
 
+    @Test func historyWithoutAHeaderSessionStillKeepsItsSingleSessionTranscript() async throws {
+        let h = try await Harness.start()
+        defer { h.stop() }
+        await h.transport.setRead("chat", .object([
+            "readOnly": .bool(true), "state": .string("sleeping"),
+            "events": .array([Harness.chatEvent("archived", sequence: 1, type: "agent_message", data: ["messageId": .string("saved"), "text": .string("Saved transcript")])])
+        ]))
+        let history = try await h.service.history(for: h.target)
+        #expect(history.sessionID == "archived")
+        #expect(history.items.map(\.id) == ["message:saved"])
+    }
+
     private func snapshot(sequence: Int64, includeNewProject: Bool, epoch: String = "epoch") -> AnnexTransportEvent {
         var projects: [AnnexJSON] = [.object(["id": .string("project"), "name": .string("Project")])]
         var agents: [String: AnnexJSON] = ["project": .array([.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("idle")])])]

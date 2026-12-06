@@ -217,10 +217,6 @@ import ClubhouseTransport
                 guard projectionOrder[target.hostID]?.snapshotRevision == snapshotRevision else {
                     throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
                 }
-                guard projectionOrder[target.hostID]?.canInstallHistory(snapshot["sessionId"]?.string, target: target, since: chatRevision) != false else {
-                    emit(.resyncRequired(hostID: target.hostID))
-                    throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
-                }
                 var projection = CompanionChatProjector()
                 // A dead transcript describes its own queue era; today's host capability cannot govern its fallback.
                 projection.allowsHistoricalQueueInference = snapshot["readOnly"].boolValue
@@ -230,9 +226,9 @@ import ClubhouseTransport
                 if projection.sessionID == projections[target]?.sessionID {
                     projection.commandIDsByMessage = projections[target]?.commandIDsByMessage ?? [:]
                 }
-                for event in snapshot["events"].arrayValue where event["sessionId"]?.string == projection.sessionID { projection.apply(event) }
+                for event in snapshot["events"].arrayValue where projection.sessionID == nil || event["sessionId"]?.string == projection.sessionID { projection.apply(event) }
                 if projection.sessionID == nil { projection.sessionID = snapshot["sessionId"]?.string }
-                for event in snapshot["pendingPermissions"].arrayValue + snapshot["pendingQuestions"].arrayValue where event["sessionId"]?.string == projection.sessionID {
+                for event in snapshot["pendingPermissions"].arrayValue + snapshot["pendingQuestions"].arrayValue where projection.sessionID == nil || event["sessionId"]?.string == projection.sessionID {
                     projection.apply(event, allowOlderPending: true)
                 }
                 if let caps = snapshot["capabilities"], caps != .null { projection.updateCapabilities(caps) }
@@ -250,6 +246,10 @@ import ClubhouseTransport
                 let isReadOnly = snapshot["readOnly"].boolValue || snapshot["sessionId"] == .null
                 if isReadOnly {
                     projection.capabilities = snapshot["canStart"].boolValue && capabilities[target.hostID]?.commands.contains("agent.start") == true ? [.chat, .wake] : []
+                }
+                guard projectionOrder[target.hostID]?.canInstallHistory(projection.sessionID, target: target, since: chatRevision) != false else {
+                    emit(.resyncRequired(hostID: target.hostID))
+                    throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
                 }
                 // A REST page must cover the state already observed when it began;
                 // later buffered deltas cannot repair a missing earlier prefix.
