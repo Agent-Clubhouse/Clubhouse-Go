@@ -56,9 +56,10 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
 
     nonisolated deinit {
         // Keep UIKit/SwiftUI owners alive until a real MainActor task (#349), never isolated deinit.
-        Task { @MainActor [anchor, hosting, content, animator, appearanceInFlight, pan, gestureTarget, closeRequested] in
+        Task { @MainActor [anchor, hosting, content, animator, appearanceInFlight, pan, gestureTarget, closeRequested, scheduled] in
+            scheduled?.cancel()
             await CompanionDispatcherPresentationOwner.retire(hosting, animator: animator, finishAppearance: appearanceInFlight, anchor: anchor, pan: pan, target: gestureTarget)
-            withExtendedLifetime((anchor, hosting, content, animator, pan, gestureTarget, closeRequested)) {}
+            withExtendedLifetime((anchor, hosting, content, animator, pan, gestureTarget, closeRequested, scheduled)) {}
         }
     }
 
@@ -87,11 +88,14 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             await Task.yield()
             // SwiftUI can publish the first desktop before its native anchor enters the hierarchy.
             // Retain no owner across this cancellable wait; a later update is not required.
-            while !Task.isCancelled, self?.awaitsContainer == true {
+            for _ in 0..<120 {
+                guard !Task.isCancelled, self?.awaitsContainer == true else { break }
                 do { try await clock.sleep(.milliseconds(16)) } catch { return }
             }
             guard !Task.isCancelled, self?.disposed == false else { return }
             self?.scheduled = nil
+            // A detached scene must not keep waking MainActor. A later update gets a fresh attempt.
+            guard self?.awaitsContainer == false else { return }
             self?.reconcile()
         }
     }
@@ -302,7 +306,9 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     }
 
     @discardableResult func stop() -> Task<Void, Never> {
-        disposed = true; animationGeneration &+= 1; scheduled?.cancel(); scheduled = nil
+        disposed = true; animationGeneration &+= 1
+        let retiredAdmission = scheduled
+        scheduled = nil
         let retired = hosting, retiredAnimator = animator, retainedContent = content
         let retiredPan = pan, retiredTarget = gestureTarget, retainedClose = closeRequested, retainedAnchor = anchor
         pan = nil; gestureTarget = nil; closeRequested = { false }
@@ -311,8 +317,9 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         anchor.isUserInteractionEnabled = false; anchor.accessibilityElementsHidden = true; anchor.accessibilityViewIsModal = false
         hosting = nil; animator = nil; content = AnyView(EmptyView()); transitionSource = nil
         return Task { @MainActor in
+            retiredAdmission?.cancel()
             await CompanionDispatcherPresentationOwner.retire(retired, animator: retiredAnimator, finishAppearance: retiringAppearance, anchor: retainedAnchor, pan: retiredPan, target: retiredTarget)
-            withExtendedLifetime((retainedAnchor, retired, retiredAnimator, retainedContent, retiredPan, retiredTarget, retainedClose)) {}
+            withExtendedLifetime((retainedAnchor, retired, retiredAnimator, retainedContent, retiredPan, retiredTarget, retainedClose, retiredAdmission)) {}
         }
     }
     private static func retire(_ controller: UIHostingController<AnyView>?, animator: UIViewPropertyAnimator?, finishAppearance: Bool, anchor: UIView, pan: UIPanGestureRecognizer?, target: CompanionDispatcherPanTarget?) async {

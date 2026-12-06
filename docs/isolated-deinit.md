@@ -37,7 +37,7 @@ The exact storage surface and deinit body are registered.
 Missing-parent admission now waits on an injected Sendable AnnexClock, capturing only the clock
 and a weak owner across its 16 ms retry sleep. Production uses capture-free live clock closures;
 tests use the UI-free manual clock to synchronize attachment and cancellation. Suspension and
-retirement cancel admission. No UIKit subclass or new isolated deinit is introduced. An ordinary
+retirement cancel admission inside the MainActor cleanup task, including nonisolated deinit. Admission\nstops after at most 120 sleeps (1.92 seconds), clears its task handle and permits a later update\nto try again. No UIKit subclass or new isolated deinit is introduced. An ordinary
 close waits for the child's sheet to dismiss in a MainActor task holding the existing controller
 and a weak owner, then revalidates identity before zooming out. Hidden editors reset their transform.
 
