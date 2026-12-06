@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 #if canImport(Darwin)
 import Darwin
 #else
@@ -82,7 +86,7 @@ nonisolated struct CompanionHTMLTemporaryCopy: Sendable {
         guard descriptor >= 0 else { throw URLError(.noPermissionsToReadFile) }
         defer { close(descriptor) }
         var before = stat()
-        guard fstat(descriptor, &before) == 0, before.st_mode & S_IFMT == S_IFREG,
+        guard fstat(descriptor, &before) == 0, (before.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
               before.st_size >= 0, before.st_size <= maximumBytes else { throw URLError(.cannotOpenFile) }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
         let data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
