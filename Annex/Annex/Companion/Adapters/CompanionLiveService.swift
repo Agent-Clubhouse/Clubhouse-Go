@@ -245,10 +245,10 @@ import ClubhouseTransport
                 if case .array? = snapshot["slashCommands"] { projection.slashCommands = CompanionSlashCommand.list(snapshot["slashCommands"]) }
                 projection.applyQueueSnapshot(snapshot)
                 projection.status = CompanionChatProjector.status(snapshot["state"]?.string)
-                if snapshot["readOnly"].boolValue || snapshot["sessionId"] == .null {
-                    readOnly.insert(target)
+                let isReadOnly = snapshot["readOnly"].boolValue || snapshot["sessionId"] == .null
+                if isReadOnly {
                     projection.capabilities = snapshot["canStart"].boolValue && capabilities[target.hostID]?.commands.contains("agent.start") == true ? [.chat, .wake] : []
-                } else { readOnly.remove(target) }
+                }
                 // A REST page must cover the state already observed when it began;
                 // later buffered deltas cannot repair a missing earlier prefix.
                 if projection.sessionID == previousSessionID, projection.lastSequence < previousSequence {
@@ -277,6 +277,7 @@ import ClubhouseTransport
                     emit(.resyncRequired(hostID: target.hostID))
                     throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
                 }
+                if isReadOnly { readOnly.insert(target) } else { readOnly.remove(target) }
                 projectionOrder[target.hostID, default: .init()].installHistory(projection.sessionID, target: target)
                 projections[target] = projection
                 updateAgent(target, projection: projection)
