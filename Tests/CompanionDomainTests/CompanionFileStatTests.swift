@@ -167,3 +167,18 @@ import Testing
     cache.invalidateProvisionalMissing()
     #expect(cache.isConfirmed("writing.md"))
 }
+
+@Test func provisionalLookupAuthorityIsRetiredBeforeItsMissingReplyArrives() {
+    var cache = CompanionFileStatCache()
+    let generation = cache.begin()
+    let paths = cache.nextBatch(["writing.md", "exists.md"], generation: generation, provisional: ["writing.md"])
+    let authority = cache.authority(for: paths)
+    cache.invalidateProvisionalMissing()
+    cache.complete(paths, confirmed: ["exists.md"], generation: generation, authority: authority)
+    #expect(!cache.hasAnswer("writing.md"), "A dropped write cannot turn its pre-write reply into a durable miss")
+    #expect(cache.isConfirmed("exists.md"))
+    let next = cache.nextBatch(paths, generation: generation)
+    #expect(next == ["writing.md"])
+    cache.complete(next, confirmed: ["writing.md"], generation: generation)
+    #expect(cache.isConfirmed("writing.md"))
+}

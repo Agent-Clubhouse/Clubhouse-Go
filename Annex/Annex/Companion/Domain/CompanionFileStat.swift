@@ -10,13 +10,14 @@ struct CompanionFileStatCache: Sendable {
     private var answers: [String: Bool] = [:]
     private var pending: [String: UUID] = [:]
     private var provisionalMissing: Set<String> = []
+    private var provisionalPending: Set<String> = []
     private var generation = UUID()
     mutating func begin() -> UUID {
-        pending.removeAll(); generation = UUID(); return generation
+        pending.removeAll(); provisionalPending.removeAll(); generation = UUID(); return generation
     }
     mutating func cancel(generation token: UUID) {
         guard generation == token else { return }
-        pending.removeAll(); generation = UUID()
+        pending.removeAll(); provisionalPending.removeAll(); generation = UUID()
     }
     var confirmedPaths: Set<String> { Set(answers.compactMap { $0.value ? $0.key : nil }) }
     func hasAnswer(_ path: String) -> Bool { answers[path] != nil }
@@ -26,6 +27,7 @@ struct CompanionFileStatCache: Sendable {
         var changed = false
         for path in paths {
             provisionalMissing.remove(path)
+            provisionalPending.remove(path)
             if answers[path] == false { answers[path] = nil; changed = true }
             if pending.removeValue(forKey: path) != nil { changed = true }
         }
@@ -33,18 +35,21 @@ struct CompanionFileStatCache: Sendable {
     }
     /// Keep a pending write's missing answer render-stable, but never durable
     /// across an authoritative history refresh that may replace its lost completion.
+    /// Retire in-flight tokens too: their write row can disappear before the reply.
     mutating func invalidateProvisionalMissing() {
-        invalidateMissing(provisionalMissing)
+        invalidateMissing(provisionalMissing.union(provisionalPending))
     }
     func authority(for paths: [String]) -> [String: UUID] {
         pending.filter { paths.contains($0.key) }
     }
-    mutating func nextBatch(_ paths: [String], generation token: UUID) -> [String] {
+    mutating func nextBatch(_ paths: [String], generation token: UUID, provisional pathsBeingWritten: Set<String> = []) -> [String] {
         guard token == generation else { return [] }
         var batch: [String] = []
         for path in paths where answers[path] == nil && pending[path] == nil {
             guard answers.count + pending.count < Self.capacity, batch.count < Self.batchLimit else { break }
-            pending[path] = UUID(); batch.append(path)
+            pending[path] = UUID()
+            if pathsBeingWritten.contains(path) { provisionalPending.insert(path) }
+            batch.append(path)
         }
         return batch
     }
@@ -52,9 +57,10 @@ struct CompanionFileStatCache: Sendable {
         guard token == generation else { return }
         for path in paths {
             guard let pendingToken = pending[path], authority == nil || authority?[path] == pendingToken else { continue }
+            let beganDuringWrite = provisionalPending.remove(path) != nil
             pending[path] = nil
             answers[path] = confirmed.contains(path)
-            if !confirmed.contains(path), pathsBeingWritten.contains(path) { provisionalMissing.insert(path) }
+            if !confirmed.contains(path), beganDuringWrite || pathsBeingWritten.contains(path) { provisionalMissing.insert(path) }
             else { provisionalMissing.remove(path) }
         }
     }

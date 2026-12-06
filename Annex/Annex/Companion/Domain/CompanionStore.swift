@@ -514,7 +514,9 @@ import Observation
         }
         while !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation {
             let paths = fileStatWork[scope]?.requests.values.flatMap { $0 } ?? []
-            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation) ?? []
+            let beforeRead = conversation(for: scope.target)
+            let writesAtAdmission = scope.sessionID == beforeRead.sessionID ? Self.filePaths(in: beforeRead.items, completed: false) : []
+            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation, provisional: writesAtAdmission) ?? []
             guard !batch.isEmpty else { return }
             let authority = fileStatWork[scope]?.cache.authority(for: batch) ?? [:]
             let confirmed: Set<String>
