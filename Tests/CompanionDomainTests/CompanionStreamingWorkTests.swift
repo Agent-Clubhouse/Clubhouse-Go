@@ -2,7 +2,9 @@ import Foundation
 import Testing
 @testable import CompanionDomain
 
-@Suite(.serialized) @MainActor struct CompanionStreamingWorkTests {
+// Parser/oracle loops are CPU-bound and must not occupy MainActor while unrelated
+// transport tests await its event consumer. Only the Store cases below need it.
+@Suite(.serialized) struct CompanionStreamingWorkTests {
     private func prefixes(_ source: String, chunk: Int) -> [String] {
         let bytes = Array(source.utf8)
         var end = 0, result: [String] = []
@@ -211,7 +213,7 @@ import Testing
         #expect(counter.snapshot.parsed == before)
     }
 
-    @Test func deltasInFiveThousandItemsUseConstantIDWorkAndKeepOldSnapshots() {
+    @Test @MainActor func deltasInFiveThousandItemsUseConstantIDWorkAndKeepOldSnapshots() {
         let target = CompanionTarget(hostID: "host", projectID: "project", agentID: "agent")
         let store = CompanionStore(service: CompanionPreviewService())
         defer { store.stop() }
@@ -231,7 +233,7 @@ import Testing
         #expect(!current.isStreaming)
     }
 
-    @Test func messageIndexPreservesFirstDeltaLastUpsertAndRebuildsAfterHistoryReplacement() {
+    @Test @MainActor func messageIndexPreservesFirstDeltaLastUpsertAndRebuildsAfterHistoryReplacement() {
         let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
         let store = CompanionStore(service: CompanionPreviewService())
         defer { store.stop() }
