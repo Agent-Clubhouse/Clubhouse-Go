@@ -32,6 +32,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         return view
     }()
     private let clock: AnnexClock
+    private let clockIsInjected: Bool
     private(set) var hosting: UIHostingController<AnyView>?
     private(set) var transitionKind = "crossFade"
     private var content = AnyView(EmptyView())
@@ -60,7 +61,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     private var warmedKey: String?
     private var hasOpened = false
 
-    init(clock: AnnexClock = .live) { self.clock = clock; super.init() }
+    init(clock: AnnexClock? = nil) { self.clock = clock ?? .live; self.clockIsInjected = clock != nil; super.init() }
 
     nonisolated deinit {
         // Keep UIKit/SwiftUI owners alive until a real MainActor task (#349), never isolated deinit.
@@ -74,7 +75,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     func update(content: AnyView, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
         guard !disposed else { return }
         #if DEBUG
-        CompanionDispatcherWarmupDiagnostics.record(stage: 0, flags: ["active": active, "presented": presented, "content": warmupContent != nil, "key": warmupKey != nil, "opened": hasOpened, "hasTask": warmup != nil, "sameKey": self.warmupKey == warmupKey, "completed": warmedKey != nil, "canDismiss": canDismiss])
+        CompanionDispatcherWarmupDiagnostics.record(stage: 0, flags: ["active": active, "presented": presented, "content": warmupContent != nil, "key": warmupKey != nil, "opened": hasOpened, "hasTask": warmup != nil, "sameKey": self.warmupKey == warmupKey, "completed": warmedKey != nil, "canDismiss": canDismiss, "clockInjected": clockIsInjected], clock: self.clock)
         #endif
         self.content = content; self.presented = presented; self.reduceMotion = reduceMotion
         self.canDismiss = canDismiss; self.closeRequested = close
@@ -96,16 +97,16 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             warmup = Task.detached(priority: .background) { @MainActor [weak self, clock] in
                 // Let launch/catalog work and the first interaction settle. Never retain the owner across sleep.
                 #if DEBUG
-                CompanionDispatcherWarmupDiagnostics.record(stage: 4, flags: ["owner": self != nil, "cancelled": Task.isCancelled])
+                CompanionDispatcherWarmupDiagnostics.record(stage: 4, flags: ["owner": self != nil, "cancelled": Task.isCancelled], clock: clock)
                 #endif
                 do { try await clock.sleep(.milliseconds(700)) } catch {
                     #if DEBUG
-                    CompanionDispatcherWarmupDiagnostics.record(stage: 6, flags: ["owner": self != nil, "cancelled": Task.isCancelled])
+                    CompanionDispatcherWarmupDiagnostics.record(stage: 6, flags: ["owner": self != nil, "cancelled": Task.isCancelled], clock: clock)
                     #endif
                     return
                 }
                 #if DEBUG
-                CompanionDispatcherWarmupDiagnostics.record(stage: 5, flags: ["owner": self != nil, "cancelled": Task.isCancelled])
+                CompanionDispatcherWarmupDiagnostics.record(stage: 5, flags: ["owner": self != nil, "cancelled": Task.isCancelled], clock: clock)
                 #endif
                 guard !Task.isCancelled else { return }
                 self?.prepareCachedContent()
@@ -641,11 +642,17 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
 #if DEBUG
 /// Opt-in readiness diagnostics only: booleans and fixed stage numbers, no identity or content.
 @MainActor enum CompanionDispatcherWarmupDiagnostics {
-    static func record(stage: Int, flags: [String: Bool]) {
+    static func record(stage: Int, flags: [String: Bool], clock: AnnexClock? = nil) {
         guard ProcessInfo.processInfo.arguments.contains("--dispatcher-warmup-readiness") else { return }
         var row: [String: Any] = flags
         row["stage"] = stage
         row["uptimeMS"] = CACurrentMediaTime() * 1_000
+        if let clock {
+            row["clockEpochMS"] = clock.now().timeIntervalSince1970 * 1_000
+            row["wallEpochMS"] = Date().timeIntervalSince1970 * 1_000
+            row["clockMonotonicMS"] = clock.monotonicNow() * 1_000
+            row["systemUptimeMS"] = ProcessInfo.processInfo.systemUptime * 1_000
+        }
         guard var data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else { return }
         data.append(10)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("DispatcherWarmupReadiness.jsonl")
