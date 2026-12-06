@@ -62,6 +62,32 @@ import WebKit
         XCTAssertTrue(finished, "Queue admission must have its own finite deadline")
         XCTAssertFalse(admitted)
     }
+    func testNoTextPermanentRefusalsAreCachedWithoutAnotherRead() async {
+        let cases: [(CompanionContent, CompanionHTMLThumbnailState.Result.Status)] = [
+            (.init(kind: "text", name: "large.html", mimeType: "text/html", size: 9 * 1024 * 1024, tooLarge: true), .overCap),
+            (.init(kind: "text", name: "refused.html", mimeType: "text/html", tooLarge: true), .rejected),
+            (.init(kind: "text", name: "truncated.html", mimeType: "text/html", truncated: true), .rejected),
+            (.init(kind: "text", name: "plain.txt", mimeType: "text/plain"), .rejected),
+            (.init(kind: "text", name: "untrusted.html", mimeType: "text/html", permitsScriptedHTML: false), .rejected)
+        ]
+        for (content, expected) in cases {
+            var state = CompanionHTMLThumbnailState()
+            state.activate("fixture")
+            let binding = Binding(get: { state }, set: { state = $0 })
+            let reference = CompanionContentReference.file(content.name)
+            var reads = 0
+            for _ in 0..<2 {
+                let result = await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: false,
+                    scope: "fixture", state: binding, isCurrent: { true }, read: {
+                        reads += 1
+                        return content
+                    }, render: { _, _, _ in XCTFail("Refused content must never render"); return nil })
+                XCTAssertNil(result)
+            }
+            XCTAssertEqual(reads, 1, "A permanent no-text refusal must not be fetched again: \(content.name)")
+            XCTAssertTrue(state.cached(reference.id + ":false")?.status == expected)
+        }
+    }
     func testTransientRenderFailureRetriesOnNextAppearanceWithoutImmediateRestart() async {
         var state = CompanionHTMLThumbnailState()
         state.activate("fixture")
