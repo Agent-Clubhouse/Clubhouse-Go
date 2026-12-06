@@ -4,7 +4,7 @@ import ClubhouseTransport
 #endif
 
 /// The current desktop sends only small, versioned icon references to the live catalog.
-nonisolated struct CompanionIconCatalog: Sendable, Equatable {
+nonisolated struct CompanionIconCatalog: Codable, Sendable, Equatable {
     var projects: [String: CompanionIconReference] = [:]
     var agents: [String: CompanionIconReference] = [:]
 

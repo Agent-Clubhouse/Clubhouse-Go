@@ -41,6 +41,9 @@ struct CompanionConversationIdentityButton: View {
     /// Like Messages: the photo centred over a small name pill, floating over the transcript. A short (landscape)
     /// bar has no room for that, so the photo shrinks and sits beside the pill.
     var body: some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordChrome?(.header, agent.id)
+        #endif
         let compact = verticalSizeClass == .compact
         Button { isExpanded.toggle() } label: {
             let layout = compact ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(alignment: .center, spacing: -2))
@@ -289,11 +292,6 @@ struct CompanionConversationUsageSheet: View {
     private func tokens(_ count: Int) -> String {
         count.formatted(.number.notation(.compactName)).lowercased()
     }
-    private var closeButton: some View {
-        Button("Close", systemImage: "xmark") { dismiss() }
-            .companionToolbarClose()
-            .accessibilityIdentifier("companion-context-close")
-    }
 
     var body: some View {
         NavigationStack {
@@ -329,7 +327,8 @@ struct CompanionConversationUsageSheet: View {
                     }
                     NavigationLink {
                         CompanionAgentSettingsForm(store: store, target: target, focusContext: true)
-                            .toolbar { ToolbarItem(placement: .cancellationAction) { closeButton } }
+                            .companionSheetChrome(kind: .readOnly, size: .inherited,
+                                                  dismissIdentifier: "companion-context-close", onDismiss: { dismiss() })
                     } label: {
                         Label("Context settings", systemImage: "slider.horizontal.3")
                             .frame(minHeight: 44)
@@ -345,12 +344,7 @@ struct CompanionConversationUsageSheet: View {
             }
             .navigationTitle("Context and limits")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    closeButton
-                }
-            }
+            .companionSheetChrome(kind: .readOnly, size: .compact, dismissIdentifier: "companion-context-close")
         }
-        .presentationDetents([.medium, .large])
     }
 }

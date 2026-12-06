@@ -38,8 +38,25 @@ import Observation
     }
     /// Images picked for each agent's next message. Kept for this session only, not across launches.
     var attachmentDrafts: [CompanionTarget: [CompanionImageAttachment]] = [:]
-    private(set) var conversations: [CompanionTarget: CompanionConversation] = [:] {
-        didSet { refreshFileStatContexts() }
+    @ObservationIgnored private(set) var conversations: [CompanionTarget: CompanionConversation] = [:] {
+        didSet { synchronizeConversationStates(); refreshFileStatContexts() }
+    }
+    @ObservationIgnored private var conversationStates: [CompanionTarget: CompanionConversationState] = [:]
+    @ObservationIgnored private var textOnlyConversationUpdate: (target: CompanionTarget, update: CompanionConversationState.TextUpdate)?
+
+    func conversationState(for target: CompanionTarget) -> CompanionConversationState {
+        if let state = conversationStates[target] { return state }
+        let state = CompanionConversationState(conversations[target])
+        conversationStates[target] = state
+        return state
+    }
+
+    func conversationChrome(for target: CompanionTarget) -> CompanionConversationChrome { conversationState(for: target).chrome }
+
+    private func synchronizeConversationStates() {
+        for (target, state) in conversationStates {
+            state.replace(with: conversations[target], textUpdate: target == textOnlyConversationUpdate?.target ? textOnlyConversationUpdate?.update : nil)
+        }
     }
     /// Home needs only decision values, not transcript text/sequence revisions. Update this
     /// projection at decision replacement/upsert/removal boundaries, never for stream chunks.
@@ -345,9 +362,9 @@ import Observation
         let expansion = CompanionTranscriptExpansion(); transcriptExpansions[key] = expansion; return expansion
     }
 
-    func conversation(for target: CompanionTarget) -> CompanionConversation { conversations[target] ?? .init() }
+    func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
     func canOperate(_ target: CompanionTarget) -> Bool {
-        !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversation(for: target).requiresResync && !conversation(for: target).isLoading
+        !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversationChrome(for: target).requiresResync && !conversationChrome(for: target).isLoading
     }
     func canWake(_ target: CompanionTarget) -> Bool {
         if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return false }
@@ -363,7 +380,7 @@ import Observation
         if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return false }
         guard let agent = agent(for: target), !agent.isQuick, agent.status == .sleeping || agent.status == .stopped else { return false }
         return host(for: target)?.connection.canOperate == true && !pendingCommands.contains(target)
-            && (!conversation(for: target).isLoaded || agent.capabilities.contains(.wake))
+            && (!conversationChrome(for: target).isLoaded || agent.capabilities.contains(.wake))
     }
     func wake(_ target: CompanionTarget, _ choice: CompanionWakeChoice = .wake) async {
         // From a row's menu the chat may not be read yet, and only its snapshot says whether waking is allowed.
@@ -547,7 +564,7 @@ import Observation
     /// Limits for the attach button. It shows only when the desktop takes uploads and the agent's live session takes images.
     func attachmentLimits(for target: CompanionTarget) -> CompanionAttachmentLimits? {
         guard let limits = host(for: target)?.attachments, agent(for: target)?.capabilities.contains(.images) == true,
-              imagesRefused[target] != (conversation(for: target).sessionID ?? "") else { return nil }
+              imagesRefused[target] != (conversationChrome(for: target).sessionID ?? "") else { return nil }
         return limits
     }
     func addAttachments(_ images: [CompanionImageAttachment], to target: CompanionTarget) {
@@ -2295,6 +2312,12 @@ import Observation
 
     func apply(_ event: CompanionEvent) {
         guard !isShutDown else { return }
+        switch event {
+        case .textDelta(let target, let id, _, _): textOnlyConversationUpdate = (target, .delta(id))
+        case .streamFinished(let target, let id, _): textOnlyConversationUpdate = (target, .finished(id))
+        default: break
+        }
+        defer { textOnlyConversationUpdate = nil }
         AnnexTelemetry.shared.measurePerformance(.storeApply) {
             let assistant: (CompanionTarget, String)? = switch event {
             case .upsert(let target, .message(let message), _) where message.role == .assistant: (target, message.id)
