@@ -461,9 +461,9 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
         ("model_switch_not_supported", "This agent can't change model mid-session."),
         ("level_not_live", "This agent can't switch to that permission level mid-session."),
         ("project_pinned", "Unpin this project before marking it inactive."),
-        ("epoch_mismatch", "The desktop restarted. Refresh and try again."),
-        ("client_certificate_required", "Pair this desktop again to control it from your phone."),
-        ("command_capacity", "The desktop is busy. Try again in a moment."),
+        ("epoch_mismatch", "The computer restarted. Refresh and try again."),
+        ("client_certificate_required", "Pair this computer again to control it from your device."),
+        ("command_capacity", "The computer is busy. Try again in a moment."),
     ]) func refusalMessages(_ code: String, _ expected: String) throws {
         var found = false
         for file in try ContractFixtures.files() where file.hasPrefix("commands/") && file != "commands/_fields.json" {
@@ -506,9 +506,9 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
             case "images_not_supported": #expect(error as? CompanionAttachmentError == .imagesNotSupported)
             case "rate_limited": #expect(error as? CompanionAttachmentError == .rateLimited(retryAfter: 30))
             case "not_chat": #expect(text == CompanionLiveService.notChatMessage)
-            case "too_large": #expect(text == "This image is too large for the desktop.")
-            case "unsupported_image", "unsupported_media_type": #expect(text == "The desktop can't read this image.")
-            case "agent_not_found": #expect(text == "This agent is no longer on your desktop.")
+            case "too_large": #expect(text == "This image is too large for the computer.")
+            case "unsupported_image", "unsupported_media_type": #expect(text == "The computer can't read this image.")
+            case "agent_not_found": #expect(text == "This agent is no longer on your computer.")
             default: break
             }
         }

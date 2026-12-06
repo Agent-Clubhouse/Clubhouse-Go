@@ -498,7 +498,7 @@ private actor ProviderV2Transport: AnnexTransporting {
             _ = try await service.applyProviderV2(target, preview: witness, clientCommandID: "conflict-is-not-another-Apply")
             Issue.record("Acknowledged conflict must retain the service target lock")
         } catch CompanionServiceError.uncertain(let message) {
-            #expect(message == "The previous provider action is unresolved. It will not be sent again. Review the desktop before another Apply or Start.")
+            #expect(message == "The previous provider action is unresolved. It will not be sent again. Review the computer before another Apply or Start.")
         } catch { Issue.record("Expected the unresolved target lock, not an unrelated failure: \(error)") }
         #expect(await io.mutations() == before && reopened.conflict == conflict && reopened.blocksMutations)
     }
@@ -542,7 +542,7 @@ private actor ProviderV2Transport: AnnexTransporting {
             _ = try await store.updateSettings(.init(model: "default"), target: target)
             Issue.record("Unresolved provider creation must block generic Store edits")
         } catch CompanionServiceError.rejected(let message) {
-            #expect(message == "Wait for the desktop to confirm that the agent is asleep.")
+            #expect(message == "Wait for the computer to confirm that the agent is asleep.")
         } catch { Issue.record("Expected the Store's pending-provider guard, not a later read refusal") }
         #expect(await catalog.readRoutes == reads, "The blocked edit must not even enter the settings adapter")
         await store.wake(target)

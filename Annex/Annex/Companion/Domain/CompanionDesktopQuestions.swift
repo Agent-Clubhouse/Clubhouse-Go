@@ -16,9 +16,9 @@ struct CompanionDesktopQuestions: Sendable, Equatable {
     }
 
     var id: String { CompanionTimelineItem.question(questions[0]).id }
-    var title: String { "\(questions.count) \(questions.count == 1 ? "question" : "questions") this phone can't answer" }
+    var title: String { "\(questions.count) \(questions.count == 1 ? "question" : "questions") this device can't answer" }
     func message(hostName: String?) -> String {
-        let destination = hostName.flatMap { $0.isEmpty ? nil : $0 } ?? "your desktop"
+        let destination = hostName.flatMap { $0.isEmpty ? nil : $0 } ?? "your computer"
         return "Answer \(questions.count == 1 ? "it" : "them") in Clubhouse on \(destination)."
     }
     func contains(entryID: String) -> Bool {

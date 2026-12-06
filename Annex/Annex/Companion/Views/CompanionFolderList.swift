@@ -23,9 +23,9 @@ struct CompanionFolderList<Destination: View>: View {
                 Divider()
             }
             if listing.truncated {
-                Label("More items on the desktop", systemImage: "ellipsis.circle")
+                Label("More items on the computer", systemImage: "ellipsis.circle")
                     .font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 12)
-                    .accessibilityElement(children: .ignore).accessibilityLabel("More items on the desktop")
+                    .accessibilityElement(children: .ignore).accessibilityLabel("More items on the computer")
                     .accessibilityIdentifier("companion-folder-more")
             }
         }
@@ -63,7 +63,7 @@ struct CompanionFolderList<Destination: View>: View {
         case .file: entry.size.map { "File · " + ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? "File"
         case .directory: "Folder"
         case .symlink: "Link"
-        case .other: "Can't open on the phone"
+        case .other: "Can't open on the device"
         }
     }
 }

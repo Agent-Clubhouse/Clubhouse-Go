@@ -350,9 +350,9 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             let creation = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "This is not a provider handshake")).firstMatch
             if largeText {
                 XCTAssertTrue(captureReadableProviderRow("provider-v2-start-creation", in: app,
-                    containing: ["host observed PTY creation", "This is not a provider handshake"], name: "V2 Large historical creation fully readable after confirmed Start"))
+                    containing: ["computer observed PTY creation", "This is not a provider handshake"], name: "V2 Large historical creation fully readable after confirmed Start"))
             } else { XCTAssertTrue(scrollTo(creation, in: app, maxSwipes: 12)) }
-            XCTAssertTrue(creation.label.contains("host observed PTY creation"))
+            XCTAssertTrue(creation.label.contains("computer observed PTY creation"))
             captureProvider(app, "V2 held historical creation is not a current runtime claim")
         }
     }
@@ -779,7 +779,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertTrue(any.matching(NSPredicate(format: "label CONTAINS 'Always allow' AND label CONTAINS 'xcodebuild:*'")).firstMatch.exists,
                       "Persistent options stay listed, with their scope")
         XCTAssertTrue(app.buttons["companion-approval-option-allow-always"].exists, "A desktop that takes lasting options gets a button")
-        XCTAssertFalse(app.staticTexts["Choose this on your desktop"].exists)
+        XCTAssertFalse(app.staticTexts["Choose this on your computer"].exists)
         XCTAssertFalse(app.staticTexts["Your approval is needed"].exists)
         let approvalShot = XCTAttachment(screenshot: app.screenshot())
         approvalShot.name = "Approval card with title, count and persistent option"
@@ -1430,7 +1430,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertTrue(list.waitForExistence(timeout: 10))
         XCTAssertTrue(entry("file-001.txt").waitForExistence(timeout: 10))
         XCTAssertTrue(scrollUntilExists(more, in: app, maxSwipes: 4))
-        XCTAssertTrue(more.label.contains("More items on the desktop"))
+        XCTAssertTrue(more.label.contains("More items on the computer"))
         contentAcceptanceCapture(app, name: "Local link truncated folder")
         close(list)
 
@@ -1446,7 +1446,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         let notShared = app.descendants(matching: .any).matching(identifier: "companion-link-not-allowed").firstMatch
         XCTAssertTrue(notShared.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["This target can't be previewed"].exists)
-        XCTAssertTrue(app.staticTexts["The target may be unreadable, unsupported, or outside shared locations. Open it on your desktop to check."].exists)
+        XCTAssertTrue(app.staticTexts["The target may be unreadable, unsupported, or outside shared locations. Open it on your computer to check."].exists)
         contentAcceptanceCapture(app, name: "Local link not shared")
         close(notShared)
 

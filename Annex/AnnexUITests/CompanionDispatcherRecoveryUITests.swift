@@ -86,7 +86,7 @@ import XCTest
         let reported = app.staticTexts["dispatcher-recovery-stopped"]
         XCTAssertTrue(reported.waitForExistence(timeout: 5))
         XCTAssertTrue(reveal(reported, in: app))
-        XCTAssertTrue(reported.label.contains("desktop reports this chat is sleeping"))
+        XCTAssertTrue(reported.label.contains("computer reports this chat is sleeping"))
         XCTAssertFalse(stop.isEnabled)
         XCTAssertFalse(app.staticTexts["dispatcher-recovery-error"].exists)
         capture("Synthetic desktop reports visible chat sleeping")

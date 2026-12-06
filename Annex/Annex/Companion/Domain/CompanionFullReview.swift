@@ -31,13 +31,13 @@ struct CompanionFullReview: Sendable {
     static func reason(_ error: Error) -> String {
         switch error {
         case let error as URLError where error.code == .timedOut:
-            "The full-event download timed out. Try again on a faster connection, or review and approve it on the desktop."
+            "The full-event download timed out. Try again on a faster connection, or review and approve it on the computer."
         case AnnexTransportError.responseTooLarge, AnnexTransportError.rejected(413, _, _):
-            "This event exceeds the 32 MiB phone review limit. Review and approve it on the desktop, or deny it here."
+            "This event exceeds the 32 MiB device review limit. Review and approve it on the computer, or deny it here."
         case AnnexTransportError.unauthorized, AnnexTransportError.forbidden, AnnexTransportError.rejected(401, _, _), AnnexTransportError.rejected(403, _, _):
-            "Access was revoked. Pair with the desktop again, then fetch and review this request again."
+            "Access was revoked. Pair with the computer again, then fetch and review this request again."
         case AnnexTransportError.rejected(404, _, _):
-            "This event is no longer available. Refresh the conversation, or review it on the desktop."
+            "This event is no longer available. Refresh the conversation, or review it on the computer."
         default: error.localizedDescription
         }
     }

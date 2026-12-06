@@ -87,7 +87,7 @@ import Testing
                 let message = try #require(response["error"]?["message"]?.string)
                 #expect(["dispatcher_off", "dispatcher_layout_off"].contains(code))
                 let shown = CompanionLiveService.rejectionMessage(.init(code: code, message: message))
-                #expect(shown == (code == "dispatcher_layout_off" ? message : "The Dispatcher is turned off on the desktop. Turn it on first."))
+                #expect(shown == (code == "dispatcher_layout_off" ? message : "The Dispatcher is turned off on the computer. Turn it on first."))
                 if code == "dispatcher_layout_off" {
                     #expect(item["state"]?.string == "classicLayout")
                     #expect(request["type"]?.string == "dispatcher.setEnabled" && request["enabled"] == .bool(true))

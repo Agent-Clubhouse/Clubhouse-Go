@@ -96,11 +96,11 @@ private func settingsJSON(orchestration: String?) -> String {
 
     @Test func refusalsSayWhatToDo() {
         #expect(CompanionAgentCommandError.message(code: "invalid_orchestration", message: "maxHelpers must be a whole number from 1 to 20")
-                == "The desktop couldn't accept these orchestration settings.", "A field check isn't a sentence for the person")
+                == "The computer couldn't accept these orchestration settings.", "A field check isn't a sentence for the person")
         #expect(CompanionAgentCommandError.message(code: "invalid_orchestration", message: "A new agent has no orchestration overrides to clear")
                 == "A new agent has no orchestration overrides to clear")
-        #expect(CompanionAgentCommandError.message(code: "invalid_orchestration", message: "invalid_orchestration") == "The desktop couldn't accept these orchestration settings.")
-        #expect(CompanionAgentCommandError.message(code: "orchestration_has_helpers", message: nil)?.contains("on the desktop") == true)
+        #expect(CompanionAgentCommandError.message(code: "invalid_orchestration", message: "invalid_orchestration") == "The computer couldn't accept these orchestration settings.")
+        #expect(CompanionAgentCommandError.message(code: "orchestration_has_helpers", message: nil)?.contains("on the computer") == true)
     }
 }
 
@@ -224,7 +224,7 @@ private actor OrchestrationTransport: AnnexTransporting {
             Issue.record("Expected a refusal")
         } catch {
             guard case CompanionServiceError.rejected(let message) = error else { Issue.record("Expected a rejection, got \(error)"); return }
-            #expect(message.contains("Turn orchestration off on the desktop"))
+            #expect(message.contains("Turn orchestration off on the computer"))
         }
     }
 }

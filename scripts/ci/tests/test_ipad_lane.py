@@ -8,13 +8,14 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/ci"))
 import ui_scope  # noqa: E402
 
-# Measured on main (issue #658), before the #805 containment case. Budget that new case
+# Measured on main (issue #658), before the #805 containment and #867 device-copy cases. Budget the new cases
 # with the planner's unsampled estimate until CI supplies its own timing.
 MEASURED_MAX = {"hosted tests": 16.2, "UI smoke": 3.8}
 SMOKE = {"FeedbackTriggersUITests/testClearQueuedFeedbackIsReachableFromEnrollmentSheetAndSettings",
          "FeedbackTriggersUITests/testHeldReportsRequireConfirmationAndCanBeClearedWhileUnenrolled",
          "CompanionAgentTreeUITests/testProjectUsesSameTreeAndCrossProjectCaption",
-         "CompanionDispatcherPresentationUITests/testSidebarOrCompactLauncherPresentsAboveTheWholeSceneAndReturnsHome"}
+         "CompanionDispatcherPresentationUITests/testSidebarOrCompactLauncherPresentsAboveTheWholeSceneAndReturnsHome",
+         "CompanionSettingsRegroupUITests/testSettingsNamesTheActualDeviceWithoutRenamingPairedComputers"}
 
 
 class IPadLaneTests(unittest.TestCase):
@@ -29,7 +30,7 @@ class IPadLaneTests(unittest.TestCase):
             job = float(re.search(r"job-minutes: (\d+)", chunk).group(1))
             self.entries.append((name, selection, step, job))
 
-    def test_two_serial_jobs_cover_the_hosted_bundle_and_all_four_ui_methods(self):
+    def test_two_serial_jobs_cover_the_hosted_bundle_and_all_declared_ui_methods(self):
         self.assertIn("max-parallel: 1", self.block)
         names = {name: selection for name, selection, _, _ in self.entries}
         self.assertEqual(names["hosted tests"], ["-only-testing:ClubhouseGoTests"])
@@ -39,7 +40,7 @@ class IPadLaneTests(unittest.TestCase):
         self.assertIn("timeout-minutes: ${{ matrix.job-minutes }}", self.block)
         self.assertIn("timeout-minutes: ${{ matrix.step-minutes }}", self.block)
         for name, _, step, job in self.entries:
-            unmeasured = ui_scope.UNSAMPLED_SECONDS / 60 if name == "UI smoke" else 0
+            unmeasured = (len(SMOKE) - 3) * ui_scope.UNSAMPLED_SECONDS / 60 if name == "UI smoke" else 0
             self.assertLessEqual(MEASURED_MAX[name] + unmeasured + ui_scope.JOB_RESERVE_MINUTES, step, name)
             self.assertGreaterEqual(job, ui_scope.JOB_SETUP_MINUTES + step + ui_scope.UPLOAD_MINUTES, name)
 

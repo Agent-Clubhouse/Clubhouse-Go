@@ -39,7 +39,7 @@ import XCTest
             if cancel.exists { cancel.tap() }
             else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.90)).tap() }
             XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
-            XCTAssertTrue(access.label.contains("Desktop default"))
+            XCTAssertTrue(access.label.contains("Computer default"))
         }
     }
 }

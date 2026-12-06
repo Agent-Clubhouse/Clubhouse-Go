@@ -6,7 +6,7 @@ nonisolated enum CompanionStructuredPreviewError: Error, LocalizedError {
     case limit, malformed(String)
     var errorDescription: String? {
         switch self {
-        case .limit: "This preview exceeds the rendering limit. Use Source or open it on your desktop."
+        case .limit: "This preview exceeds the rendering limit. Use Source or open it on your computer."
         case .malformed(let format): "This is not a complete, valid \(format) document. Use Source to inspect the received text."
         }
     }

@@ -269,7 +269,7 @@ private func settingsJSON(sleeping: Bool, state: String? = nil, idle: String = "
     @Test func liveRejectionsKeepOtherMessagesAsBefore() {
         #expect(CompanionLiveService.rejectionMessage(.init(code: "busy", message: "Try later")) == "Try later")
         #expect(CompanionLiveService.rejectionMessage(.init(code: "invalid_color", message: "invalid_color")) == "Choose one of the colours offered.")
-        #expect(CompanionLiveService.rejectionMessage(nil) == "The desktop rejected this command.")
+        #expect(CompanionLiveService.rejectionMessage(nil) == "The computer rejected this command.")
     }
 
     @Test func settingsChangeConvertsToAnUpdate() {

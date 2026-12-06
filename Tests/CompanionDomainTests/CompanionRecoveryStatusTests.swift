@@ -20,7 +20,7 @@ struct CompanionConnectionNoticeTests {
         let notice = CompanionConnectionNotice(hosts: [host("online", "Studio", .connected), host("office", "Office Mac", .offline), host("workshop", "Workshop Mac", .failed("Away"))])
         #expect(notice.title == "Office Mac and Workshop Mac aren't connected")
         #expect(notice.retryHostIDs == ["office", "workshop"])
-        #expect(notice.retryLabel == "Retry disconnected desktops")
+        #expect(notice.retryLabel == "Retry disconnected computers")
     }
 
     @Test func recoveryNeverOffersAnotherRetryForTheSameDesktop() {
@@ -115,8 +115,8 @@ struct CompanionRecoveryStatusTests {
 
     @Test func disconnectedClientDoesNotProveDesktopIsOffline() {
         let status = CompanionRecoveryStatus(connection: .offline, isLoading: false, requiresResync: false, error: nil)
-        #expect(status.explanation.hasPrefix("Not connected to your desktop."))
-        #expect(!status.explanation.contains("desktop is offline"))
+        #expect(status.explanation.hasPrefix("Not connected to your computer."))
+        #expect(!status.explanation.contains("computer is offline"))
         #expect(status.retryAction == .reconnect)
     }
 

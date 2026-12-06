@@ -18,7 +18,7 @@ struct CompanionHomeSummary: Equatable, Sendable {
 
     var workingLabel: String { "\(working) working" }
     var attentionLabel: String { "\(needsYou) \(needsYou == 1 ? "needs" : "need") you" }
-    var connectionLabel: String? { desktops >= 3 || (desktops > 1 && connected < desktops) ? "\(connected) of \(desktops) desktops connected" : nil }
+    var connectionLabel: String? { desktops >= 3 || (desktops > 1 && connected < desktops) ? "\(connected) of \(desktops) computers connected" : nil }
     var accessibilityLabel: String { ([workingLabel, attentionLabel] + [connectionLabel].compactMap { $0 }).joined(separator: ", ") }
 }
 

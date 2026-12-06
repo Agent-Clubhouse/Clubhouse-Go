@@ -35,7 +35,7 @@ struct CompanionAgentStatusLine: Equatable {
         task = candidates.compactMap { $0 }.first { value in
             !value.isEmpty && value != state && value != agent.status.label
                 && value != permissionLine && value != questionLine
-        } ?? fallback ?? (agent.isQuick ? "Started on desktop" : nil)
+        } ?? fallback ?? (agent.isQuick ? "Started on computer" : nil)
     }
 }
 
@@ -145,37 +145,6 @@ private struct CompanionAgentTreeNavigationRow: View, Equatable {
             .accessibilityHint("Opens conversation")
         }
         .padding(.leading, CGFloat(min(row.depth, 3)) * 14)
-    }
-}
-
-struct CompanionAgentTreeFold: View {
-    let kind: String
-    let projectID: String
-    let text: String
-    let tree: CompanionAgentTree
-    let rows: [CompanionAgentTreeRow]
-    let preferences: CompanionPreferences
-    var parentLines: [CompanionTarget: String] = [:]
-    @Environment(\.companionTelemetryScreen) private var screen
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let key = "\(kind):\(projectID)"
-        let isOpen = preferences.expandedFolds.contains(key)
-        Button {
-            switch kind {
-            case "sleeping": CompanionUIActions.record(.expandSleepingAgents, on: screen)
-            case "finished": CompanionUIActions.record(.expandFinishedAgents, on: screen)
-            case "quiet": CompanionUIActions.record(.expandQuietAgents, on: screen)
-            default: break
-            }
-            withAnimation(reduceMotion ? nil : .snappy) { preferences.toggleFold(key) }
-        } label: {
-            CompanionFoldLabel(text: text, isOpen: isOpen)
-        }
-        .accessibilityIdentifier("fold-\(kind)-\(projectID)")
-        .listRowBackground(CompanionCardBackground())
-        if isOpen { CompanionAgentTreeRows(tree: tree, rows: rows, preferences: preferences, parentLines: parentLines) }
     }
 }
 

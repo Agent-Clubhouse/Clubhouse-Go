@@ -375,7 +375,7 @@ struct CompanionDispatcherSettingsSections: View {
     // MARK: Saving
 
     private func conflictNotice(_ field: String, id: String) -> some View {
-        Label("The \(field) changed on the desktop. Your unsaved edit is kept.", systemImage: "info.circle")
+        Label("The \(field) changed on the computer. Your unsaved edit is kept.", systemImage: "info.circle")
             .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
             .accessibilityIdentifier("dispatcher-\(id)-changed")
     }

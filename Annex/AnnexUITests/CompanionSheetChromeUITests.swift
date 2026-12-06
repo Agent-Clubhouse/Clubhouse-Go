@@ -147,7 +147,7 @@ import XCTest
         app = launchApp([], environment: ["CLUBHOUSE_COMPANION_MANUAL_TEST": "1",
                                         "CLUBHOUSE_COMPANION_TEST_INVITATION": invitation],
                         allowance: 300, attempts: 1)
-        let navigation = app.navigationBars["Pair a desktop"]
+        let navigation = app.navigationBars["Pair a computer"]
         XCTAssertTrue(navigation.waitForExistence(timeout: 15))
         let cancel = checkDismiss(app, named: "Cancel", within: navigation)
         XCTAssertLessThan(cancel.frame.minY, app.frame.height * 0.2, "Pairing opens at large")

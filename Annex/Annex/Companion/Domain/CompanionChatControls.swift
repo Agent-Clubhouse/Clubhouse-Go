@@ -207,7 +207,7 @@ nonisolated struct CompanionChatControls: Sendable, Equatable {
 
 /// What to tell the person when the desktop refuses a chat control or a permission command. Branches on `code`.
 enum CompanionChatControlError {
-    static let updateDesktop = "Update Clubhouse on your desktop to change the model and permissions from your phone."
+    static let updateDesktop = "Update Clubhouse on your computer to change the model and permissions from your device."
     static func message(code: String) -> String? {
         switch code {
         case "model_switch_not_supported": "This agent can't change model mid-session."
@@ -217,7 +217,7 @@ enum CompanionChatControlError {
         case "unknown_effort": "That effort isn't offered for this model."
         case "level_not_live": "This agent can't switch to that permission level mid-session."
         case "level_switch_not_supported": "This agent can't change permission level mid-session."
-        case "persistent_approval_not_supported": "Choose this on your desktop. It doesn't take lasting approvals from a phone."
+        case "persistent_approval_not_supported": "Choose this on your computer. It doesn't take lasting approvals from a device."
         default: nil
         }
     }

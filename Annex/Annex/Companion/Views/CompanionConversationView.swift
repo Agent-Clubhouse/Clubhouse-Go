@@ -262,10 +262,6 @@ struct CompanionConversationView: View, Equatable {
                             if let agentSettings { CompanionAgentMenuItems(target: target, actions: agentSettings) }
                             CompanionSleepAction(store: store, target: target) { confirmSleep = true }
                             CompanionTerminalMenuItem(scope: .agentShell(target))
-                            Section("Conversation details") {
-                                Text(contextName)
-                                if let model = agent.model { Text(model) }
-                            }
                             if agent.capabilities.contains(.wake) {
                                 ForEach(store.wakeChoices(for: target)) { choice in
                                     Button(choice.label, systemImage: choice.systemImage) { Task { await store.wake(target, choice) } }
@@ -479,7 +475,7 @@ struct CompanionConversationView: View, Equatable {
     }
 
     private var contextName: String {
-        guard let host = store.host(for: target) else { return "Desktop unavailable" }
+        guard let host = store.host(for: target) else { return "Computer unavailable" }
         // The Dispatcher has no project; its own name stands in.
         return "\(host.name) / \(store.projectName(for: target) ?? "Project")"
     }
@@ -638,7 +634,7 @@ struct CompanionConversationView: View, Equatable {
 
     /// Messages only reach chat-runtime agents (the desktop answers `not_chat` otherwise).
     private var terminalNotice: some View {
-        Label("\(agent.name) runs in a terminal on your desktop. Open it there to work with it.", systemImage: "terminal")
+        Label("\(agent.name) runs in a terminal on your computer. Open it there to work with it.", systemImage: "terminal")
             .font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)

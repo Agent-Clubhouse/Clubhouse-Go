@@ -76,7 +76,7 @@ struct CompanionMarkdownFileView: View {
                 }
             }
             if truncated {
-                Text("Preview truncated by desktop.").font(.caption).foregroundStyle(.secondary)
+                Text("Preview truncated by computer.").font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("companion-markdown-file-truncated")
             }
             Button("Copy preview", systemImage: "doc.on.doc") { UIPasteboard.general.string = source }
