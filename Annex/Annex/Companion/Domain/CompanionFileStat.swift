@@ -54,6 +54,17 @@ struct CompanionFileStatCache: Sendable {
         }
         return batch
     }
+    /// A mounted demand blocked only by the rolling budget owns one wake;
+    /// answered paths and paths already attempted in this revision need no timer.
+    func nextAdmissionDeadline(_ paths: [String], revision requested: UInt64, now: TimeInterval) -> TimeInterval? {
+        paths.compactMap { path -> TimeInterval? in
+            guard !hasAnswer(path, revision: requested), pending[path] == nil,
+                  lastAttemptRevision[path].map({ $0 < requested }) ?? true else { return nil }
+            let recent = (attempts[path] ?? []).filter { now - $0 < 60 }
+            guard recent.count >= 3 else { return nil }
+            return recent.min().map { $0 + 60 }
+        }.min()
+    }
     mutating func complete(_ paths: [String], confirmed: Set<String>, generation token: UUID, authority: [String: UUID]? = nil) {
         guard token == owner else { return }
         for path in paths {

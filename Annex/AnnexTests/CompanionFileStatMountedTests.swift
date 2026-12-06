@@ -5,6 +5,8 @@ import ClubhouseTransport
 
 @MainActor final class CompanionFileStatMountedTests: XCTestCase {
     @MainActor private final class Service: CompanionService {
+        // Fixture owns only Bool/Int values; off-main ARC has no teardown effect.
+        nonisolated deinit {}
         var exists = false
         var reads = 0
         func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
@@ -34,13 +36,14 @@ import ClubhouseTransport
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
         let host = UIHostingController(rootView: CompanionContentLinks(references: [.file("mounted.md")])
             .companionContentPreviews(store: store, target: target))
         window.rootViewController = host; window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); store.shutdown() }
-        let initialReadFinished = await eventually { service.reads == 1 }
-        XCTAssertTrue(initialReadFinished)
         let scope = try XCTUnwrap(store.fileStatScope(for: target))
+        let initialReadFinished = await eventually { service.reads == 1 && store.fileStatRequestsAreIdle(in: scope) }
+        XCTAssertTrue(initialReadFinished)
         XCTAssertTrue(store.confirmedFilePaths(in: scope).isEmpty)
         // The original task has finished its missing read before the completion.
         // Keep the same host, scope and path: only the generation can restart it.

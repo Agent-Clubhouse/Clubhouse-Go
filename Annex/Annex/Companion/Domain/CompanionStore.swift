@@ -168,6 +168,7 @@ import Observation
     /// Stable metadata projection: streaming text never republishes the preview environment.
     private(set) var fileStatContexts: [CompanionTarget: CompanionFileStatContext] = [:]
     private var confirmedFileStats: [CompanionFileStatScope: Set<String>] = [:]
+    private var fileStatRevisions: [CompanionFileStatScope: UInt64] = [:]
     private var fileStatTrust: [String: UUID] = [:]
     private var fileStatPairingsInFlight: Set<String> = []
     @ObservationIgnored private var fileStatWork: [CompanionFileStatScope: CompanionFileStatWork] = [:]
@@ -430,9 +431,19 @@ import Observation
         guard let scope, validFileStatScope(scope) else { return [] }
         return confirmedFileStats[scope] ?? []
     }
+    func fileStatRevision(in scope: CompanionFileStatScope?) -> UInt64 {
+        guard let scope, validFileStatScope(scope) else { return 0 }
+        return fileStatRevisions[scope] ?? 0
+    }
+    #if DEBUG
+    func fileStatRequestsAreIdle(in scope: CompanionFileStatScope) -> Bool {
+        fileStatWork[scope]?.requests.isEmpty != false
+    }
+    #endif
     func retireFileStatScope(_ scope: CompanionFileStatScope) {
         if let work = fileStatWork.removeValue(forKey: scope) { work.worker?.cancel(); work.queuedWorker?.cancel() }
         if confirmedFileStats[scope] != nil { confirmedFileStats[scope] = nil }
+        if fileStatRevisions[scope] != nil { fileStatRevisions[scope] = nil }
     }
     /// Visible-row leases share one bounded worker. Cached returns have no debounce or writes.
     func requestFileStats(_ paths: [String], in scope: CompanionFileStatScope) async {
@@ -468,6 +479,7 @@ import Observation
     private func advanceFileStats(for target: CompanionTarget) {
         for scope in Array(fileStatWork.keys) where scope.target == target && scope.sessionID == conversation(for: target).sessionID {
             fileStatWork[scope]?.cache.advanceRevision()
+            fileStatRevisions[scope] = fileStatWork[scope]?.cache.revision
             scheduleFileStats(in: scope)
         }
     }
@@ -476,10 +488,11 @@ import Observation
         if work.worker != nil && work.workerRevision == work.cache.revision { return }
         let previous = work.worker
         let generation = work.generation
+        let clock = clock
         let id = UUID()
         let task = Task { @MainActor [weak self] in
             await previous?.value
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            do { try await clock.sleep(.milliseconds(150)) } catch { return }
             guard let self, self.fileStatWork[scope]?.generation == generation,
                   let queued = self.fileStatWork[scope]?.queuedWorker else { return }
             self.fileStatWork[scope]?.worker = queued
@@ -546,6 +559,7 @@ import Observation
                 work.cache.cancel(generation: work.generation)
                 work.generation = work.cache.begin()
                 fileStatWork[scope] = work
+                if (fileStatRevisions[scope] ?? 0) != work.cache.revision { fileStatRevisions[scope] = work.cache.revision }
             }
         }
     }
@@ -559,8 +573,13 @@ import Observation
         }
         while !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation {
             let paths = fileStatWork[scope]?.requests.values.flatMap { $0 } ?? []
-            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation, revision: revision) ?? []
-            guard !batch.isEmpty else { return }
+            let now = clock.monotonicNow()
+            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation, revision: revision, now: now) ?? []
+            if batch.isEmpty {
+                guard let deadline = fileStatWork[scope]?.cache.nextAdmissionDeadline(paths, revision: revision, now: now) else { return }
+                do { try await clock.sleep(.seconds(max(0.001, deadline - now))) } catch { return }
+                continue
+            }
             let authority = fileStatWork[scope]?.cache.authority(for: batch) ?? [:]
             let confirmed: Set<String>
             do { confirmed = try await service.statFiles(batch, target: scope.target) }
@@ -2556,7 +2575,12 @@ import Observation
             }
         case .upsert(let target, let item, let sequence):
             guard accept(sequence, for: target) else { return }
+            let replacedMessage: Bool
+            if case .message = item {
+                replacedMessage = Self.replacesFileStatContent(conversation(for: target).items.filter { $0.id == item.id }, with: [item])
+            } else { replacedMessage = false }
             upsert(item, target: target)
+            if replacedMessage { advanceFileStats(for: target) }
         case .textDelta(let target, let messageID, let text, let sequence):
             guard accept(sequence, for: target) else { return }
             var items = conversation(for: target).items

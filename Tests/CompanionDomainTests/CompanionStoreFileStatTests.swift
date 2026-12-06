@@ -169,13 +169,14 @@ import Testing
             store.apply(.timeline(target, items: [.message(.init(id: "replacement-\(sequence)", role: .assistant, text: path))],
                                   sequence: sequence, reset: true, sessionID: service.sessionID))
             service.reply?.resume(returning: []); service.reply = nil
-            while service.reply == nil && !finished { await Task.yield() }
-            if finished { break }
+            while service.reply == nil && !finished && service.requests.count < 3 { await Task.yield() }
+            if finished || service.requests.count >= 3 { break }
         }
+        mounted.cancel() // capped demand remains mounted until its wake or explicit cancellation
         service.suspended = false
         service.reply?.resume(returning: []); service.reply = nil
         await mounted.value
-        #expect(service.requests.count <= 3, "Replacement/missing interleaving must not create round-trip-rate stats")
+        #expect(service.requests.count == 3, "Replacement/missing interleaving must not create round-trip-rate stats")
         #expect(store.confirmedFilePaths(in: scope).isEmpty)
         store.shutdown()
     }

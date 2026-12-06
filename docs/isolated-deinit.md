@@ -276,3 +276,9 @@ pairing credentials are being registered; completing registration rotates that h
 again. Pairing or epoch changes leave unrelated hosts' metadata intact.
 
 For #821, `CompanionDecisionQueue.Pending` retains optional String epoch/session witnesses. Its production commit still captures only the reviewed UI-free Store, and passes a value presentation. No UI owner or teardown effect is added.
+
+File-stat liveness adds an observable scope-to-UInt64 revision map, with the same bounded
+scope lifetime as its cache. It contains no callbacks or UI owners. Mounted cooldowns use
+the existing worker's cancellable Sendable clock sleep, not a new task or timer owner.
+AnnexClock adds a Sendable monotonic-time closure: live uptime or the manual clock's
+fixed-origin elapsed time. The manual closure owns only the already reviewed lock/value clock.

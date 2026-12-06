@@ -12,6 +12,7 @@ struct CompanionContentPresenter {
     var open: @MainActor (CompanionContentReference) -> Void
     var fileStats = Set<String>()
     var statScope: CompanionFileStatScope?
+    var statRevision: UInt64 = 0
     var requestStats: @MainActor ([String]) async -> Void = { _ in }
     var details: [String: CompanionContentChipDetails] = [:]
     var loadDetails: @MainActor (CompanionContentReference) async -> Void = { _ in }
@@ -71,7 +72,8 @@ private struct CompanionContentPreviews: ViewModifier {
             })
             .environment(\.companionContentPresenter, .init(richContentAvailable: store.richContentAvailable(for: target),
                                                              contentRoots: roots, open: { selected = $0 },
-                                                             fileStats: store.confirmedFilePaths(in: scope), statScope: scope, requestStats: { paths in
+                                                             fileStats: store.confirmedFilePaths(in: scope), statScope: scope,
+                                                             statRevision: store.fileStatRevision(in: scope), requestStats: { paths in
                     guard let scope else { return }
                     await store.requestFileStats(paths, in: scope)
                 }, details: details, loadDetails: { reference in
@@ -135,6 +137,7 @@ private struct CompanionContentPreviews: ViewModifier {
 private struct CompanionStatRequest: Hashable {
     var scope: CompanionFileStatScope?
     var paths: [String]
+    var revision: UInt64
 }
 /// Explicit taps only: no remote URL fetches, filesystem probing or media prefetch.
 /// Nothing shows when the desktop can't serve content; the conversation shows one hint instead.
@@ -155,7 +158,7 @@ struct CompanionContentLinks: View {
                 }
                 // Only materialized timeline rows request metadata. Pending paths add no AX nodes.
                 .accessibilityHidden(confirmed.isEmpty)
-                .task(id: CompanionStatRequest(scope: presenter.statScope, paths: paths)) {
+                .task(id: CompanionStatRequest(scope: presenter.statScope, paths: paths, revision: presenter.statRevision)) {
                     guard presenter.statScope != nil, !paths.isEmpty else { return }
                     await presenter.requestStats(paths)
                 }
