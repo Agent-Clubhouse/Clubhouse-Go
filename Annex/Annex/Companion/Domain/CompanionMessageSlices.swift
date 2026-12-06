@@ -202,7 +202,7 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
     }
 
     /// Agent replies and activity become one entry per slice; everything else stays one entry per row.
-    static func entries(for rows: [CompanionTimelineRow], budget: Int = CompanionMessageSlices.defaultBudget, deferred: CompanionDeferredMarkdown.Presentation? = nil) -> [CompanionTimelineEntry] {
+    static func entries(for rows: [CompanionTimelineRow], budget: Int = CompanionMessageSlices.defaultBudget, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) -> [CompanionTimelineEntry] {
         rows.flatMap { row -> [CompanionTimelineEntry] in
             guard case .item(.message(let message)) = row, message.role != .user else { return [.row(row)] }
             if let deferred {
@@ -239,7 +239,7 @@ struct CompanionTimelineWindow: Equatable, Sendable {
 
     /// A paused opening starts at its canonical saved entry. Older rows are not prepared until requested.
     /// Unlike the normal tail window, this opt-in boundary can begin at an existing slice within a reply.
-    init?(rows: [CompanionTimelineRow], startingAt entryID: String, deferred: CompanionDeferredMarkdown.Presentation? = nil) {
+    init?(rows: [CompanionTimelineRow], startingAt entryID: String, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) {
         let result: Self? = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
             guard let rowIndex = rows.lastIndex(where: { $0.contains(entryID: entryID) }) else { return nil }
             let firstGroup = CompanionTimelineEntry.entries(for: [rows[rowIndex]], deferred: deferred)
@@ -275,7 +275,7 @@ struct CompanionTimelineWindow: Equatable, Sendable {
 
     /// Build newest rows first, stopping before parsing Markdown for hidden history. A whole reply still crosses
     /// the window edge intact. `hiddenCount` here counts omitted rows (only its nonzero state is presented).
-    init(rows: [CompanionTimelineRow], limit: Int, retaining entryID: String? = nil, deferred: CompanionDeferredMarkdown.Presentation? = nil) {
+    init(rows: [CompanionTimelineRow], limit: Int, retaining entryID: String? = nil, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) {
         self = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
             var remaining = rows.count
             var groups: [[CompanionTimelineEntry]] = []

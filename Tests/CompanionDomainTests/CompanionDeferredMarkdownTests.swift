@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ClubhouseTransport
 @testable import CompanionDomain
 
 @Suite(.serialized) struct CompanionDeferredMarkdownTests {
@@ -204,6 +205,112 @@ import Testing
         var closed = await session.updates().makeAsyncIterator()
         let closedResult = await closed.next()
         #expect(closedResult == nil)
+    }
+
+    @Test @MainActor func wireProjectorThroughStorePreservesAppendWitnessAndVisibleProgress() throws {
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        var projector = CompanionChatProjector()
+        projector.sessionID = "wire-session"
+        store.apply(.timeline(target, items: [], sequence: 0, reset: true, sessionID: projector.sessionID))
+        let chunks = (0..<32).map { index in
+            "Wire paragraph \(index): **bold** café e\u{301} text. " + String(repeating: "x", count: 80) + (index == 20 ? "\r\n" : "\n\n")
+        }
+        let counter = DeferredWorkCounter()
+        var queue = CompanionDeferredMarkdown.Queue(budget: .init(burst: 0, bytesPerSecond: 65_536, interval: .zero))
+        var generations: Set<UUID> = []
+        var retained = 0, published = 0, now = Duration.zero
+        var expected = ""
+        for (index, delta) in chunks.enumerated() {
+            let event = AnnexJSON.object([
+                "sessionId": .string("wire-session"), "seq": .integer(Int64(index + 1)),
+                "type": .string("agent_message_chunk"), "ts": .integer(Int64(1_000 + index)),
+                "data": .object(["messageId": .string("wire"), "text": .string(delta),
+                                 "subagentId": index == 0 ? .string("helper") : .null])
+            ])
+            counter.measure {
+                projector.apply(event)
+                // This is exactly the update shape emitted by CompanionLiveService.
+                store.apply(projector.liveUpdate(for: event, target: target, previousSessionID: "wire-session"))
+            }
+            guard case .message(let message) = store.conversation(for: target).items.first else { Issue.record("Missing projected message"); return }
+            expected += delta
+            generations.insert(message.streamRevision.generation)
+            #expect(message.text.utf8.elementsEqual(expected.utf8))
+            #expect(message.timestamp == Date(timeIntervalSince1970: 1))
+            #expect(message.subagentID == "helper")
+            queue.submit([.init(id: "message:wire", message: message)], sequence: UInt64(index + 1))
+            if index > 0, queue.snapshots["message:wire"] != nil { retained += 1 }
+            if index == 0 || (index + 1).isMultiple(of: 8) {
+                if let delay = queue.delay(at: now) { now += delay }
+                let rendered = queue.renderNext(at: now)
+                let snapshot = try #require(rendered)
+                try check(snapshot)
+                #expect(snapshot.text.utf8.elementsEqual(expected.utf8))
+                published += 1
+            }
+        }
+        #expect(generations.count == 1)
+        #expect(counter.scanned == expected.utf8.count)
+        #expect(retained == chunks.count - 1)
+        #expect(published > 1)
+        print("WIRE_APPEND_PROOF chunks=\(chunks.count) generations=\(generations.count) scanned=\(counter.scanned) L=\(expected.utf8.count) retained=\(retained) published=\(published)")
+    }
+
+    @Test @MainActor func finalBeforeWorkerStartupOrPublicationNeverParsesOnTheUIBoundary() throws {
+        let id = "message:startup"
+        let intent = CompanionStreamRenderIntent()
+        let scope = CompanionStreamRenderIntent.Scope(target: .init(hostID: "h", projectID: "p", agentID: "a"), sessionID: "s")
+        let initial = CompanionMessage(id: "startup", role: .assistant, text: "Initial **prefix**.", isStreaming: true)
+        let final = CompanionMessage(id: "startup", role: .assistant, text: "Final **complete** reply.", isStreaming: false)
+        let uiWork = DeferredWorkCounter()
+        // Hold startup: there is no actor acknowledgment or published requestedIDs.
+        intent.beginFrame(scope: scope)
+        let firstWindow = uiWork.measure {
+            CompanionTimelineWindow(rows: [.item(.message(initial))], limit: 10, deferred: .init(), intent: intent)
+        }
+        let initialRequests = intent.endFrame()
+        #expect(initialRequests.count == 1)
+        #expect(firstWindow.entries.first?.id == id)
+        intent.beginFrame(scope: scope)
+        let finalWindow = uiWork.measure {
+            CompanionTimelineWindow(rows: [.item(.message(final))], limit: 10, deferred: .init(), intent: intent)
+        }
+        let finalRequests = intent.endFrame()
+        #expect(uiWork.parsed == 0)
+        guard case .slice(_, let pending) = finalWindow.entries.last else { Issue.record("Missing pending final"); return }
+        #expect(pending.blocks.isEmpty && pending.awaitingUpdate && pending.isLast)
+        #expect(finalRequests.count == 1)
+        let finalRequest = try #require(finalRequests.first)
+        #expect(finalRequest.key.source == final.streamRevision && !finalRequest.key.streaming)
+        // Start the captured initial job late, and hold its publication until after the
+        // final upsert. Its acknowledgment cannot release the synchronous reservation.
+        var worker = CompanionDeferredMarkdown.Queue()
+        worker.submit(initialRequests, sequence: 1)
+        let initialRender = worker.renderNext(at: .zero)
+        _ = try #require(initialRender)
+        intent.beginFrame(scope: scope)
+        let lateInitialWindow = uiWork.measure {
+            CompanionTimelineWindow(rows: [.item(.message(final))], limit: 10, deferred: worker.presentation, intent: intent)
+        }
+        let stillFinal = intent.endFrame()
+        #expect(uiWork.parsed == 0)
+        guard case .slice(_, let stillPending) = lateInitialWindow.entries.last else { Issue.record("Missing final reservation"); return }
+        #expect(stillPending.blocks.isEmpty && stillPending.awaitingUpdate)
+        #expect(stillFinal.first?.key == finalRequest.key)
+        worker.submit(stillFinal, sequence: 2)
+        let finalRender = worker.renderNext(at: .seconds(1))
+        let receipt = try #require(finalRender)
+        try check(receipt)
+        intent.beginFrame(scope: scope)
+        let completed = uiWork.measure {
+            CompanionTimelineWindow(rows: [.item(.message(final))], limit: 10, deferred: worker.presentation, intent: intent)
+        }
+        _ = intent.endFrame()
+        #expect(uiWork.parsed == 0)
+        guard case .slice(_, let complete) = completed.entries.last else { Issue.record("Missing completed final"); return }
+        #expect(!complete.awaitingUpdate && complete.blocks == receipt.slices.last?.blocks)
     }
 
     private func check(_ snapshot: CompanionDeferredMarkdown.Snapshot) throws {
