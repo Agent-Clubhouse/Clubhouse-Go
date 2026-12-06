@@ -59,6 +59,7 @@ private struct CompanionContentPreviews: ViewModifier {
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
         let scope = store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID)
+        let thumbnailRevision = htmlState.revision
         content
             .companionMarkdownBlockPreviews()
             .environment(\.companionFullEventPresenter, .init(open: { fullEvent = $0 },
@@ -95,7 +96,7 @@ private struct CompanionContentPreviews: ViewModifier {
                                                              loadHTMLThumbnail: { reference, dark in
                     let epoch = detailsEpoch
                     return await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
-                        scope: scope.map(AnyHashable.init), state: $htmlState,
+                        scope: scope.map(AnyHashable.init), revision: thumbnailRevision, state: $htmlState,
                         isCurrent: {
                             epoch == detailsEpoch && store.richContentAvailable(for: target) &&
                             store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope
@@ -105,7 +106,7 @@ private struct CompanionContentPreviews: ViewModifier {
                             if details.count >= 24 { details.removeAll() }
                             details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
                         })
-                }, htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: store.host(for: target)?.name ?? "Computer",
+                }, htmlReady: htmlState.ready, htmlRevision: thumbnailRevision, computerName: store.host(for: target)?.name ?? "Computer",
                                                              loadImage: { await store.imageData($0, target: target) }))
             #if DEBUG
             .overlay(alignment: .topTrailing) {

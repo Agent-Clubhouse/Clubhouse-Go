@@ -105,7 +105,7 @@ import WebKit
             var reads = 0
             for _ in 0..<2 {
                 let result = await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: false,
-                    scope: "fixture", state: binding, isCurrent: { true }, read: {
+                    scope: "fixture", revision: state.revision, state: binding, isCurrent: { true }, read: {
                         reads += 1
                         return content
                     }, render: { _, _, _ in XCTFail("Refused content must never render"); return nil })
@@ -124,7 +124,7 @@ import WebKit
         var renders = 0
         func request() async -> Data? {
             await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: false,
-                scope: "fixture", state: binding, isCurrent: { true }, read: {
+                scope: "fixture", revision: state.revision, state: binding, isCurrent: { true }, read: {
                     reads += 1
                     return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
                 }, render: { _, _, _ in
@@ -251,9 +251,10 @@ import WebKit
         await withCheckedContinuation { held = $0 }
     }
     var presenter: CompanionContentPresenter {
-        .init(richContentAvailable: true, open: { _ in }, loadHTMLThumbnail: { reference, dark in
+        let revision = state.revision
+        return .init(richContentAvailable: true, open: { _ in }, loadHTMLThumbnail: { reference, dark in
             let result = await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
-                scope: "fixture", state: self.binding, isCurrent: { true }, read: {
+                scope: "fixture", revision: revision, state: self.binding, isCurrent: { true }, read: {
                     await self.hold(reference, duringRender: false)
                     return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
                 }, render: { _, _, _ in
@@ -262,7 +263,7 @@ import WebKit
                 })
             if !Task.isCancelled, let result { self.published[reference.id] = result }
             return result
-        }, htmlReady: state.ready, htmlRevision: state.revision)
+        }, htmlReady: state.ready, htmlRevision: revision)
     }
 }
 

@@ -3,7 +3,7 @@ import SwiftUI
 /// Shared by the chat presenter and hosted lifecycle proofs; reads retain no source after completion.
 @MainActor enum CompanionHTMLThumbnailRequestPipeline {
     static func load(reference: CompanionContentReference, dark: Bool, scope: AnyHashable?,
-                     revision: Int? = nil,
+                     revision: Int,
                      state: Binding<CompanionHTMLThumbnailState>,
                      isCurrent: @MainActor () -> Bool,
                      read: @MainActor () async -> CompanionContent?,
@@ -11,8 +11,10 @@ import SwiftUI
                      render: @MainActor (String, String, Bool) async -> Data? = {
                          await CompanionHTMLThumbnail.render(path: $0, source: $1, dark: $2)
                      }) async -> Data? {
-        // Scope changes publish task identity before any request acquires pending ownership.
-        guard let scope, isCurrent(), state.wrappedValue.accepts(scope) else { return nil }
+        // An old body can start its task after activation, before SwiftUI replaces that task.
+        // Only the revision captured alongside its task identity may acquire pending ownership.
+        guard !Task.isCancelled, let scope, isCurrent(), state.wrappedValue.accepts(scope),
+              revision == state.wrappedValue.revision else { return nil }
         let key = reference.id + ":" + String(dark)
         if let result = state.wrappedValue.cached(key) { return result.snapshot }
         guard let operation = state.wrappedValue.begin(key) else { return nil }
