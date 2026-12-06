@@ -1375,7 +1375,7 @@
     "CompanionDispatcherFrameProbe": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Views/CompanionDispatcherPresentation.swift",
-      "reason": "DEBUG-only opt-in simulator frame sampler. Stored values are numeric counters/timestamps, an open/close String and ObjectIdentifier value, plus a weak CADisplayLink reference. No presentation owner, Store, UIKit view, task, closure or strong native resource is retained by this class. The run loop owns the display link and its target; the weak return edge cannot form a cycle. MainActor finish explicitly invalidates the link before the trace registry releases the probe. A three-second callback cap also invalidates and unregisters abandoned probes; expired samples cannot pass the measurement audit. Nonisolated empty deinit releases only values and weak storage. Production Release excludes the class entirely.",
+      "reason": "DEBUG-only opt-in simulator frame sampler. Stored values are numeric counters/timestamps, an open/close String and ObjectIdentifier value, plus weak CADisplayLink and observed UIView references. No presentation owner, Store, UIKit view, task, closure or strong native resource is retained by this class. The run loop owns the display link and its target; the weak return edge cannot form a cycle. MainActor finish explicitly invalidates the link before the trace registry releases the probe. A three-second callback cap also invalidates and unregisters abandoned probes; expired samples cannot pass the measurement audit. Nonisolated empty deinit releases only values and weak storage. Production Release excludes the class entirely.",
       "surface": {
         "bases": [
           "NSObject"

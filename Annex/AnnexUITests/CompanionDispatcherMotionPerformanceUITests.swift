@@ -54,7 +54,7 @@ import XCTest
     func testFirstOpenThenEightMeasuredWarmMaximizeMinimizePairs() {
         let app = XCUIApplication()
         app.launchArguments = ["--companion-preview", "--companion-preview-dispatcher",
-                               "--companion-preview-start-home", "--companion-preview-long-reply",
+                               "--companion-preview-start-home", "--companion-preview-long-reply", "--companion-preview-cached-dispatcher",
                                "--dispatcher-motion-probe"]
         app.launchEnvironment["GO_DISPATCHER_MOTION_CASE"] = "driver"
         app.launch()
