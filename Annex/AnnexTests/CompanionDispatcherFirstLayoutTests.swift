@@ -20,7 +20,7 @@ import SwiftUI
         owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
         defer { window.isHidden = true; window.rootViewController = nil }
         let recorder = DispatcherInitialLayoutRecorder()
-        let content = AnyView(DispatcherInitialLayoutMarker(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity))
+        let content = AnyView(DispatcherInitialLayoutMarker(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea())
         owner.update(content: content, presented: false, reduceMotion: false,
                      warmupContent: content, warmupKey: "cached-history")
         for _ in 0..<100 where clock.sleeperCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
