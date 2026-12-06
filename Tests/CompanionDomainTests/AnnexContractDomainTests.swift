@@ -18,14 +18,6 @@ enum ContractFixtures {
     }
     static func cases(_ name: String) throws -> [AnnexJSON] { (try json(name)["cases"]).arrayValue }
     static func files() throws -> [String] { (try json("index.json")["files"]).arrayValue.compactMap(\.string) }
-    /// Fixtures the desktop has since retired, pinned in `Fixtures/AnnexContractLegacy` (see its SOURCE.json) so the
-    /// phone keeps handling older desktops that still send those shapes. The sync script never touches them.
-    static let legacyDirectory = directory.deletingLastPathComponent().appending(path: "AnnexContractLegacy", directoryHint: .isDirectory)
-    static func legacy(_ name: String) throws -> AnnexJSON {
-        try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: legacyDirectory.appending(path: name)))
-    }
-    static func legacyBody(_ name: String) throws -> AnnexJSON { try legacy(name)["response"]?["body"] ?? .null }
-    static func legacyCases(_ name: String) throws -> [AnnexJSON] { (try legacy(name)["cases"]).arrayValue }
     /// Event types repeat (five user_message fixtures). Pick the intended delivery by its stable message id.
     static func chatEvent(_ messageID: String) throws -> AnnexJSON {
         let events = try json("chat-events.json")["frames"].arrayValue.compactMap { $0["payload"]?["event"] }

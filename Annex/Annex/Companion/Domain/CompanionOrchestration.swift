@@ -7,8 +7,7 @@ import Foundation
 /// and how many helpers it may run at once. Each field comes from the agent or the default.
 nonisolated struct CompanionOrchestration: Sendable, Equatable {
     /// Where a field's value comes from. Only `agent` is set on the agent itself, so only it can be cleared.
-    /// `persona` only comes from older desktops: personas were retired (Clubhouse #2901).
-    enum Source: String, Sendable, Equatable { case agent, persona, `default` }
+    enum Source: String, Sendable, Equatable { case agent, `default` }
 
     /// "Let this agent orchestrate".
     var orchestrate = false
@@ -24,14 +23,6 @@ nonisolated struct CompanionOrchestration: Sendable, Equatable {
     var crossProjectHelpers = false
     /// "Connect to Dispatcher": the Dispatcher may message this agent and get its reports.
     var connectToDispatcher = false
-    /// Always true on current desktops, where the Clubhouse MCP always runs (Clubhouse #2901). Older desktops could
-    /// send false, which still disables the switches that need it; desktops that omit it keep today's behavior.
-    var mcpEnabled = true
-    /// A compatibility bridge can report to its parent without authority to orchestrate.
-    var mcpReportOnly = false
-    var hasFullMCP: Bool { mcpEnabled && !mcpReportOnly }
-    /// Report-only permits removing saved authority, never enabling it.
-    func canChangeMCPOption(current: Bool) -> Bool { mcpReportOnly ? current : mcpEnabled }
     var autoHelpers: Bool?
     var autoHelpersEffective: Bool?
     var controls = CompanionOrchestration.defaultControls
@@ -76,8 +67,6 @@ nonisolated struct CompanionOrchestration: Sendable, Equatable {
     static func nextStartNote(agentName: String) -> String { "The helper tools appear the next time \(agentName) starts." }
     /// The desktop's `CROSS_PROJECT_HELP` and `DISPATCHER_HELP` (`OrchestrationFields.tsx`).
     static let crossProjectHelp = "Let this agent start helpers in other projects."
-    static let reportOnlyHelp = "This helper can only report to its parent. Enabling helper options needs full Clubhouse MCP; turning them off or clearing overrides is allowed."
-    static let mcpRequiredHelp = "These settings need Clubhouse MCP. Turn on Clubhouse MCP on the desktop."
     static let dispatcherHelp = "Let the Dispatcher message this agent and get its reports."
 
     /// The Orchestrate card's one line: "off", or "hands-off · up to 5".

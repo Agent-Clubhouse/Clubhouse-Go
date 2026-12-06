@@ -19,7 +19,7 @@ import CryptoKit
             ("d-agent-dashboard.html", "Operations dashboard", "27ff53d73b824dc964e09db538144f8e69ccd461f502dee0546629e7df2fc0fc")
         ]
         for (name, heading, digest) in cases {
-            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", name)).firstMatch
+            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", name, "Preview of " + name)).firstMatch
             reveal(chip, app: app, direction: .down)
             XCTAssertTrue(chip.isHittable); chip.tap()
             XCTAssertTrue(app.segmentedControls["companion-html-mode"].waitForExistence(timeout: 10))
@@ -52,7 +52,7 @@ import CryptoKit
     }
     func testReleaseBrowserFallbackLeavesSandboxAndReturnsToExactSource() {
         let app = openDemoAgent()
-        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", "c-inline-report.html")).firstMatch
+        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", "c-inline-report.html", "Preview of c-inline-report.html")).firstMatch
         reveal(chip, app: app, direction: .down)
         XCTAssertTrue(chip.isHittable); chip.tap()
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10))
@@ -75,7 +75,7 @@ import CryptoKit
     }
     func testReleaseBrowserSwipeDismissAndReopenKeepExactSource() {
         let app = openDemoAgent()
-        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", "c-inline-report.html")).firstMatch
+        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", "c-inline-report.html", "Preview of c-inline-report.html")).firstMatch
         reveal(chip, app: app, direction: .down)
         XCTAssertTrue(chip.isHittable); chip.tap()
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10))
