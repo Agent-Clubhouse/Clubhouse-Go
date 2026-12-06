@@ -1,0 +1,450 @@
+{
+  "type": "llvm.coverage.json.export",
+  "version": "2.0.1",
+  "data": [
+    {
+      "files": [
+        {
+          "filename": "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift",
+          "summary": {
+            "lines": {
+              "count": 34,
+              "covered": 34,
+              "percent": 100
+            }
+          }
+        }
+      ],
+      "functions": [
+        {
+          "branches": [],
+          "count": 99,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV7agentID7machineACSS_SSSgtcfC",
+          "regions": [
+            [
+              11,
+              58,
+              13,
+              6,
+              99,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 94,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV7parsingACSS_tcfC",
+          "regions": [
+            [
+              16,
+              44,
+              25,
+              6,
+              94,
+              0,
+              0,
+              0
+            ],
+            [
+              17,
+              77,
+              23,
+              10,
+              17,
+              0,
+              0,
+              0
+            ],
+            [
+              19,
+              16,
+              19,
+              50,
+              17,
+              0,
+              0,
+              0
+            ],
+            [
+              19,
+              51,
+              22,
+              14,
+              15,
+              0,
+              0,
+              0
+            ],
+            [
+              22,
+              14,
+              23,
+              10,
+              2,
+              0,
+              0,
+              0
+            ],
+            [
+              23,
+              10,
+              25,
+              6,
+              79,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 9,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV9formattedSSvg",
+          "regions": [
+            [
+              28,
+              34,
+              28,
+              83,
+              9,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 8,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV9formattedSSvgS2SXEfU_",
+          "regions": [
+            [
+              28,
+              48,
+              28,
+              70,
+              8,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 1,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV9formattedSSvgSSyKXEfu_",
+          "regions": [
+            [
+              28,
+              74,
+              28,
+              81,
+              1,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 14,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV11isElsewhere4thanSbSS_tF",
+          "regions": [
+            [
+              31,
+              56,
+              31,
+              108,
+              14,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 11,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV11isElsewhere4thanSbSS_tFSbSSXEfU_",
+          "regions": [
+            [
+              31,
+              70,
+              31,
+              97,
+              11,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 3,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV11isElsewhere4thanSbSS_tFSbyKXEfu_",
+          "regions": [
+            [
+              31,
+              101,
+              31,
+              106,
+              3,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 114,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV20isMachineFingerprintySbSSFZ",
+          "regions": [
+            [
+              34,
+              70,
+              37,
+              6,
+              114,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 107,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV20isMachineFingerprintySbSSFZSbyKXEfu_",
+          "regions": [
+            [
+              36,
+              51,
+              36,
+              116,
+              107,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 1699,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV20isMachineFingerprintySbSSFZSbyKXEfu_SbSsXEfU_",
+          "regions": [
+            [
+              36,
+              68,
+              36,
+              116,
+              1699,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 1697,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV20isMachineFingerprintySbSSFZSbyKXEfu_SbSsXEfU_SbyKXEfu_",
+          "regions": [
+            [
+              36,
+              87,
+              36,
+              114,
+              1697,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 3393,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport17AnnexAgentAddressV20isMachineFingerprintySbSSFZSbyKXEfu_SbSsXEfU_SbyKXEfu_SbSJcfu0_",
+          "regions": [
+            [
+              36,
+              101,
+              36,
+              113,
+              3393,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 1,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport12AnnexMachineV11fingerprint4nameACSS_SStcfC",
+          "regions": [
+            [
+              44,
+              52,
+              44,
+              104,
+              1,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 7,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport27AnnexAgentAddressCapabilityV11isSupportedSbvg",
+          "regions": [
+            [
+              54,
+              34,
+              56,
+              6,
+              7,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 6,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport27AnnexAgentAddressCapabilityV11isSupportedSbvgSbyKXEfu_",
+          "regions": [
+            [
+              55,
+              25,
+              55,
+              56,
+              6,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 5,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport27AnnexAgentAddressCapabilityV11isSupportedSbvgSbyKXEfu0_",
+          "regions": [
+            [
+              55,
+              60,
+              55,
+              86,
+              5,
+              0,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "branches": [],
+          "count": 4,
+          "filenames": [
+            "/fixture/Annex/Annex/Transport/AnnexAgentAddress.swift"
+          ],
+          "mcdc_records": [],
+          "name": "$s18ClubhouseTransport27AnnexAgentAddressCapabilityV11isSupportedSbvgSbyKXEfu1_",
+          "regions": [
+            [
+              55,
+              90,
+              55,
+              127,
+              4,
+              0,
+              0,
+              0
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}
