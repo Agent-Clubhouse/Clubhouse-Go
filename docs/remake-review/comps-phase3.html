@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Clubhouse Go — Phase 3 Comps (Thinner Content-First UI &amp; Rich Inline Previews)</title>
+<title>Clubhouse Go — Phase 3 Comps (Thinner Content-First UI, No Pills, ≥44pt Targets &amp; Rich Inline Previews)</title>
 <style>
   :root {
     --page-bg: #080a0f;
@@ -19,7 +19,7 @@
     --card-2: #1b1f2e;
     --fill: rgba(255,255,255,0.08);
     --hairline: rgba(255,255,255,0.08);
-    --glass: rgba(24, 27, 38, 0.70);
+    --glass: rgba(24, 27, 38, 0.72);
     --glass-hi: rgba(255,255,255,0.16);
     --text: #f5f7fc;
     --sub: #969fb5;
@@ -51,7 +51,7 @@
     --card-2: #eef0f7;
     --fill: rgba(15,23,42,0.055);
     --hairline: rgba(15,23,42,0.08);
-    --glass: rgba(255, 255, 255, 0.78);
+    --glass: rgba(255, 255, 255, 0.80);
     --glass-hi: rgba(255,255,255,0.95);
     --text: #0f172a;
     --sub: #4e5970;
@@ -79,9 +79,10 @@
     -webkit-font-smoothing: antialiased;
   }
 
+  /* Outer comp-navigation chrome (NOT product UI) */
   .topbar {
     position: sticky; top: 0; z-index: 50;
-    background: color-mix(in srgb, var(--page-surface) 88%, transparent);
+    background: color-mix(in srgb, var(--page-surface) 90%, transparent);
     backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
     border-bottom: 1px solid var(--page-border);
     padding: 12px 22px;
@@ -89,17 +90,21 @@
   }
   .brand h1 { margin: 0; font-size: 15.5px; font-weight: 700; letter-spacing: -0.015em; }
   .brand span { font-size: 12px; color: var(--page-muted); }
-  .nav-pills { display: flex; flex-wrap: wrap; gap: 6px; }
-  .nav-pill {
+  .comp-nav-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .comp-nav-label {
+    font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+    color: var(--page-muted); margin-right: 4px;
+  }
+  .comp-nav-btn {
     border: 1px solid var(--page-border); background: transparent; color: var(--page-muted);
-    padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer;
+    padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
     transition: all .15s ease;
   }
-  .nav-pill:hover { color: var(--page-text); border-color: var(--tint); }
-  .nav-pill.active { background: var(--tint); color: #fff; border-color: var(--tint); }
+  .comp-nav-btn:hover { color: var(--page-text); border-color: var(--tint); }
+  .comp-nav-btn.active { background: var(--tint); color: #fff; border-color: var(--tint); }
   .theme-btn {
     border: 1px solid var(--page-border); background: var(--page-surface); color: var(--page-text);
-    padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer;
+    padding: 5px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
   }
 
   .wrap { max-width: 1280px; margin: 0 auto; padding: 24px 18px 80px; }
@@ -109,7 +114,7 @@
     margin-bottom: 28px;
   }
   .p-card {
-    background: var(--page-surface); border: 1px solid var(--page-border); border-radius: 16px;
+    background: var(--page-surface); border: 1px solid var(--page-border); border-radius: 14px;
     padding: 13px 15px;
   }
   .p-card strong { display: block; font-size: 13px; margin-bottom: 3px; }
@@ -117,7 +122,7 @@
 
   .section {
     margin-bottom: 42px; padding: 24px;
-    background: var(--page-surface); border: 1px solid var(--page-border); border-radius: 22px;
+    background: var(--page-surface); border: 1px solid var(--page-border); border-radius: 20px;
   }
   .section.hidden { display: none; }
   .sec-head {
@@ -126,14 +131,11 @@
   }
   .sec-head h2 { margin: 0; font-size: 19px; letter-spacing: -0.02em; }
   .sec-head p { margin: 3px 0 0; font-size: 13px; color: var(--page-muted); max-width: 820px; }
-  .flag-pill {
-    font-size: 11px; font-weight: 650; padding: 3px 9px; border-radius: 999px;
-    background: var(--amber-soft); color: var(--amber);
-  }
-  .ok-pill {
-    font-size: 11px; font-weight: 650; padding: 3px 9px; border-radius: 999px;
+  .doc-tag {
+    font-size: 11px; font-weight: 650; padding: 3px 8px; border-radius: 6px;
     background: var(--green-soft); color: var(--green);
   }
+  .doc-tag.flag { background: var(--amber-soft); color: var(--amber); }
 
   .grid-2 {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(365px, 1fr));
@@ -145,16 +147,16 @@
     font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--page-muted);
   }
 
-  /* iPhone frame */
+  /* ==================== iPHONE PRODUCT FRAME ==================== */
   .phone {
-    width: 375px; height: 740px; border-radius: 46px; border: 7px solid var(--bezel);
+    width: 375px; height: 760px; border-radius: 46px; border: 7px solid var(--bezel);
     background: var(--phone-bg); color: var(--text); position: relative; overflow: hidden;
     display: flex; flex-direction: column;
     box-shadow: 0 24px 60px rgba(0,0,0,0.42), inset 0 0 0 1px rgba(255,255,255,0.07);
     font-size: 13.5px;
   }
   .phone::before {
-    content: ""; position: absolute; inset: 0 0 auto 0; height: 300px; pointer-events: none;
+    content: ""; position: absolute; inset: 0 0 auto 0; height: 290px; pointer-events: none;
     background:
       radial-gradient(circle at 18% 0%, var(--wash-1), transparent 62%),
       radial-gradient(circle at 90% 8%, var(--wash-2), transparent 55%);
@@ -162,7 +164,7 @@
   }
   .phone > * { position: relative; z-index: 1; }
   .island {
-    width: 96px; height: 24px; background: #000; border-radius: 999px;
+    width: 96px; height: 24px; background: #000; border-radius: 12px;
     position: absolute; left: 50%; transform: translateX(-50%); top: 10px; z-index: 5;
   }
   .status-bar {
@@ -170,36 +172,36 @@
     font-size: 12.5px; font-weight: 600; flex-shrink: 0;
   }
 
-  /* Liquid Glass */
+  /* Liquid Glass surfaces (NO pills — native bars, banners, and sheets only) */
   .glass {
     background: var(--glass);
     backdrop-filter: blur(18px) saturate(145%); -webkit-backdrop-filter: blur(18px) saturate(145%);
     border: 1px solid var(--glass-hi);
     box-shadow: 0 6px 20px rgba(0,0,0,0.20), inset 0 1px 0 rgba(255,255,255,0.12);
   }
-  .circle-btn {
-    width: 34px; height: 34px; border-radius: 50%;
-    display: inline-flex; align-items: center; justify-content: center; font-size: 14px; color: var(--text);
+
+  /* Native >=44pt Toolbar & Plain Text Controls (NO capsules/pills!) */
+  .nav {
+    padding: 0 8px; min-height: 44px;
+    display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-shrink: 0;
   }
-  .glass-pill {
-    height: 34px; padding: 0 12px; border-radius: 999px;
-    display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 650; color: var(--text);
+  .tb-icon {
+    min-width: 44px; min-height: 44px; border-radius: 10px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 17px; font-weight: 500; color: var(--text);
   }
-  .plain-circle {
-    width: 34px; height: 34px; border-radius: 50%; background: var(--fill);
-    display: inline-flex; align-items: center; justify-content: center; font-size: 14px; color: var(--sub);
+  .tb-title-btn {
+    min-height: 44px; padding: 0 8px; border-radius: 10px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    font-size: 14.5px; font-weight: 650; color: var(--text);
   }
-  .send-circle {
-    width: 34px; height: 34px; border-radius: 50%; background: var(--tint); color: #fff;
-    display: inline-flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 700;
-  }
-  .stop-circle {
-    width: 34px; height: 34px; border-radius: 50%; background: var(--amber); color: #111;
-    display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800;
+  .tb-text-btn {
+    min-height: 44px; padding: 0 10px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 650; color: var(--tint);
   }
 
-  .nav { padding: 4px 14px 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
-  .title-lg { padding: 0 18px 8px; font-size: 26px; font-weight: 750; letter-spacing: -0.025em; }
+  .title-lg { padding: 0 16px 6px; font-size: 26px; font-weight: 750; letter-spacing: -0.025em; }
   .body { flex: 1; overflow-y: auto; padding: 4px 14px 12px; display: flex; flex-direction: column; gap: 10px; scrollbar-width: none; }
   .body::-webkit-scrollbar { display: none; }
 
@@ -207,13 +209,56 @@
     font-size: 11px; font-weight: 650; color: var(--sub); letter-spacing: 0.03em; text-transform: uppercase;
     padding: 2px 4px 0; display: flex; justify-content: space-between; align-items: center;
   }
-  .card { background: var(--card); border: 1px solid var(--hairline); border-radius: 16px; overflow: hidden; }
-  .row { padding: 10px 12px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--hairline); }
+  .card { background: var(--card); border: 1px solid var(--hairline); border-radius: 14px; overflow: hidden; }
+  .row {
+    min-height: 48px; padding: 6px 12px; display: flex; align-items: center; gap: 10px;
+    border-bottom: 1px solid var(--hairline);
+  }
   .row:last-child { border-bottom: none; }
   .row-main { flex: 1; min-width: 0; }
-  .row-t { font-weight: 600; font-size: 13.5px; display: flex; align-items: center; gap: 6px; }
+  .row-t { font-weight: 600; font-size: 13.5px; display: flex; align-items: center; gap: 7px; }
   .row-s { font-size: 12px; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .row-v { font-size: 12px; color: var(--sub); white-space: nowrap; }
+  .row-v { font-size: 12.5px; color: var(--sub); white-space: nowrap; }
+
+  /* Full-width native glass banner row (NOT a pill) */
+  .banner-row {
+    width: 100%; min-height: 48px; border-radius: 14px; padding: 4px 6px 4px 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+
+  /* Native plain text & rounded-rect >=44pt buttons (NO pills!) */
+  .text-act {
+    min-height: 44px; min-width: 44px; padding: 0 8px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 650; white-space: nowrap;
+  }
+  .t-tint { color: var(--tint); }
+  .t-amber { color: var(--amber); }
+  .t-cyan { color: var(--cyan); }
+  .t-sub { color: var(--sub); }
+  .t-text { color: var(--text); }
+
+  .rect-btn {
+    min-height: 44px; min-width: 44px; padding: 0 12px; border-radius: 10px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    font-size: 13px; font-weight: 650; border: none;
+  }
+  .r-tint { background: var(--tint); color: #fff; }
+  .r-green { background: var(--green-soft); color: var(--green); }
+  .r-red { background: var(--red-soft); color: var(--red); }
+  .r-sub { background: var(--fill); color: var(--text); }
+
+  /* Native iOS segmented control (rounded-rect, NOT pills) */
+  .seg-ctrl {
+    display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px;
+    background: var(--fill); padding: 2px; border-radius: 9px;
+  }
+  .seg-opt {
+    min-height: 44px; min-width: 56px; padding: 0 12px; border-radius: 7px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 12.5px; font-weight: 600; color: var(--sub);
+  }
+  .seg-opt.active { background: var(--card-2); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.22); }
 
   .avatar {
     width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
@@ -231,78 +276,79 @@
   .s-sleep { background: var(--dim); }
   .s-err { background: var(--red); }
 
-  .btn {
-    padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 650;
-    display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: none;
+  /* Native Bottom Tab Bar + Dispatcher Action (NO pill highlights, all >=44pt) */
+  .tabwrap {
+    padding: 6px 12px 14px; display: flex; align-items: center; gap: 10px; flex-shrink: 0;
   }
-  .b-tint { background: var(--tint); color: #fff; }
-  .b-green { background: var(--green-soft); color: var(--green); }
-  .b-red { background: var(--red-soft); color: var(--red); }
-  .b-amber { background: var(--amber-soft); color: var(--amber); }
-  .b-sub { background: var(--fill); color: var(--text); }
-
-  /* Bottom bar: 3 tabs + FAB */
-  .tabwrap { padding: 6px 14px 16px; display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-  .tabbar { flex: 1; height: 52px; border-radius: 999px; padding: 4px 8px; display: flex; justify-content: space-around; align-items: center; }
-  .tab { display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 10px; font-weight: 600; color: var(--sub); padding: 4px 10px; border-radius: 999px; position: relative; }
-  .tab.active { color: var(--tint); background: var(--tint-soft); }
-  .tab .ico { font-size: 15px; line-height: 1; }
-  .badge { position: absolute; top: 1px; right: 2px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px; background: var(--red); color: #fff; font-size: 9.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
-  .fab {
-    width: 52px; height: 52px; border-radius: 50%; flex-shrink: 0; position: relative;
+  .tabbar {
+    flex: 1; min-height: 54px; border-radius: 18px; padding: 2px 6px;
+    display: flex; justify-content: space-around; align-items: center;
+  }
+  .tab {
+    min-width: 64px; min-height: 44px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    font-size: 10.5px; font-weight: 600; color: var(--sub); position: relative;
+  }
+  .tab.active { color: var(--tint); }
+  .tab .ico { font-size: 17px; line-height: 1; }
+  .badge {
+    position: absolute; top: 3px; right: 10px; min-width: 16px; height: 16px; padding: 0 4px;
+    border-radius: 8px; background: var(--red); color: #fff; font-size: 9.5px; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .dispatch-btn {
+    width: 52px; height: 52px; border-radius: 16px; flex-shrink: 0; position: relative;
     display: flex; align-items: center; justify-content: center; font-size: 19px; color: #fff;
     background: linear-gradient(145deg, color-mix(in srgb, var(--tint) 85%, #fff), var(--tint));
-    border: 1px solid rgba(255,255,255,0.28); box-shadow: 0 8px 22px rgba(123,110,246,0.38);
+    border: 1px solid rgba(255,255,255,0.28); box-shadow: 0 8px 20px rgba(123,110,246,0.35);
   }
-  .fab-dot { position: absolute; top: 4px; right: 4px; width: 9px; height: 9px; border-radius: 50%; background: var(--amber); border: 2px solid var(--phone-bg); }
+  .fab-dot { position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); border: 1.5px solid var(--phone-bg); }
 
   /* Chat & Rich Inline Previews */
-  .msg-u { align-self: flex-end; max-width: 82%; background: var(--tint); color: #fff; padding: 8px 12px; border-radius: 18px 18px 5px 18px; font-size: 13px; }
+  .msg-u { align-self: flex-end; max-width: 82%; background: var(--tint); color: #fff; padding: 8px 12px; border-radius: 16px 16px 4px 16px; font-size: 13px; }
   .msg-a { align-self: flex-start; max-width: 96%; font-size: 13px; color: var(--text); }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .code-inline { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; background: var(--fill); padding: 1px 5px; border-radius: 5px; }
 
   .preview-card {
-    background: var(--card); border: 1px solid var(--hairline); border-radius: 16px;
+    background: var(--card); border: 1px solid var(--hairline); border-radius: 14px;
     overflow: hidden; cursor: pointer; transition: transform .12s ease, border-color .15s ease;
   }
   .preview-card:hover { border-color: var(--tint); transform: translateY(-1px); }
   .preview-card.selected { border-color: var(--tint); box-shadow: 0 0 0 2px var(--tint-soft); }
   .pv-bar {
-    padding: 7px 11px; display: flex; align-items: center; justify-content: space-between;
-    border-top: 1px solid var(--hairline); font-size: 11.5px; background: color-mix(in srgb, var(--card-2) 60%, transparent);
+    min-height: 44px; padding: 0 12px; display: flex; align-items: center; justify-content: space-between;
+    border-top: 1px solid var(--hairline); font-size: 12px; background: color-mix(in srgb, var(--card-2) 55%, transparent);
   }
-  .pv-bar strong { font-weight: 650; font-size: 12px; }
-  .pv-kind { font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 6px; background: var(--fill); color: var(--sub); text-transform: uppercase; letter-spacing: 0.03em; }
+  .pv-bar strong { font-weight: 650; font-size: 12.5px; }
+  .pv-meta { font-size: 11px; font-weight: 600; color: var(--sub); }
 
-  /* Mini visual thumbnails inside inline cards */
   .pv-html-stage {
-    height: 92px; padding: 10px 12px;
+    height: 88px; padding: 10px 12px;
     background: linear-gradient(135deg, #10172a, #172554);
     color: #e2e8f0; display: flex; flex-direction: column; justify-content: space-between;
   }
-  .spark-bars { display: flex; align-items: flex-end; gap: 5px; height: 42px; }
-  .spark-bars span { flex: 1; border-radius: 4px 4px 0 0; background: linear-gradient(180deg, #38bdf8, #6366f1); }
+  .spark-bars { display: flex; align-items: flex-end; gap: 5px; height: 40px; }
+  .spark-bars span { flex: 1; border-radius: 3px 3px 0 0; background: linear-gradient(180deg, #38bdf8, #6366f1); }
 
   .pv-md-stage { padding: 10px 12px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
   .pv-img-stage {
-    height: 92px;
+    height: 88px;
     background:
       radial-gradient(circle at 28% 35%, rgba(251,191,36,0.55), transparent 45%),
       radial-gradient(circle at 75% 65%, rgba(56,189,248,0.55), transparent 52%),
       linear-gradient(135deg, #1e1b4b, #0f172a);
-    display: flex; align-items: flex-end; justify-content: space-between; padding: 8px 10px; color: #fff; font-size: 11px;
+    display: flex; align-items: flex-end; justify-content: space-between; padding: 8px 11px; color: #fff; font-size: 11.5px;
   }
   .pv-pdf-stage { padding: 9px 11px; display: flex; gap: 10px; align-items: center; }
   .pdf-thumb {
-    width: 48px; height: 62px; border-radius: 6px; background: #fff; color: #111; padding: 6px; flex-shrink: 0;
+    width: 46px; height: 60px; border-radius: 5px; background: #fff; color: #111; padding: 6px; flex-shrink: 0;
     box-shadow: 0 3px 10px rgba(0,0,0,0.28); display: flex; flex-direction: column; gap: 3px;
   }
   .pdf-line { height: 3px; border-radius: 2px; background: #cbd5e1; }
   .pdf-line.h { height: 5px; background: #334155; width: 75%; }
 
-  .pv-table { width: 100%; border-collapse: collapse; font-size: 11px; }
-  .pv-table th, .pv-table td { padding: 5px 8px; text-align: left; border-bottom: 1px solid var(--hairline); }
+  .pv-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  .pv-table th, .pv-table td { padding: 6px 9px; text-align: left; border-bottom: 1px solid var(--hairline); }
   .pv-table th { color: var(--sub); font-weight: 600; background: color-mix(in srgb, var(--fill) 55%, transparent); }
   .pv-table tr:last-child td { border-bottom: none; }
 
@@ -319,50 +365,68 @@
   .zip-item { display: flex; justify-content: space-between; color: var(--sub); }
   .zip-item strong { color: var(--text); font-weight: 500; }
 
-  /* Type selector pills for rich preview interactive stage */
-  .type-strip { display: flex; flex-wrap: wrap; gap: 5px; width: 100%; max-width: 375px; }
+  /* Outer comp preview selector (clearly labeled NOT product UI) */
+  .comp-selector-box {
+    width: 100%; max-width: 375px; padding: 8px 10px; border-radius: 10px;
+    border: 1px dashed var(--page-border); background: color-mix(in srgb, var(--page-bg) 55%, transparent);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .type-strip { display: flex; flex-wrap: wrap; gap: 5px; }
   .type-btn {
     border: 1px solid var(--page-border); background: var(--page-surface); color: var(--page-muted);
-    padding: 4px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 650; cursor: pointer;
+    padding: 4px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 650; cursor: pointer;
   }
   .type-btn.active { background: var(--tint); color: #fff; border-color: var(--tint); }
 
-  /* Composer */
-  .composer-wrap { padding: 6px 12px 16px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
-  .composer { border-radius: 24px; padding: 9px 11px; display: flex; flex-direction: column; gap: 7px; }
-  .comp-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  /* Composer (all controls >=44x44pt, NO pills!) */
+  .composer-wrap { padding: 6px 12px 14px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+  .composer { border-radius: 20px; padding: 8px 8px 6px 12px; display: flex; flex-direction: column; gap: 4px; }
+  .comp-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .comp-icon {
+    min-width: 44px; min-height: 44px; border-radius: 10px;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 17px; color: var(--sub);
+  }
+  .comp-send {
+    min-width: 44px; min-height: 44px; border-radius: 12px; background: var(--tint); color: #fff;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 700;
+  }
+  .comp-stop {
+    min-width: 44px; min-height: 44px; border-radius: 12px; background: var(--amber); color: #111;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 800;
+  }
 
   /* Quota meter bar */
-  .bar-track { height: 5px; border-radius: 999px; background: var(--fill); overflow: hidden; margin-top: 5px; }
-  .bar-fill { height: 100%; border-radius: 999px; }
+  .bar-track { height: 5px; border-radius: 3px; background: var(--fill); overflow: hidden; margin-top: 5px; }
+  .bar-fill { height: 100%; border-radius: 3px; }
 
   /* Sheet */
   .sheet {
-    flex: 1; display: flex; flex-direction: column; margin-top: 6px;
-    background: var(--phone-bg); border-top-left-radius: 26px; border-top-right-radius: 26px;
+    flex: 1; display: flex; flex-direction: column; margin-top: 4px;
+    background: var(--phone-bg); border-top-left-radius: 24px; border-top-right-radius: 24px;
     border-top: 1px solid var(--hairline); overflow: hidden;
   }
-  .grabber { width: 36px; height: 4px; border-radius: 999px; background: var(--dim); margin: 7px auto 2px; opacity: 0.45; }
+  .grabber { width: 36px; height: 4px; border-radius: 2px; background: var(--dim); margin: 7px auto 0; opacity: 0.45; }
 
   /* Notes box */
   .notes {
     width: 100%; max-width: 375px; margin: 0; padding: 11px 13px; list-style: none;
     background: color-mix(in srgb, var(--page-bg) 70%, transparent);
-    border: 1px solid var(--page-border); border-radius: 14px;
+    border: 1px solid var(--page-border); border-radius: 12px;
     display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--page-muted);
   }
   .notes strong { color: var(--page-text); }
 
   /* Terminal block */
   .term-box {
-    flex: 1; background: #0a0c12; color: #e2e8f0; border-radius: 14px; padding: 11px;
+    flex: 1; background: #0a0c12; color: #e2e8f0; border-radius: 12px; padding: 11px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.5;
     border: 1px solid rgba(255,255,255,0.08);
   }
   .keybar { display: flex; gap: 5px; padding-top: 8px; }
   .keycap {
-    flex: 1; text-align: center; padding: 6px 0; border-radius: 8px;
-    background: var(--card-2); color: var(--text); font-size: 11px; font-weight: 650; border: 1px solid var(--hairline);
+    flex: 1; min-height: 44px; border-radius: 8px;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--card-2); color: var(--text); font-size: 12px; font-weight: 650; border: 1px solid var(--hairline);
   }
 </style>
 </head>
@@ -370,16 +434,17 @@
 
 <header class="topbar">
   <div class="brand">
-    <h1>Clubhouse Go — Phase 3 Comps (Thinner UI + Rich Inline Previews)</h1>
-    <span>Approved Hybrid direction · Interactive tap-to-open previews · Sample data only</span>
+    <h1>Clubhouse Go — Phase 3 Comps (Thinner UI · No Pills · ≥44pt Targets)</h1>
+    <span>Approved Hybrid direction · Standing rule #756 (no pills), #948 ("computer" wording), ≥44pt tap targets · Sample data only</span>
   </div>
-  <nav class="nav-pills" id="nav">
-    <button class="nav-pill active" data-target="all">All Views</button>
-    <button class="nav-pill" data-target="previews">1. Rich Inline Previews</button>
-    <button class="nav-pill" data-target="home-needs">2. Home &amp; Needs You</button>
-    <button class="nav-pill" data-target="chat-dispatch">3. Chat &amp; Dispatcher</button>
-    <button class="nav-pill" data-target="agent-provider">4. Agent &amp; Provider Switch</button>
-    <button class="nav-pill" data-target="settings-term">5. Settings &amp; Terminal</button>
+  <nav class="comp-nav-group" id="nav" aria-label="Comp navigation (not product UI)">
+    <span class="comp-nav-label">Comp navigation:</span>
+    <button class="comp-nav-btn active" data-target="all">All Views</button>
+    <button class="comp-nav-btn" data-target="previews">1. Rich Inline Previews</button>
+    <button class="comp-nav-btn" data-target="home-needs">2. Home &amp; Needs You</button>
+    <button class="comp-nav-btn" data-target="chat-dispatch">3. Chat &amp; Dispatcher</button>
+    <button class="comp-nav-btn" data-target="agent-provider">4. Agent &amp; Provider Switch</button>
+    <button class="comp-nav-btn" data-target="settings-term">5. Settings &amp; Terminal</button>
   </nav>
   <button class="theme-btn" id="themeToggle">Switch to Light</button>
 </header>
@@ -387,10 +452,10 @@
 <main class="wrap">
 
   <div class="principles">
-    <div class="p-card"><strong>1. Content First, Chrome Quiet</strong><span>Drop explanatory paragraphs, redundant sub-labels, and multi-line hints. Show the agent's work, diff, or output immediately.</span></div>
-    <div class="p-card"><strong>2. Magical Inline Previews (All 7 Types)</strong><span>HTML, Markdown, Image, PDF, JSON/CSV, ZIP, and Code render real visual content inline — tap any card for an edge-to-edge full view.</span></div>
-    <div class="p-card"><strong>3. Fast Quota-Max Unblocking (R10)</strong><span>When a provider hits quota max, surface an obvious 2-tap Switch Provider flow right from chat or the unified Agent Sheet.</span></div>
-    <div class="p-card"><strong>4. Kept Capabilities, Zero Bloat</strong><span>Telemetry/OTLP (R4/R5), Desktop Update (R11), Terminal (R9), and Provider Switching (R10) stay first-class with far fewer words.</span></div>
+    <div class="p-card"><strong>1. No Pills, Native Controls (#756)</strong><span>Plain toolbar headers, full-width glass banner rows, native segmented controls, plain text buttons, and rounded-rect actions — every tap target ≥44pt.</span></div>
+    <div class="p-card"><strong>2. Content First, Far Fewer Words</strong><span>Strip explanatory paragraphs, redundant sub-labels, and capsule clutter. Show the agent's work, diff, or output immediately.</span></div>
+    <div class="p-card"><strong>3. Magical Inline Previews (All 7 Types)</strong><span>HTML, Markdown, Image, PDF, JSON/CSV, ZIP, and Code render real visual content inline — tap any card for an edge-to-edge full view.</span></div>
+    <div class="p-card"><strong>4. Kept Features, Computer Wording (#948)</strong><span>Telemetry/OTLP (R4/R5), Computer App Update (R11), Terminal (R9), and Quota-Max Provider Switching (R10) stay first-class.</span></div>
   </div>
 
   <!-- ==================== 1. RICH INLINE PREVIEWS (INTERACTIVE!) ==================== -->
@@ -398,9 +463,9 @@
     <div class="sec-head">
       <div>
         <h2>1. Rich Inline File Previews — All 7 Key Types + Tap for Full Content</h2>
-        <p>No bare path chips or walls of metadata. Every artifact renders a live, visual content preview directly in the conversation stream. <strong>Click any inline card on the left phone (or use the type pills) to inspect its full-screen edge-to-edge viewer on the right.</strong></p>
+        <p>Every artifact renders a live, visual content preview directly inside the conversation stream — no bare path chips or metadata walls. <strong>Click any inline card on the left phone (or use the comp preview selector on the right) to inspect its edge-to-edge full viewer.</strong></p>
       </div>
-      <span class="ok-pill">R13 · Interactive</span>
+      <span class="doc-tag">R13 · Interactive</span>
     </div>
 
     <div class="grid-2">
@@ -411,12 +476,13 @@
           <div class="island"></div>
           <div class="status-bar"><span>9:41</span><span>5G · 100%</span></div>
           <div class="nav">
-            <div class="glass circle-btn">‹</div>
-            <div class="glass glass-pill">
+            <div class="tb-icon" title="Back (44×44pt)">‹</div>
+            <div class="tb-title-btn" title="Agent Sheet (≥44pt)">
               <div class="avatar sm" style="background:#6366f1">A<span class="sdot s-idle"></span></div>
               <span>Atlas</span>
+              <span style="font-size:12px;color:var(--sub)">›</span>
             </div>
-            <div class="glass circle-btn">···</div>
+            <div class="tb-icon" title="More (44×44pt)">···</div>
           </div>
 
           <div class="body" style="gap:9px">
@@ -426,8 +492,8 @@
             <div class="preview-card selected" data-pv="html">
               <div class="pv-html-stage">
                 <div style="display:flex;justify-content:space-between;align-items:center">
-                  <span style="font-size:11px;font-weight:700;color:#93c5fd">Latency Dashboard</span>
-                  <span style="font-size:10px;color:#34d399">p95 142ms ↓</span>
+                  <span style="font-size:11.5px;font-weight:700;color:#93c5fd">Latency Dashboard</span>
+                  <span style="font-size:11px;font-weight:650;color:#34d399">p95 142ms ↓</span>
                 </div>
                 <div class="spark-bars">
                   <span style="height:45%"></span><span style="height:70%"></span><span style="height:55%"></span>
@@ -435,7 +501,7 @@
                   <span style="height:32%"></span><span style="height:28%"></span>
                 </div>
               </div>
-              <div class="pv-bar"><strong>latency-report.html</strong><span class="pv-kind">HTML · Live</span></div>
+              <div class="pv-bar"><strong>latency-report.html</strong><span class="pv-meta">HTML · Live ›</span></div>
             </div>
 
             <!-- 2. MARKDOWN -->
@@ -444,16 +510,16 @@
                 <div style="font-weight:750;font-size:13px">Release Checklist</div>
                 <div style="color:var(--sub)">☑ Linux core CI green · ☑ mTLS pin verified · ☐ Tag v1.4</div>
               </div>
-              <div class="pv-bar"><strong>RELEASE.md</strong><span class="pv-kind">Markdown</span></div>
+              <div class="pv-bar"><strong>RELEASE.md</strong><span class="pv-meta">Markdown ›</span></div>
             </div>
 
             <!-- 3. IMAGE -->
             <div class="preview-card" data-pv="image">
               <div class="pv-img-stage">
                 <span style="font-weight:650">Checkout Hero · Dark</span>
-                <span style="background:rgba(0,0,0,0.55);padding:2px 7px;border-radius:999px">1170 × 2532</span>
+                <span style="opacity:0.85">1170 × 2532</span>
               </div>
-              <div class="pv-bar"><strong>hero-dark.png</strong><span class="pv-kind">Image</span></div>
+              <div class="pv-bar"><strong>hero-dark.png</strong><span class="pv-meta">Image ›</span></div>
             </div>
 
             <!-- 4. PDF -->
@@ -471,7 +537,7 @@
                   <div style="font-size:11.5px;color:var(--sub)">12 pages · 1.8 MB</div>
                 </div>
               </div>
-              <div class="pv-bar"><strong>architecture-brief.pdf</strong><span class="pv-kind">PDF · 12p</span></div>
+              <div class="pv-bar"><strong>architecture-brief.pdf</strong><span class="pv-meta">PDF · 12p ›</span></div>
             </div>
 
             <!-- 5. JSON / CSV -->
@@ -483,7 +549,7 @@
                   <tr><td class="mono">/v1/replay</td><td>19ms</td><td>64ms</td></tr>
                 </tbody>
               </table>
-              <div class="pv-bar"><strong>benchmarks.csv</strong><span class="pv-kind">CSV · 48 rows</span></div>
+              <div class="pv-bar"><strong>benchmarks.csv</strong><span class="pv-meta">CSV · 48 rows ›</span></div>
             </div>
 
             <!-- 6. CODE -->
@@ -494,7 +560,7 @@
                 <div class="c-add">+  return min(30.0, pow(2.0, Double(attempt)))</div>
                 <div>}</div>
               </div>
-              <div class="pv-bar"><strong>RetryPolicy.swift</strong><span class="pv-kind">Swift · +12 −3</span></div>
+              <div class="pv-bar"><strong>RetryPolicy.swift</strong><span class="pv-meta">Swift · +12 −3 ›</span></div>
             </div>
 
             <!-- 7. ZIP -->
@@ -504,18 +570,18 @@
                 <div class="zip-item"><strong>dist/bundle.js</strong><span>318 KB</span></div>
                 <div class="zip-item"><span>+ 12 more files</span><span>2.4 MB</span></div>
               </div>
-              <div class="pv-bar"><strong>web-build.zip</strong><span class="pv-kind">ZIP · 14 files</span></div>
+              <div class="pv-bar"><strong>web-build.zip</strong><span class="pv-meta">ZIP · 14 files ›</span></div>
             </div>
           </div>
 
           <div class="composer-wrap">
             <div class="glass composer">
-              <div class="comp-row" style="padding:1px 4px;color:var(--sub);font-size:13.5px">
+              <div class="comp-row" style="padding:4px 4px 2px;color:var(--sub);font-size:14px">
                 <span>Message Atlas…</span>
               </div>
               <div class="comp-row">
-                <div style="display:flex;gap:6px"><div class="plain-circle">＋</div><div class="plain-circle">≡</div></div>
-                <div class="send-circle">↑</div>
+                <div style="display:flex;gap:2px"><div class="comp-icon">＋</div><div class="comp-icon">≡</div></div>
+                <div class="comp-send">↑</div>
               </div>
             </div>
           </div>
@@ -525,77 +591,77 @@
       <!-- RIGHT: INTERACTIVE FULL-SCREEN CONTENT VIEWER -->
       <div class="col">
         <div class="col-label"><span>Tap → Full-Content Viewer</span><span id="pvActiveLabel">HTML</span></div>
-        <div class="type-strip" id="pvStrip">
-          <button class="type-btn active" data-pv="html">HTML</button>
-          <button class="type-btn" data-pv="md">Markdown</button>
-          <button class="type-btn" data-pv="image">Image</button>
-          <button class="type-btn" data-pv="pdf">PDF</button>
-          <button class="type-btn" data-pv="table">JSON / CSV</button>
-          <button class="type-btn" data-pv="code">Code</button>
-          <button class="type-btn" data-pv="zip">ZIP</button>
+        <div class="comp-selector-box">
+          <span class="comp-nav-label">Comp preview selector (not product UI):</span>
+          <div class="type-strip" id="pvStrip">
+            <button class="type-btn active" data-pv="html">HTML</button>
+            <button class="type-btn" data-pv="md">Markdown</button>
+            <button class="type-btn" data-pv="image">Image</button>
+            <button class="type-btn" data-pv="pdf">PDF</button>
+            <button class="type-btn" data-pv="table">JSON / CSV</button>
+            <button class="type-btn" data-pv="code">Code</button>
+            <button class="type-btn" data-pv="zip">ZIP</button>
+          </div>
         </div>
 
         <div class="phone" id="fullViewerPhone">
           <div class="island"></div>
           <div class="status-bar"><span>9:41</span><span>5G · 100%</span></div>
-          <!-- Floating minimal Liquid Glass chrome — content gets 92% of the screen! -->
+          <!-- Plain native toolbar — content gets ~92% of screen, zero pills -->
           <div class="nav">
-            <div class="glass circle-btn">✕</div>
-            <div class="glass glass-pill" id="fvTitle" style="font-size:12px">latency-report.html</div>
-            <div class="glass circle-btn">↑</div>
+            <div class="tb-icon" title="Close (44×44pt)">✕</div>
+            <div class="tb-title-btn" id="fvTitle" style="font-size:13.5px">latency-report.html</div>
+            <div class="tb-icon" title="Share (44×44pt)">↑</div>
           </div>
-          <div class="body" id="fvBody" style="padding:6px 12px 14px"></div>
+          <div class="body" id="fvBody" style="padding:4px 12px 14px"></div>
         </div>
 
         <ul class="notes">
-          <li><strong>Content-first inline cards:</strong> Users recognize an HTML dashboard, table, PDF cover, image, or diff instantly without tapping first.</li>
-          <li><strong>92% full-screen canvas (#917):</strong> Tapping zooms smoothly into edge-to-edge content with only floating glass <code>✕</code> and Share controls; technical details (path, sandbox origin, size) stay tucked behind <code>ⓘ</code>.</li>
-          <li><strong>Safe by construction:</strong> HTML runs inside the existing offline-by-default sandboxed WKWebView (`CompanionHTMLPreviewPolicy`); oversized thumbnails skip speculative fetches (`#943`).</li>
+          <li><strong>Content-first inline cards:</strong> Each card shows actual rendered content + a 44pt footer bar (`filename` + quiet type label).</li>
+          <li><strong>92% full-screen canvas (#917):</strong> Tapping opens edge-to-edge content under a plain native navigation bar (`✕`, title, Share) — zero pills.</li>
+          <li><strong>Safe by construction:</strong> HTML runs inside the offline-by-default sandboxed WKWebView (`CompanionHTMLPreviewPolicy`); oversized thumbnails skip speculative fetches (`#943`).</li>
         </ul>
       </div>
     </div>
   </section>
 
-  <!-- ==================== 2. HOME & NEEDS YOU (THINNER) ==================== -->
+  <!-- ==================== 2. HOME & NEEDS YOU (THINNER, NO PILLS) ==================== -->
   <section class="section" data-screen="home-needs">
     <div class="sec-head">
       <div>
-        <h2>2. Home &amp; Needs You — Thinner, Obvious, Content-First</h2>
-        <p>Removed explanatory sentences, duplicate Needs You cards, and the Review-all pager (R6 cut). Every row leads with the agent's live work; one obvious action sits at the trailing edge.</p>
+        <h2>2. Home &amp; Needs You — Plain Native Controls, ≥44pt Targets</h2>
+        <p>Zero pills anywhere. Full-width glass banner row for computer app updates (R11), plain native header filter menu, plain text row actions (`Approve`, `Switch`, `Retry`), and native rounded-rect Allow/Deny buttons in Needs You (R6 Review pager cut).</p>
       </div>
-      <span class="ok-pill">R6 Cut · R11 Kept</span>
+      <span class="doc-tag">R6 Cut · R11 Kept · #756</span>
     </div>
 
     <div class="grid-2">
       <!-- HOME -->
       <div class="col">
-        <div class="col-label"><span>Home</span><span>3 tabs + Dispatcher FAB</span></div>
+        <div class="col-label"><span>Home</span><span>3 tabs + Dispatcher action</span></div>
         <div class="phone">
           <div class="island"></div>
           <div class="status-bar"><span>9:41</span><span>5G · 100%</span></div>
           <div class="nav">
-            <div class="glass circle-btn">⚙</div>
-            <div class="glass glass-pill" style="font-size:12px">All computers ⌄</div>
-            <div class="glass circle-btn">＋</div>
+            <div class="tb-icon" title="Settings (44×44pt)">⚙</div>
+            <div class="tb-title-btn" style="font-size:13.5px" title="Filter computers (≥44pt)">All computers <span style="color:var(--sub);font-size:11px">⌄</span></div>
+            <div class="tb-icon" title="New agent (44×44pt)">＋</div>
           </div>
           <div class="title-lg">Home</div>
 
           <div class="body">
-            <!-- Quiet 1-line glass update pill (R11 kept, zero sharp dark box!) -->
-            <div class="glass" style="border-radius:14px;padding:8px 11px;display:flex;align-items:center;justify-content:space-between">
-              <div style="display:flex;align-items:center;gap:8px;font-size:12.5px">
-                <span style="color:var(--cyan)">↓</span>
+            <!-- Full-width glass banner row (NOT a pill!) -->
+            <div class="glass banner-row">
+              <div style="display:flex;align-items:center;gap:9px;font-size:13px">
+                <span style="color:var(--cyan);font-size:15px">↓</span>
                 <span><strong>Studio Mac</strong> · Update ready</span>
               </div>
-              <span class="btn b-sub" style="padding:4px 9px;font-size:11px">Update</span>
+              <span class="text-act t-tint">Update</span>
             </div>
 
             <div class="sec-cap">
-              <span>Checkout API</span>
-              <span style="display:flex;align-items:center;gap:8px;text-transform:none">
-                <span style="color:var(--dim)">Studio Mac</span>
-                <span class="mono" style="color:var(--text);font-size:11px;background:var(--fill);padding:2px 7px;border-radius:6px">&gt;_</span>
-              </span>
+              <span>Checkout API · Studio Mac</span>
+              <span class="text-act t-sub mono" style="min-height:44px;font-size:12px;text-transform:none" title="Project terminal (≥44pt)">&gt;_ Terminal</span>
             </div>
             <div class="card">
               <div class="row">
@@ -604,7 +670,7 @@
                   <div class="row-t">Atlas</div>
                   <div class="row-s mono">npm test -- --watch=false</div>
                 </div>
-                <span class="btn b-amber" style="font-size:11px">Approve</span>
+                <span class="text-act t-amber">Approve</span>
               </div>
               <div class="row">
                 <div class="avatar" style="background:#e11d48">S<span class="sdot s-err"></span></div>
@@ -612,7 +678,7 @@
                   <div class="row-t">Sage</div>
                   <div class="row-s" style="color:var(--red)">Claude at quota max</div>
                 </div>
-                <span class="btn b-tint" style="font-size:11px">Switch</span>
+                <span class="text-act t-tint">Switch</span>
               </div>
               <div class="row">
                 <div class="avatar" style="background:#0ea5e9">R<span class="sdot s-work"></span></div>
@@ -632,7 +698,7 @@
               </div>
             </div>
 
-            <div class="sec-cap"><span>Web App</span><span style="color:var(--amber);text-transform:none">Workstation · Offline</span></div>
+            <div class="sec-cap"><span>Web App · Workstation</span><span style="color:var(--amber);text-transform:none">Offline</span></div>
             <div class="card">
               <div class="row">
                 <div class="avatar" style="background:#475569">K<span class="sdot s-sleep"></span></div>
@@ -640,11 +706,16 @@
                   <div class="row-t">Kite</div>
                   <div class="row-s">Offline · 18m ago</div>
                 </div>
-                <span class="btn b-sub" style="font-size:11px">Retry</span>
+                <span class="text-act t-tint">Retry</span>
               </div>
             </div>
 
-            <div class="sec-cap"><span>Idle (3)</span><span>Show ⌄</span></div>
+            <div class="card">
+              <div class="row" style="min-height:44px">
+                <div class="row-main"><div class="row-t" style="color:var(--sub);font-weight:500">Idle projects (3)</div></div>
+                <span class="row-v">Show ⌄</span>
+              </div>
+            </div>
           </div>
 
           <div class="tabwrap">
@@ -653,12 +724,12 @@
               <div class="tab"><span class="ico">📥</span><span>Needs you</span><span class="badge">2</span></div>
               <div class="tab"><span class="ico">⌕</span><span>Search</span></div>
             </div>
-            <div class="fab">✦<span class="fab-dot"></span></div>
+            <div class="dispatch-btn" title="Open Dispatcher (52×52pt)">✦<span class="fab-dot"></span></div>
           </div>
         </div>
         <ul class="notes">
-          <li><strong>Instant triage:</strong> <code>Approve</code>, <code>Switch</code> (quota max!), and <code>&gt;_</code> (project terminal) are obvious at a glance — zero paragraphs.</li>
-          <li><strong>R11 Update pill:</strong> Compact 1-line glass row replaces the sharp dark panel (`#800`).</li>
+          <li><strong>Zero pills (#756):</strong> Plain 44pt text buttons (<code>Approve</code>, <code>Switch</code>, <code>Retry</code>, <code>Update</code>, <code>&gt;_ Terminal</code>) and a full-width glass update row.</li>
+          <li><strong>Native header filter:</strong> Plain centered <code>All computers ⌄</code> menu button instead of look-alike chip rows.</li>
         </ul>
       </div>
 
@@ -669,8 +740,8 @@
           <div class="island"></div>
           <div class="status-bar"><span>9:41</span><span>5G · 100%</span></div>
           <div class="nav">
-            <div class="glass circle-btn">⚙</div>
-            <div style="width:34px"></div>
+            <div class="tb-icon" title="Settings (44×44pt)">⚙</div>
+            <div style="width:44px"></div>
           </div>
           <div class="title-lg" style="display:flex;align-items:baseline;justify-content:space-between">
             <span>Needs you</span>
@@ -679,45 +750,46 @@
 
           <div class="body">
             <div class="sec-cap"><span>Checkout API · Studio Mac</span></div>
-            <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:9px">
+            <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:10px">
               <div style="display:flex;align-items:center;justify-content:space-between">
                 <div style="display:flex;align-items:center;gap:8px">
                   <div class="avatar sm" style="background:#6366f1">A</div>
                   <strong>Atlas</strong>
-                  <span style="font-size:11px;color:var(--sub)">2m</span>
+                  <span style="font-size:11.5px;color:var(--sub)">2m</span>
                 </div>
-                <span style="font-size:11px;font-weight:650;color:var(--amber)">Run shell</span>
+                <span style="font-size:11.5px;font-weight:650;color:var(--amber)">Run shell</span>
               </div>
               <div class="pv-code" style="border-radius:10px;padding:8px 10px">npm test -- --watch=false</div>
-              <div style="display:flex;gap:7px">
-                <span class="btn b-green" style="flex:1;padding:7px">Allow</span>
-                <span class="btn b-red" style="flex:1;padding:7px">Deny</span>
-                <span class="btn b-sub" style="padding:7px 11px">Chat ›</span>
+              <div style="display:flex;gap:8px">
+                <span class="rect-btn r-green" style="flex:1">Allow</span>
+                <span class="rect-btn r-red" style="flex:1">Deny</span>
+                <span class="rect-btn r-sub">Chat ›</span>
               </div>
             </div>
 
             <div class="sec-cap"><span>Dispatcher · Studio Mac</span></div>
-            <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:9px">
+            <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:10px">
               <div style="display:flex;align-items:center;justify-content:space-between">
                 <div style="display:flex;align-items:center;gap:8px">
                   <div class="avatar sm" style="background:#7b6ef6">✦</div>
                   <strong>Nova</strong>
-                  <span style="font-size:11px;color:var(--sub)">5m</span>
+                  <span style="font-size:11.5px;color:var(--sub)">5m</span>
                 </div>
-                <span style="font-size:11px;font-weight:650;color:var(--cyan)">Question</span>
+                <span style="font-size:11.5px;font-weight:650;color:var(--cyan)">Question</span>
               </div>
               <div style="font-size:13.5px;font-weight:500">Ship staging build to TestFlight?</div>
-              <div style="display:flex;gap:7px">
-                <span class="btn b-tint" style="flex:1;padding:7px">Ship it</span>
-                <span class="btn b-sub" style="flex:1;padding:7px">Hold</span>
+              <div style="display:flex;gap:8px">
+                <span class="rect-btn r-tint" style="flex:1">Ship it</span>
+                <span class="rect-btn r-sub" style="flex:1">Hold</span>
               </div>
             </div>
           </div>
 
-          <div style="padding:0 14px 4px">
-            <div class="glass" style="border-radius:999px;padding:6px 8px 6px 13px;display:flex;align-items:center;justify-content:space-between;font-size:12px">
-              <span>✓ Allowed bash · River</span>
-              <span class="btn b-sub" style="padding:4px 10px;font-size:11.5px">Undo</span>
+          <!-- Full-width glass undo banner row (NOT a capsule pill!) -->
+          <div style="padding:0 12px 4px">
+            <div class="glass banner-row" style="min-height:44px">
+              <span style="font-size:12.5px">✓ Allowed bash · River</span>
+              <span class="text-act t-tint">Undo</span>
             </div>
           </div>
 
@@ -727,12 +799,12 @@
               <div class="tab active"><span class="ico">📥</span><span>Needs you</span><span class="badge">2</span></div>
               <div class="tab"><span class="ico">⌕</span><span>Search</span></div>
             </div>
-            <div class="fab">✦</div>
+            <div class="dispatch-btn">✦</div>
           </div>
         </div>
         <ul class="notes">
-          <li><strong>Zero subtitle clutter:</strong> Removed redundant "Review all" button (R6 cut) and multi-line offline boilerplate.</li>
-          <li><strong>Actionable content:</strong> Command or question sits front-and-center; swipe right/left or tap directly.</li>
+          <li><strong>Native rounded-rect actions (≥44pt):</strong> Full-height 44pt <code>Allow</code> / <code>Deny</code> and question buttons; zero capsule pills.</li>
+          <li><strong>Full-width undo banner:</strong> Clean glass banner row with a 44pt plain text <code>Undo</code> button.</li>
         </ul>
       </div>
     </div>
@@ -742,34 +814,33 @@
   <section class="section" data-screen="chat-dispatch">
     <div class="sec-head">
       <div>
-        <h2>3. Chat &amp; Dispatcher — Maximum Canvas, Zero Chrome Noise</h2>
-        <p>Quiet reading canvas with fitted contrast, single-row composer, inline Quota-Max unblock bar, and full-screen Dispatcher with one constant switcher pill + 3 Behaviors.</p>
+        <h2>3. Chat &amp; Dispatcher — Plain Native Headers, Inline Quota Banner</h2>
+        <p>Plain navigation title buttons (no pills), full-width glass quota-max banner row with 44pt `Switch ›` action, 44×44pt composer controls, and a constant plain Dispatcher switcher header + native Behavior menu.</p>
       </div>
-      <span class="flag-pill">Flagged: #931 in-chat Dispatcher button</span>
+      <span class="doc-tag flag">Flagged: #931 in-chat Dispatcher button</span>
     </div>
 
     <div class="grid-2">
       <!-- AGENT CHAT WITH QUOTA MAX -->
       <div class="col">
-        <div class="col-label"><span>Agent Chat</span><span>Quota-max unblock inline</span></div>
+        <div class="col-label"><span>Agent Chat</span><span>Full-width quota unblock banner</span></div>
         <div class="phone">
           <div class="island"></div>
           <div class="status-bar"><span>9:41</span><span>5G · 100%</span></div>
           <div class="nav">
-            <div class="glass circle-btn">‹</div>
-            <div class="glass glass-pill">
+            <div class="tb-icon" title="Back (44×44pt)">‹</div>
+            <div class="tb-title-btn" title="Open Agent Sheet (≥44pt)">
               <div class="avatar sm" style="background:#e11d48">S<span class="sdot s-err"></span></div>
               <span>Sage</span>
-              <span style="font-size:11px;color:var(--sub)">›</span>
+              <span style="font-size:12px;color:var(--sub)">›</span>
             </div>
-            <div class="glass circle-btn">···</div>
+            <div class="tb-icon" title="More (44×44pt)">···</div>
           </div>
 
           <div class="body" style="gap:10px">
             <div class="msg-u">Finish the billing migration tests and open a draft PR.</div>
             <div class="msg-a">Migrated 4 of 5 test suites. Hit Claude weekly quota before running the final suite.</div>
 
-            <!-- Inline diff preview right in chat -->
             <div class="preview-card">
               <div class="pv-code">
                 <div class="c-add">+ func testIdempotentInvoiceReplay() async throws {</div>
@@ -777,93 +848,95 @@
                 <div class="c-add">+   #expect(first == try await ledger.submit(cmd))</div>
                 <div class="c-add">+ }</div>
               </div>
-              <div class="pv-bar"><strong>InvoiceLedgerTests.swift</strong><span class="pv-kind">Swift · +38</span></div>
+              <div class="pv-bar"><strong>InvoiceLedgerTests.swift</strong><span class="pv-meta">Swift · +38 ›</span></div>
             </div>
           </div>
 
           <div class="composer-wrap">
-            <!-- Obvious 1-tap quota unblock bar right above composer -->
-            <div class="glass" style="border-radius:18px;padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;border-color:color-mix(in srgb, var(--red) 45%, var(--glass-hi))">
-              <div style="min-width:0">
+            <!-- Full-width glass banner row (NOT a pill!) -->
+            <div class="glass banner-row" style="border-color:color-mix(in srgb, var(--red) 40%, var(--glass-hi))">
+              <div style="min-width:0;padding:4px 0">
                 <div style="font-size:12.5px;font-weight:700;color:var(--red)">Claude at quota max</div>
-                <div style="font-size:11px;color:var(--sub)">Codex (22%) · Antigravity (14%) ready</div>
+                <div style="font-size:11.5px;color:var(--sub)">Codex 22% · Antigravity 14% ready</div>
               </div>
-              <span class="btn b-tint" style="padding:6px 11px">Switch ›</span>
+              <span class="text-act t-tint">Switch ›</span>
             </div>
 
             <div class="glass composer">
-              <div class="comp-row" style="padding:1px 4px;color:var(--sub);font-size:13.5px">
+              <div class="comp-row" style="padding:4px 4px 2px;color:var(--sub);font-size:14px">
                 <span>Message Sage…</span>
               </div>
               <div class="comp-row">
-                <div style="display:flex;gap:6px">
-                  <div class="plain-circle">＋</div>
-                  <div class="plain-circle">≡</div>
+                <div style="display:flex;gap:2px">
+                  <div class="comp-icon" title="Attach image (44×44pt)">＋</div>
+                  <div class="comp-icon" title="Controls (44×44pt)">≡</div>
                 </div>
-                <div class="send-circle">↑</div>
+                <div class="comp-send" title="Send (44×44pt)">↑</div>
               </div>
             </div>
           </div>
         </div>
         <ul class="notes">
-          <li><strong>Zero wasted text:</strong> No context-window string cluttering the input (`#933`); add-image outside text box (`#932`); status/timer live in the header pill.</li>
-          <li><strong>Flagged default (#931):</strong> PR `#931` added a Dispatcher button to agent chat headers on `main`. Shown clean here per recommendation — confirm if you want the in-chat ✦ button kept.</li>
+          <li><strong>All controls ≥44pt, zero pills:</strong> Plain title header button, full-width glass quota row with 44pt plain <code>Switch ›</code>, and 44×44pt composer icons.</li>
+          <li><strong>Flagged default (#931):</strong> PR `#931` added a Dispatcher button to agent chat headers on `main`. Kept clean here — confirm if you want the in-chat ✦ button kept.</li>
         </ul>
       </div>
 
       <!-- DISPATCHER -->
       <div class="col">
-        <div class="col-label"><span>Dispatcher</span><span>Full-screen zoom · 1 switcher</span></div>
+        <div class="col-label"><span>Dispatcher</span><span>Constant plain header switcher</span></div>
         <div class="phone">
           <div class="island"></div>
           <div class="status-bar"><span>9:41</span><span>5G · 100%</span></div>
           <div class="nav">
-            <div class="glass circle-btn">✕</div>
-            <div class="glass glass-pill">
+            <div class="tb-icon" title="Close (44×44pt)">✕</div>
+            <!-- Plain native header menu button (NO pill!) -->
+            <div class="tb-title-btn" title="Switch Dispatcher (≥44pt)">
               <div class="avatar sm" style="background:#7b6ef6">✦<span class="sdot s-work"></span></div>
               <span>Nova</span>
-              <span style="color:var(--sub);font-weight:500">· Studio Mac</span>
+              <span style="color:var(--sub);font-weight:500;font-size:13px">· Studio Mac</span>
               <span style="width:6px;height:6px;border-radius:50%;background:var(--amber)"></span>
               <span style="font-size:11px;color:var(--sub)">⌄</span>
             </div>
-            <div class="glass circle-btn">···</div>
+            <div class="tb-icon" title="Dispatcher details (44×44pt)">···</div>
           </div>
 
           <div class="body" style="gap:10px">
             <div class="msg-u">Sage hit Claude quota. Move Sage to Codex and finish the PR.</div>
             <div class="msg-a">Switched Sage on Studio Mac to <strong>Codex (gpt-5-codex)</strong> and resumed its session.</div>
 
-            <div class="card" style="padding:10px 12px;display:flex;align-items:center;justify-content:space-between">
-              <div style="display:flex;align-items:center;gap:9px">
+            <div class="card">
+              <div class="row">
                 <div class="avatar sm" style="background:#e11d48">S<span class="sdot s-work"></span></div>
-                <div>
-                  <div style="font-size:13px;font-weight:650">Sage · Codex</div>
-                  <div style="font-size:11.5px;color:var(--sub)">Running InvoiceLedgerTests…</div>
+                <div class="row-main">
+                  <div class="row-t">Sage · Codex</div>
+                  <div class="row-s">Running InvoiceLedgerTests…</div>
                 </div>
+                <span class="text-act t-tint">Open ›</span>
               </div>
-              <span class="btn b-sub" style="font-size:11px">Open ›</span>
             </div>
           </div>
 
           <div class="composer-wrap">
             <div class="glass composer">
-              <div class="comp-row" style="padding:1px 4px;color:var(--sub);font-size:13.5px"><span>Message Nova…</span></div>
+              <div class="comp-row" style="padding:4px 4px 2px;color:var(--sub);font-size:14px"><span>Message Nova…</span></div>
               <div class="comp-row">
-                <div style="display:flex;gap:6px;align-items:center">
-                  <div class="plain-circle">＋</div>
-                  <span class="btn b-sub" style="padding:5px 10px;font-size:11.5px">Balanced ⌄</span>
+                <div style="display:flex;gap:2px;align-items:center">
+                  <div class="comp-icon" title="Attach (44×44pt)">＋</div>
+                  <!-- Plain native menu button (NOT a pill!), >=44pt -->
+                  <span class="text-act t-text" style="font-size:13px;font-weight:600" title="Behavior menu (≥44pt)">Balanced <span style="color:var(--sub);font-size:11px;margin-left:3px">⌄</span></span>
                 </div>
                 <div style="display:flex;gap:6px">
-                  <div class="stop-circle">■</div>
-                  <div class="send-circle">↱</div>
+                  <div class="comp-stop" title="Interrupt (44×44pt)">■</div>
+                  <div class="comp-send" title="Queue (44×44pt)">↱</div>
                 </div>
               </div>
             </div>
           </div>
         </div>
         <ul class="notes">
-          <li><strong>Constant header (#806):</strong> Same height idle or working; amber dot flags unread replies on other computers; tap pill to switch.</li>
-          <li><strong>3 obvious Behaviors (#934):</strong> <code>Quick</code>, <code>Balanced</code>, <code>Deep</code> — no raw effort list.</li>
+          <li><strong>Constant plain header (#806):</strong> Native title menu button (`Nova · Studio Mac ⌄`) with unread dot — zero pills, identical height idle or working.</li>
+          <li><strong>Native Behavior menu (#934):</strong> Plain 44pt <code>Balanced ⌄</code> button opens <code>Quick</code>, <code>Balanced</code>, <code>Deep</code>.</li>
         </ul>
       </div>
     </div>
@@ -874,9 +947,9 @@
     <div class="sec-head">
       <div>
         <h2>4. Unified Agent Sheet &amp; Fast Provider Switching (R10)</h2>
-        <p>One sheet replaces both "Agent details" and "Agent settings" (`#872`). Provider switching is front-and-center with live per-CLI quota bars so unblocking a maxed-out agent takes two taps.</p>
+        <p>One native grouped sheet replaces both "Agent details" and "Agent settings" (`#872`). Plain text actions, native rounded-rect primary CTA, live quota bars, and 44pt controls throughout.</p>
       </div>
-      <span class="ok-pill">R10 &amp; R9 Kept</span>
+      <span class="doc-tag">R10 &amp; R9 Kept</span>
     </div>
 
     <div class="grid-2">
@@ -889,36 +962,32 @@
           <div class="sheet">
             <div class="grabber"></div>
             <div class="nav">
-              <div class="plain-circle">✕</div>
+              <div class="tb-icon" title="Close (44×44pt)">✕</div>
               <strong style="font-size:15px">Sage</strong>
-              <span class="btn b-tint" style="padding:5px 12px">Save</span>
+              <span class="tb-text-btn" title="Save (≥44pt)">Save</span>
             </div>
 
             <div class="body" style="gap:10px">
-              <!-- Compact identity + quick actions -->
-              <div class="card" style="padding:11px 12px;display:flex;align-items:center;justify-content:space-between">
-                <div style="display:flex;align-items:center;gap:9px">
+              <div class="card">
+                <div class="row" style="padding:8px 8px 8px 12px">
                   <div class="avatar" style="background:#e11d48">S<span class="sdot s-err"></span></div>
-                  <div>
-                    <div style="font-weight:700;font-size:14px">Checkout API</div>
-                    <div style="font-size:11.5px;color:var(--sub)">Studio Mac · <span class="mono">sage/billing</span></div>
+                  <div class="row-main">
+                    <div class="row-t">Checkout API</div>
+                    <div class="row-s">Studio Mac · <span class="mono">sage/billing</span></div>
                   </div>
-                </div>
-                <div style="display:flex;gap:6px">
-                  <span class="btn b-sub" style="padding:6px 10px" title="Open worktree terminal">&gt;_</span>
-                  <span class="btn b-sub" style="padding:6px 10px">☾ Sleep</span>
+                  <span class="text-act t-text mono" title="Worktree terminal (44×44pt)">&gt;_</span>
+                  <span class="text-act t-sub" title="Sleep agent (≥44pt)">Sleep</span>
                 </div>
               </div>
 
-              <!-- Key config: Provider + Model + Context -->
               <div class="sec-cap"><span>Provider &amp; Model</span></div>
               <div class="card">
                 <div class="row">
                   <div class="row-main">
-                    <div class="row-t">Provider <span class="btn b-red" style="padding:2px 7px;font-size:10px">Quota max</span></div>
-                    <div class="row-s">Claude · Tap to switch</div>
+                    <div class="row-t">Provider <span style="font-size:11.5px;color:var(--red);font-weight:650">· Quota max</span></div>
+                    <div class="row-s">Claude</div>
                   </div>
-                  <span class="btn b-tint" style="font-size:11.5px">Switch ›</span>
+                  <span class="text-act t-tint">Switch ›</span>
                 </div>
                 <div class="row">
                   <div class="row-main"><div class="row-t">Model</div></div>
@@ -930,12 +999,11 @@
                 </div>
               </div>
 
-              <!-- Execution policy -->
               <div class="sec-cap"><span>Access &amp; Policy</span></div>
               <div class="card">
                 <div class="row">
                   <div class="row-main"><div class="row-t">Access</div><div class="row-s">Saved for Sage</div></div>
-                  <span class="row-v" style="color:var(--amber);font-weight:650">Auto ⌄</span>
+                  <span class="text-act t-amber">Auto ⌄</span>
                 </div>
                 <div class="row">
                   <div class="row-main"><div class="row-t">Sandbox · Approval</div></div>
@@ -943,7 +1011,6 @@
                 </div>
               </div>
 
-              <!-- Quiet runtime facts -->
               <div class="sec-cap"><span>Runtime</span></div>
               <div class="card">
                 <div class="row"><div class="row-main"><div class="row-t">MCP</div></div><span class="row-v" style="color:var(--green)">3 connected ›</span></div>
@@ -963,34 +1030,31 @@
           <div class="sheet">
             <div class="grabber"></div>
             <div class="nav">
-              <div class="plain-circle">‹</div>
+              <div class="tb-icon" title="Back (44×44pt)">‹</div>
               <strong style="font-size:15px">Switch Provider</strong>
-              <div style="width:34px"></div>
+              <div style="width:44px"></div>
             </div>
 
             <div class="body" style="gap:10px">
               <div class="sec-cap"><span>Available on Studio Mac</span></div>
               <div class="card">
-                <!-- Current (at limit) -->
                 <div class="row" style="opacity:0.65">
                   <div class="row-main">
-                    <div class="row-t">Claude <span style="font-size:11px;color:var(--red);font-weight:650">100% · Resets 4h</span></div>
+                    <div class="row-t">Claude <span style="font-size:11.5px;color:var(--red);font-weight:650">100% · Resets 4h</span></div>
                     <div class="bar-track"><div class="bar-fill" style="width:100%;background:var(--red)"></div></div>
                   </div>
                   <span class="row-v">Current</span>
                 </div>
-                <!-- Selected replacement -->
                 <div class="row" style="background:var(--tint-soft)">
                   <div class="row-main">
-                    <div class="row-t">Codex <span style="font-size:11px;color:var(--green);font-weight:650">22% used</span></div>
+                    <div class="row-t">Codex <span style="font-size:11.5px;color:var(--green);font-weight:650">22% used</span></div>
                     <div class="bar-track"><div class="bar-fill" style="width:22%;background:var(--green)"></div></div>
                   </div>
                   <span style="color:var(--tint);font-weight:800">✓</span>
                 </div>
-                <!-- Third provider -->
                 <div class="row">
                   <div class="row-main">
-                    <div class="row-t">Antigravity <span style="font-size:11px;color:var(--green);font-weight:650">14% used</span></div>
+                    <div class="row-t">Antigravity <span style="font-size:11.5px;color:var(--green);font-weight:650">14% used</span></div>
                     <div class="bar-track"><div class="bar-fill" style="width:14%;background:var(--green)"></div></div>
                   </div>
                 </div>
@@ -1002,17 +1066,16 @@
                 <div class="row"><div class="row-main"><div class="row-t">gpt-5-codex-mini</div></div></div>
               </div>
 
-              <!-- One clear action instead of 4-step manual Sleep -> wait -> edit -> Wake! -->
               <div style="margin-top:auto;padding-top:8px;display:flex;flex-direction:column;gap:6px">
-                <div class="btn b-tint" style="padding:12px;border-radius:16px;font-size:14px">Switch to Codex &amp; Resume</div>
-                <div style="text-align:center;font-size:11px;color:var(--sub)">Sleeps Claude session · starts Codex on <span class="mono">sage/billing</span></div>
+                <div class="rect-btn r-tint" style="min-height:48px;border-radius:12px;font-size:14.5px">Switch to Codex &amp; Resume</div>
+                <div style="text-align:center;font-size:11.5px;color:var(--sub)">Sleeps Claude session · starts Codex on <span class="mono">sage/billing</span></div>
               </div>
             </div>
           </div>
         </div>
         <ul class="notes">
-          <li><strong>Built for quota unblocking:</strong> Live per-CLI quota bars (`#919` generic quota) sit directly beside each provider so you pick an available CLI in 1 glance.</li>
-          <li><strong>Atomic guided switch:</strong> Uses the existing v2 provider-control receipt flow (`AnnexProviderControlV2`) with 1 clear button instead of multi-paragraph instructions.</li>
+          <li><strong>Built for quota unblocking:</strong> Live per-CLI quota bars (`#919`) sit directly inside each row; plain semantic status text, zero pills.</li>
+          <li><strong>Native 48pt rounded-rect CTA:</strong> Atomic v2 provider-control receipt flow (`AnnexProviderControlV2`).</li>
         </ul>
       </div>
     </div>
@@ -1023,24 +1086,24 @@
     <div class="sec-head">
       <div>
         <h2>5. App Settings (Telemetry, Diagnostics, Updates) &amp; Terminal</h2>
-        <p>Thinner Settings keeping Telemetry/OTLP (R4/R5), Desktop Self-Update (R11), and read-only Usage/Quota — plus clean full-screen Terminal (R9) with compact hardware-key bar.</p>
+        <p>Thinner native Settings keeping Telemetry/OTLP (R4/R5), Computer App Self-Update (R11), and read-only Provider Quota — plus edge-to-edge Terminal (R9) with 44pt hardware-key bar. Uses "computer" wording throughout (#948).</p>
       </div>
-      <span class="flag-pill">Flagged default: R12 Presets editor cut</span>
+      <span class="doc-tag flag">Flagged default: R12 Presets editor cut</span>
     </div>
 
     <div class="grid-2">
       <!-- SETTINGS -->
       <div class="col">
-        <div class="col-label"><span>App Settings</span><span>R4/R5 &amp; R11 kept, far fewer words</span></div>
+        <div class="col-label"><span>App Settings</span><span>R4/R5 &amp; R11 kept · #948 wording</span></div>
         <div class="phone">
           <div class="island"></div>
           <div class="status-bar"><span>9:41</span><span>5G · 100%</span></div>
           <div class="sheet">
             <div class="grabber"></div>
             <div class="nav">
-              <div class="plain-circle">✕</div>
+              <div class="tb-icon" title="Close (44×44pt)">✕</div>
               <strong style="font-size:15px">Settings</strong>
-              <div style="width:34px"></div>
+              <div style="width:44px"></div>
             </div>
 
             <div class="body" style="gap:9px">
@@ -1048,8 +1111,8 @@
               <div class="card">
                 <div class="row">
                   <div class="row-main">
-                    <div class="row-t">Studio Mac <span class="btn b-sub" style="padding:1px 7px;font-size:10px;color:var(--cyan)">Update</span></div>
-                    <div class="row-s">Connected · Direct LAN</div>
+                    <div class="row-t">Studio Mac</div>
+                    <div class="row-s">Connected · Direct LAN · <span style="color:var(--cyan);font-weight:600">Update ready</span></div>
                   </div>
                   <span style="color:var(--dim)">›</span>
                 </div>
@@ -1082,7 +1145,6 @@
                 <div class="row"><div class="row-main"><div class="row-t">Send feedback</div></div><span class="row-v">Shake on ›</span></div>
               </div>
 
-              <!-- R4/R5 kept, quiet & uncluttered! -->
               <div class="sec-cap"><span>Diagnostics &amp; Telemetry</span></div>
               <div class="card">
                 <div class="row">
@@ -1095,24 +1157,24 @@
         </div>
         <ul class="notes">
           <li><strong>R4 &amp; R5 kept, zero SDK bloat:</strong> Diagnostics &amp; OTLP collector live cleanly in one sub-screen powered by native `AnnexOTLPJSON` (no OpenTelemetry SDK).</li>
-          <li><strong>Flagged default (R12):</strong> Read-only Provider Quota stays prominent (pairs with R10); Helper Presets editor stays on desktop unless user asks to keep it.</li>
+          <li><strong>Flagged default (R12):</strong> Read-only Provider Quota stays prominent (pairs with R10); Helper Presets editor stays on the computer unless you ask to keep it.</li>
         </ul>
       </div>
 
       <!-- TERMINAL -->
       <div class="col">
-        <div class="col-label"><span>Terminal (R9)</span><span>Edge-to-edge PTY + key bar</span></div>
+        <div class="col-label"><span>Terminal (R9)</span><span>Plain header + 44pt key bar</span></div>
         <div class="phone">
           <div class="island"></div>
           <div class="status-bar"><span>9:41</span><span>5G · 100%</span></div>
           <div class="nav">
-            <div class="glass circle-btn">✕</div>
-            <div class="glass glass-pill" style="font-size:12px">
+            <div class="tb-icon" title="Close (44×44pt)">✕</div>
+            <div class="tb-title-btn" style="font-size:13.5px">
               <span class="mono">&gt;_</span>
               <span>Checkout API</span>
-              <span style="color:var(--sub);font-weight:500">· Studio Mac</span>
+              <span style="color:var(--sub);font-weight:500;font-size:12.5px">· Studio Mac</span>
             </div>
-            <div class="glass circle-btn">⋯</div>
+            <div class="tb-icon" title="Terminal options (44×44pt)">···</div>
           </div>
 
           <div class="body" style="padding:4px 10px 12px">
@@ -1136,8 +1198,8 @@
           </div>
         </div>
         <ul class="notes">
-          <li><strong>Full-screen content focus:</strong> Thin glass header + edge-to-edge terminal + compact 1-row accessory bar; tappable file/URL links preserved.</li>
-          <li><strong>Engine flexibility:</strong> Uses Linux-tested `CompanionTerminalScreen` today, with optional Phase 3 `SwiftTerm` swap if richer VT100 fidelity is desired.</li>
+          <li><strong>Full-screen content focus:</strong> Plain native header + edge-to-edge terminal + 44pt-tall hardware key bar; tappable file/URL links preserved.</li>
+          <li><strong>Engine flexibility:</strong> Uses Linux-tested `CompanionTerminalScreen` today, with optional Phase 3 `SwiftTerm` swap if desired.</li>
         </ul>
       </div>
     </div>
@@ -1146,13 +1208,13 @@
 </main>
 
 <script>
-  // Top navigation filtering
+  // Comp navigation filtering (outer page UI, not product UI)
   const nav = document.getElementById('nav');
   const sections = [...document.querySelectorAll('.section')];
   nav.addEventListener('click', (e) => {
-    const btn = e.target.closest('.nav-pill');
+    const btn = e.target.closest('.comp-nav-btn');
     if (!btn) return;
-    nav.querySelectorAll('.nav-pill').forEach(b => b.classList.remove('active'));
+    nav.querySelectorAll('.comp-nav-btn').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     const t = btn.dataset.target;
     sections.forEach(s => s.classList.toggle('hidden', t !== 'all' && s.dataset.screen !== t));
@@ -1167,29 +1229,30 @@
     themeBtn.textContent = next === 'dark' ? 'Switch to Light' : 'Switch to Dark';
   });
 
-  // Interactive Full-Content Preview Switcher (All 7 key types!)
+  // Interactive Full-Content Preview Switcher (All 7 key types — zero pills!)
   const PREVIEWS = {
     html: {
       label: 'HTML (Sandboxed WebKit)',
       title: 'latency-report.html',
       html: `
-        <div style="flex:1;border-radius:18px;overflow:hidden;border:1px solid var(--hairline);background:linear-gradient(155deg,#0f172a,#172554);color:#e2e8f0;padding:16px;display:flex;flex-direction:column;gap:14px">
+        <div style="flex:1;border-radius:14px;overflow:hidden;border:1px solid var(--hairline);background:linear-gradient(155deg,#0f172a,#172554);color:#e2e8f0;padding:16px;display:flex;flex-direction:column;gap:14px">
           <div style="display:flex;justify-content:space-between;align-items:baseline">
             <div>
               <div style="font-size:17px;font-weight:750">API Latency · Q4</div>
               <div style="font-size:11.5px;color:#94a3b8">Offline sandbox · Zero network</div>
             </div>
-            <span style="background:rgba(52,211,153,0.18);color:#34d399;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700">p95 −34%</span>
+            <span style="color:#34d399;font-size:12px;font-weight:700">p95 −34%</span>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-            <div style="background:rgba(255,255,255,0.06);padding:10px;border-radius:12px"><div style="font-size:10px;color:#94a3b8">MEDIAN</div><div style="font-size:20px;font-weight:750">38 ms</div></div>
-            <div style="background:rgba(255,255,255,0.06);padding:10px;border-radius:12px"><div style="font-size:10px;color:#94a3b8">P95</div><div style="font-size:20px;font-weight:750;color:#38bdf8">142 ms</div></div>
+            <div style="background:rgba(255,255,255,0.06);padding:10px;border-radius:10px"><div style="font-size:10px;color:#94a3b8">MEDIAN</div><div style="font-size:20px;font-weight:750">38 ms</div></div>
+            <div style="background:rgba(255,255,255,0.06);padding:10px;border-radius:10px"><div style="font-size:10px;color:#94a3b8">P95</div><div style="font-size:20px;font-weight:750;color:#38bdf8">142 ms</div></div>
           </div>
-          <div style="flex:1;display:flex;align-items:flex-end;gap:7px;padding:12px 6px 4px;background:rgba(0,0,0,0.22);border-radius:14px">
-            ${[48,72,62,90,68,45,36,30,28,25].map(h => `<span style="flex:1;height:${h}%;border-radius:5px 5px 0 0;background:linear-gradient(180deg,#38bdf8,#6366f1)"></span>`).join('')}
+          <div style="flex:1;display:flex;align-items:flex-end;gap:7px;padding:12px 6px 4px;background:rgba(0,0,0,0.22);border-radius:12px">
+            ${[48,72,62,90,68,45,36,30,28,25].map(h => `<span style="flex:1;height:${h}%;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#38bdf8,#6366f1)"></span>`).join('')}
           </div>
-          <div style="display:flex;justify-content:space-between;font-size:11px;color:#94a3b8">
-            <span>Interactive DOM · Touch &amp; zoom</span><span>ⓘ Details</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#94a3b8">
+            <span>Interactive DOM · Touch &amp; zoom</span>
+            <span class="text-act" style="color:#93c5fd">ⓘ Details</span>
           </div>
         </div>`
     },
@@ -1220,14 +1283,14 @@
       label: 'Image (Pinch-to-Zoom Canvas)',
       title: 'hero-dark.png',
       html: `
-        <div style="flex:1;border-radius:18px;overflow:hidden;position:relative;display:flex;flex-direction:column;justify-content:flex-end;
+        <div style="flex:1;border-radius:14px;overflow:hidden;position:relative;display:flex;flex-direction:column;justify-content:flex-end;
           background:radial-gradient(circle at 28% 30%, rgba(251,191,36,0.6), transparent 45%),
                      radial-gradient(circle at 78% 60%, rgba(56,189,248,0.6), transparent 52%),
                      radial-gradient(circle at 50% 85%, rgba(123,110,246,0.55), transparent 50%),
-                     linear-gradient(155deg,#1e1b4b,#090d16);padding:16px;color:#fff">
-          <div class="glass" style="border-radius:14px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;font-size:12px">
+                     linear-gradient(155deg,#1e1b4b,#090d16);padding:12px;color:#fff">
+          <div class="glass banner-row" style="min-height:44px;font-size:12px">
             <span><strong>1170 × 2532</strong> · PNG · 412 KB</span>
-            <span>Pinch to zoom</span>
+            <span style="padding-right:6px">Pinch to zoom</span>
           </div>
         </div>`
     },
@@ -1235,8 +1298,8 @@
       label: 'PDF (Smooth Page Viewer)',
       title: 'architecture-brief.pdf',
       html: `
-        <div style="flex:1;display:flex;flex-direction:column;gap:10px">
-          <div style="flex:1;background:#ffffff;color:#0f172a;border-radius:14px;padding:18px;box-shadow:0 8px 24px rgba(0,0,0,0.3);display:flex;flex-direction:column;gap:10px">
+        <div style="flex:1;display:flex;flex-direction:column;gap:8px">
+          <div style="flex:1;background:#ffffff;color:#0f172a;border-radius:12px;padding:18px;box-shadow:0 8px 24px rgba(0,0,0,0.3);display:flex;flex-direction:column;gap:10px">
             <div style="font-size:11px;font-weight:700;color:#6366f1;letter-spacing:0.06em">CLUBHOUSE ARCHITECTURE BRIEF</div>
             <div style="font-size:18px;font-weight:800;line-height:1.2">Platform-Free Swift Core &amp; Thin Liquid Glass UI</div>
             <div style="font-size:12px;color:#475569;line-height:1.5">Separating protocol state machines and view models from Darwin frameworks enables 92% of tests to execute on Linux in under 5 minutes while preserving battle-tested Keychain and mTLS security on iOS.</div>
@@ -1244,7 +1307,10 @@
               <strong>Figure 1:</strong> 4-layer SPM dependency DAG (Protocol → Core → Darwin → UI)
             </div>
           </div>
-          <div style="text-align:center"><span class="glass glass-pill" style="height:28px;font-size:11.5px">Page 1 of 12 · Search</span></div>
+          <div class="glass banner-row" style="min-height:44px;font-size:12.5px">
+            <span style="color:var(--sub)">Page 1 of 12</span>
+            <span class="text-act t-tint">Search</span>
+          </div>
         </div>`
     },
     table: {
@@ -1252,9 +1318,12 @@
       title: 'benchmarks.csv',
       html: `
         <div class="card" style="flex:1;display:flex;flex-direction:column">
-          <div style="padding:10px 12px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--hairline)">
-            <span style="font-size:12px;color:var(--sub)">48 rows · 4 columns</span>
-            <span class="btn b-sub" style="padding:3px 9px;font-size:11px">Table | Raw</span>
+          <div style="padding:6px 10px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--hairline)">
+            <span style="font-size:12px;color:var(--sub)">48 rows · 4 cols</span>
+            <div class="seg-ctrl">
+              <span class="seg-opt active">Table</span>
+              <span class="seg-opt">Raw</span>
+            </div>
           </div>
           <table class="pv-table" style="font-size:12px">
             <thead><tr><th>Endpoint</th><th>p50</th><th>p95</th><th>Err</th></tr></thead>
@@ -1274,8 +1343,9 @@
       title: 'RetryPolicy.swift',
       html: `
         <div class="card" style="flex:1;display:flex;flex-direction:column">
-          <div style="padding:9px 12px;display:flex;justify-content:space-between;font-size:11.5px;color:var(--sub);border-bottom:1px solid var(--hairline)">
-            <span>Swift · Line 42</span><span>+12 −3 · Copy</span>
+          <div style="padding:0 6px 0 12px;min-height:44px;display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--sub);border-bottom:1px solid var(--hairline)">
+            <span>Swift · Line 42 · +12 −3</span>
+            <span class="text-act t-tint">Copy</span>
           </div>
           <div class="pv-code" style="flex:1;font-size:11.5px;line-height:1.65">
             <div><span style="color:var(--dim)">39</span>  <span class="c-kw">public struct</span> RetryPolicy: Sendable {</div>
