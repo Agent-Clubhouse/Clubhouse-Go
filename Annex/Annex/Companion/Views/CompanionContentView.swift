@@ -17,6 +17,10 @@ struct CompanionContentPresenter {
     var details: [String: CompanionContentChipDetails] = [:]
     var loadDetails: @MainActor (CompanionContentReference) async -> Void = { _ in }
     /// The bytes for an image in a user message, for its inline thumbnail.
+    var loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { _, _ in nil }
+    var htmlReady = Set<String>()
+    var htmlRevision = 0
+    var computerName: String = "Desktop"
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
 }
 
@@ -48,6 +52,7 @@ private struct CompanionContentPreviews: ViewModifier {
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
+    @State private var htmlState = CompanionHTMLThumbnailState()
     @State private var detailsLoading = false
     @State private var detailsEpoch = UUID()
     @State private var fullEvent: CompanionEventReference?
@@ -87,6 +92,20 @@ private struct CompanionContentPreviews: ViewModifier {
                         if details.count >= 24 { details.removeAll() }
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
+                                                             loadHTMLThumbnail: { reference, dark in
+                    let epoch = detailsEpoch
+                    return await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
+                        scope: scope.map(AnyHashable.init), state: $htmlState,
+                        isCurrent: {
+                            epoch == detailsEpoch && store.richContentAvailable(for: target) &&
+                            store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope
+                        }, read: {
+                            try? await store.content(reference, target: target, contentRoots: archiveRoots, maximumFileBytes: CompanionHTMLThumbnail.maximumSourceBytes)
+                        }, didRead: { content in
+                            if details.count >= 24 { details.removeAll() }
+                            details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
+                        })
+                }, htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: store.host(for: target)?.name ?? "Desktop",
                                                              loadImage: { await store.imageData($0, target: target) }))
             #if DEBUG
             .overlay(alignment: .topTrailing) {
@@ -98,16 +117,29 @@ private struct CompanionContentPreviews: ViewModifier {
             #endif
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
             .onChange(of: roots) { _, _ in invalidateDetails() }
+            .companionHTMLThumbnailScope(scope.map(AnyHashable.init), state: $htmlState)
             .onChange(of: scope) { previous, current in
                 // Navigation keeps cached sessions. Only replacing this snapshot's roots retires it.
                 guard let previous, let current, previous.target == current.target,
                       previous.sessionID == current.sessionID, previous.roots != current.roots else { return }
                 store.retireFileStatScope(previous)
             }
+            .onChange(of: completedHTMLPaths) { previous, current in
+                for (event, paths) in current where previous[event] != paths {
+                    for path in paths {
+                        for reference in [CompanionContentReference.file(path), .link(path)] {
+                            for dark in [false, true] {
+                                let key = reference.id + ":" + String(dark)
+                                htmlState.invalidate([key])
+                            }
+                        }
+                    }
+                }
+            }
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                detailsEpoch = UUID(); details.removeAll()
+                detailsEpoch = UUID(); details.removeAll(); htmlState.reset()
             }
             .sheet(item: $fullEvent) { reference in
                 CompanionFullEventReview(reference: reference, target: target, store: store)
@@ -117,7 +149,11 @@ private struct CompanionContentPreviews: ViewModifier {
                     .interactiveDismissDisabled(false)
             }
     }
+    private var completedHTMLPaths: [String: [String]] {
+        CompanionHTMLThumbnailState.completedPaths(in: store.conversation(for: target).items)
+    }
     private func invalidateDetails() {
+        htmlState.reset()
         detailsEpoch = UUID()
         details.removeAll()
         selected = nil

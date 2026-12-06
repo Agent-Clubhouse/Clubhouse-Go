@@ -98,6 +98,7 @@ private func testHost(_ host: String = "127.0.0.1") throws -> TrustedAnnexHost {
 }
 
 private actor StubIO: AnnexIO {
+    var limits: [Int] = []
     var requests: [URLRequest] = []
     var responses: [AnnexHTTPResponse]
     let failure: Bool
@@ -107,6 +108,15 @@ private actor StubIO: AnnexIO {
         if !responses.isEmpty { return responses.removeFirst() }
         if failure { throw URLError(.networkConnectionLost) }
         throw AnnexTransportError.malformedResponse
+    }
+    func performContent(_ request: URLRequest, maximumBytes: Int) throws -> AnnexHTTPResponse {
+        try perform(request, maximumBytes: maximumBytes)
+    }
+    func perform(_ request: URLRequest, maximumBytes: Int) throws -> AnnexHTTPResponse {
+        limits.append(maximumBytes)
+        let response = try perform(request)
+        guard response.data.count <= maximumBytes else { throw AnnexTransportError.responseTooLarge }
+        return response
     }
     func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket { throw AnnexTransportError.disconnected }
     func count() -> Int { requests.count }
@@ -349,4 +359,37 @@ private var revokeCapabilities: String {
         let transport = try await configured(io: io)
         await #expect(throws: AnnexTransportError.pairingRevocationOutcomeUnknown) { try await transport.revokeSessionPairing() }
     }
+}
+
+@Test func thumbnailContentReadUsesStreamingBoundWithoutReducingOrdinaryPreview() async throws {
+    let large = "{\"text\":\"" + String(repeating: "x", count: 1024) + "\"}"
+    let io = StubIO(responses: [jsonResponse("{}"), jsonResponse(large), jsonResponse(large)])
+    let transport = try await configured(io: io)
+    let route = AnnexReadRoute.chatContent(agentID: "agent", mediaRef: nil, filePath: "file.html")
+    _ = try await transport.read(route, maximumBytes: 512)
+    #expect(await io.limits == [512])
+    await #expect(throws: AnnexTransportError.responseTooLarge) { try await transport.read(route, maximumBytes: 512) }
+    let full = try await transport.read(route)
+    #expect(full["text"]?.string?.count == 1024)
+    #expect(await io.limits == [512, 512])
+}
+
+private actor UnboundedOnlyContentIO: AnnexIO {
+    private(set) var calls = 0
+    func perform(_ request: URLRequest) throws -> AnnexHTTPResponse {
+        calls += 1
+        return AnnexHTTPResponse(status: 200, data: Data(repeating: 32, count: 1024))
+    }
+    func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket { throw AnnexTransportError.disconnected }
+}
+@Test func boundedContentRefusesUnboundedOnlyIOWithoutInvokingPlainPerform() async throws {
+    let io = UnboundedOnlyContentIO()
+    let host = try testHost()
+    let credentials = MemoryAnnexCredentialStore()
+    await credentials.save(try AnnexCredential(bearerToken: "fake-token"), for: host.hostID)
+    let transport = AnnexTransport(host: host, credentials: credentials, io: io)
+    await #expect(throws: Error.self) {
+        try await transport.read(.chatContent(agentID: "agent", mediaRef: nil, filePath: "a.html"), maximumBytes: 512)
+    }
+    #expect(await io.calls == 0, "Fail before unbounded IO starts or buffers any response")
 }

@@ -14,6 +14,23 @@ extension XCUIApplication {
 /// condition (one or two slow lookups) still runs on every remaining iteration after it holds. Use these loops instead.
 @MainActor
 class ReliableUITestCase: XCTestCase {
+    /// Full-screen Dispatcher has an explicit return control; tab navigation starts after it closes.
+    func closeCompanionDispatcherIfPresented(in app: XCUIApplication) {
+        let close = app.buttons["companion-dispatcher-close"]
+        if close.exists { waitAndTap(close, untilGone: close) }
+    }
+
+    func selectCompanionRootTab(_ title: String, in app: XCUIApplication) {
+        let dispatcher = title == "Dispatch" || title == "Dispatcher"
+        if dispatcher && app.buttons["companion-dispatcher-close"].exists { return }
+        closeCompanionDispatcherIfPresented(in: app)
+        let button = dispatcher ? app.buttons["companion-dispatcher-launch"]
+            : app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        button.tap()
+    }
+
     /// Steps fail with a message once a test runs this close to its execution time allowance. A test killed by the
     /// allowance restarts the runner and is not retried, so it should fail first.
     private static let allowanceMargin: TimeInterval = 30

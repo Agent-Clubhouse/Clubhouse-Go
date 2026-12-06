@@ -990,6 +990,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func wake(_ target: CompanionTarget, resume: Bool, clientCommandID: String) async throws
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String>
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent
     /// What a chat link names on the desktop (`chatLinks` v1). `href` is the link as the agent wrote it, or a listed folder entry's path.
     func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws
@@ -1126,6 +1127,9 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
         throw CompanionServiceError.unavailable("This desktop does not support waking this agent.")
     }
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> { [] }
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent {
+        throw CompanionServiceError.unavailable("Bounded content reads are unavailable.")
+    }
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
         throw CompanionServiceError.unavailable("Rich content is unavailable. Enable Rich chat content on your desktop and use a compatible Annex version.")
     }
