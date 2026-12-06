@@ -143,6 +143,19 @@ import SwiftUI
         await owner.stop().value
     }
 
+    func testPlatformDurationAndRelativeDelayBothResume() async {
+        let duration = expectation(description: "Task.sleep(for: 10ms) resumed")
+        let relative = expectation(description: "Task.sleep(nanoseconds: 10ms) resumed")
+        let first = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(10)); duration.fulfill() } catch { }
+        }
+        let second = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: 10_000_000); relative.fulfill() } catch { }
+        }
+        defer { first.cancel(); second.cancel() }
+        await fulfillment(of: [duration, relative], timeout: 2)
+    }
+
     private func assertFirstLayout(reduceMotion: Bool) async throws {
         let root = UIViewController()
         root.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
