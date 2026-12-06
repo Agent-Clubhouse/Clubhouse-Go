@@ -2,6 +2,8 @@
 
 This local test package depends on `../../Vendor/Framebriar`. It has no remote package URL or app runtime dependency. Every request uses an injected synthetic transport; enrollment records use a test-only JSON store, never Keychain or live credentials.
 
+The root package also includes this suite as `FramebriarAdoptionTests`, so the existing CI package command executes every adoption check without a workflow change. The `Fixtures` snapshot comes from the prior SDK's synthetic CI seed; it pins old enrollment and queue bytes for a true cross-version restore.
+
 Run the consumer checks through the shared package slot:
 
 ```sh

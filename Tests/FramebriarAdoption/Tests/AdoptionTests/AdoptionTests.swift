@@ -61,6 +61,24 @@ import Framebriar
         if env["FRAMEBRIAR_ADOPTION_PHASE"] == "seed" { return }
         try await restoreAndDeliver(rig, root: root)
     }
+    @Test func enrollmentAndQueuedReportWrittenByPreviousSDKArePreserved() async throws {
+        let fixture = try #require(Bundle.module.url(forResource: "enrollment-7b7de7d", withExtension: "json", subdirectory: "Fixtures"))
+        let snapshot = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: fixture))
+        let root = FileManager.default.temporaryDirectory.appending(path: "go-framebriar-legacy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rig = try Fixture(root: root)
+        let queueName = try #require(snapshot["queueName"])
+        #expect(queueName.range(of: "^[a-f0-9]{64}\\.json$", options: .regularExpression) != nil)
+        guard queueName.range(of: "^[a-f0-9]{64}\\.json$", options: .regularExpression) != nil else { return }
+        for (key, file) in [("enrollment", rig.enrollment.file),
+                ("queue", root.appending(path: "queue").appending(path: queueName)),
+                ("witness", root.appending(path: "witness.json"))] {
+            let encoded = try #require(snapshot[key])
+            let bytes = try #require(Data(base64Encoded: encoded))
+            try bytes.write(to: file)
+        }
+        try await restoreAndDeliver(rig, root: root, expectedRedeems: 0)
+    }
     private func seed(_ rig: Fixture, root: URL) async throws -> RetiredClient {
         let client = try rig.client(); let retired = RetiredClient(client)
         await client.resume(); try await client.connect(invitation: String(repeating: "i", count: 43))
@@ -90,7 +108,7 @@ import Framebriar
         let files = try FileManager.default.contentsOfDirectory(at: root.appending(path: "queue"), includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" }
         return try #require(files.count == 1 ? files.first : nil)
     }
-    private func restoreAndDeliver(_ rig: Fixture, root: URL) async throws {
+    private func restoreAndDeliver(_ rig: Fixture, root: URL, expectedRedeems: Int? = nil) async throws {
         let witness = try JSONDecoder().decode(UpgradeWitness.self, from: Data(contentsOf: root.appending(path: "witness.json")))
         let record = try rig.enrollment.load(scope: rig.config.storageScope)
         #expect(record.enrolled && record.enrollmentRef == witness.enrollmentRef && record.refreshToken == witness.refreshToken)
@@ -104,7 +122,7 @@ import Framebriar
         let initial = await restored.status()
         #expect(initial.canSubmit && initial.queued == 1)
         try await restored.refreshAccess()
-        #expect(await rig.network.redeems == (ProcessInfo.processInfo.environment["FRAMEBRIAR_ADOPTION_PHASE"] == "restore" ? 0 : 1))
+        #expect(await rig.network.redeems == (expectedRedeems ?? (ProcessInfo.processInfo.environment["FRAMEBRIAR_ADOPTION_PHASE"] == "restore" ? 0 : 1)))
         try await restored.flush()
         let received = await restored.status()
         #expect(received.queued == 0 && received.lastReceivedID == witness.id)
@@ -178,7 +196,7 @@ private actor SampleNetwork: HTTPTransport {
         } else if path.hasSuffix("/reports") {
             let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
             let id = UUID(uuidString: body["id"] as! String)!
-            delivered.append(id); status = 200; object = ["id": id.uuidString, "status": "ready", "gameId": "go-sdk-adoption"]
+            delivered.append(id); status = 200; object = ["id": id.uuidString.lowercased(), "status": "ready", "gameId": "go-sdk-adoption"]
         } else {
             guard path.hasSuffix("access/redeem") || path.hasSuffix("access/refresh") else { throw FramebriarError.network }
             if path.hasSuffix("access/redeem") { redeems += 1 }

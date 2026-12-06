@@ -6,4 +6,4 @@ import Foundation
 let sdk = ProcessInfo.processInfo.environment["FRAMEBRIAR_ADOPTION_SDK"] ?? "../../Vendor/Framebriar"
 let package = Package(name: "FramebriarAdoption", platforms: [.macOS(.v14)],
     dependencies: [.package(name: "Framebriar", path: sdk)],
-    targets: [.testTarget(name: "AdoptionTests", dependencies: [.product(name: "Framebriar", package: "Framebriar")])])
+    targets: [.testTarget(name: "AdoptionTests", dependencies: [.product(name: "Framebriar", package: "Framebriar")], resources: [.copy("Fixtures")])])
