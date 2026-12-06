@@ -46,6 +46,7 @@ import UIKit
         func close() {
             CompanionTranscriptActionProbe.record = nil
             CompanionConversationBuildProbe.record = nil
+            CompanionConversationBuildProbe.recordTimelineFrame = nil
             CompanionReadingOpeningProbe.didComputeSeed = nil
             window.isHidden = true
             window.rootViewController = nil
@@ -126,6 +127,14 @@ import UIKit
         let f = try await Fixture()
         defer { f.close() }
         var timeline = 0
+        struct Frame: Equatable {
+            let source: UUID
+            let receipts: [CompanionDeferredMarkdown.Input.Key]
+        }
+        var frames: [Frame] = []
+        CompanionConversationBuildProbe.recordTimelineFrame = { owner, target, source, receipts in
+            if owner == ObjectIdentifier(f.store), target == f.target { frames.append(.init(source: source, receipts: receipts)) }
+        }
         CompanionConversationBuildProbe.record = { kind, target in
             if target == f.target, case .timeline = kind { timeline += 1 }
         }
@@ -135,11 +144,23 @@ import UIKit
         try await f.settle()
         for batch in 0..<10 {
             let before = timeline
+            frames.removeAll()
             for _ in 0..<10 { f.store.apply(.textDelta(f.target, messageID: "reading-helper", text: " streamed", sequence: nil)) }
             f.window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(150))
             f.window.layoutIfNeeded()
-            #expect(timeline - before == 1, "Exactly one real observed projection for streamed batch \(batch)")
+            let current = f.store.conversation(for: f.target)
+            let message = try #require(current.items.compactMap { item -> CompanionMessage? in
+                if case .message(let value) = item, value.id == "reading-helper" { return value }; return nil
+            }.first)
+            try await f.wait { frames.last?.receipts.contains { $0.source == message.streamRevision } == true }
+            #expect(Set(frames.map(\.source)).count == 1 && frames.allSatisfy { $0.source == current.itemsRevision },
+                    "Exactly one real observed source projection for streamed batch \(batch)")
+            #expect(timeline - before == frames.count, "Every physical transcript evaluation must be accounted for")
+            var unique: [Frame] = []
+            for frame in frames where !unique.contains(frame) { unique.append(frame) }
+            #expect(unique.count == frames.count, "No source/receipt pair may be projected twice")
+            #expect(unique.count <= 2, "Only the source frame and its single deferred-format receipt may render")
             #expect(!bookmark.position.followsLatest)
         }
     }

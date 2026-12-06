@@ -779,6 +779,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         let stops = CompanionAssistantNavigation.targets(in: entries)
         #if DEBUG
         let _ = traceOpening(.body, firstEntryID: entries.first?.id)
+        let _ = CompanionConversationBuildProbe.recordTimelineFrame?(ObjectIdentifier(store), target, conversation.itemsRevision,
+            renderPresentation.snapshots.values.map(\.key).sorted { $0.id < $1.id })
         #endif
         let horizontalPadding: CGFloat = dynamicTypeSize.isAccessibilitySize ? 14 : 22
         return ScrollViewReader { proxy in
