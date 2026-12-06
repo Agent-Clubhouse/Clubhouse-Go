@@ -148,23 +148,15 @@ struct CompanionPairingSheet: View {
             .disabled(isPairing)
             .navigationTitle("Pair a desktop")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", systemImage: "xmark") {
-                        CompanionUIActions.record(.cancel, on: .pairing)
-                        dismiss()
-                    }.companionToolbarClose().disabled(isPairing)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        CompanionUIActions.record(.pairDesktop, on: .pairing)
-                        Task { await pair() }
-                    } label: {
-                        if isPairing { ProgressView().accessibilityLabel("Pairing desktop") }
-                        else { Image(systemName: "checkmark").accessibilityLabel("Pair") }
-                    }.buttonStyle(.glassProminent).companionProminentLabel().disabled(!verified || (try? AnnexEndpoint.manual(address: address, port: port)) == nil || identity.isEmpty || certificate.isEmpty || pin.isEmpty || isPairing)
-                }
-            }
+            .companionSheetChrome(kind: .editing, dismissDisabled: isPairing, onDismiss: {
+                CompanionUIActions.record(.cancel, on: .pairing)
+                dismiss()
+            }, confirm: .init(title: "Pair",
+                enabled: verified && (try? AnnexEndpoint.manual(address: address, port: port)) != nil && !identity.isEmpty && !certificate.isEmpty && !pin.isEmpty && !isPairing,
+                busy: isPairing, busyLabel: "Pairing desktop", action: {
+                    CompanionUIActions.record(.pairDesktop, on: .pairing)
+                    Task { await pair() }
+                }))
             .interactiveDismissDisabled(isPairing)
             .onChange(of: address) { _, _ in verified = false }
             .onChange(of: port) { _, _ in verified = false }

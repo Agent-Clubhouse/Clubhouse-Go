@@ -35,14 +35,10 @@ struct CompanionProjectInfoSheet: View {
             }
             .navigationTitle("Project info")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done", systemImage: "xmark") {
-                        AnnexTelemetry.shared.recordAction(screen: .projectInfo, control: .done)
-                        dismiss()
-                    }.companionToolbarClose()
-                }
-            }
+            .companionSheetChrome(kind: .readOnly, size: .compact, onDismiss: {
+                AnnexTelemetry.shared.recordAction(screen: .projectInfo, control: .done)
+                dismiss()
+            })
         }
         .accessibilityIdentifier("project-info-sheet")
     }

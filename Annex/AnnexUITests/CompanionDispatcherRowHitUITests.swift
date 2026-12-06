@@ -199,7 +199,7 @@ import Vision
         let sheet = app.descendants(matching: .any).matching(identifier: "agent-details-sheet").firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 10))
         XCTAssertTrue(app.navigationBars[dispatcher.name].exists, "Details must belong to the pressed Dispatcher")
-        app.buttons["Done"].tap()
+        app.buttons["Close"].tap()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
         let afterMenu = try points(dispatcher, in: app)
         coordinate(afterMenu.blank, in: app).tap()
