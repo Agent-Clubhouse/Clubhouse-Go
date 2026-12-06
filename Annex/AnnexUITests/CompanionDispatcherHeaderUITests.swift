@@ -35,7 +35,8 @@ import XCTest
     func testHeaderDispatcherOpensInOneTapAndKeepsTheAgentDraft() {
         let app = openAgent(["--companion-preview-dispatcher"])
         let composer = element(app, "companion-composer")
-        focus(composer, in: app)
+        composer.tap()
+        requireVisibleKeyboard(app, for: composer)
         let draft = "Keep this agent draft 123"
         composer.typeText(draft)
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", draft), timeout: 5))
