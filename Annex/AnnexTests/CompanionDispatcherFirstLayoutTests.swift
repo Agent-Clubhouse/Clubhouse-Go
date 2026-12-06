@@ -221,6 +221,103 @@ import SwiftUI
         await owner.stop().value
     }
 
+    func testWarmedConversationStartsItsPerformanceLeaseWhenOpened() async throws {
+        let service = DispatcherWarmupService()
+        let store = CompanionStore(service: service)
+        let hosts = CompanionLargeCatalogFixture.hosts(hostCount: 1, projectsPerHost: 1, agentsPerProject: 1)
+        store.apply(.hosts(hosts))
+        let agent = try XCTUnwrap(hosts.first?.allAgents.first)
+        await store.load(agent.id)
+        let phase = DispatcherWarmupTestPhase()
+        let source = AnnexTelemetry.shared
+        let retiredLease = CompanionChatPerformance.start(target: agent.id)
+        CompanionChatPerformance.stop(retiredLease)
+        source.setEnabled(true)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
+        window.rootViewController = UIHostingController(rootView: DispatcherWarmupConversationFixture(store: store, agent: agent, phase: phase)
+            .environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible(); store.shutdown(); source.setEnabled(false) }
+        try await Task.sleep(for: .milliseconds(200))
+        _ = source.drainSummaries()
+        CompanionChatPerformance.edit(target: agent.id, messageCount: 1)
+        XCTAssertNil(source.drainSummaries().first { $0.operation == .composerEditTurnDelay })
+        phase.prewarming = false
+        try await Task.sleep(for: .milliseconds(200))
+        CompanionChatPerformance.edit(target: agent.id, messageCount: 1)
+        XCTAssertEqual(source.drainSummaries().first { $0.operation == .composerEditTurnDelay }?.count, 1,
+                       "A warm-to-open transition must restart the performance task")
+    }
+
+    func testCachedRootWarmupPreservesUnreadDispatcherBadge() async throws {
+        let service = DispatcherWarmupService()
+        let store = CompanionStore(service: service)
+        let hosts = CompanionPreviewService.hosts(now: Date(), dispatcher: true)
+        store.apply(.hosts(hosts))
+        let target = CompanionPreviewService.dispatcherTarget
+        await store.load(target)
+        let suite = "DispatcherWarmupUnread.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let preferences = CompanionPreferences(defaults: defaults)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
+        let root = UIHostingController(rootView: CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {})
+            .environment(\.scenePhase, .active))
+        window.rootViewController = root; window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible(); store.shutdown(); defaults.removePersistentDomain(forName: suite) }
+        func tabBar(_ view: UIView) -> UITabBar? {
+            (view as? UITabBar) ?? view.subviews.lazy.compactMap { tabBar($0) }.first
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        store.apply(.upsert(target, .message(.init(id: "unread-arrival", role: .assistant, text: "New cached reply", timestamp: Date())), sequence: 2))
+        try await Task.sleep(for: .milliseconds(200))
+        let bar = try XCTUnwrap(tabBar(root.view))
+        let dispatcher = try XCTUnwrap(bar.items?.first { $0.title == "Dispatcher" })
+        XCTAssertEqual(dispatcher.badgeValue, "1")
+        // The real root owns the native warm-up and the unread checkpoint.
+        try await Task.sleep(for: .milliseconds(2_300))
+        XCTAssertEqual(dispatcher.badgeValue, "1", "Hidden preparation cannot acknowledge an unread reply")
+        XCTAssertNil(store.selection)
+        XCTAssertEqual(service.historyReads, 1)
+    }
+
+    func testRenderOnlyPreparationPreservesExplicitlyLoadedFileDetails() async throws {
+        let service = DispatcherWarmupService()
+        let store = CompanionStore(service: service)
+        var hosts = CompanionPreviewService.hosts(now: Date(), dispatcher: true)
+        hosts[0].richContentAvailable = true
+        store.apply(.hosts(hosts))
+        let target = CompanionPreviewService.dispatcherTarget
+        await store.load(target)
+        let phase = DispatcherWarmupTestPhase()
+        phase.prewarming = false
+        let details = DispatcherWarmupDetailsRecorder()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
+        window.rootViewController = UIHostingController(rootView: DispatcherWarmupDetailsFixture(store: store, target: target, phase: phase, recorder: details))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible(); store.shutdown() }
+        for _ in 0..<100 where details.presenter == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let file = CompanionContentReference.file("/tmp/cached/readme.md")
+        await details.presenter?.loadDetails(file)
+        for _ in 0..<100 where details.status == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let saved = try XCTUnwrap(details.status)
+        XCTAssertEqual(service.contentReads, 1)
+        phase.prewarming = true
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(details.renderOnly)
+        await details.presenter?.loadDetails(file)
+        XCTAssertEqual(service.contentReads, 1, "A hidden render cannot fetch file details")
+        XCTAssertEqual(details.status, saved, "Already displayed metadata must not be replaced or cleared")
+    }
+
     func testPlatformDurationAndRelativeDelayBothResume() async {
         let duration = expectation(description: "Task.sleep(for: 10ms) resumed")
         let relative = expectation(description: "Task.sleep(nanoseconds: 10ms) resumed")
@@ -304,15 +401,23 @@ import SwiftUI
 @MainActor private final class DispatcherWarmupService: CompanionService {
     var historyReads = 0
     var settingsReads = 0
+    var contentReads = 0
     nonisolated deinit {}
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         historyReads += 1
-        return .init(items: [.message(.init(id: "cached-message", role: .assistant, text: "A cached reply", timestamp: Date()))], lastSequence: 1, sessionID: "cached")
+        return .init(items: [.message(.init(id: "cached-message", role: .assistant, text: "A cached reply", timestamp: Date()))], lastSequence: 1, sessionID: "cached", contentRoots: .init(paths: ["/tmp/cached"]))
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         settingsReads += 1
         throw CompanionServiceError.unavailable("Warmup cannot read settings")
+    }
+    func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
+        .file(path: href, name: "readme.md", kind: "text", size: 5)
+    }
+    func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
+        contentReads += 1
+        return CompanionContent(kind: "text", name: "readme.md", size: 5, text: "hello")
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { XCTFail("No send during warmup"); return .init(clientCommandID: request.clientCommandID) }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { XCTFail("No cancel during warmup") }
@@ -325,4 +430,47 @@ import SwiftUI
     var simulatingDeceleration = true
     override var isDecelerating: Bool { simulatingDeceleration }
     nonisolated deinit {}
+}
+
+@MainActor @Observable private final class DispatcherWarmupTestPhase {
+    var prewarming = true
+    nonisolated deinit {}
+}
+@MainActor private struct DispatcherWarmupConversationFixture: View {
+    let store: CompanionStore
+    let agent: CompanionAgent
+    @Bindable var phase: DispatcherWarmupTestPhase
+    var body: some View {
+        NavigationStack {
+            CompanionConversationView(store: store, agent: agent, isVisible: !phase.prewarming, isPrewarming: phase.prewarming)
+        }
+    }
+}
+@MainActor private final class DispatcherWarmupDetailsRecorder {
+    var presenter: CompanionContentPresenter?
+    var status: String?
+    var renderOnly = false
+    nonisolated deinit {}
+}
+@MainActor private struct DispatcherWarmupDetailsFixture: View {
+    let store: CompanionStore
+    let target: CompanionTarget
+    @Bindable var phase: DispatcherWarmupTestPhase
+    let recorder: DispatcherWarmupDetailsRecorder
+    var body: some View {
+        DispatcherWarmupDetailsProbe(renderOnly: phase.prewarming, recorder: recorder)
+            .companionContentPreviews(store: store, target: target, renderOnly: phase.prewarming)
+    }
+}
+@MainActor private struct DispatcherWarmupDetailsProbe: View {
+    @Environment(\.companionContentPresenter) private var presenter
+    let renderOnly: Bool
+    let recorder: DispatcherWarmupDetailsRecorder
+    var body: some View {
+        Color.clear
+            .task(id: renderOnly) { recorder.presenter = presenter; recorder.renderOnly = renderOnly }
+            .onChange(of: presenter?.details[CompanionContentReference.file("/tmp/cached/readme.md").id]?.status, initial: true) { _, status in
+                recorder.status = status
+            }
+    }
 }

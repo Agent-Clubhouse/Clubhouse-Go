@@ -79,27 +79,38 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         #endif
         self.content = content; self.presented = presented; self.reduceMotion = reduceMotion
         self.canDismiss = canDismiss; self.closeRequested = close
-        if self.interactionID != interactionID { warmedKey = nil }
+        if self.interactionID != interactionID { warmedKey = nil; self.warmupKey = nil }
         if self.interactionID != interactionID || !canDismiss || !active {
             suspendingGesture = true; pan?.isEnabled = false; suspendingGesture = false
             self.dismissalProgress = 0; cancelAnimation(); lastProgress = 0
             snapToVisibility(shown)
         }
         self.interactionID = interactionID
-        if !presented, self.warmupKey != warmupKey { warmedKey = nil }
-        if presented || !active || !canDismiss || self.warmupKey != warmupKey {
+        let newStructure = warmupKey != nil && self.warmupKey != warmupKey
+        if !presented, newStructure { warmedKey = nil }
+        if presented || !active || !canDismiss || warmupKey == nil || newStructure {
             warmup?.cancel(); warmup = nil
-            self.warmupContent = nil; self.warmupKey = nil
+            self.warmupContent = nil
+            // Keep the attempted and completed keys through suspension or a temporarily busy root.
+            // The same structural opportunity is one-shot, including an aborted attempt.
         }
         if !presented, active, canDismiss, !hasOpened, let warmupContent, let warmupKey,
-           warmedKey != warmupKey, warmup == nil {
+           self.warmupKey != warmupKey, warmedKey != warmupKey, warmup == nil {
             self.warmupContent = warmupContent; self.warmupKey = warmupKey
             warmup = Task(priority: .background) { @MainActor [weak self, clock] in
                 // Let launch/catalog work and the first interaction settle. Never retain the owner across sleep.
                 #if DEBUG
                 CompanionDispatcherWarmupDiagnostics.record(stage: 4, flags: ["owner": self != nil, "cancelled": Task.isCancelled], clock: clock)
                 #endif
-                do { try await clock.sleep(.milliseconds(700)) } catch {
+                let quietSince = clock.monotonicNow()
+                // Abort this opportunity on any observed interaction; never extend or repeatedly
+                // reschedule idle work as reports arrive. No owner is held across the sleep.
+                do {
+                    while clock.monotonicNow() - quietSince < 1.8 {
+                        guard self?.isQuietForWarmup == true else { self?.warmup = nil; return }
+                        try await clock.sleep(.milliseconds(100))
+                    }
+                } catch {
                     #if DEBUG
                     CompanionDispatcherWarmupDiagnostics.record(stage: 6, flags: ["owner": self != nil, "cancelled": Task.isCancelled], clock: clock)
                     #endif
@@ -280,6 +291,22 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         animation.startAnimation()
     }
 
+    private var isQuietForWarmup: Bool {
+        guard !disposed, !presented, !shown, !working, !hasOpened,
+              warmupContent != nil, let parent = parentController(),
+              parent.presentedViewController == nil, anchor.window?.isKeyWindow == true,
+              anchor.bounds.width > 0 else { return false }
+        func interacting(_ view: UIView) -> Bool {
+            guard !view.isHidden, view.alpha > 0, let window = view.window,
+                  view.convert(view.bounds, to: window).intersects(window.bounds) else { return false }
+            if view.isFirstResponder || (view as? UIControl)?.isTracking == true { return true }
+            if let scroll = view as? UIScrollView,
+               scroll.isTracking || scroll.isDragging || scroll.isDecelerating { return true }
+            return view.subviews.contains(where: interacting)
+        }
+        return !interacting(parent.view)
+    }
+
     private func prepareCachedContent() {
         #if DEBUG
         CompanionDispatcherWarmupDiagnostics.record(stage: 2, flags: ["disposed": disposed, "presented": presented, "shown": shown, "working": working, "opened": hasOpened,
@@ -289,20 +316,15 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
               let warmupContent, let key = warmupKey,
               let parent = parentController(), parent.presentedViewController == nil,
               anchor.window?.isKeyWindow == true, anchor.bounds.width > 0 else { return }
-        // Do not steal a keyboard or do this work during another interaction.
-        func interacting(_ view: UIView) -> Bool {
-            view.isFirstResponder || (view as? UIControl)?.isTracking == true || view.subviews.contains(where: interacting)
-        }
-        #if DEBUG
-        func genericResponder(_ view: UIView) -> Bool { view.isFirstResponder || view.subviews.contains(where: genericResponder) }
-        CompanionDispatcherWarmupDiagnostics.record(stage: 3, flags: ["genericResponder": genericResponder(parent.view), "editingOrTracking": interacting(parent.view)])
-        #endif
-        guard !interacting(parent.view) else { return }
+        guard isQuietForWarmup else { return }
         let started = CACurrentMediaTime()
         let id = OSSignpostID(log: CompanionDispatcherMotionTrace.log, object: self)
         os_signpost(.begin, log: CompanionDispatcherMotionTrace.log, name: "DispatcherIdleWarmup", signpostID: id)
         if hosting == nil { hosting = UIHostingController(rootView: warmupContent) }
         guard let hosting else { return }
+        hosting.view.alpha = 0
+        hosting.view.isUserInteractionEnabled = false
+        hosting.view.accessibilityElementsHidden = true
         hosting.rootView = warmupContent
         if hosting.parent == nil {
             parent.addChild(hosting)

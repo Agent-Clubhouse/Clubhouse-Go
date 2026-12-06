@@ -328,7 +328,7 @@ struct CompanionConversationView: View, Equatable {
             guard !isPrewarming else { return }
             await store.loadOnOpen(target)
         }
-        .task(id: scenePhase == .active && showsActions) {
+        .task(id: scenePhase == .active && showsActions && !isPrewarming) {
             // A bounded summary while an open conversation is active. This is scheduling delay, not GPU frame time.
             guard scenePhase == .active, showsActions, !isPrewarming else { return }
             let performanceLease = CompanionChatPerformance.start(target: target)

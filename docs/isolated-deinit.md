@@ -35,6 +35,12 @@ render view. The task sleeps on AnnexClock without retaining its owner, and is c
 open, inactivity, identity changes, stop and deinit. Both the view and handle are transferred
 to the existing MainActor retirement task. The hidden render gets its own reading bookmark;
 it does not request history, settings or behavior, or mutate the saved reading position.
+Admission is one-shot per target/layout structure after 1.8 seconds of sampled quiet root state.
+A pushed active route, keyboard, tracking control or visible tracking/dragging/decelerating scroll
+refuses that opportunity. Completed preparation survives inactivity; item/reply churn cannot
+re-arm it. Cancellation before completion uses the normal first-open layout fallback. The
+synchronous SwiftUI layout is not preemptible; report its largest single main-thread block,
+including the remaining risk of input arriving during that block, with simulator measurements.
 
 #805's `CompanionDispatcherPresentationOwner` uses **main_actor_task**, never isolated deinit.
 Its strong main-affine fields are one anchor UIView, a retained `UIHostingController<AnyView>`,
