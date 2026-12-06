@@ -101,7 +101,7 @@ import Testing
         let id = "message:m"
         var message = CompanionMessage(id: "m", role: .assistant, text: "one", isStreaming: true)
         let rows: [CompanionTimelineRow] = [.item(.message(message))]
-        let pending = CompanionTimelineWindow(rows: rows, limit: 10, deferred: [:])
+        let pending = CompanionTimelineWindow(rows: rows, limit: 10, deferred: .init())
         guard case .slice(_, let placeholder) = pending.entries.first else { Issue.record("Missing pending row"); return }
         #expect(placeholder.id == id && placeholder.blocks.isEmpty)
         var queue = CompanionDeferredMarkdown.Queue()
@@ -109,19 +109,32 @@ import Testing
         _ = try #require(queue.renderNext(at: .zero))
         message.appendStreamingText(" two"); message.isStreaming = false
         let finalRows: [CompanionTimelineRow] = [.item(.message(message))]
-        let waiting = CompanionTimelineWindow(rows: finalRows, limit: 10, deferred: queue.snapshots)
+        let waiting = CompanionTimelineWindow(rows: finalRows, limit: 10, deferred: queue.presentation)
         guard case .slice(_, let oldSlice) = waiting.entries.last else { Issue.record("Missing previous prefix"); return }
         #expect(oldSlice.awaitingUpdate)
         queue.submit([.init(id: id, message: message)], sequence: 2)
         _ = try #require(queue.renderNext(at: .seconds(1)))
-        let finished = CompanionTimelineWindow(rows: finalRows, limit: 10, deferred: queue.snapshots)
+        let finished = CompanionTimelineWindow(rows: finalRows, limit: 10, deferred: queue.presentation)
         guard case .slice(_, let finalSlice) = finished.entries.last else { Issue.record("Missing final row"); return }
         #expect(!finalSlice.awaitingUpdate)
         #expect(finalSlice.blocks == CompanionMarkdown.parse(message.text).blocks)
         message.text = "replacement"; message.isStreaming = true
-        let replaced = CompanionTimelineWindow(rows: [.item(.message(message))], startingAt: id, deferred: queue.snapshots)
+        let replaced = CompanionTimelineWindow(rows: [.item(.message(message))], startingAt: id, deferred: queue.presentation)
         guard case .slice(_, let newPlaceholder) = replaced?.entries.first else { Issue.record("Missing replacement row"); return }
         #expect(newPlaceholder.blocks.isEmpty)
+        // Desktop can finish with a replacement/upsert instead of streamFinished.
+        // Its new generation remains deferred even before it has any matching snapshot.
+        message.isStreaming = false
+        queue.submit([.init(id: id, message: message)], sequence: 3)
+        #expect(queue.snapshots.isEmpty)
+        let finalReplacement = CompanionTimelineWindow(rows: [.item(.message(message))], limit: 10, deferred: queue.presentation)
+        guard case .slice(_, let replacementPending) = finalReplacement.entries.first else { Issue.record("Missing final pending row"); return }
+        #expect(replacementPending.blocks.isEmpty && replacementPending.awaitingUpdate)
+        _ = try #require(queue.renderNext(at: .seconds(2)))
+        let done = CompanionTimelineWindow(rows: [.item(.message(message))], limit: 10, deferred: queue.presentation)
+        guard case .slice(_, let replacedFinal) = done.entries.last else { Issue.record("Missing replaced final"); return }
+        #expect(!replacedFinal.awaitingUpdate)
+        #expect(replacedFinal.blocks == CompanionMarkdown.parse("replacement").blocks)
     }
 
     @Test func inboxRetainsOnlyTheLatestSubmissionAndRejectsLateOrClosedWriters() {
@@ -151,8 +164,9 @@ import Testing
         var iterator = stream.makeAsyncIterator()
         var message = CompanionMessage(id: "m", role: .assistant, text: "Use [later].\n", isStreaming: true)
         session.submit([.init(id: "m", message: message)], sequence: 1)
-        let first = try #require(await iterator.next()?["m"])
-        try check(first)
+        var first: CompanionDeferredMarkdown.Snapshot?
+        while first == nil, let batch = await iterator.next() { first = batch.snapshots["m"] }
+        try check(try #require(first))
         for sequence in 2...100 {
             message.appendStreamingText("text ")
             session.submit([.init(id: "m", message: message)], sequence: UInt64(sequence))
@@ -163,7 +177,7 @@ import Testing
         session.submit([finalInput], sequence: 101)
         var receivedFinal = false
         while let batch = await iterator.next() {
-            if let snapshot = batch["m"] {
+            if let snapshot = batch.snapshots["m"] {
                 try check(snapshot)
                 if snapshot.key == finalInput.key { receivedFinal = true; break }
             }
@@ -175,7 +189,7 @@ import Testing
         session.submit([.init(id: "m", message: message)], sequence: 102)
         await session.close()
         while let batch = await iterator.next() {
-            if let snapshot = batch["m"] { try check(snapshot) }
+            if let snapshot = batch.snapshots["m"] { try check(snapshot) }
         }
         session.submit([finalInput], sequence: 103)
         var closed = await session.updates().makeAsyncIterator()

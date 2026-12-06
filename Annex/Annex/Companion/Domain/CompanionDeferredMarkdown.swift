@@ -24,6 +24,13 @@ nonisolated enum CompanionDeferredMarkdown {
         let slices: [CompanionMessageSlice]
     }
 
+    struct Presentation: Sendable, Equatable {
+        var snapshots: [String: Snapshot] = [:]
+        /// Includes an in-flight final source even when replacement invalidated its old
+        /// snapshot. Such a row must not escape the budget through the synchronous path.
+        var requestedIDs: Set<String> = []
+    }
+
     /// Single-owner queue, shared by deterministic work tests and the asynchronous UI driver.
     /// The synchronous cache remains available for archives and exact parser-oracle tests.
     struct Queue {
@@ -41,6 +48,8 @@ nonisolated enum CompanionDeferredMarkdown {
         private var lastRefill = Duration.zero
         private var lastStart: Duration?
         private(set) var snapshots: [String: Snapshot] = [:]
+        private var requestedIDs: Set<String> = []
+        var presentation: Presentation { .init(snapshots: snapshots, requestedIDs: requestedIDs) }
 
         init(budget: Budget = .init()) {
             self.budget = Budget(burst: max(0, budget.burst), bytesPerSecond: max(1, budget.bytesPerSecond),
@@ -52,6 +61,7 @@ nonisolated enum CompanionDeferredMarkdown {
             if let old = self.sequence, sequence < old { return }
             self.sequence = sequence
             let ids = Set(inputs.map { $0.key.id })
+            requestedIDs = ids
             snapshots = snapshots.filter { ids.contains($0.key) }
             pending = pending.filter { ids.contains($0.key) }
             order.removeAll { !ids.contains($0) }

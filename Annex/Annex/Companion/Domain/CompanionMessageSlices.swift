@@ -202,21 +202,21 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
     }
 
     /// Agent replies and activity become one entry per slice; everything else stays one entry per row.
-    static func entries(for rows: [CompanionTimelineRow], budget: Int = CompanionMessageSlices.defaultBudget, deferred: [String: CompanionDeferredMarkdown.Snapshot]? = nil) -> [CompanionTimelineEntry] {
+    static func entries(for rows: [CompanionTimelineRow], budget: Int = CompanionMessageSlices.defaultBudget, deferred: CompanionDeferredMarkdown.Presentation? = nil) -> [CompanionTimelineEntry] {
         rows.flatMap { row -> [CompanionTimelineEntry] in
             guard case .item(.message(let message)) = row, message.role != .user else { return [.row(row)] }
             if let deferred {
-                if let snapshot = deferred[row.id], snapshot.key.source.generation == message.streamRevision.generation {
+                if let snapshot = deferred.snapshots[row.id], snapshot.key.source.generation == message.streamRevision.generation {
                     var slices = snapshot.slices
                     if snapshot.key.source != message.streamRevision || snapshot.key.streaming != message.isStreaming {
                         slices[slices.count - 1].awaitingUpdate = true
                     }
                     return slices.map { .slice(message, $0) }
                 }
-                if message.isStreaming {
+                if message.isStreaming || deferred.requestedIDs.contains(row.id) {
                     // A typed pending state: no Markdown has been published yet. The message
                     // view supplies its existing Responding indicator, never a fabricated parse.
-                    return [.slice(message, .init(id: row.id, index: 0, isLast: true, continuesBlock: false, blocks: []))]
+                    return [.slice(message, .init(id: row.id, index: 0, isLast: true, continuesBlock: false, blocks: [], awaitingUpdate: true))]
                 }
             }
             return CompanionMessageSlices.slices(messageID: row.id, text: message.text, streaming: message.isStreaming, budget: budget)
@@ -239,7 +239,7 @@ struct CompanionTimelineWindow: Equatable, Sendable {
 
     /// A paused opening starts at its canonical saved entry. Older rows are not prepared until requested.
     /// Unlike the normal tail window, this opt-in boundary can begin at an existing slice within a reply.
-    init?(rows: [CompanionTimelineRow], startingAt entryID: String, deferred: [String: CompanionDeferredMarkdown.Snapshot]? = nil) {
+    init?(rows: [CompanionTimelineRow], startingAt entryID: String, deferred: CompanionDeferredMarkdown.Presentation? = nil) {
         let result: Self? = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
             guard let rowIndex = rows.lastIndex(where: { $0.contains(entryID: entryID) }) else { return nil }
             let firstGroup = CompanionTimelineEntry.entries(for: [rows[rowIndex]], deferred: deferred)
@@ -275,7 +275,7 @@ struct CompanionTimelineWindow: Equatable, Sendable {
 
     /// Build newest rows first, stopping before parsing Markdown for hidden history. A whole reply still crosses
     /// the window edge intact. `hiddenCount` here counts omitted rows (only its nonzero state is presented).
-    init(rows: [CompanionTimelineRow], limit: Int, retaining entryID: String? = nil, deferred: [String: CompanionDeferredMarkdown.Snapshot]? = nil) {
+    init(rows: [CompanionTimelineRow], limit: Int, retaining entryID: String? = nil, deferred: CompanionDeferredMarkdown.Presentation? = nil) {
         self = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
             var remaining = rows.count
             var groups: [[CompanionTimelineEntry]] = []

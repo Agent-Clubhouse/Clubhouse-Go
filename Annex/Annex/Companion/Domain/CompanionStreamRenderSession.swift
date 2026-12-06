@@ -10,7 +10,7 @@ actor CompanionStreamRenderSession {
     private let origin: ContinuousClock.Instant
     private nonisolated let inbox = CompanionStreamRenderInbox()
     private var worker: Task<Void, Never>?
-    private var continuation: AsyncStream<[String: CompanionDeferredMarkdown.Snapshot]>.Continuation?
+    private var continuation: AsyncStream<CompanionDeferredMarkdown.Presentation>.Continuation?
     private var closed = false
 
     init(budget: CompanionDeferredMarkdown.Queue.Budget = .init()) {
@@ -18,8 +18,8 @@ actor CompanionStreamRenderSession {
         origin = clock.now
     }
 
-    func updates() -> AsyncStream<[String: CompanionDeferredMarkdown.Snapshot]> {
-        let (stream, continuation) = AsyncStream<[String: CompanionDeferredMarkdown.Snapshot]>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    func updates() -> AsyncStream<CompanionDeferredMarkdown.Presentation> {
+        let (stream, continuation) = AsyncStream<CompanionDeferredMarkdown.Presentation>.makeStream(bufferingPolicy: .bufferingNewest(1))
         guard !closed, self.continuation == nil else { continuation.finish(); return stream }
         self.continuation = continuation
         continuation.onTermination = { [weak self] _ in Task { await self?.close() } }
@@ -53,8 +53,11 @@ actor CompanionStreamRenderSession {
     private func absorb() {
         guard let submission = inbox.take() else { return }
         let before = queue.snapshots.mapValues(\.key)
+        let ids = queue.presentation.requestedIDs
         queue.submit(submission.inputs, sequence: submission.sequence)
-        if before != queue.snapshots.mapValues(\.key) { continuation?.yield(queue.snapshots) }
+        if before != queue.snapshots.mapValues(\.key) || ids != queue.presentation.requestedIDs {
+            continuation?.yield(queue.presentation)
+        }
     }
 
     private func drain() async {
@@ -77,7 +80,7 @@ actor CompanionStreamRenderSession {
             await Task.yield()
             guard !closed, !Task.isCancelled else { return }
             absorb()
-            if rendered { continuation?.yield(queue.snapshots) }
+            if rendered { continuation?.yield(queue.presentation) }
         }
     }
 }

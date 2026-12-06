@@ -6,7 +6,7 @@ import SwiftUI
 struct CompanionStreamingTimelineRender: ViewModifier {
     let target: CompanionTarget
     let entries: [CompanionTimelineEntry]
-    @Binding var snapshots: [String: CompanionDeferredMarkdown.Snapshot]
+    @Binding var snapshots: CompanionDeferredMarkdown.Presentation
     @State private var session: CompanionStreamRenderSession?
     @State private var latestInputs: [CompanionDeferredMarkdown.Input]?
     @State private var sequence: UInt64 = 0
@@ -15,7 +15,7 @@ struct CompanionStreamingTimelineRender: ViewModifier {
         var seen: Set<String> = []
         return entries.compactMap { entry in
             guard case .slice(let message, _) = entry,
-                  message.isStreaming || snapshots[entry.rowID] != nil,
+                  message.isStreaming || snapshots.requestedIDs.contains(entry.rowID),
                   seen.insert(entry.rowID).inserted else { return nil }
             return .init(id: entry.rowID, message: message)
         }

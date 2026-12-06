@@ -711,7 +711,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     #endif
     /// How many of the newest timeline entries are laid out; Show earlier messages adds a page.
     @State private var shownEntries = CompanionTimelineWindow.pageSize
-    @State private var renderedSnapshots: [String: CompanionDeferredMarkdown.Snapshot] = [:]
+    @State private var renderedSnapshots = CompanionDeferredMarkdown.Presentation()
 
     init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, isVisibilityManaged: Bool,
          decisionChatJump: CompanionDecisionChatJump?, entryCapabilities: CompanionCapabilities,
