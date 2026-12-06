@@ -233,8 +233,6 @@ The first CI observation (run 41419729147, job 125217566625) identified iOS 26.5
 
 The first hosted batch after protecting 17 classes still aborted in CompanionStore while SwiftUI released a prior avatar fixture. That failure prompted the concrete Store/LiveService ownership audit and two additional ARC-only protections rather than a retry-only claim. After the #213 rebase (55f7446), the final hosted batch passed 25 tests repeated three times (75 passing executions), with two pre-existing optional profiling skips. The new deinit tests have no skip or version guard. Package tests passed (962 in 115 suites), coverage ratchet passed (Transport 96.56%, Domain 94.12%), Debug and Release built, and the unchanged vendored SDK passed 66 tests and its 26-file hash check. All eight selected UI tests passed on this base: tree/relaunch, LongReply, preview navigation/content dismissal and all terminal tests. Five ownership-surface tests and negative binary/new-class controls pass. Final-head CI remains required.
 
-The DEBUG-only --deinit-probe route supports offline `cycles`, `queue`, `part`, `expansion`, `holder` and `reading` modes, with optional --deinit-private-scope / --deinit-annex-scope. It prints context and exits; it never constructs a feedback client, pairs, contacts a desktop or sends a report. Use only in a disposable simulator. Normal production launch does not select it, and it is excluded from Release.
-
 ## Read-only phone evidence
 
 Both devices were still on Go 2.0.0 (147): iPhone 17 Pro Max on iOS 26.7.1 (23H30), iPhone 16 Pro on 26.6.1 (23G83). Their devicectl systemCrashLogs listings contained no ClubhouseGo allocator crash. The former had one CPU-resource report, action taken none: Nov 1, 2026 20:00:23.986–20:03:15.898 -0800, 171.91 seconds, 90 CPU seconds (~52%), foreground/user-interactive. Footprint rose 192.91→222.77 MB. Heaviest unsymbolicated samples traverse SwiftUI/SwiftUICore/AttributeGraph and Go offsets; they do not identify a Go function without matching symbols. This is separate performance evidence, not a deinit crash. Build 147 lacks newer classes, and retained-log absence is not a safety proof. No phone install/launch/reset/force-quit was performed.
@@ -337,3 +335,5 @@ scope lifetime as its cache. It contains no callbacks or UI owners. Mounted cool
 the existing worker's cancellable Sendable clock sleep, not a new task or timer owner.
 AnnexClock adds a Sendable monotonic-time closure: live uptime or the manual clock's
 fixed-origin elapsed time. The manual closure owns only the already reviewed lock/value clock.
+
+The untested in-app diagnostic launch routes were removed under #842. Standalone runtime-control scripts and the real hosted ownership regressions remain; reviewed teardown policies are unchanged. The deleted offline diagnostic no longer contributes constructor-capture records.
