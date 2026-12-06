@@ -59,6 +59,43 @@ import XCTest
         XCTAssertTrue(element(app, "companion-composer").isHittable)
     }
 
+    func testHeaderUsesTheAgentsDesktopInsteadOfThePreviouslySelectedDispatcher() {
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-multiple-dispatchers", "--companion-preview-named-dispatchers", "--companion-preview-start-dispatch"], attempts: 1)
+        let studio = app.buttons["dispatcher-desktop-preview-studio"]
+        XCTAssertTrue(studio.waitForExistence(timeout: 10))
+        studio.tap()
+        XCTAssertTrue(studio.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        app.tabBars.buttons["Home"].tap()
+        let laptopAgent = element(app, "agent-preview-laptop-river")
+        XCTAssertTrue(scrollUntilExists(laptopAgent, in: app) && scrollTo(laptopAgent, in: app))
+        waitAndTap(laptopAgent, until: app.buttons["companion-chat-dispatcher"])
+        waitAndTap(requireHeaderButton(app), until: app.buttons["dispatcher-desktop-preview-laptop"])
+        XCTAssertTrue(app.buttons["dispatcher-desktop-preview-laptop"].isSelected)
+        XCTAssertTrue(app.navigationBars["Echo"].exists)
+        capture(app, "Laptop agent opens Laptop Dispatcher")
+    }
+
+    private func pushedAgentReturnsToDispatcher(_ extra: [String], context: String) {
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch"] + extra, attempts: 1)
+        XCTAssertTrue(app.buttons["dispatcher-desktop-preview-studio"].waitForExistence(timeout: 10))
+        // The real cross-agent needs-you banner pushes its chat on the Dispatcher's navigation stack.
+        waitAndTap(app.buttons["View River"], until: app.buttons["companion-chat-dispatcher"])
+        XCTAssertTrue(app.buttons["companion-chat-header"].label.contains(context))
+        waitAndTap(requireHeaderButton(app), until: app.buttons["dispatcher-desktop-preview-studio"])
+        XCTAssertFalse(app.buttons["companion-chat-dispatcher"].exists, "The stale pushed chat must be removed")
+        XCTAssertTrue(app.buttons["dispatcher-desktop-preview-studio"].isSelected)
+        XCTAssertTrue(element(app, "companion-composer").isHittable)
+        capture(app, "Header returns from pushed " + context + " chat")
+    }
+
+    func testHeaderClearsAPushedAgentOnTheDispatcherStack() {
+        pushedAgentReturnsToDispatcher([], context: "Clubhouse")
+    }
+
+    func testHeaderFallbackClearsAPushedAgentWhoseDesktopHasNoDispatcher() {
+        pushedAgentReturnsToDispatcher(["--companion-preview-laptop-needs-you"], context: "Field notes")
+    }
+
     func testHeaderHasNoDispatcherActionWithoutADesktopDispatcher() {
         let app = openAgent([])
         XCTAssertFalse(app.buttons["companion-chat-dispatcher"].exists)
