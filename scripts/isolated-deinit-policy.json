@@ -134,6 +134,7 @@
           "fileStatContexts": "[ CompanionTarget : CompanionFileStatContext ]",
           "fileStatPairingsInFlight": "Set < String >",
           "fileStatTrust": "[ String : UUID ]",
+          "fileStatRevisions": "[ CompanionFileStatScope : UInt64 ]",
           "fileStatWork": "[ CompanionFileStatScope : CompanionFileStatWork ]",
           "pendingRemoteWorkflows": "[ CompanionRemoteWorkflow : PendingRemoteWorkflow ]",
           "remoteWorkflowOwners": "[ CompanionRemoteWorkflow : UUID ]",
@@ -1297,6 +1298,31 @@
         "storageMacros": [
           "@ Observable"
         ]
+      }
+    },
+    "AnnexManualClock": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Transport/AnnexClock.swift",
+      "reason": "Lock-protected value state and Sendable task continuations; no UIKit ownership.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {
+          "AnnexManualClock.Sleeper": {
+            "continuation": "CheckedContinuation < Void , Error >",
+            "deadline": "Duration"
+          }
+        },
+        "properties": {
+          "cancelled": "Set < UUID >",
+          "elapsed": "Duration",
+          "lock": "NSLock",
+          "origin": "Date",
+          "sleepers": "[ UUID : Sleeper ]",
+          "waiters": "[ ( count : Int , continuation : CheckedContinuation < Void , Never > ) ]"
+        },
+        "storageMacros": []
       }
     }
   },

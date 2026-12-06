@@ -18,7 +18,7 @@ Lazy queue ownership removes repeated allocation/discard on SwiftUI root initial
 
 ## Field affinity decisions
 
-#818 moves `AnnexManualClock` unchanged into the test-only `AnnexTestSupport` package target, linked only by package and hosted test targets. Its lock, Sendable continuations and empty nonisolated deinit remain unchanged; it is no longer a production owner or production policy entry. `MemoryAnnexPairingStore` and the registry cleanup convenience move there too. Production `AnnexClock`, Keychain pairing persistence, shutdown and security gates retain their existing behavior. The unused telemetry single-sink closure and legacy enrollment Bool are deleted; the retained observer dictionary and UUID capture-owner set keep their existing locked ownership and explicit removal. Neither class has a reviewed isolated-deinit exemption to widen.
+#818 retains AnnexManualClock in the shared product Transport source: new package and hosted tests on main use its full API, including the monotonic clock added by #916. Its existing ARC-only policy entry, lock, Sendable continuations, sleeper synchronization and nonisolated empty deinit are preserved exactly. The duplicate test-support implementation is removed. Hosted tests that bridge the package clock into the app-local AnnexClock forward now, sleep and monotonicNow. MemoryAnnexPairingStore and the registry cleanup convenience live in the test-only AnnexTestSupport target, linked by package and hosted tests. Production clock behavior, Keychain persistence, shutdown and security gates retain main's behavior. The unused telemetry single-sink closure and legacy enrollment Bool are deleted; retained observers and UUID capture owners keep their existing locked ownership and explicit removal. No waiver is widened.
 
 Draft-save debounce (#832) adds a Sendable task handle, UInt64 generation and Bool dirty flag
 to Store, plus an optional value target identifying the native edit. Each edit immediately
@@ -265,9 +265,11 @@ The HTML sandbox remains a WIP with active production rendering disabled. Its na
 
 | `CompanionHTMLSandbox.RetiredDelegate` | main_actor | Page-independent NSObject/WebKit delegate singleton. Only an integer denial counter is stored; no view, page or injected callback is retained. Keep native delegate affinity. Retired views retain denial and all-frame hardening until deallocation; compiled-list cleanup waits for the configuration-owned scheme handler’s isolated deinit. |
 The stat-before-chip cache keeps at most eight metadata scopes, each bounded to 2,000 paths.
-Store owns value-only target/session/roots/control-epoch/trust scopes, String/Bool answers,
-confirmed String sets, UUID leases and UInt64 counters. CompanionFileStatWork additionally
-owns a Sendable Task<Void, Never> handle. Its worker captures Store weakly before the
+Store owns value-only target/session/roots/control-epoch/trust scopes, generation-stamped missing answers,
+confirmed String sets, generation-stamped missing answers, per-path UUID/generation lookup authority,
+UUID leases and UInt64 counters. Bounded per-path monotonic timestamps implement a three-attempt/60-second
+admission budget. CompanionFileStatWork additionally owns at most two Sendable Task<Void, Never> handles
+(one active, one queued generation demand), plus UUID/UInt64 worker identity values. Its worker captures Store weakly before the
 cold debounce and borrows the existing UI-free service for each awaited stat. It captures
 no presenter, view, UI callback or image. Shutdown and scope invalidation cancel work
 explicitly on MainActor; Store's empty ARC-only deinit and concrete constructors are unchanged.
@@ -290,3 +292,9 @@ Their existing empty ARC-only deinits gain no cleanup work.
 The #644 re-pair appearance invalidation in `CompanionPreferences` retains only a `Set<String>` of host identifiers until a fresh authoritative appearance report; it adds no callback, UI owner or teardown resource.
 
 For #821, `CompanionDecisionQueue.Pending` retains optional String epoch/session witnesses. Its production commit still captures only the reviewed UI-free Store, and passes a value presentation. No UI owner or teardown effect is added.
+
+File-stat liveness adds an observable scope-to-UInt64 revision map, with the same bounded
+scope lifetime as its cache. It contains no callbacks or UI owners. Mounted cooldowns use
+the existing worker's cancellable Sendable clock sleep, not a new task or timer owner.
+AnnexClock adds a Sendable monotonic-time closure: live uptime or the manual clock's
+fixed-origin elapsed time. The manual closure owns only the already reviewed lock/value clock.

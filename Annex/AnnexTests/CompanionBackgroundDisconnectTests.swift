@@ -83,7 +83,7 @@ private actor BackgroundDisconnectIO: AnnexIO {
         let transport: AnnexTransport
         let registration: AnnexTransportRegistry.Registration
         let telemetry: AnnexTelemetry
-        let clock: AnnexTestSupport.AnnexManualClock
+        let clock: ClubhouseTransport.AnnexManualClock
     }
 
     private func start(_ io: BackgroundDisconnectIO) async throws -> Harness {
@@ -94,7 +94,7 @@ private actor BackgroundDisconnectIO: AnnexIO {
         await credentials.save(try AnnexCredential(bearerToken: "fixture-only"), for: hostID)
         let telemetry = AnnexTelemetry()
         telemetry.setEnabled(true)
-        let clock = AnnexTestSupport.AnnexManualClock()
+        let clock = ClubhouseTransport.AnnexManualClock()
         let transport = AnnexTransport(host: host, credentials: credentials, io: io, telemetry: telemetry, clock: clock.clock)
         let runtime = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
         let registration = AnnexTransportRegistry.Registration(host: host, alias: "Fixture", transport: transport)
