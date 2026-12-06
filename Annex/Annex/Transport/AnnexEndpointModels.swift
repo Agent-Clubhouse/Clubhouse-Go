@@ -131,32 +131,3 @@ nonisolated public struct AnnexCertificatePin: Hashable, Codable, Sendable {
         try self.init(sha256: c.decode(String.self, forKey: .sha256))
     }
 }
-
-/// Construct only after the user verifies BOTH fingerprints on the desktop or
-/// scans an authenticated pairing invitation. Bonjour TXT is never proof of trust.
-nonisolated public struct TrustedAnnexHost: Hashable, Codable, Sendable {
-    public let endpoint: AnnexEndpoint
-    public let hostID: String
-    public let certificatePin: AnnexCertificatePin
-    public init(endpoint: AnnexEndpoint, verifiedHostID: String, verifiedCertificatePin: AnnexCertificatePin) throws {
-        let id = verifiedHostID.lowercased()
-        #if canImport(CryptoKit)
-        guard AnnexPairingIdentity.isValidFingerprint(id) else {
-            throw AnnexTransportError.identityMismatch
-        }
-        #else
-        let bytes = id.split(separator: ":", omittingEmptySubsequences: false)
-        guard bytes.count == 16 && bytes.allSatisfy({ $0.count == 2 && $0.allSatisfy({ $0.isASCII && $0.isHexDigit }) }) else {
-            throw AnnexTransportError.identityMismatch
-        }
-        #endif
-        self.endpoint = endpoint
-        self.hostID = id
-        self.certificatePin = verifiedCertificatePin
-    }
-    private enum CodingKeys: String, CodingKey { case endpoint, hostID, certificatePin }
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        try self.init(endpoint: c.decode(AnnexEndpoint.self, forKey: .endpoint), verifiedHostID: c.decode(String.self, forKey: .hostID), verifiedCertificatePin: c.decode(AnnexCertificatePin.self, forKey: .certificatePin))
-    }
-}
