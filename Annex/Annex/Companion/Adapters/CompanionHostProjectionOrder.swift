@@ -89,9 +89,9 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
             chat.retired.remove(session)
         }
         if chat.session != session {
-            // Only an explicit start can replace an already-known live session. A
+            // A start or lifecycle state can announce a session whose start was missed. A
             // previously unseen old session's end/chunk cannot claim the timeline.
-            guard chat.session == nil || event["type"]?.string == "session_started" else { return false }
+            guard chat.session == nil || event["type"]?.string == "session_started" || event["type"]?.string == "session_state" else { return false }
             if let hostSequence, let previous = chat.hostSequence, hostSequence <= previous { return false }
             if let old = chat.session { chat.retired.insert(old) }
             chat.session = session; chat.revision = UUID()

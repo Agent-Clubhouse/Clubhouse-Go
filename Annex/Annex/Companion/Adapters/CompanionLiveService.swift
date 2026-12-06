@@ -205,18 +205,14 @@ import ClubhouseTransport
             let generation = UUID()
             let previousSessionID = projections[target]?.sessionID
             let previousSequence = projections[target]?.lastSequence ?? 0
-            let hostToken = projectionOrder[target.hostID]?.token
+            let hostToken = projectionOrder[target.hostID, default: .init()].token
             let chatRevision = projectionOrder[target.hostID]?.chatRevision(target)
-            let snapshotRevision = projectionOrder[target.hostID]?.snapshotRevision
             let observedBeforeRead = projectionOrder[target.hostID]?.observedSequence
             historyGenerations[target] = generation
             if buffers[target] == nil { buffers[target] = [] }
             do {
                 let snapshot = try await transport.read(.chat(agentID: target.agentID))
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
-                guard projectionOrder[target.hostID]?.snapshotRevision == snapshotRevision else {
-                    throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
-                }
                 var projection = CompanionChatProjector()
                 // A dead transcript describes its own queue era; today's host capability cannot govern its fallback.
                 projection.allowsHistoricalQueueInference = snapshot["readOnly"].boolValue
@@ -277,7 +273,7 @@ import ClubhouseTransport
                 }
                 if needsRefresh {
                     emit(.resyncRequired(hostID: target.hostID))
-                    throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
+                    throw CompanionServiceError.unavailable(message: "The conversation changed while loading. Refresh to synchronize its current session.")
                 }
                 if isReadOnly { readOnly.insert(target) } else { readOnly.remove(target) }
                 projectionOrder[target.hostID, default: .init()].installHistory(projection.sessionID, target: target, observedBeforeRead: observedBeforeRead)
@@ -1581,7 +1577,7 @@ import ClubhouseTransport
             if state != .connected {
                 streamDiagnostics.disconnect(hostID: hostID)
                 clearFullReviews(hostID: hostID)
-                invalidateProjectionReads(hostID: hostID)
+                if state != .connecting { invalidateProjectionReads(hostID: hostID) }
             }
             switch state {
             case .connected:
@@ -1691,7 +1687,9 @@ import ClubhouseTransport
                 }
             case "chat:event":
                 guard let agentID = payload["agentId"]?.string, let event = payload["event"], let target = target(agentID: agentID, hostID: hostID) else { return }
-                guard projectionOrder[hostID, default: .init()].admitChat(event, target: target, projectedSession: projections[target]?.sessionID, hostSequence: envelope.seq) else { return }
+                if buffers[target] == nil {
+                    guard projectionOrder[hostID, default: .init()].admitChat(event, target: target, projectedSession: projections[target]?.sessionID, hostSequence: envelope.seq) else { return }
+                }
                 if envelope.replayed != true {
                     let context = envelope.tc?.string.flatMap { AnnexTraceContext(traceparent: $0) }
                     streamDiagnostics.receive(event, target: target, context: context, binding: envelope.diagnosticBinding)
@@ -1890,13 +1888,8 @@ import ClubhouseTransport
         } catch {
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
-            if projectionOrder[hostID]?.snapshotRevision == snapshotRevision, !hasPendingSnapshot(hostID: hostID) {
-                hosts[hostID]?.connection = .failed(Self.readableError(error))
-                hosts[hostID]?.catalogRefreshFailed = true
-            } else {
-                // A failed obsolete catalog read cannot replace a newer snapshot with an error.
-                hosts[hostID]?.connection = .connected
-            }
+            hosts[hostID]?.connection = .failed(Self.readableError(error))
+            hosts[hostID]?.catalogRefreshFailed = true
         }
         emitHosts()
     }
