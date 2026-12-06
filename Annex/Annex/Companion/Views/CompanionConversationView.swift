@@ -48,7 +48,8 @@ struct CompanionConversationView: View, Equatable {
     // rebuild this chat; its own Observation, State and environment updates still do.
     static func == (lhs: Self, rhs: Self) -> Bool {
         guard lhs.store === rhs.store, lhs.agent == rhs.agent, lhs.showsActions == rhs.showsActions,
-              lhs.isVisible == rhs.isVisible, lhs.reviewPosition == rhs.reviewPosition else { return false }
+              lhs.isVisible == rhs.isVisible, lhs.reviewPosition == rhs.reviewPosition,
+              lhs.hasExternalLeadingControls == rhs.hasExternalLeadingControls else { return false }
         #if DEBUG
         return lhs.initiallyShowsRecoveryDetails == rhs.initiallyShowsRecoveryDetails
             && lhs.debugReadingJump?.id == rhs.debugReadingJump?.id

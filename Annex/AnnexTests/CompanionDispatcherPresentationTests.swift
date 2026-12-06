@@ -96,6 +96,8 @@ import SwiftUI
         agent.isDispatcher = true
         let view = CompanionConversationView(store: store, agent: agent, hasExternalLeadingControls: true)
         XCTAssertFalse(view.reservesHeaderLeadingAlignment)
+        XCTAssertNotEqual(view, CompanionConversationView(store: store, agent: agent),
+                          "The retained equality boundary must observe real leading-control ownership")
         for width in [CGFloat(375), 390, 402] {
             XCTAssertGreaterThanOrEqual(view.headerPrincipalWidth(width), 110, "Close and Settings must not add a phantom third reservation")
         }
