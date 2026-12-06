@@ -18,6 +18,24 @@ import CryptoKit
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
+    func testRenderedHTMLCardsInLightDarkAndXXXL() {
+        for extra in [["--companion-preview-light"], ["--companion-preview-theme-mocha"],
+                      ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+            let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-html-chat", "--companion-preview-html-sandbox"] + extra, attempts: 1)
+            let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
+            XCTAssertTrue(river.waitForExistence(timeout: 15)); XCTAssertTrue(scrollTo(river, in: app))
+            waitAndTap(river, until: app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch)
+            let card = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label CONTAINS %@", "c-inline-report.html")).firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(card, in: app))
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Preview of c-inline-report.html"), object: card)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+            XCTAssertGreaterThanOrEqual(card.frame.height, 44)
+            capture(app, name: "Rendered HTML card \(extra.joined(separator: " "))")
+            waitAndTap(card, until: app.segmentedControls["companion-html-mode"])
+            XCTAssertTrue(app.webViews.firstMatch.staticTexts["Self-contained report"].waitForExistence(timeout: 10))
+            app.terminate()
+        }
+    }
     func testCompactPreviewAreaAndAccessibleInfo() {
         XCUIDevice.shared.orientation = .portrait
         for extra in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
@@ -25,7 +43,7 @@ import CryptoKit
             let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
             XCTAssertTrue(river.waitForExistence(timeout: 15)); XCTAssertTrue(scrollTo(river, in: app))
             waitAndTap(river, until: app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch)
-            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", "c-inline-report.html")).firstMatch
+            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label CONTAINS %@", "c-inline-report.html")).firstMatch
             XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(chip, in: app))
             waitAndTap(chip, until: app.navigationBars["c-inline-report.html"])
             let page = app.webViews.firstMatch
@@ -60,7 +78,7 @@ import CryptoKit
             ("d-agent-dashboard.html", "27ff53d73b824dc964e09db538144f8e69ccd461f502dee0546629e7df2fc0fc")
         ]
         for (name, digest) in files {
-            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", name)).firstMatch
+            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", name, "Preview of " + name)).firstMatch
             XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(chip, in: app))
             waitAndTap(chip, until: app.navigationBars[name])
             let headings = ["a-cdn-chart.html": "Quarterly chart", "b-web-font-image.html": "A page with a web font and an image", "c-inline-report.html": "Self-contained report", "d-agent-dashboard.html": "Operations dashboard"]
