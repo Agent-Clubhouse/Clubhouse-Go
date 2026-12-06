@@ -1114,11 +1114,11 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             if readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
             atLatest = metrics.isAtTrueBottom
             if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
-            saveReadingPosition(metrics)
+            saveReadingPosition(metrics, userIntent: true)
         }
     }
 
-    private func saveReadingPosition(_ metrics: CompanionScrollMetrics) {
+    private func saveReadingPosition(_ metrics: CompanionScrollMetrics, userIntent: Bool = false) {
         guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction,
               !readingViewport.isScrollingToTop,
               readingViewport.restoration == nil || readingViewport.restoration?.outcome != nil else { return }
@@ -1127,7 +1127,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         next.capture(offset: metrics.normalizedOffset, frames: readingViewport.frames)
         // A deferred paint can deliver identical geometry again after arrival or a light touch.
         // Keep the first save, but do not turn a repeated observation into new reading intent.
-        guard next != lastSavedReadingPosition else { return }
+        guard userIntent || next != lastSavedReadingPosition else { return }
         readingBookmark.position = next
         lastSavedReadingPosition = next
         #if DEBUG
