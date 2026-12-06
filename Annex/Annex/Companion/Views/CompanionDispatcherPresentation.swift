@@ -28,6 +28,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         view.isUserInteractionEnabled = false; view.accessibilityElementsHidden = true
         return view
     }()
+    private let clock: AnnexClock
     private(set) var hosting: UIHostingController<AnyView>?
     private(set) var transitionKind = "crossFade"
     private var content = AnyView(EmptyView())
@@ -50,6 +51,8 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     private(set) var animator: UIViewPropertyAnimator?
     private(set) var scheduled: Task<Void, Never>?
     private weak var transitionSource: UIView?
+
+    init(clock: AnnexClock = .live) { self.clock = clock; super.init() }
 
     nonisolated deinit {
         // Keep UIKit/SwiftUI owners alive until a real MainActor task (#349), never isolated deinit.
@@ -80,12 +83,21 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             return
         }
         guard scheduled == nil else { return }
-        scheduled = Task { @MainActor [weak self] in
+        scheduled = Task { @MainActor [weak self, clock] in
             await Task.yield()
-            guard !Task.isCancelled else { return }
+            // SwiftUI can publish the first desktop before its native anchor enters the hierarchy.
+            // Retain no owner across this cancellable wait; a later update is not required.
+            while !Task.isCancelled, self?.awaitsContainer == true {
+                do { try await clock.sleep(.milliseconds(16)) } catch { return }
+            }
+            guard !Task.isCancelled, self?.disposed == false else { return }
             self?.scheduled = nil
             self?.reconcile()
         }
+    }
+
+    private var awaitsContainer: Bool {
+        !disposed && (presented || shown) && parentController() == nil && hosting?.parent == nil
     }
 
     private func installPanIfNeeded() {
@@ -136,6 +148,16 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             cancelAnimation()
             applyProgress(dismissalProgress, in: anchor)
             lastProgress = dismissalProgress
+            return
+        }
+        if !presented, shown, let controller = hosting, controller.presentedViewController != nil {
+            guard scheduled == nil else { return }
+            scheduled = Task { @MainActor [weak self, controller] in
+                await CompanionDispatcherPresentationOwner.dismissSheet(from: controller)
+                guard !Task.isCancelled, self?.disposed == false, self?.hosting === controller else { return }
+                self?.scheduled = nil
+                self?.reconcile()
+            }
             return
         }
         guard !working else { return }
@@ -190,6 +212,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             self.hosting?.view.isUserInteractionEnabled = self.shown
             if !self.shown {
                 self.hosting?.view.isHidden = true
+                self.hosting?.view.transform = .identity; self.hosting?.view.alpha = 1
                 self.anchor.isUserInteractionEnabled = false; self.anchor.accessibilityElementsHidden = true
             }
             parent?.setNeedsStatusBarAppearanceUpdate()
@@ -232,7 +255,10 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         anchor.isUserInteractionEnabled = visible; anchor.accessibilityElementsHidden = !visible
         anchor.accessibilityViewIsModal = visible; hosting.view.accessibilityViewIsModal = visible
         hosting.view.accessibilityElementsHidden = !visible
-        if !visible { hosting.rootView = content }
+        if !visible {
+            hosting.view.transform = .identity; hosting.view.alpha = 1
+            hosting.rootView = content
+        }
         hosting.parent?.setNeedsStatusBarAppearanceUpdate()
     }
     private func finishAppearance() {
@@ -297,6 +323,16 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         if let animator, animator.state == .active { animator.stopAnimation(true) }
         guard let controller else { return }
         if finishAppearance { controller.endAppearanceTransition() }
+        await dismissSheet(from: controller)
+        controller.viewIfLoaded?.endEditing(true)
+        controller.willMove(toParent: nil)
+        controller.viewIfLoaded?.removeFromSuperview()
+        let parent = controller.parent
+        controller.removeFromParent()
+        controller.rootView = AnyView(EmptyView())
+        parent?.setNeedsStatusBarAppearanceUpdate()
+    }
+    private static func dismissSheet(from controller: UIHostingController<AnyView>) async {
         // Await the actual sheet transition before dismissing it; removal cannot strand a child-owned presenter.
         if let sheet = controller.presentedViewController {
             if (sheet.isBeingPresented || sheet.isBeingDismissed), let transition = sheet.transitionCoordinator {
@@ -308,14 +344,8 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
                 await withCheckedContinuation { continuation in controller.dismiss(animated: false) { continuation.resume() } }
             }
         }
-        controller.viewIfLoaded?.endEditing(true)
-        controller.willMove(toParent: nil)
-        controller.viewIfLoaded?.removeFromSuperview()
-        let parent = controller.parent
-        controller.removeFromParent()
-        controller.rootView = AnyView(EmptyView())
-        parent?.setNeedsStatusBarAppearanceUpdate()
     }
+
 }
 
 /// The native recognizer's target/delegate owns no UIKit resource or closure; its only pointer is weak.

@@ -252,13 +252,16 @@ struct CompanionRootView: View {
         })) {
             Tab("Home", systemImage: "house", value: CompanionTab.home) {
                 stack(.home) { homeRoot }
+                    .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
             }
             Tab("Needs you", systemImage: "tray", value: CompanionTab.needsYou) {
                 stack(.needsYou) { CompanionNeedsYouView(store: store, decisions: decisions) }
+                    .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
             }
             .badge(store.needsYouCount)
             Tab("Search", systemImage: "magnifyingglass", value: CompanionTab.search) {
                 stack(.search) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents, agentSort: preferences.projectSort) }
+                    .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
             }
             if navigation.hasDispatcher {
                 Tab(value: CompanionTab.dispatcher, role: .search) { Color.clear } label: {
@@ -271,7 +274,6 @@ struct CompanionRootView: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
-        .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
     }
 
     private func rootActions<Content: View>(_ content: Content) -> some View {
@@ -468,7 +470,7 @@ struct CompanionRootView: View {
                 let visible = presented && selectedHostID == desktop.id && isRoot
                 VStack(spacing: 0) {
                     if let target = desktop.target, let agent = store.agent(for: target) {
-                        conversation(agent, visible: visible)
+                        conversation(agent, visible: visible, hasExternalLeadingControls: true)
                             .environment(\.companionDispatcherFocus, .init(request: visible ? dispatcherComposerFocus : nil, handled: { id in
                                 if dispatcherComposerFocus?.id == id { dispatcherComposerFocus = nil }
                             }))
@@ -516,10 +518,10 @@ struct CompanionRootView: View {
 
     }
 
-    private func conversation(_ agent: CompanionAgent, visible: Bool? = nil, showsActions: Bool? = nil) -> some View {
+    private func conversation(_ agent: CompanionAgent, visible: Bool? = nil, showsActions: Bool? = nil, hasExternalLeadingControls: Bool = false) -> some View {
         VStack(spacing: 0) {
             if isPreview { CompanionPreviewLabel().padding(6).frame(maxWidth: .infinity) }
-            CompanionConversationView(store: store, agent: agent, showsActions: showsActions ?? visible ?? true, isVisible: visible).equatable()
+            CompanionConversationView(store: store, agent: agent, showsActions: showsActions ?? visible ?? true, isVisible: visible, hasExternalLeadingControls: hasExternalLeadingControls).equatable()
         }
         .companionTheme(preferences.theme(forHost: agent.id.hostID, hosts: store.hosts))
     }

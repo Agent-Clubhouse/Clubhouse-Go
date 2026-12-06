@@ -34,6 +34,12 @@ captures the same resources before clearing storage, without capturing self in i
 Closing merely hides the retained graph and disables its hit/AX scope. Known Dispatcher removals, store
 replacement, sign-out and scene/root teardown dismantle it; additions preserve the existing editor graph.
 The exact storage surface and deinit body are registered.
+Missing-parent admission now waits on an injected Sendable AnnexClock, capturing only the clock
+and a weak owner across its 16 ms retry sleep. Production uses capture-free live clock closures;
+tests use the UI-free manual clock to synchronize attachment and cancellation. Suspension and
+retirement cancel admission. No UIKit subclass or new isolated deinit is introduced. An ordinary
+close waits for the child's sheet to dismiss in a MainActor task holding the existing controller
+and a weak owner, then revalidates identity before zooming out. Hidden editors reset their transform.
 
 `CompanionDispatcherPanTarget` is **arc_only**: one weak owner pointer, NSObject base, no strong UI
 resource, closure, task or teardown effect. Its callbacks are MainActor-isolated and its explicit

@@ -49,7 +49,7 @@ import SwiftUI
         agent.isDispatcher = true
         let view = CompanionConversationView(store: store, agent: agent, hasExternalLeadingControls: true)
         XCTAssertFalse(view.reservesHeaderLeadingAlignment)
-        for width in [375.0, 390.0, 402.0] {
+        for width in [CGFloat(375), 390, 402] {
             XCTAssertGreaterThanOrEqual(view.headerPrincipalWidth(width), 110, "Close and Settings must not add a phantom third reservation")
         }
     }
