@@ -456,7 +456,7 @@ import UIKit
         #expect(abs((viewport.metrics?.normalizedOffset ?? -.infinity) - offset) <= 1)
         #expect(samples.filter { $0.phase == .phaseChanged }.count == phaseCount)
         #expect(samples.filter { $0.phase == .saved }.count == 1,
-                "Only the original arrival save is allowed; the marker handoff adds none")
+                "Only the original arrival save is allowed; the marker handoff adds none: \(samples.filter { $0.phase == .saved }.map { [$0.offset ?? -.infinity, $0.savedDistanceFromEntry] })")
         #expect(viewport.restoration?.attempts == 0)
     }
 
@@ -593,7 +593,7 @@ import UIKit
         try await f.settle()
         #expect(samples.filter { $0.phase == .handoff }.isEmpty)
         #expect(samples.filter { $0.phase == .saved }.count == saves,
-                "A light-touch idle is not a gesture and cannot add a save")
+                "A light-touch idle is not a gesture and cannot add a save: \(samples.filter { $0.phase == .saved }.map { [$0.offset ?? -.infinity, $0.savedDistanceFromEntry] })")
         #expect(abs(scroll.contentOffset.y - before) <= 1)
         drivePhase = nil
     }
