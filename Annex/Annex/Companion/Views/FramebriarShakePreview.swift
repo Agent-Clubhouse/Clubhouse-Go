@@ -79,7 +79,8 @@ struct FramebriarShakePreview: View {
                     CompanionFeedbackSettings(model: model, initialCapture: capture)
                 }
                     .navigationTitle("Fixture settings")
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil } } }
+                    .companionSheetChrome(kind: .readOnly, dismissIdentifier: "fixture-settings-close",
+                                          onDismiss: { $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil })
             }.environment(\.companionFeedbackFixtureControls, isWireFixture ? Self.wireControls : nil)
                 .fullScreenCover(isPresented: $showingSettingsCover) {
                     Button("Return to Settings") { showingSettingsCover = false }
@@ -90,7 +91,7 @@ struct FramebriarShakePreview: View {
                 List {
                     Text("Another presentation")
                     Button("Simulate shake while presented") { PreviewMotionProbe.shake() }
-                }.toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingOther = false } } }
+                }.companionSheetChrome(kind: .readOnly, onDismiss: { showingOther = false })
             }
         }
         .task {

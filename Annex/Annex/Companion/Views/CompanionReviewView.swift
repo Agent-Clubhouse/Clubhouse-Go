@@ -87,11 +87,9 @@ struct CompanionReviewView: View {
             }
             .companionBackground()
             .safeAreaBar(edge: .top, spacing: 0) { filterBar }
+            .companionSheetChrome(kind: .readOnly, dismissIdentifier: "review-done")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done", systemImage: "xmark") { dismiss() }.companionToolbarClose().accessibilityIdentifier("review-done")
-                }
                 if entries.isEmpty {
                     ToolbarItem(placement: .principal) {
                         Text("Review").font(.headline)

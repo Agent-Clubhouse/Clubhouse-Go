@@ -34,14 +34,10 @@ struct CompanionAgentDetailsSheet: View {
             }
             .navigationTitle(agent?.name ?? "Agent details")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done", systemImage: "xmark") {
-                        AnnexTelemetry.shared.recordAction(screen: .agentDetails, control: .done)
-                        dismiss()
-                    }.companionToolbarClose()
-                }
-            }
+            .companionSheetChrome(kind: .readOnly, size: .compact, onDismiss: {
+                AnnexTelemetry.shared.recordAction(screen: .agentDetails, control: .done)
+                dismiss()
+            })
             .task(id: refreshKey) { await load() }
         }
         .accessibilityIdentifier("agent-details-sheet")
