@@ -23,6 +23,7 @@ struct CompanionConversationComposer: View {
     let agent: CompanionAgent
     let memory: CompanionComposerMemory
     let focusRequests: Int
+    var isPrewarming = false
     @FocusState private var composerFocused: Bool
     @State private var composerSelection: TextSelection?
     /// A restored String.Index is meaningful only in the exact draft that produced it.
@@ -398,8 +399,8 @@ struct CompanionConversationComposer: View {
                 contextError: contextSaveError ?? (hasCurrentSettings ? savedModelError : nil),
                 setContext: { value in Task { await saveContext(value) } })
                 .equatable()
-                .task(id: modelSettingsKey) { await loadModelSettings() }
-                .task(id: behaviorReadKey) { await loadBehavior() }
+                .task(id: isPrewarming ? nil : modelSettingsKey) { if !isPrewarming { await loadModelSettings() } }
+                .task(id: isPrewarming ? nil : behaviorReadKey) { if !isPrewarming { await loadBehavior() } }
                 #if DEBUG
                 .background {
                     if CompanionComposerInputFixture.enabled {

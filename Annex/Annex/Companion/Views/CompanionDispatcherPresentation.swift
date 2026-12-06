@@ -6,6 +6,8 @@ import os
 /// Known removals and store identity changes dismantle this owner; additions keep existing editors.
 struct CompanionDispatcherPresentation: UIViewRepresentable {
     let content: AnyView
+    var warmupContent: AnyView? = nil
+    var warmupKey: String? = nil
     let presented: Bool
     let reduceMotion: Bool
     let ready: Bool
@@ -18,7 +20,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView { context.coordinator.anchor }
     func updateUIView(_ view: UIView, context: Context) {
         guard ready else { return }
-        context.coordinator.update(content: content, presented: presented, reduceMotion: reduceMotion, active: active, canDismiss: canDismiss, interactionID: interactionID, close: close)
+        context.coordinator.update(content: content, presented: presented, reduceMotion: reduceMotion, active: active, canDismiss: canDismiss, interactionID: interactionID, close: close, warmupContent: warmupContent, warmupKey: warmupKey)
     }
     static func dismantleUIView(_ view: UIView, coordinator: CompanionDispatcherPresentationOwner) { coordinator.stop() }
 }
@@ -52,32 +54,54 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     private(set) var animator: UIViewPropertyAnimator?
     private(set) var scheduled: Task<Void, Never>?
     private weak var transitionSource: UIView?
+    private(set) var warmup: Task<Void, Never>?
+    private var warmupContent: AnyView?
+    private var warmupKey: String?
+    private var warmedKey: String?
+    private var hasOpened = false
 
     init(clock: AnnexClock = .live) { self.clock = clock; super.init() }
 
     nonisolated deinit {
         // Keep UIKit/SwiftUI owners alive until a real MainActor task (#349), never isolated deinit.
-        Task { @MainActor [anchor, hosting, content, animator, appearanceInFlight, pan, gestureTarget, closeRequested, scheduled] in
-            scheduled?.cancel()
+        Task { @MainActor [anchor, hosting, content, animator, appearanceInFlight, pan, gestureTarget, closeRequested, scheduled, warmup, warmupContent] in
+            scheduled?.cancel(); warmup?.cancel()
             await CompanionDispatcherPresentationOwner.retire(hosting, animator: animator, finishAppearance: appearanceInFlight, anchor: anchor, pan: pan, target: gestureTarget)
-            withExtendedLifetime((anchor, hosting, content, animator, pan, gestureTarget, closeRequested, scheduled)) {}
+            withExtendedLifetime((anchor, hosting, content, animator, pan, gestureTarget, closeRequested, scheduled, warmup, warmupContent)) {}
         }
     }
 
-    func update(content: AnyView, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }) {
+    func update(content: AnyView, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
         guard !disposed else { return }
         self.content = content; self.presented = presented; self.reduceMotion = reduceMotion
         self.canDismiss = canDismiss; self.closeRequested = close
+        if self.interactionID != interactionID { warmedKey = nil }
         if self.interactionID != interactionID || !canDismiss || !active {
             suspendingGesture = true; pan?.isEnabled = false; suspendingGesture = false
             self.dismissalProgress = 0; cancelAnimation(); lastProgress = 0
             snapToVisibility(shown)
         }
         self.interactionID = interactionID
+        if !presented, self.warmupKey != warmupKey { warmedKey = nil }
+        if presented || !active || !canDismiss || self.warmupKey != warmupKey {
+            warmup?.cancel(); warmup = nil
+            self.warmupContent = nil; self.warmupKey = nil
+        }
+        if !presented, active, canDismiss, !hasOpened, let warmupContent, let warmupKey,
+           warmedKey != warmupKey, warmup == nil {
+            self.warmupContent = warmupContent; self.warmupKey = warmupKey
+            warmup = Task(priority: .background) { @MainActor [weak self, clock] in
+                // Let launch/catalog work and the first interaction settle. Never retain the owner across sleep.
+                do { try await clock.sleep(.milliseconds(700)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.prepareCachedContent()
+                self?.warmup = nil
+            }
+        }
         installPanIfNeeded()
         pan?.isEnabled = active && presented && canDismiss
         // Keep the currently visible graph through zoom-out; install the hidden snapshot after completion.
-        if presented || (!shown && !working) { updateHostedContent() }
+        if presented || (!shown && !working && warmedKey == nil) { updateHostedContent() }
         if !active {
             scheduled?.cancel(); scheduled = nil
             cancelAnimation(); lastProgress = 0
@@ -191,11 +215,12 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             anchor.isUserInteractionEnabled = true; anchor.accessibilityElementsHidden = false
             hosting.beginAppearanceTransition(true, animated: true)
             appearanceInFlight = true
-            if attaching {
+            if !hasOpened && warmedKey == nil {
                 // Prepare the real full-size graph before the native transform starts. Otherwise
                 // SwiftUI's first layout is deferred into the first animated display transaction.
                 firstLayoutSeconds = CompanionDispatcherMotionTrace.prepareLayout(self, view: hosting.view)
             }
+            hasOpened = true
             applyProgress(1, in: anchor)
         } else if !appearing {
             cacheSource(in: anchor) // Rotation/sidebar adaptation may have moved the return slot.
@@ -238,6 +263,44 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         _ = firstLayoutSeconds
         #endif
         animation.startAnimation()
+    }
+
+    private func prepareCachedContent() {
+        guard !disposed, !presented, !shown, !working, !hasOpened,
+              let warmupContent, let key = warmupKey,
+              let parent = parentController(), parent.presentedViewController == nil,
+              anchor.window?.isKeyWindow == true, anchor.bounds.width > 0 else { return }
+        // Do not steal a keyboard or do this work during another interaction.
+        func interacting(_ view: UIView) -> Bool {
+            view.isFirstResponder || (view as? UIControl)?.isTracking == true || view.subviews.contains(where: interacting)
+        }
+        guard !interacting(parent.view) else { return }
+        let started = CACurrentMediaTime()
+        let id = OSSignpostID(log: CompanionDispatcherMotionTrace.log, object: self)
+        os_signpost(.begin, log: CompanionDispatcherMotionTrace.log, name: "DispatcherIdleWarmup", signpostID: id)
+        if hosting == nil { hosting = UIHostingController(rootView: warmupContent) }
+        guard let hosting else { return }
+        hosting.rootView = warmupContent
+        if hosting.parent == nil {
+            parent.addChild(hosting)
+            hosting.view.frame = anchor.bounds
+            hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            hosting.view.backgroundColor = .clear
+            hosting.view.alpha = 0
+            hosting.view.isUserInteractionEnabled = false
+            hosting.view.accessibilityElementsHidden = true
+            anchor.addSubview(hosting.view)
+            hosting.didMove(toParent: parent)
+        }
+        hosting.view.isHidden = false
+        UIView.performWithoutAnimation { hosting.view.layoutIfNeeded() }
+        hosting.view.isHidden = true; hosting.view.alpha = 1
+        warmedKey = key
+        self.warmupContent = nil
+        os_signpost(.end, log: CompanionDispatcherMotionTrace.log, name: "DispatcherIdleWarmup", signpostID: id)
+        #if DEBUG
+        CompanionDispatcherMotionTrace.recordWarmup(seconds: CACurrentMediaTime() - started)
+        #endif
     }
 
     private func applyProgress(_ progress: CGFloat, in container: UIView) {
@@ -328,8 +391,8 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     @discardableResult func stop() -> Task<Void, Never> {
         if working { CompanionDispatcherMotionTrace.end(self, appearing: shown) }
         disposed = true; animationGeneration &+= 1
-        let retiredAdmission = scheduled
-        scheduled = nil
+        let retiredAdmission = scheduled, retiredWarmup = warmup, retainedWarmupContent = warmupContent
+        scheduled = nil; warmup = nil; warmupContent = nil
         let retired = hosting, retiredAnimator = animator, retainedContent = content
         let retiredPan = pan, retiredTarget = gestureTarget, retainedClose = closeRequested, retainedAnchor = anchor
         pan = nil; gestureTarget = nil; closeRequested = { false }
@@ -338,9 +401,9 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         anchor.isUserInteractionEnabled = false; anchor.accessibilityElementsHidden = true; anchor.accessibilityViewIsModal = false
         hosting = nil; animator = nil; content = AnyView(EmptyView()); transitionSource = nil
         return Task { @MainActor in
-            retiredAdmission?.cancel()
+            retiredAdmission?.cancel(); retiredWarmup?.cancel()
             await CompanionDispatcherPresentationOwner.retire(retired, animator: retiredAnimator, finishAppearance: retiringAppearance, anchor: retainedAnchor, pan: retiredPan, target: retiredTarget)
-            withExtendedLifetime((retainedAnchor, retired, retiredAnimator, retainedContent, retiredPan, retiredTarget, retainedClose, retiredAdmission)) {}
+            withExtendedLifetime((retainedAnchor, retired, retiredAnimator, retainedContent, retiredPan, retiredTarget, retainedClose, retiredAdmission, retiredWarmup, retainedWarmupContent)) {}
         }
     }
     private static func retire(_ controller: UIHostingController<AnyView>?, animator: UIViewPropertyAnimator?, finishAppearance: Bool, anchor: UIView, pan: UIPanGestureRecognizer?, target: CompanionDispatcherPanTarget?) async {
@@ -421,6 +484,17 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
         return elapsed
     }
     #if DEBUG
+    static func recordWarmup(seconds: CFTimeInterval) {
+        guard ProcessInfo.processInfo.arguments.contains("--dispatcher-motion-probe") else { return }
+        let row: [String: Any] = ["mainThreadWallMS": seconds * 1_000, "finishedEpochMS": Date().timeIntervalSince1970 * 1_000]
+        guard let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else { return }
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("DispatcherWarmupMetrics.jsonl")
+        if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            do { try handle.seekToEnd(); try handle.write(contentsOf: data + Data([10])) } catch { }
+        }
+    }
     private static var probes: [ObjectIdentifier: CompanionDispatcherFrameProbe] = [:]
     static func startFrames(_ owner: AnyObject, appearing: Bool, preparationSeconds: CFTimeInterval = 0) {
         guard ProcessInfo.processInfo.arguments.contains("--dispatcher-motion-probe") else { return }

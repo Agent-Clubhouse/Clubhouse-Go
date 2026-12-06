@@ -30,6 +30,12 @@ abandoned probe, recording an expired sample that cannot pass the audit. Empty n
 releases only values/weak storage. Production Release excludes the sampler. File output contains only
 synthetic case names and timing/counts and happens after sampling stops.
 
+The idle Dispatcher warm-up adds a cancellable task with a weak owner and an erased cached-only
+render view. The task sleeps on AnnexClock without retaining its owner, and is cancelled on
+open, inactivity, identity changes, stop and deinit. Both the view and handle are transferred
+to the existing MainActor retirement task. The hidden render gets its own reading bookmark;
+it does not request history, settings or behavior, or mutate the saved reading position.
+
 #805's `CompanionDispatcherPresentationOwner` uses **main_actor_task**, never isolated deinit.
 Its strong main-affine fields are one anchor UIView, a retained `UIHostingController<AnyView>`,
 erased SwiftUI content, a native UIViewPropertyAnimator and a UIPanGestureRecognizer.

@@ -76,6 +76,41 @@ import SwiftUI
         XCTAssertEqual(clock.sleeperCount, 0)
     }
 
+    func testRenderOnlyWarmupKeepsTheDraftAndSavedReadingPositionAndDoesNotReadHistory() async throws {
+        let service = DispatcherWarmupService()
+        let store = CompanionStore(service: service)
+        defer { store.shutdown() }
+        let hosts = CompanionLargeCatalogFixture.hosts(hostCount: 1, projectsPerHost: 1, agentsPerProject: 1)
+        store.apply(.hosts(hosts))
+        let agent = try XCTUnwrap(hosts.first?.allAgents.first)
+        await store.load(agent.id)
+        XCTAssertEqual(service.historyReads, 1)
+        store.setDraft("Keep my typed draft", for: agent.id)
+        let saved = store.readingBookmark(for: agent.id)
+        saved.position = CompanionReadingPosition(followsLatest: false)
+        saved.position.entryID = "cached-message"; saved.position.offset = 40
+        let before = saved.position
+        let copy = CompanionReadingBookmark()
+        copy.position = saved.position; copy.hasMounted = saved.hasMounted
+        let controller = UIHostingController(rootView: NavigationStack {
+            CompanionConversationView(store: store, agent: agent, isVisible: false,
+                isPrewarming: true, readingBookmarkOverride: copy)
+        })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller; window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.view.layoutIfNeeded()
+        // Let the real mounted graph's tasks and reading layout run, not just its View initializer.
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(copy.hasMounted, "The cached transcript actually mounted")
+        XCTAssertEqual(service.historyReads, 1, "A hidden render cannot authorize a canonical history read")
+        XCTAssertEqual(service.settingsReads, 0)
+        XCTAssertEqual(store.drafts[agent.id], "Keep my typed draft")
+        XCTAssertEqual(saved.position, before)
+        XCTAssertFalse(saved.hasMounted)
+        XCTAssertNil(store.selection)
+    }
+
     private func assertFirstLayout(reduceMotion: Bool) async throws {
         let root = UIViewController()
         root.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
@@ -132,4 +167,24 @@ import SwiftUI
         recorder.sizes.append(bounds.size)
     }
     nonisolated deinit {}
+}
+
+@MainActor private final class DispatcherWarmupService: CompanionService {
+    var historyReads = 0
+    var settingsReads = 0
+    nonisolated deinit {}
+    func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
+    func history(for target: CompanionTarget) async throws -> CompanionHistory {
+        historyReads += 1
+        return .init(items: [.message(.init(id: "cached-message", role: .assistant, text: "A cached reply", timestamp: Date()))], lastSequence: 1, sessionID: "cached")
+    }
+    func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
+        settingsReads += 1
+        throw CompanionServiceError.unavailable("Warmup cannot read settings")
+    }
+    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { XCTFail("No send during warmup"); return .init(clientCommandID: request.clientCommandID) }
+    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws { XCTFail("No cancel during warmup") }
+    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws { XCTFail("No answer during warmup") }
+    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { XCTFail("No spawn during warmup"); return .init(clientCommandID: request.clientCommandID) }
+    func reconnect(hostID: String) async {}
 }
