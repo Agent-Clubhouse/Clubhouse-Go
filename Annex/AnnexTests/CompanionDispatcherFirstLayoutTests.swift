@@ -15,11 +15,15 @@ import SwiftUI
         let clock = ClubhouseGo.AnnexManualClock()
         let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
         let root = UIViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         window.rootViewController = root; window.makeKeyAndVisible()
         owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible() }
         let recorder = DispatcherInitialLayoutRecorder()
+        XCTAssertTrue(window.isKeyWindow, "Idle preparation requires a real key window")
         let content = AnyView(DispatcherInitialLayoutMarker(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea())
         owner.update(content: content, presented: false, reduceMotion: false,
                      warmupContent: content, warmupKey: "cached-history")
@@ -27,6 +31,7 @@ import SwiftUI
         XCTAssertEqual(clock.sleeperCount, 1)
         clock.advance(by: .seconds(1))
         await owner.warmup?.value
+        XCTAssertTrue(window.isKeyWindow, "The fixture must remain eligible when the idle deadline fires")
         let hosting = try XCTUnwrap(owner.hosting)
         XCTAssertTrue(hosting.parent === root)
         XCTAssertTrue(recorder.sizes.contains(owner.anchor.bounds.size))
@@ -122,7 +127,10 @@ import SwiftUI
 
     func testLiveIdleWarmupFinishesWithoutAwaitingOrEscalatingTheWarmupTask() async throws {
         let root = UIViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         window.rootViewController = root; window.makeKeyAndVisible()
         let owner = CompanionDispatcherPresentationOwner()
         owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
@@ -132,12 +140,14 @@ import SwiftUI
             recorder?.didLayout = nil
             prepared.fulfill()
         }
-        defer { recorder.didLayout = nil; window.isHidden = true; window.rootViewController = nil }
+        defer { recorder.didLayout = nil; window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible() }
+        XCTAssertTrue(window.isKeyWindow, "Idle preparation requires a real key window")
         let content = AnyView(DispatcherInitialLayoutMarker(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea())
         owner.update(content: AnyView(Color.clear), presented: false, reduceMotion: false,
                      warmupContent: content, warmupKey: "cached-live-clock")
         // Awaiting owner.warmup.value would boost its priority and conceal the actual idle scheduling path.
         await fulfillment(of: [prepared], timeout: 3)
+        XCTAssertTrue(window.isKeyWindow, "The fixture must remain eligible when the idle deadline fires")
         XCTAssertTrue(owner.hosting?.view.isHidden == true)
         XCTAssertTrue(owner.anchor.accessibilityElementsHidden)
         await owner.stop().value
