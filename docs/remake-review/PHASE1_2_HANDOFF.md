@@ -35,7 +35,7 @@ origin/main. The approved specification is PHASE1.md on go-remake-review/report
   Telemetry capture uses AnnexSpanBuffer and AnnexDiagnosticSpan with generation
   fences and existing caps. FeedbackDiagnostics remains because it has app callers.
 
-Live telemetry acceptance is being collected separately on the
+Live telemetry acceptance passed on the
 go-ui-feedback/telemetry-live-proof branch. Its product source is unchanged from
 b7461ecc8; only the disposable desktop collector, UI journey and harness differ.
-The private receive evidence and final counts will accompany the final report.
+See TELEMETRY_LIVE_PROOF.md for counts and limits. Private receive evidence and trace IDs accompany the final parent report.
