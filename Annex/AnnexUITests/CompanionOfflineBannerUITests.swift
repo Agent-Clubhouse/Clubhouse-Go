@@ -70,7 +70,7 @@ import XCTest
                 }
                 let retry = app.buttons["\(prefix)-retry-all"]
                 XCTAssertTrue(scrollUntilExists(retry, in: app) && scrollTo(retry, in: app))
-                assertMinimumTarget(retry, "Retry disconnected desktops")
+                assertMinimumTarget(retry, "Retry disconnected computers")
                 XCTAssertTrue(retry.isHittable)
                 capture(app, "\(tab) combined offline banner \(name)")
             }

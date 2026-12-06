@@ -55,7 +55,7 @@ struct CompanionHomeScopeTests {
 
     @Test func connectionSummaryIncludesTwoDesktopDisconnectionButSuppressesSoleDesktopIdentity() {
         let first = host("one"), offline = host("two", connection: .offline)
-        #expect(CompanionHomeSummary(hosts: [first, offline], needsYou: 0).connectionLabel == "1 of 2 desktops connected")
+        #expect(CompanionHomeSummary(hosts: [first, offline], needsYou: 0).connectionLabel == "1 of 2 computers connected")
         #expect(CompanionHomeSummary(hosts: [offline], needsYou: 0).connectionLabel == nil)
     }
     @Test func retainedExitedQuickAgentIsNotRenderedAgainAsLive() {

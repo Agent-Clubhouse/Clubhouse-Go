@@ -468,7 +468,7 @@ import Testing
         await h.transport.setRead("dispatcherSettings", missing)
         await h.store.askDispatcherReset(reset, hostID: target.hostID)
         #expect(h.store.dispatcherResetPrompt == nil)
-        #expect(h.store.dispatcherResetNotices[target.hostID] == "This desktop didn't offer a confirmation for \(reset.action). Try again.")
+        #expect(h.store.dispatcherResetNotices[target.hostID] == "This computer didn't offer a confirmation for \(reset.action). Try again.")
         #expect(await h.transport.executed.isEmpty)
         await h.transport.setRead("dispatcherSettings", try dispatcherSettings())
         await h.store.askDispatcherReset(reset, hostID: target.hostID)
@@ -495,9 +495,9 @@ import Testing
         await h.transport.emit(.connection(.disconnected))
         try await h.waitUntil { h.host?.connection.canOperate == false }
         #expect(await serviceErrorText { _ = try await h.store.updateDispatcher(.init(behavior: "thorough"), hostID: target.hostID) }
-                == "Reconnect to your desktop to change the Dispatcher.")
+                == "Reconnect to your computer to change the Dispatcher.")
         #expect(await serviceErrorText { _ = try await h.store.setDispatcherModels(.byHand(true), hostID: target.hostID) }
-                == "Reconnect to your desktop to change the Dispatcher.")
+                == "Reconnect to your computer to change the Dispatcher.")
         #expect(!h.store.pendingCommands.contains(target))
         #expect(await h.transport.executed.map(\.commandID) == sent)
         try await retain("coverage/disconnected-dispatcher", h)

@@ -213,7 +213,7 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
 /// heights, adding and dropping rows at the edge of the screen pass after pass, which stalled the main thread. Every
 /// row of a plain stack is laid out, so a long history shows its newest entries first and older ones on request.
 struct CompanionTimelineWindow: Equatable, Sendable {
-    static let pageSize = 150
+    static let pageSize = CompanionTranscriptWindow.pageSize
     var entries: [CompanionTimelineEntry]
     /// How many older entries are left out.
     var hiddenCount: Int

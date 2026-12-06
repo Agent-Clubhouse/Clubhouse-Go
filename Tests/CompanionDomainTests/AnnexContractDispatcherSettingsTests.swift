@@ -376,7 +376,7 @@ import Testing
         }
         await harness.transport.enqueue(.rejected(code: "invalid_behavior", message: "turbo isn't a Behavior."))
         await #expect { _ = try await harness.store.updateDispatcher(.init(behavior: "turbo"), hostID: LiveServiceHarness.hostID) } throws: {
-            $0.localizedDescription.hasPrefix("That Behavior isn't one the desktop offers.")
+            $0.localizedDescription.hasPrefix("That Behavior isn't one the computer offers.")
         }
     }
 
@@ -387,7 +387,7 @@ import Testing
         #expect(off?["status"]?.integer == 404 && off?["body"]?["error"]?.string == "dispatcher_off")
         await harness.transport.failRead("dispatcherSettings", .rejected(status: 404, code: "dispatcher_off"))
         await #expect { _ = try await harness.store.loadDispatcherSettings(hostID: LiveServiceHarness.hostID) } throws: {
-            $0.localizedDescription == "The Dispatcher is turned off on the desktop. Turn it on first."
+            $0.localizedDescription == "The Dispatcher is turned off on the computer. Turn it on first."
         }
         #expect(harness.store.dispatcherSettings(hostID: LiveServiceHarness.hostID) == nil)
     }
@@ -482,7 +482,7 @@ import Testing
         await harness.transport.enqueue(.rejected(code: "dispatcher_off", message: "The Dispatcher is turned off."))
         await harness.store.confirmDispatcherReset(prompt)
         #expect(harness.store.dispatcherResetPrompt == nil, "Only a stale confirmation asks again")
-        #expect(harness.store.dispatcherResetNotices[hostID] == "The Dispatcher is turned off on the desktop. Turn it on first.")
+        #expect(harness.store.dispatcherResetNotices[hostID] == "The Dispatcher is turned off on the computer. Turn it on first.")
         #expect(await harness.transport.executed.count == 1)
     }
 

@@ -150,7 +150,7 @@ import XCTest
         waitAndTap(home, until: app.navigationBars["Clubhouse"])
         let indicator = app.buttons["app-update-preview-studio"]
         XCTAssertTrue(scrollTo(indicator, in: app))
-        waitAndTap(indicator, until: app.navigationBars["Desktop update"])
+        waitAndTap(indicator, until: app.navigationBars["Computer update"])
         app.buttons["app-update-request"].tap()
         XCTAssertTrue(app.staticTexts["app-update-working-agents"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()

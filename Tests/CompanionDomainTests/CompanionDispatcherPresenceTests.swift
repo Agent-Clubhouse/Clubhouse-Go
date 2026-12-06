@@ -55,7 +55,7 @@ private func presenceJSON(_ state: String = "working", machine: String = "remote
         remote.state = "offline"
         remote.lastSeen = "not-a-date"
         #expect(remote.stateText(now: now) == "Offline")
-        for (state, word) in [("active", String?.none), ("paused", "Can't reach from this phone"), ("unavailable", "Can't reach from this phone")] {
+        for (state, word) in [("active", String?.none), ("paused", "Can't reach from this device"), ("unavailable", "Can't reach from this device")] {
             remote.link = .init(state: state, reason: "network_paused")
             #expect(remote.link.text == word)
         }

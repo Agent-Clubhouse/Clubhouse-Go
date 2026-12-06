@@ -93,7 +93,7 @@ struct CompanionContentChip: View {
                 }
                 .frame(minWidth: 44, minHeight: 44).disabled(loading)
                 .accessibilityLabel("Load details for \(reference.label)")
-                .accessibilityHint("Fetches a bounded preview from your desktop for size and thumbnail")
+                .accessibilityHint("Fetches a bounded preview from your computer for size and thumbnail")
                 .accessibilityIdentifier("companion-content-details")
             } else if !isHTML { Color.clear.frame(width: 44, height: 44).accessibilityHidden(true) }
         }

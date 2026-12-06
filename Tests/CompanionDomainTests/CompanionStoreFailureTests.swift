@@ -125,7 +125,7 @@ import Testing
         await store.retry(messageID: failed.id, target: target)
         let accepted = try #require(onlyMessage(store))
         #expect(accepted.delivery == .accepted)
-        #expect(accepted.delivery.label == "Accepted by desktop")
+        #expect(accepted.delivery.label == "Accepted by computer")
         #expect(service.sent.count == 2)
         #expect(service.sent[0].clientCommandID != service.sent[1].clientCommandID)
         await store.retry(messageID: accepted.id, target: target)
@@ -156,7 +156,7 @@ import Testing
         await store.retry(messageID: "m", target: target)
         #expect(service.sent.isEmpty)
         let final = try #require(onlyMessage(store))
-        #expect(final.delivery == .failed("This image is no longer on your phone. Pick it again."))
+        #expect(final.delivery == .failed("This image is no longer on your device. Pick it again."))
     }
 
     @Test func historyKeepsUnconfirmedLocalMessagesItHasNotSeen() async throws {
@@ -728,7 +728,7 @@ import Testing
         store.apply(.timeline(target, items: [.message(.init(id: "m", role: .user, text: "Later", queueState: .queued))], sequence: 1, reset: true))
         service.historyValue = .init(items: [.message(.init(id: "m", role: .user, text: "Later", queueState: .delivered))], lastSequence: 2)
         await store.removeQueuedMessage("m", target: target)
-        #expect(store.operationErrors[target] == "This message has already left the desktop queue. Refreshing its status.")
+        #expect(store.operationErrors[target] == "This message has already left the computer queue. Refreshing its status.")
         #expect(service.historyCalls == 1)
         guard case .message(let message)? = store.conversation(for: target).items.first else { Issue.record("Expected message"); return }
         #expect(message.queueState == .delivered)

@@ -578,8 +578,9 @@ jobs:
               -only-testing:ClubhouseGoUITests/FeedbackTriggersUITests/testHeldReportsRequireConfirmationAndCanBeClearedWhileUnenrolled
               -only-testing:ClubhouseGoUITests/CompanionAgentTreeUITests/testProjectUsesSameTreeAndCrossProjectCaption
               -only-testing:ClubhouseGoUITests/CompanionDispatcherPresentationUITests/testSidebarOrCompactLauncherPresentsAboveTheWholeSceneAndReturnsHome
-            step-minutes: 13
-            job-minutes: 23
+              -only-testing:ClubhouseGoUITests/CompanionSettingsRegroupUITests/testSettingsNamesTheActualDeviceWithoutRenamingPairedComputers
+            step-minutes: 14
+            job-minutes: 24
     steps:
       - uses: actions/checkout@v4
 

@@ -165,7 +165,7 @@ import UIKit
             XCTAssertTrue(composer.waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["dispatcher-settings"].exists, "#529 keeps Settings reachable from Dispatch")
         }
-        changeConnectionThroughHomeSettings("Disconnect desktop")
+        changeConnectionThroughHomeSettings("Disconnect computer")
         XCTAssertTrue(caption.waitForExistence(timeout: 5))
         focus(composer, in: app)
         composer.typeText("A local offline draft")
@@ -183,7 +183,7 @@ import UIKit
             .withOffset(CGVector(dx: app.frame.width * 0.5, dy: (top + bottom) / 2 - app.frame.minY))
         start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-        changeConnectionThroughHomeSettings("Reconnect desktop")
+        changeConnectionThroughHomeSettings("Reconnect computer")
         XCTAssertTrue(caption.waitForNonExistence(timeout: 5))
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", "A local offline draft"), timeout: 5))
     }

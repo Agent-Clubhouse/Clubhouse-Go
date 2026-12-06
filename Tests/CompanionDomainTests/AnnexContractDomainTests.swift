@@ -3,30 +3,6 @@ import Testing
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
-/// The desktop's canonical fixtures (`Tests/Fixtures/AnnexContract/`, see scripts/sync-annex-fixtures.sh), through
-/// the phone's real decoders, live service and store: what the user would see from the desktop's actual messages.
-enum ContractFixtures {
-    static let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "Fixtures/AnnexContract", directoryHint: .isDirectory)
-    static func json(_ name: String) throws -> AnnexJSON {
-        try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: directory.appending(path: name)))
-    }
-    static func body(_ name: String, _ key: String? = nil) throws -> AnnexJSON {
-        let value = try json(name)
-        let exchange = key.map { value[$0] } ?? value
-        return exchange?["response"]?["body"] ?? .null
-    }
-    static func cases(_ name: String) throws -> [AnnexJSON] { (try json(name)["cases"]).arrayValue }
-    static func files() throws -> [String] { (try json("index.json")["files"]).arrayValue.compactMap(\.string) }
-    /// Event types repeat (five user_message fixtures). Pick the intended delivery by its stable message id.
-    static func chatEvent(_ messageID: String) throws -> AnnexJSON {
-        let events = try json("chat-events.json")["frames"].arrayValue.compactMap { $0["payload"]?["event"] }
-            .filter { $0["data"]?["messageId"]?.string == messageID }
-        #expect(events.count == 1, "Expected one fixture delivery for \(messageID)")
-        return try #require(events.first)
-    }
-}
-
 /// A desktop that answers from the fixtures. Commands must be accepted-shaped: within the desktop's field list and
 /// equal to one of its recorded accepted requests. Each is answered with that request's recorded receipt.
 /// A lock-guarded class rather than an actor: the compiler refuses this actor's synthesized initializer
@@ -485,9 +461,9 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
         ("model_switch_not_supported", "This agent can't change model mid-session."),
         ("level_not_live", "This agent can't switch to that permission level mid-session."),
         ("project_pinned", "Unpin this project before marking it inactive."),
-        ("epoch_mismatch", "The desktop restarted. Refresh and try again."),
-        ("client_certificate_required", "Pair this desktop again to control it from your phone."),
-        ("command_capacity", "The desktop is busy. Try again in a moment."),
+        ("epoch_mismatch", "The computer restarted. Refresh and try again."),
+        ("client_certificate_required", "Pair this computer again to control it from your device."),
+        ("command_capacity", "The computer is busy. Try again in a moment."),
     ]) func refusalMessages(_ code: String, _ expected: String) throws {
         var found = false
         for file in try ContractFixtures.files() where file.hasPrefix("commands/") && file != "commands/_fields.json" {
@@ -530,9 +506,9 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
             case "images_not_supported": #expect(error as? CompanionAttachmentError == .imagesNotSupported)
             case "rate_limited": #expect(error as? CompanionAttachmentError == .rateLimited(retryAfter: 30))
             case "not_chat": #expect(text == CompanionLiveService.notChatMessage)
-            case "too_large": #expect(text == "This image is too large for the desktop.")
-            case "unsupported_image", "unsupported_media_type": #expect(text == "The desktop can't read this image.")
-            case "agent_not_found": #expect(text == "This agent is no longer on your desktop.")
+            case "too_large": #expect(text == "This image is too large for the computer.")
+            case "unsupported_image", "unsupported_media_type": #expect(text == "The computer can't read this image.")
+            case "agent_not_found": #expect(text == "This agent is no longer on your computer.")
             default: break
             }
         }

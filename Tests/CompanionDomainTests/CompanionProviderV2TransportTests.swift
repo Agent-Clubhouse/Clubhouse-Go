@@ -413,6 +413,44 @@ private actor ProviderV2Transport: AnnexTransporting {
         #expect(await io.mutations() == before)
     }
 
+    @Test(arguments: [
+        ("agent_running", "Sleep the agent before saving its provider."),
+        ("agent_stopping", "The computer is still stopping the agent and saving its session."),
+        ("agent_starting", "Wait for the agent to finish starting, then put it to sleep."),
+        ("agent_creating", "Wait for the agent to finish being created."),
+        ("orchestrator_unavailable", "This provider isn't available on the computer."),
+        ("incompatible_permissions", "The computer cannot preserve the current permission settings with this provider."),
+        ("incompatible_runtime", "This provider cannot use the selected runtime on the computer."),
+        ("instructions_not_equivalent", "The providers' native primary instruction files differ or could not be verified."),
+        ("session_capture_failed", "The computer could not save the previous session. Resolve that on the computer before changing providers."),
+        ("stale_state", "The agent or its settings changed. Refresh the preview before saving."),
+        ("agent_transition_busy", "Another agent operation is in progress. Refresh after it finishes."),
+        ("resume_unverified", "Resume is unavailable. No fresh session was started."),
+        ("resume_failed", "Resume is unavailable. No fresh session was started."),
+        ("agent_not_found", "This agent is no longer available on the computer."),
+        ("future_refusal", "The computer cannot complete this provider action. Refresh its state or check the computer.")
+    ])
+    func refusedPreviewExplainsRecoveryWithoutAuthorizingMutation(code: String, explanation: String) async throws {
+        let (store, service, io, _, _, target) = try await setup(lost: nil)
+        defer { store.stop(); service.remove(hostID: target.hostID) }
+        await io.override("agent.providerPreview", body: .object([
+            "version": .integer(1), "status": .string("rejected"),
+            "error": .object(["code": .string(code), "message": .string("private computer diagnostic")])
+        ]))
+        let flow = store.providerV2Flow(for: target, requestedRuntime: "terminal")
+        await flow.select("codex-cli")
+        #expect(flow.error == explanation, "Show recovery guidance rather than a raw transport error or internal diagnostic")
+        #expect(flow.preview == nil && !flow.canApply && !flow.canStart && flow.canChoose)
+        await flow.apply()
+        await flow.startNew()
+        #expect(await io.mutations().isEmpty, "A refused read cannot authorize either mutation")
+        await io.override("agent.providerPreview", body: try #require(providerV2Fixtures()["preview"]?["body"]))
+        await flow.refresh()
+        #expect(flow.error == nil && flow.canApply && !flow.canStart,
+                "A fresh valid preview restores review, without starting a session")
+        #expect(await io.mutations().isEmpty)
+    }
+
     @Test func prewriteApplyRefusalAllowsFreshReviewWithoutAuthorizingStart() async throws {
         let (store, service, io, _, _, target) = try await setup(lost: nil)
         defer { store.stop(); service.remove(hostID: target.hostID) }
@@ -460,7 +498,7 @@ private actor ProviderV2Transport: AnnexTransporting {
             _ = try await service.applyProviderV2(target, preview: witness, clientCommandID: "conflict-is-not-another-Apply")
             Issue.record("Acknowledged conflict must retain the service target lock")
         } catch CompanionServiceError.uncertain(let message) {
-            #expect(message == "The previous provider action is unresolved. It will not be sent again. Review the desktop before another Apply or Start.")
+            #expect(message == "The previous provider action is unresolved. It will not be sent again. Review the computer before another Apply or Start.")
         } catch { Issue.record("Expected the unresolved target lock, not an unrelated failure: \(error)") }
         #expect(await io.mutations() == before && reopened.conflict == conflict && reopened.blocksMutations)
     }
@@ -504,7 +542,7 @@ private actor ProviderV2Transport: AnnexTransporting {
             _ = try await store.updateSettings(.init(model: "default"), target: target)
             Issue.record("Unresolved provider creation must block generic Store edits")
         } catch CompanionServiceError.rejected(let message) {
-            #expect(message == "Wait for the desktop to confirm that the agent is asleep.")
+            #expect(message == "Wait for the computer to confirm that the agent is asleep.")
         } catch { Issue.record("Expected the Store's pending-provider guard, not a later read refusal") }
         #expect(await catalog.readRoutes == reads, "The blocked edit must not even enter the settings adapter")
         await store.wake(target)

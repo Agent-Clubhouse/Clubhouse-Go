@@ -1,0 +1,62 @@
+#if canImport(Darwin)
+import Foundation
+
+/// Value-only initial transcript window. Pixel alignment still belongs to the bounded restore.
+struct CompanionReadingOpening: Equatable, Sendable {
+    let followsLatest: Bool
+    let shownEntries: Int
+    let entryID: String?
+
+    init(position: CompanionReadingPosition, hasMounted: Bool, initialLimit: Int, rows: [CompanionTimelineRow]) {
+        followsLatest = position.followsLatest
+        // Match the existing history task: only an already mounted bookmark owns an expanded window.
+        shownEntries = hasMounted ? max(initialLimit, position.shownEntries) : initialLimit
+        guard !position.followsLatest, let id = position.entryID,
+              let row = rows.first(where: { $0.contains(entryID: id) }) else { entryID = nil; return }
+        // The paused opening window begins at this row's canonical entry. Do not prepare hidden Markdown.
+        // Reuse the existing grouped-question alias rule, while keeping the original semantic bookmark intact.
+        entryID = CompanionTimelineEntry.jumpTarget(for: id, in: CompanionTimelineEntry.entries(for: [row]))?.id
+    }
+}
+
+enum CompanionAssistantNavigation {
+    static func targets(in entries: [CompanionTimelineEntry]) -> [String] {
+        var seen: Set<String> = []
+        return entries.compactMap { entry in
+            let message: CompanionMessage
+            switch entry {
+            case .row(.item(.question)), .row(.desktopQuestions): return entry.id
+            case .row(.item(.message(let value))), .slice(let value, _): message = value
+            default: return nil
+            }
+            guard message.isUserFacingAssistant, case .you = message.display,
+                  !CompanionMessageRouting.stripTaskMarker(message.text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  seen.insert(message.id).inserted else { return nil }
+            return entry.id
+        }
+    }
+    static func destination(in targets: [String], frames: [String: ClosedRange<Double>], viewportTop: Double, forward: Bool) -> String? {
+        if forward { return targets.first { (frames[$0]?.lowerBound ?? -.infinity) > viewportTop + 1 } }
+        return targets.last { (frames[$0]?.lowerBound ?? .infinity) < viewportTop - 1 }
+    }
+
+    static func nextDestination(in targets: [String], frames: [String: ClosedRange<Double>], metrics: CompanionScrollMetrics) -> String? {
+        guard !metrics.isAtTrueBottom,
+              let id = destination(in: targets, frames: frames, viewportTop: metrics.normalizedOffset, forward: true),
+              let frame = frames[id] else { return nil }
+        let visibleBottom = metrics.normalizedOffset + max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset)
+        let destinationOffset = min(max(0, frame.lowerBound), metrics.maximumOffset)
+        guard frame.upperBound > visibleBottom + 1, abs(destinationOffset - metrics.normalizedOffset) > 1 else { return nil }
+        return id
+    }
+
+    static func previous(in targets: [String], before current: String?) -> String? {
+        guard let current, let index = targets.firstIndex(of: current) else { return targets.last }
+        return index > 0 ? targets[index - 1] : nil
+    }
+    static func next(in targets: [String], after current: String?) -> String? {
+        guard let current, let index = targets.firstIndex(of: current) else { return nil }
+        return index + 1 < targets.count ? targets[index + 1] : nil
+    }
+}
+#endif

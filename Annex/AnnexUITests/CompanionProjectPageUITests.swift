@@ -24,7 +24,7 @@ import XCTest
         XCTAssertFalse(app.buttons["project-changes"].exists)
         waitAndTap(app.buttons["project-page-options"], until: app.buttons["project-wake"], attempts: 1)
         XCTAssertTrue(app.buttons["Project info"].exists)
-        waitAndTap(app.buttons["project-wake"], until: app.navigationBars["Choose a desktop"], attempts: 1)
+        waitAndTap(app.buttons["project-wake"], until: app.navigationBars["Choose a computer"], attempts: 1)
         XCTAssertFalse(element(app, "wake-message").exists, "All never silently chooses a machine")
         let studio = app.buttons["project-machine-choice-preview-studio-clubhouse"]
         let laptop = app.buttons["project-machine-choice-preview-laptop-notes"]
@@ -40,7 +40,7 @@ import XCTest
                       "The selected desktop makes the repeated row badge redundant")
         waitAndTap(app.buttons["project-page-options"], until: app.buttons["project-wake"], attempts: 1)
         waitAndTap(app.buttons["project-wake"], until: element(app, "wake-message"), attempts: 1)
-        XCTAssertFalse(app.navigationBars["Choose a desktop"].exists)
+        XCTAssertFalse(app.navigationBars["Choose a computer"].exists)
         app.buttons["Cancel"].tap()
     }
 
@@ -48,7 +48,7 @@ import XCTest
         let app = openProject(linked: true)
         let terminal = app.buttons["project-terminal"]
         XCTAssertTrue(terminal.isEnabled)
-        waitAndTap(terminal, until: app.navigationBars["Choose a desktop"], attempts: 1)
+        waitAndTap(terminal, until: app.navigationBars["Choose a computer"], attempts: 1)
         XCTAssertFalse(element(app, "terminal-output").exists)
         let studio = app.buttons["project-machine-choice-preview-studio-clubhouse"]
         XCTAssertTrue(studio.isEnabled)

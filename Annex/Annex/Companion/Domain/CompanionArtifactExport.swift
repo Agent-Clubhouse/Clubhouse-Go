@@ -21,7 +21,7 @@ struct CompanionArtifactExport: Identifiable, Sendable {
         guard !content.tooLarge, !content.truncated,
               let bytes = content.bytes, !bytes.isEmpty, bytes.count <= CompanionContent.maximumPreviewBytes,
               content.folder == nil else {
-            throw CompanionContentError.unavailable("The complete file isn't available to save or share. Open it on your desktop.")
+            throw CompanionContentError.unavailable("The complete file isn't available to save or share. Open it on your computer.")
         }
         let type: UTType
         if content.kind == "pdf" {

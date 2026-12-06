@@ -63,7 +63,7 @@ import Testing
         await harness.transport.enqueue(.receipt(try wrongMachine(Self.unknownID, commandID: "stop")))
         let refused = await refusal { try await harness.service.cancel(harness.target, clientCommandID: "stop") }
         #expect(refused?.machine == Self.unknownID && refused?.machineName == nil && refused?.target == nil)
-        #expect(refused?.message == "That agent is on another computer, which isn't connected to this phone. Pair it to reach the agent.")
+        #expect(refused?.message == "That agent is on another computer, which isn't connected to this device. Pair it to reach the agent.")
     }
 
     @Test func aRefusalNamingAKnownDesktopWithoutTheAgentNamesTheDesktop() async throws {

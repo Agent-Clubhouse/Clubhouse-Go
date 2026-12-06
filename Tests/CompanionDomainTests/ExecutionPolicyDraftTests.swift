@@ -25,7 +25,7 @@ import Testing
     @Test func resetWarningIsLimitedToActualOverrideResets() {
         let reset = CompanionExecutionPolicyDrafts(sandbox: .clear)
         let warning = reset.resetWarning(using: policy)
-        #expect(warning?.contains("desktop defaults") == true)
+        #expect(warning?.contains("computer defaults") == true)
         #expect(warning?.contains("broader than the current value, up to full access") == true)
         #expect(CompanionExecutionPolicyDrafts(sandbox: .set("danger-full-access")).resetWarning(using: policy) == nil)
         var defaultPolicy = policy; defaultPolicy.sandbox.value = nil
