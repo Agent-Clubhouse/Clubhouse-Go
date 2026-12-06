@@ -22,6 +22,14 @@ Lazy queue ownership removes repeated allocation/discard on SwiftUI root initial
 
 #818 retains AnnexManualClock in the shared product Transport source: new package and hosted tests on main use its full API, including the monotonic clock added by #916. Its existing ARC-only policy entry, lock, Sendable continuations, sleeper synchronization and nonisolated empty deinit are preserved exactly. The duplicate test-support implementation is removed. Hosted tests that bridge the package clock into the app-local AnnexClock forward now, sleep and monotonicNow. MemoryAnnexPairingStore and the registry cleanup convenience live in the test-only AnnexTestSupport target, linked by package and hosted tests. Production clock behavior, Keychain persistence, shutdown and security gates retain main's behavior. The unused telemetry single-sink closure and legacy enrollment Bool are deleted; retained observers and UUID capture owners keep their existing locked ownership and explicit removal. No waiver is widened.
 
+The opt-in DEBUG-only `CompanionDispatcherFrameProbe` is ARC-only: it stores scalar timing/counts,
+an open/close String, an ObjectIdentifier value and a **weak** CADisplayLink. The run loop owns that
+link/target until MainActor finish invalidates it; the weak return edge forms no cycle. The diagnostic
+registry owns no presentation owner, Store or view. A three-second cap unregisters and invalidates an
+abandoned probe, recording an expired sample that cannot pass the audit. Empty nonisolated deinit
+releases only values/weak storage. Production Release excludes the sampler. File output contains only
+synthetic case names and timing/counts and happens after sampling stops.
+
 #805's `CompanionDispatcherPresentationOwner` uses **main_actor_task**, never isolated deinit.
 Its strong main-affine fields are one anchor UIView, a retained `UIHostingController<AnyView>`,
 erased SwiftUI content, a native UIViewPropertyAnimator and a UIPanGestureRecognizer.

@@ -383,6 +383,13 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
     static let log = OSLog(subsystem: "com.Agent-Clubhouse.Go", category: "DispatcherMotion")
     static func begin(_ owner: AnyObject, appearing: Bool) {
         let id = OSSignpostID(log: log, object: owner)
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--dispatcher-motion-probe") {
+            let key = ObjectIdentifier(owner)
+            probes.removeValue(forKey: key)?.finish(expired: true)
+            probes[key] = CompanionDispatcherFrameProbe(dispatcherMotionKind: appearing ? "open" : "close", ownerID: key)
+        }
+        #endif
         if appearing { os_signpost(.animationBegin, log: log, name: "DispatcherOpen", signpostID: id) }
         else { os_signpost(.animationBegin, log: log, name: "DispatcherClose", signpostID: id) }
     }
@@ -390,6 +397,9 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
         let id = OSSignpostID(log: log, object: owner)
         if appearing { os_signpost(.end, log: log, name: "DispatcherOpen", signpostID: id) }
         else { os_signpost(.end, log: log, name: "DispatcherClose", signpostID: id) }
+        #if DEBUG
+        probes.removeValue(forKey: ObjectIdentifier(owner))?.finish()
+        #endif
     }
     static func updateContent(_ owner: AnyObject, _ update: () -> Void) {
         let id = OSSignpostID(log: log, object: owner)
@@ -397,4 +407,83 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
         update()
         os_signpost(.end, log: log, name: "DispatcherContentUpdate", signpostID: id)
     }
+    #if DEBUG
+    private static var probes: [ObjectIdentifier: CompanionDispatcherFrameProbe] = [:]
+    static func expire(_ probe: CompanionDispatcherFrameProbe, key: ObjectIdentifier) {
+        guard probes[key] === probe else { return }
+        probes.removeValue(forKey: key)?.finish(expired: true)
+    }
+    #endif
 }
+
+#if DEBUG
+/// Opt-in simulator fallback when XCTest exports no animation hitch metrics. Samples main-run-loop
+/// display callbacks, not render-server/GPU presentation. Never enabled in production Release builds.
+@MainActor private final class CompanionDispatcherFrameProbe: NSObject {
+    private let kind: String
+    private let ownerID: ObjectIdentifier
+    private let started: CFTimeInterval = CACurrentMediaTime()
+    private var previous: CFTimeInterval
+    private var frames = 0
+    private var dropped = 0
+    private var maximumGap: CFTimeInterval = 0
+    // The run loop retains the link, whose target retains this probe. The probe has only a WEAK
+    // return edge. finish invalidates that link before releasing the trace registry's ownership.
+    private weak var link: CADisplayLink?
+
+    init(dispatcherMotionKind: String, ownerID: ObjectIdentifier) {
+        kind = dispatcherMotionKind
+        self.ownerID = ownerID
+        previous = CACurrentMediaTime()
+        super.init()
+        let displayLink = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        displayLink.preferredFramesPerSecond = 60
+        link = displayLink
+        displayLink.add(to: .main, forMode: .common)
+    }
+    // Only scalars, a String and a weak reference are released here; all invalidation is explicit.
+    nonisolated deinit {}
+
+    @objc private func tick(_ displayLink: CADisplayLink) {
+        sample(at: displayLink.timestamp)
+        frames += 1
+        // Even owner release without a completion cannot leave this opt-in diagnostic ticking.
+        // An expired row is rejected by the measurement audit rather than called a complete sample.
+        if displayLink.timestamp - started >= 3 { CompanionDispatcherMotionTrace.expire(self, key: ownerID) }
+    }
+    private func sample(at timestamp: CFTimeInterval) {
+        guard timestamp > previous else { return }
+        let gap = timestamp - previous
+        maximumGap = max(maximumGap, gap)
+        // Requested 60 Hz. Round to the nearest nominal slot to tolerate callback timestamp noise.
+        dropped += max(0, Int((gap * 60).rounded()) - 1)
+        previous = timestamp
+    }
+    func finish(expired: Bool = false) {
+        let ended = CACurrentMediaTime()
+        // Include a final main-thread stall even if completion runs before another display callback.
+        sample(at: ended)
+        link?.invalidate(); link = nil
+        let row: [String: Any] = [
+            "case": ProcessInfo.processInfo.environment["GO_DISPATCHER_MOTION_CASE"] ?? "unknown",
+            "kind": kind, "seconds": ended - started, "callbacks": frames,
+            "estimatedDroppedFrames": dropped, "maximumGapMS": maximumGap * 1_000,
+            "requestedFPS": 60, "expired": expired
+        ]
+        // Numeric-only synthetic measurements, written after sampling has stopped, outside motion.
+        // No host, transcript, draft, identity or other app data enters the file.
+        do {
+            var data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+            data.append(0x0a)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("DispatcherMotionFrames.jsonl")
+            if !FileManager.default.fileExists(atPath: url.path) { try Data().write(to: url) }
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.seekToEnd(); try handle.write(contentsOf: data)
+        } catch {
+            // The benchmark validates the exact sample count; missing diagnostics cannot pass it.
+            os_log(.error, log: CompanionDispatcherMotionTrace.log, "Dispatcher frame probe write failed")
+        }
+    }
+}
+#endif
