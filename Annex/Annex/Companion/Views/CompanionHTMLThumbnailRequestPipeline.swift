@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 
 /// Shared by the chat presenter and hosted lifecycle proofs; reads retain no source after completion.
 @MainActor enum CompanionHTMLThumbnailRequestPipeline {
