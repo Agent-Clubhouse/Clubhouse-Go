@@ -101,7 +101,7 @@ Home's first scrolling content row keeps its live Working and Needs you counts u
 
 `CompanionNeedsYouActionCardUITests` checks action-first permission cards, tool/timeout alignment, visible text Review and multiple requests on two connected desktops with two other desktops unavailable. It captures light and accessibility XXXL, including the offline section; its dark and Catppuccin variants were removed (see Accepted native coverage reductions). Missing action data gets a neutral "Review permission request" fallback; question text leads its own card. The existing Deny/Allow once routing is unchanged. `CompanionReviewButton.showsTitle` is additive for the Needs you toolbar; the default Label presentation used by Home is retained.
 
-`CompanionConnectionRetryLatchTests` mounts the actual banner with a held reconnect service. Back-to-back activations issue one reconnect per host until completion or a reported connection-state change. The tests also cover a newly unavailable host joining a combined Retry and an old completion that must not clear a newer attempt. Fixture teardown closes admission and drains every held continuation; no desktop is contacted. `testRetryVisibleControlIsTextSizedInsideItsTargetAndCard` and its accessibility-XXXL companion (#624) bind the actual Retry. A DEBUG geometry seam reports Retry's own frame and the card frame, and hides Retry at the same layout. The painted control is the set of pixels that differ between the shown and hidden renders and are connected to Retry's frame, so neither style nor color is assumed. The recognized "Retry" label must lie inside it. All four rectangles (card, target, painted control and label) must be finite and nonempty. The painted surface must enclose the label: each band 1–3pt outside the label must be at least 90% painted, so bare text without a pill fails. Limits: painted control inside the card horizontally and vertically; target at least 44pt; painted control inside its target and shorter than it; at most 36pt tall at the default size; at most 2.6 label heights; at least 1.6 times as wide as tall; at least 4pt from the card's top and bottom. Before #624, a bordered style padded the 44pt label into a near-circle about 68×56pt that filled the card. `scripts/ci/banner_action_geometry_controls.sh` runs the same measurement on synthetic scenes: unrelated and disconnected patches, the same shape in another color, an oversized control, a control beside the card, bare label text, non-finite geometry, and accessibility sizes. Native activation, hit testing and contrast remain covered by the UI tests above.
+`CompanionConnectionRetryLatchTests` mounts the actual banner with a held reconnect service. Back-to-back activations issue one reconnect per host until completion or a reported connection-state change. The tests also cover a newly unavailable host joining a combined Retry and an old completion that must not clear a newer attempt. Fixture teardown closes admission and drains every held continuation; no desktop is contacted. `testRetryVisibleControlIsTextSizedInsideItsTargetAndCard` and its accessibility-XXXL companion (#624) bind the actual Retry. A DEBUG geometry seam reports Retry's own frame and the card frame, and hides Retry at the same layout. The painted control is the set of pixels that differ between the shown and hidden renders and are connected to Retry's frame, so neither style nor color is assumed. The recognized "Retry" label must lie inside it. All four rectangles (card, target, painted control and label) must be finite and nonempty. The painted surface must enclose the label: each band 1–3pt outside the label must be at least 90% painted, so bare text without a pill fails. Limits: painted control inside the card horizontally and vertically; target at least 44pt; painted control inside its target and shorter than it; at most 36pt tall at the default size; at most 2.6 label heights; at least 1.6 times as wide as tall; at least 4pt from the card's top and bottom. Before #624, a bordered style padded the 44pt label into a near-circle about 68×56pt that filled the card. The standalone synthetic geometry script was retired in #845; the real hosted pixel/geometry oracles above remain gating. Native activation, hit testing and contrast remain covered by the UI tests above.
 
 Saved Access uses the desktop's `access.version >= 1` contract and its per-CLI choices, labels and descriptions.
 Agent rows suppress saved Access only when it matches a known default; unknown defaults keep their badges.
@@ -951,34 +951,12 @@ especially failed-launch framework records, for invitations/PINs/nonces before c
 
 When a nightly run, or a run on `main`, fails, the workflow opens an issue titled "Nightly live E2E failing", or comments on the open one. Close the issue once the suite is green again.
 
-## Live integration (opt-in)
+## Executable live coverage
 
-`CompanionLiveSmokeTests` runs only when `TEST_RUNNER_CLUBHOUSE_RUN_LIVE_SMOKE=1` is set on `xcodebuild`. Run it only against an isolated desktop fixture that you own:
-
-- The desktop runs with `CLUBHOUSE_ANNEX_LOOPBACK_ONLY=1`, `CLUBHOUSE_ANNEX_EPHEMERAL=1` and a dedicated `CLUBHOUSE_USER_DATA`. That gives loopback-only sockets, no Bonjour advertisement, and identity, TLS and peer state held only in memory.
-- The app receives an in-memory `SIMCTL_CHILD_CLUBHOUSE_COMPANION_TEST_INVITATION` JSON value `{host, port, hostID, certificatePin, pin, name?}`. Read the certificate pin and Ed25519 identity from the process you own. Never bypass certificate checks or install system trust. Keep PINs and credentials out of logs and test bundles.
-- The expected fixture agent is `durable_sprint_fixture`, backed by the desktop repository's scripted `fake-claude.mjs` through the real `ChatAgentRuntime`. Each run needs a fresh runtime session.
-- Build for testing, install the rebuilt app and the XCTest runner explicitly, then use `test-without-building` with the exact arm64 `.xctestrun`. Incremental installs have run stale tests, and a stale multi-architecture `.xctestrun` has selected zero tests. Zero tests is not evidence.
-
-The same flag enables `CompanionPhoneWorkflowTests`, which covers wake, image and file preview, and feedback settings.
-
-- `TEST_RUNNER_CLUBHOUSE_RUN_QUEUE_SMOKE=1` adds a client-queue assertion. It requires fixture capabilities `steer: false, queue: client`.
-- `TEST_RUNNER_CLUBHOUSE_RUN_MANUAL_SMOKE=1` drives manual pairing (inspect, compare fingerprints, pair). Launch the app for it with `CLUBHOUSE_COMPANION_MANUAL_TEST=1`.
-
-## Provider tests (opt-in)
-
-`CompanionProviderSmokeTests` (`TEST_RUNNER_CLUBHOUSE_RUN_PROVIDER_SMOKE=1`) and `CompanionAdditionalProviderTests` (`TEST_RUNNER_CLUBHOUSE_RUN_ADDITIONAL_PROVIDER_SMOKE=1`) drive real providers through the same isolated profile. They need existing provider authentication and an invitation supplied outside the test bundle. Run one method per fresh fixture launch.
-
-- Codex: the desktop uses `new CodexChatDriver({ ephemeralThread: true })` with a fresh project and session, `level: plan`, no resume ID and a no-tools instruction. Disable configured MCP servers for that child process only.
-- Wake tests: also set `TEST_RUNNER_CLUBHOUSE_PROVIDER_STARTS_ASLEEP=1` and start the fixture asleep.
-- Copilot active-generation control: set `TEST_RUNNER_CLUBHOUSE_PROVIDER_CLIENT_QUEUE=1`.
-- Permission tests: set `TEST_RUNNER_CLUBHOUSE_PROVIDER_INTERACTIONS=1` and use a constrained interaction fixture.
-
-Provider semantics to keep in mind when you read the results:
-
-- **Claude SDK**: a direction sent during generation uses native `priority: next` and applies at the next tool boundary. A text-only turn can finish before it takes effect, so check runtime turn IDs and delivery events rather than the response marker alone.
-- **Copilot ACP**: it advertises `steer: false`, `queue: client`, `interrupt: true`, `questions: false` and `planApproval: false`. Denying a tool cancels the operation and need not produce another response.
-- **Image and file previews**: these follow the paired desktop's experimental rich-content policy. Phone uploads and arbitrary remote image fetches aren't implemented.
+The isolated desktop journeys run through `CompanionLiveE2ETests` and `scripts/e2e-live/`, described above. The four
+older opt-in smoke classes were removed in #845: no workflow or script set their enabling flags. Current end-to-end,
+permission, privacy and byte-integrity guards remain; use the executable isolated fixture workflow rather than the
+retired manual smoke instructions. Real provider authentication, pairing and approval gates still apply.
 
 ## Physical iPhone
 
@@ -1212,3 +1190,25 @@ unit-test runtime setup. UI tests run in their separate runner and do not inject
 host configuration into the target app; native cold launches are also unchanged.
 The explicit `--scene-runtime-testing` path still takes precedence so its isolated
 scene-ownership tests can exercise the real app owner. Release contains no placeholder.
+
+## Fixture and test artifact inventory (#845)
+
+`python3 scripts/audit-test-artifacts.py` reports fixture data without test-source references, Swift tests outside the
+four declared Go test roots, and opt-in flags with no workflow/script caller. This conservative static inventory is
+checked in the package CI lane; compiler and runtime tests remain the proof of target membership and assertions.
+The dedicated `AnnexContractFixtureUsageTests` additionally requires an explicit test reference for every indexed
+desktop fixture; its generic decode-all loop never counts as consumption.
+
+The sync script applies `scripts/fixtures/annex-contract-exclusions.json` identically when refreshing and checking.
+Each exclusion names an unimplemented phone surface and its issue; it is omitted from both data and the index, and
+recorded in SOURCE.json. New desktop files are included by default, so the usage guard demands a deliberate test or
+explicit scope decision. Provider v2 and five identical icon files now use the single current synced copy. The icon
+provenance hashes still check the same bytes; its distinct pinned capability document remains independently checked.
+
+The shared `scripts/ci/ui_timings.json` stores one line per UI or hosted method. Required UI planning still uses
+measurements with at least two samples and includes retry cost; the advisory fast lane keeps its original p75-only
+estimate, including nine single-sample entries. Hosted rows and provenance survive UI refolds.
+
+The complete vendored Framebriar package is outside #845's deletion scope (#896 owns the version update). Its source
+verification, package tests, Harness and upstream documentation remain intact. The real CompactComposer forced-tray
+geometry proof remains the composer journey sentinel; only the synthetic assertion-helper self-test was removed.

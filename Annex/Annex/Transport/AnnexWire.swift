@@ -144,6 +144,8 @@ nonisolated public protocol AnnexTransporting: Sendable {
     func connect() async throws
     func disconnect() async
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON
+    /// Content-only response bound, enforced by production IO while streaming, before JSON decoding.
+    func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent
     func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer
     func icon(kind: String, id: String, version: String, ifNoneMatch: String?) async throws -> AnnexHTTPResponse
@@ -166,6 +168,7 @@ nonisolated public protocol AnnexTransporting: Sendable {
 }
 
 nonisolated public extension AnnexTransporting {
+    func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON { throw AnnexTransportError.unsupportedCapability("bounded-content-read") }
     func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws {
         throw AnnexTransportError.unsupportedCapability("groupRoles")
     }

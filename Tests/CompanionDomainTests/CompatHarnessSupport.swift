@@ -8,29 +8,13 @@ import Testing
 // with a fake AnnexIO/WebSocket serving host-exported fixtures, on an AnnexManualClock. Not covered: URLSession (its
 // per-host pool, timeouts, TLS), SwiftUI, device CPU/scheduling, network. See docs/diag/compat-harness-interface.md.
 //
-// It must compile against three product revisions (f242adf, a0ad2b83, 1e8f194e), so it uses no API newer than f242adf
-// and none of ScriptedAnnexTransport's newer helpers. The conversation view is excluded from the SwiftPM targets, so
-// `CompatViewDriver` restates its two reload rules per revision; build f242adf with `-Xswiftc -DCOMPAT_VIEW_PRE_ABE8D06`.
+// The current tests replay one captured host; this is not an older-product build matrix.
 
-enum CompatFixture: String, CaseIterable, CustomTestStringConvertible, Sendable {
-    // Acceptance pair (host commit 48c08c27): capabilities.dispatcher.enabled = true, matching the snapshot.
-    case v2beta7 = "v2-beta7", v2beta8 = "v2-beta8"
-    // Negative control only: capabilities.dispatcher.enabled = false conflicts with the selected Dispatcher's snapshot.
-    case negctlBeta7 = "negctl-dispatcher-disabled-beta7", negctlBeta8 = "negctl-dispatcher-disabled-beta8"
+enum CompatFixture: String, CustomTestStringConvertible, Sendable {
+    // The one captured fixture used by the current chat-read invalidation regressions.
+    case v2beta8 = "v2-beta8"
     var testDescription: String { rawValue }
-    static let acceptance: [CompatFixture] = [.v2beta7, .v2beta8]
-    static let negativeControl: [CompatFixture] = [.negctlBeta7, .negctlBeta8]
-    var sha256: String {
-        switch self {
-        case .v2beta7: "7701517bba5982cd4a16a9e4fc766701c3c605cbf1788684d3babfb749b35a93"
-        case .v2beta8: "6eb12004ef1ee104b0fa236ee0402f45545e5baba42cd3c4d56a6f911517e509"
-        case .negctlBeta7: "6d7846bfb9f8ecb447febe2024c8159ca0bb8b2baa4d0697e2e52f1747048052"
-        case .negctlBeta8: "8b78c7c732f7b82e507920203a850058eeecc148067205f6158af3bb95fb140e"
-        }
-    }
-    /// beta.8 sends a snapshot refresh on permission create and another on withdraw; beta.7 sends neither.
-    var refreshSnapshotsPerPair: (created: Int, withdrawn: Int) { isBeta8 ? (1, 1) : (0, 0) }
-    var isBeta8: Bool { self == .v2beta8 || self == .negctlBeta8 }
+    var sha256: String { "6eb12004ef1ee104b0fa236ee0402f45545e5baba42cd3c4d56a6f911517e509" }
     var directory: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Fixtures/CompatHarness")
     }
@@ -143,7 +127,7 @@ actor CompatIO: AnnexIO {
         serverSeq += 1; object["seq"] = .integer(serverSeq)
         await socket?.push(try JSONEncoder().encode(AnnexJSON.object(object)))
     }
-    /// beta.7 and beta.8 both buffer `permission:request` with a sequence. Only beta.8 follows it with a snapshot refresh.
+    /// The retained capture buffers `permission:request` with a sequence, followed by a snapshot refresh.
     func permissionCreated(id: String, refreshes: Int) async throws {
         serverSeq += 1
         let frame: AnnexJSON = .object(["type": .string("permission:request"), "seq": .integer(serverSeq), "payload": .object([

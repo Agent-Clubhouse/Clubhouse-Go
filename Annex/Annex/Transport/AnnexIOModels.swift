@@ -31,9 +31,14 @@ nonisolated public protocol AnnexIO: Sendable {
     func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse
     func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket
     func perform(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse
+    /// Explicit admission for streaming-bounded content; the generic bounded convenience is insufficient.
+    func performContent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse
 }
 
 nonisolated public extension AnnexIO {
+    func performContent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
+        throw AnnexTransportError.unsupportedCapability("streaming-bounded-content")
+    }
     func performFullEvent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         try await perform(request, maximumBytes: min(AnnexFullEvent.maximumBytes, maximumBytes))
     }

@@ -612,7 +612,9 @@ import Observation
             if (confirmedFileStats[scope] ?? []) != next { confirmedFileStats[scope] = next }
         }
     }
-    func content(_ reference: CompanionContentReference, target: CompanionTarget, contentRoots archiveRoots: CompanionContentRoots? = nil) async throws -> CompanionContent {
+    /// Speculative file reads can preflight desktop size and bound the JSON response. Ordinary
+    /// human-opened previews omit the limit and retain their established per-kind bounds.
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, contentRoots archiveRoots: CompanionContentRoots? = nil, maximumFileBytes: Int? = nil) async throws -> CompanionContent {
         if case .localImage(let id) = reference {
             // The phone's own copy of an image it sent: no desktop setting or connection needed.
             guard let image = messageImage(id: id, target: target), let local = image.local else {
@@ -629,22 +631,27 @@ import Observation
         }
         let reference = reference.markdownLineTarget?.reference ?? reference
         switch reference {
-        case .link(let href): return try await linkContent(href, target: target)
-        // A code-span path resolves first, so a folder lists and a missing file says so.
-        case .file(let path): return try await linkContent(path, target: target)
-        default: return try await service.content(reference, target: target)
+        case .link(let href): return try await linkContent(href, target: target, maximumFileBytes: maximumFileBytes)
+        // Preserve the current resolver requirement for every code-span file path.
+        case .file(let path): return try await linkContent(path, target: target, maximumFileBytes: maximumFileBytes)
+        default:
+            if let maximumFileBytes { return try await service.content(reference, target: target, maximumBytes: maximumFileBytes) }
+            return try await service.content(reference, target: target)
         }
     }
     /// A chat link, a code-span path, or an entry of a folder the desktop listed, resolved on the desktop first (`chatLinks` v1).
     /// Entries skip the conversation's path hints: the desktop listed them and still authorizes every read.
-    func linkContent(_ href: String, target: CompanionTarget) async throws -> CompanionContent {
+    func linkContent(_ href: String, target: CompanionTarget, maximumFileBytes: Int? = nil) async throws -> CompanionContent {
         guard let host = host(for: target), host.connection.canOperate else { throw CompanionServiceError.unavailable("Reconnect to your desktop to view this content.") }
         guard host.richContentAvailable == true else {
             throw CompanionServiceError.unavailable(richContentUnavailableMessage(for: target))
         }
         guard host.canResolveLinks else { throw CompanionServiceError.unavailable(CompanionContentReference.linksNeedUpdate) }
-        return try await CompanionContentReference.open(link: href, hostName: host.name, resolve: { try await service.resolveLink($0, target: target) },
-                                                        load: { try await service.content($0, target: target) })
+        return try await CompanionContentReference.open(link: href, hostName: host.name, maximumFileBytes: maximumFileBytes, resolve: { try await service.resolveLink($0, target: target) },
+                                                        load: { reference in
+            if let maximumFileBytes { return try await service.content(reference, target: target, maximumBytes: maximumFileBytes) }
+            return try await service.content(reference, target: target)
+        })
     }
     func richContentAvailable(for target: CompanionTarget) -> Bool { host(for: target)?.richContentAvailable == true }
     func richContentUnavailableMessage(for target: CompanionTarget) -> String {

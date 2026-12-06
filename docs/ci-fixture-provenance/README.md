@@ -1,0 +1,1 @@
+Provenance for retained CI parser inputs lives here; these records describe captures rather than providing parser input. `first-failure-then-pass.source.json` describes `scripts/ci/tests/fixtures/first-failure-then-pass.log`, consumed by `test_saved_hosted_first_failure_then_passing_retry`.
