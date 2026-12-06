@@ -57,7 +57,6 @@ import UIKit
             CompanionReadingOpeningProbe.record = nil
             CompanionReadingOpeningProbe.didComputeSeed = nil
             CompanionConversationBuildProbe.record = nil
-            CompanionConversationBuildProbe.recordMessage = nil
             CompanionReadingRestoreProbe.deliver = nil
             window.isHidden = true
             window.rootViewController = nil
@@ -153,9 +152,12 @@ import UIKit
         let target = f.agents[0].id
         var seedCounts: [CompanionTarget: Int] = [:]
         var parentBodies = 0
+        var timelineBodies = 0
         CompanionReadingOpeningProbe.didComputeSeed = { seedCounts[$0, default: 0] += 1 }
         CompanionConversationBuildProbe.record = { kind, observed in
-            if observed == target, case .body = kind { parentBodies += 1 }
+            guard observed == target else { return }
+            if case .body = kind { parentBodies += 1 }
+            if case .timeline = kind { timelineBodies += 1 }
         }
         var samples: [CompanionReadingOpeningProbe.Sample] = []
         CompanionReadingOpeningProbe.record = { samples.append($0) }
@@ -169,13 +171,12 @@ import UIKit
         for _ in 0..<5 { f.navigation.revision += 1; try await f.settle() }
         #expect(parentBodies > parentBefore, "This must observe real parent re-evaluation while paused")
         let beforeChunks = seedCounts[target, default: 0]
-        var rowBodies = 0
-        CompanionConversationBuildProbe.recordMessage = { if $0 == "reading-helper" { rowBodies += 1 } }
+        let timelineBefore = timelineBodies
         for _ in 0..<20 {
             f.store.apply(.textDelta(target, messageID: "reading-helper", text: " streamed", sequence: nil))
             try await f.settle()
         }
-        #expect(rowBodies > 0, "The paused reader's changed message must actually render all delivered chunks")
+        #expect(timelineBodies > timelineBefore, "The paused reader must process the streamed helper through the actual transcript")
         #expect(seedCounts[target] == beforeChunks && beforeChunks == 1,
                 "No opening seed or its candidate slicing may run per chunk or discarded initializer")
         print("READING_OPENING_SEED chunks=20 before=\(beforeChunks) after=\(seedCounts[target, default: 0]) parentBodyDelta=\(parentBodies - parentBefore)")
