@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 
 from probe import checkout_sha, run
 
@@ -123,9 +122,9 @@ def main():
         save()
         jobs = os.environ.get('GO_SWIFT_PACKAGE_JOBS', '4')
         commands = [
-            ('build-cold', ['swift', 'build', '--enable-code-coverage', '--build-tests', '-j', jobs, '--package-path', str(output)]),
+            ('build-cold', ['swift', 'build', '--build-tests', '-j', jobs, '--package-path', str(output)]),
             ('discovery', ['swift', 'test', '--package-path', str(output), 'list', '--skip-build']),
-            ('tests', ['swift', 'test', '--enable-code-coverage', '--package-path', str(output), '--skip-build']),
+            ('tests', ['swift', 'test', '--package-path', str(output), '--skip-build']),
         ]
         for name, command in commands:
             row = run(command, results / (name + '.log'))
@@ -142,20 +141,13 @@ def main():
                 raise RuntimeError(f'Source/test copy changed during execution: {file["path"]}')
         if not report['verdict']['passed']:
             raise RuntimeError('Missing test discovery or nonpassing/empty test result')
-        binary_dir = Path(subprocess.check_output(['swift', 'build', '--package-path', str(output), '--show-bin-path'], text=True).strip())
-        binary = binary_dir / 'ClubhousePortableLogicPackageTests.xctest'
-        if binary.is_dir():
-            binary = binary / 'Contents/MacOS/ClubhousePortableLogicPackageTests'
-        with (results / 'coverage.lcov').open('w') as coverage:
-            subprocess.run((['xcrun'] if sys.platform == 'darwin' else []) + ['llvm-cov', 'export', '-format=lcov', str(binary),
-                            '-instr-profile=' + str(binary_dir / 'codecov/default.profdata')], stdout=coverage, check=True)
     except Exception as error:
         report['error'] = str(error)
         report['verdict'] = {**report.get('verdict', {}), 'passed': False}
     save()
     summary = ['## Portable Swift leaf packages', '',
                '**This is not the root package or Darwin acceptance.** Security/CryptoKit block the unchanged root/vendor packages.',
-               'The Mac remainder and the hash-verified union line-coverage ratchet are required too.', '',
+               'All Mac package tests and their native coverage ratchet remain unchanged.', '',
                f"Verdict: {report['verdict']['passed']}; selected {len(report.get('selected', []))} whole files; "
                f"discovered declarations expected: {len(report.get('expected_declarations', []))}.", '',
                '| Command | Exit | Seconds | Tests executed |', '| --- | ---: | ---: | ---: |']

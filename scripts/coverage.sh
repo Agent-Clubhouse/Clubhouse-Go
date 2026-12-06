@@ -43,16 +43,6 @@ mkdir -p "$OUT"
 xcrun llvm-cov export "$BINARY" -instr-profile="$PROFDATA" -summary-only \
   -ignore-filename-regex='(\.build|Tests|Vendor)/' > "$OUT/coverage.json"
 
-# Native instrumentation defines the denominator. Linux can only add covered
-# native line numbers from byte-identical production files after exact-head tests.
-if [ -n "${LINUX_COVERAGE_DIR:-}" ]; then
-  cp "$OUT/coverage.json" "$OUT/coverage-native.json"
-  xcrun llvm-cov export "$BINARY" -instr-profile="$PROFDATA" -format=lcov \
-    -ignore-filename-regex='(\.build|Tests|Vendor)/' > "$OUT/native.lcov"
-  python3 scripts/ci/linux/mac_remainder.py merge "$LINUX_COVERAGE_DIR" \
-    --native-lcov "$OUT/native.lcov" --summary "$OUT/coverage.json"
-fi
-
 python3 - "$OUT" "$CHECK" "$UPDATE" <<'PY'
 import json, math, os, sys
 

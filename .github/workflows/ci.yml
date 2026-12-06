@@ -139,18 +139,8 @@ jobs:
     if: needs.changes.outputs.swift == 'true'
     runs-on: macos-26
     timeout-minutes: 12
-    env:
-      GO_CI_MAC_REMAINDER: "1"
-      LINUX_COVERAGE_DIR: linux-results
     steps:
       - uses: actions/checkout@v4
-      - name: Download exact-head Linux tests and coverage
-        uses: actions/download-artifact@v4
-        with:
-          name: linux-portable-logic
-          path: linux-results
-      - name: Verify identical Linux test scope before excluding it on Mac
-        run: python3 scripts/ci/linux/mac_remainder.py validate linux-results
 
       # Seconds, so first: Vendor/Framebriar must be framebriar's adapters/swift, unchanged.
       - name: Verify vendored Framebriar against SOURCE.json

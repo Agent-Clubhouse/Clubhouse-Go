@@ -9,24 +9,19 @@ builds on Linux. Larger portability seams are separate work.
 
 `portable.py` copies the original production/tests without rewriting assertions,
 checks every copied hash before and after execution, requires every declaration
-to execute successfully, and exports LLVM line coverage. Supporting Info.plist
+to execute successfully, and retains complete build/discovery/test logs. Supporting Info.plist
 and release-script text are copied unchanged for the existing BuildInfo oracle.
 There are no platform substitutes or stubs.
 
 The reusable `ci-linux.yml` job is required by `CI result`. The Mac package job
-waits for its same-run artifact. `mac_remainder.py validate` checks the exact
-checkout SHA, scope hash, complete inventory and original source/test hashes.
-Only then does `GO_CI_MAC_REMAINDER=1` exclude those whole test files in the root
-manifest. Normal local package runs still execute every test.
-
-The ratchet stays on Mac. `scripts/coverage.sh` retains native instrumentation as
-the line denominator and unions Linux covered line numbers only for hash-verified
-identical source files. Linux-only executable lines cannot enlarge or shrink the
-native denominator. Native LCOV must agree exactly with native JSON counts;
-missing files, empty imports and mismatched receipts fail closed. Other LLVM
-metrics remain native-only and are labelled accordingly. No coverage baseline is
-lowered, and portable tests are still required to pass before their coverage is
-accepted. `coverage-native.json` preserves the original Mac result.
+waits for Linux to pass before starting, preventing avoidable Mac package work
+when these portable tests fail. All seven test files also keep running on Mac.
+The native Mac coverage ratchet and its denominator are entirely unchanged.
+Cross-platform coverage union and exclusion of duplicate Mac tests are deferred:
+LLVM LCOV omits some explicit line records that its JSON summary includes. The
+experimental union correctly failed closed on a real native profile, so it is
+not used here. The WIP is retained separately for a follow-up with real-profile
+validation. No coverage baseline is lowered.
 
 `portable.json` records every deferred source/test file explicitly. Security,
 CryptoKit, UIKit/ImageIO, platform services and their dependency closure remain
@@ -55,3 +50,10 @@ verification and upload reserves. UI's plan-time ceiling is 35 minutes beneath a
 extra Mac setups. These limits reduce failed-run waste, not the measured duration
 of a successful job. Actual Mac minutes saved are reported from the PR/main run,
 not inferred from timeout reductions.
+
+Current successful-run Mac test-runtime savings: **0 minutes**, because native
+coverage still requires the duplicate tests. The package timeout cap saves up to
+eight minutes on a timed-out PR package job; this is not a steady-state runtime
+claim. The required Linux preflight can avoid starting the Mac package job on a
+portable regression. Broader offload and measured successful Mac savings follow
+in the authorized portability/coverage work.
