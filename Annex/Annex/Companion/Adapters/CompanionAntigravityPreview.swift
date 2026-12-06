@@ -8,7 +8,10 @@ import ClubhouseTransport
 @MainActor enum CompanionAntigravityPreview {
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-antigravity") }
     static var terminal: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-antigravity-terminal") }
-    static func applying(to hosts: [CompanionHost], enabled: Bool = CompanionAntigravityPreview.enabled, terminal: Bool = CompanionAntigravityPreview.terminal) -> [CompanionHost] {
+    static func applying(to hosts: [CompanionHost]) -> [CompanionHost] {
+        applying(to: hosts, enabled: enabled, terminal: terminal)
+    }
+    static func applying(to hosts: [CompanionHost], enabled: Bool, terminal: Bool) -> [CompanionHost] {
         guard enabled else { return hosts }
         return hosts.map { original in
             var host = original
@@ -35,12 +38,22 @@ extension CompanionPreviewService {
             return [.init(id: "sample-chat-record", title: "Saved Clubhouse chat record", provider: "Antigravity CLI")]
         }
         #endif
+        #if DEBUG && os(iOS)
+        if ProcessInfo.processInfo.arguments.contains("--mobile-links-ui-testing") {
+            return try await linkTapSessions(for: target)
+        }
+        #endif
         throw CompanionServiceError.unavailable("This desktop does not support conversation archives yet.")
     }
     func archive(for target: CompanionTarget, sessionID: String) throws -> any CompanionArchiveReading {
         #if DEBUG
         if CompanionAntigravityPreview.enabled && target == Self.target && sessionID == "sample-chat-record" {
             return CompanionArchiveReader(transport: CompanionAntigravityArchiveTransport(), target: target, sessionID: sessionID)
+        }
+        #endif
+        #if DEBUG && os(iOS)
+        if ProcessInfo.processInfo.arguments.contains("--mobile-links-ui-testing") {
+            return try linkTapArchive(for: target, sessionID: sessionID)
         }
         #endif
         throw CompanionServiceError.unavailable("This desktop does not support conversation archives yet.")

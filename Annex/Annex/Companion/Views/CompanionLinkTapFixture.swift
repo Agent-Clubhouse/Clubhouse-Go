@@ -88,13 +88,13 @@ enum CompanionLinkTapScenario {
 
 /// Exercise the actual saved-session loader/view, rather than a second copy of its row renderer.
 extension CompanionPreviewService: CompanionArchiveReading {
-    func sessions(for target: CompanionTarget) async throws -> [CompanionSessionSummary] {
+    func linkTapSessions(for target: CompanionTarget) async throws -> [CompanionSessionSummary] {
         guard ProcessInfo.processInfo.arguments.contains("--mobile-links-ui-testing") else {
             throw CompanionServiceError.unavailable("This desktop does not support conversation archives yet.")
         }
         return [.init(id: "links", title: "Saved links")]
     }
-    func archive(for target: CompanionTarget, sessionID: String) throws -> any CompanionArchiveReading {
+    func linkTapArchive(for target: CompanionTarget, sessionID: String) throws -> any CompanionArchiveReading {
         guard ProcessInfo.processInfo.arguments.contains("--mobile-links-ui-testing"), sessionID == "links" else {
             throw CompanionServiceError.unavailable("This desktop does not support conversation archives yet.")
         }
