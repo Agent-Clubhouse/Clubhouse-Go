@@ -74,18 +74,19 @@ import Testing
         store.shutdown()
     }
 
-    @Test(arguments: ["history", "timeline", "reset"])
-    func authoritativeRecoveryFencesHeldPreWriteMissWhenTheToolDisappears(_ recovery: String) async throws {
+    @Test(arguments: ["history", "timeline", "reset"], [false, true])
+    func authoritativeRecoveryFencesHeldPreWriteMissWhenTheToolDisappears(_ recovery: String, _ toolStartsAfterLookup: Bool) async throws {
         let (store, service, target) = await fixture()
         let scope = try #require(store.fileStatScope(for: target))
         let path = "created-after-held-stat.md", other = "existing.md", oldMissing = "missing.md"
         await store.requestFileStats([oldMissing], in: scope)
         let tool = CompanionTool(id: "dropped-write", name: "apply_patch", summary: "Create file", output: nil,
                                  state: .running, images: [.file(path)])
-        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        if !toolStartsAfterLookup { store.apply(.upsert(target, .tool(tool), sequence: nil)) }
         service.suspended = true
         let mountedRows = Task { await store.requestFileStats([path, other], in: scope) }
         while service.reply == nil { await Task.yield() }
+        if toolStartsAfterLookup { store.apply(.upsert(target, .tool(tool), sequence: nil)) }
         let mentions: [CompanionTimelineItem] = [.message(.init(id: "retained-row", role: .assistant, text: path + " " + other))]
         // The authoritative replacement omits the tool entirely; no completion is delivered.
         if recovery == "history" {
