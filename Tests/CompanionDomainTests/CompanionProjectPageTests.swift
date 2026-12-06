@@ -144,6 +144,7 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
     var sent: [CompanionSendRequest] = []
     var historyValue = CompanionHistory(items: [])
     var historyError: Error?
+    var historyReads = 0
     var holdHistory = false
     var holdSend = false
     var sendError: Error?
@@ -155,6 +156,7 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
     var diffs: [String] = []
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
+        historyReads += 1
         if holdHistory {
             return try await withCheckedThrowingContinuation { continuation in
                 historyReply = continuation
@@ -252,6 +254,8 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         #expect(service.sent.isEmpty)
         #expect(store.drafts[terminal.id] == "Keep this draft")
         #expect(store.operationErrors[terminal.id]?.contains("Wake message wasn't sent") == true)
+        #expect(store.operationErrors[terminal.id]?.contains("doesn't support messages") == true)
+        #expect(store.operationErrors[terminal.id]?.contains("try again") == false)
         #expect(store.conversation(for: terminal.id).items.isEmpty)
     }
 
@@ -427,6 +431,81 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         #expect(store.operationErrors[target]?.contains("Reconnect to your computer") == true)
         #expect(service.sent.isEmpty)
         #expect(service.historyReply == nil)
+        #expect(store.selection == target, "The conversation must open so the refusal banner is visible")
+        #expect(service.historyReads == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func aStaleWakeClaimsAndAwaitsItsOwnHistoryBeforeOpeningTheConversation(loaded: Bool) async {
+        let service = ProjectPageService()
+        let (store, target) = wakeStore(service)
+        if loaded { await store.load(target) }
+        else { store.apply(.timeline(target, items: [], sequence: 1, reset: true, sessionID: "session")) }
+        store.apply(.resyncRequired(hostID: target.hostID))
+        #expect(store.conversation(for: target).requiresResync)
+        #expect(store.conversation(for: target).isLoaded == loaded)
+        let before = service.historyReads
+        service.holdHistory = true
+        store.setDraft("Original draft", for: target)
+        var calls = service.historyCalls.stream.makeAsyncIterator()
+        let wake = Task { await store.wake(target, message: "Separate wake", choice: .newSession) }
+        await calls.next()
+        #expect(store.selection == target)
+        #expect(service.sent.isEmpty)
+        #expect(store.drafts[target] == "Original draft")
+        await store.loadOnOpen(target)
+        #expect(service.historyReads == before + 1, "Navigation cannot start a second read over the wake's owner")
+        service.historyReply?.resume(returning: .init(items: []))
+        await wake.value
+        #expect(service.sent.map(\.text) == ["Separate wake"])
+        #expect(service.sent.first?.wakeChoice == .newSession)
+        #expect(store.drafts[target] == "Original draft")
+        #expect(store.operationErrors[target] == nil)
+    }
+
+    @Test func anAlreadySelectedStaleConversationIsRefreshedBeforeWakeSends() async {
+        let service = ProjectPageService()
+        let (store, target) = wakeStore(service)
+        await store.load(target)
+        store.selection = target
+        store.apply(.resyncRequired(hostID: target.hostID))
+        store.setDraft("Original draft", for: target)
+        let before = service.historyReads
+        await store.wake(target, message: "Separate wake")
+        #expect(service.historyReads == before + 1)
+        #expect(!store.conversation(for: target).requiresResync)
+        #expect(service.sent.map(\.text) == ["Separate wake"])
+        #expect(store.drafts[target] == "Original draft")
+        #expect(store.operationErrors[target] == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func retryingWakeAfterAHistoryFailureAwaitsItsOwnNewRead(retryFails: Bool) async {
+        let service = ProjectPageService()
+        service.historyError = CompanionServiceError.unavailable("First history failure")
+        let (store, target) = wakeStore(service)
+        store.setDraft("Original draft", for: target)
+        await store.wake(target, message: "First wake")
+        #expect(service.sent.isEmpty)
+        #expect(store.operationErrors[target]?.contains("First history failure") == true)
+        store.selection = nil
+        service.historyError = nil
+        service.holdHistory = true
+        var calls = service.historyCalls.stream.makeAsyncIterator()
+        let retry = Task { await store.wake(target, message: "Second wake") }
+        await calls.next()
+        if retryFails { service.historyReply?.resume(throwing: CompanionServiceError.unavailable("Retry history failure")) }
+        else { service.historyReply?.resume(returning: .init(items: [])) }
+        await retry.value
+        #expect(service.historyReads == 2)
+        #expect(store.drafts[target] == "Original draft")
+        if retryFails {
+            #expect(service.sent.isEmpty)
+            #expect(store.operationErrors[target]?.contains("Retry history failure") == true)
+        } else {
+            #expect(service.sent.map(\.text) == ["Second wake"])
+            #expect(store.operationErrors[target] == nil)
+        }
     }
 
     @Test func changesNeedAConnectedDesktop() async throws {
