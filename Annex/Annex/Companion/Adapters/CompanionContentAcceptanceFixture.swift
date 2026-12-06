@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
         let arguments = ProcessInfo.processInfo.arguments
         return arguments.contains("--companion-preview") && arguments.contains("--companion-preview-content-acceptance")
     }
+    static let barePath = "/Volumes/Sample/Workspace/.clubhouse/agents/Sample-Helper/sample-page.txt"
     static var statReleased = false
     static let homeText = "~/.clubhouse/scratch/home.txt"
     static let temporaryText = "/tmp/clubhouse-preview/scratch.txt"
@@ -62,6 +63,10 @@ import UniformTypeIdentifiers
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-archive-media") {
             return .init(items: [.message(.init(id: "archive-media-acceptance", role: .assistant,
                 text: "Synthetic files: `sample.zip`, `paths.zip`, `limited.zip`, `sample.wav`, `sample.mp4`, `partial.wav`, `invalid.wav`."))], contentRoots: .init(anyPath: true))
+        }
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-bare-file-stat") {
+            return .init(items: [.message(.init(id: "sample-bare-file-stat", role: .assistant,
+                text: "Sample bare file:\n\n\(barePath)"))], contentRoots: .init(anyPath: true))
         }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
             return .init(items: [.message(.init(id: "sample-file-stat", role: .assistant,
@@ -119,7 +124,7 @@ import UniformTypeIdentifiers
             return .directory(.init(path: "/Users/river/clubhouse/Big Folder", name: "Big Folder",
                                     entries: (1...12).map { .init(name: String(format: "file-%03d.txt", $0), kind: .file, size: $0 * 10) },
                                     truncated: true))
-        case homeText, temporaryText:
+        case homeText, temporaryText, barePath:
             return .file(path: href, name: (href as NSString).lastPathComponent, kind: "text", size: nil)
         case homePDF:
             return .file(path: href, name: (href as NSString).lastPathComponent, kind: "pdf", size: nil)
@@ -151,7 +156,7 @@ import UniformTypeIdentifiers
             return .init(kind: "text", name: name, text: markdownText, truncated: true)
         case linkFile:
             return .init(kind: "text", name: name, text: "Synthetic local link preview")
-        case homeText, temporaryText:
+        case homeText, temporaryText, barePath:
             return .init(kind: "text", name: name, mimeType: "text/plain",
                          text: "Synthetic scratch preview\nRaw path: \(path)")
         case exportImage:

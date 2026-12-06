@@ -62,7 +62,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: directory) }
         let writer = CompanionIconStore(directory: directory)
         let snapshot = AnnexEnvelope(type: "snapshot", payload: try #require(ContractFixtures.json("snapshot-icon-refs.json")["value"]))
-        let catalog = await CompanionIconCatalog().applyingSnapshot(snapshot, usesReferences: true, host: "sample", store: writer)
+        let catalog = await CompanionIconCatalog().applyingSnapshot(snapshot, host: "sample", store: writer)
         let key = try #require(catalog.agents["durable_chat"])
         let base64 = try #require(ContractFixtures.json("icon-route.json")["imageBase64"]?.string)
         let data = try #require(Data(base64Encoded: base64))
@@ -244,10 +244,10 @@ import Testing
         let previous = CompanionIconCatalog(agents: ["agent": key])
         for value: AnnexJSON? in [nil, .null, .string("unavailable")] {
             var fields: [String: AnnexJSON] = [:]; fields["agents"] = value
-            let kept = await previous.applyingSnapshot(.init(type: "snapshot", payload: .object(["iconRefs": .object(fields)])), usesReferences: true, host: "sample", store: icons)
+            let kept = await previous.applyingSnapshot(.init(type: "snapshot", payload: .object(["iconRefs": .object(fields)])), host: "sample", store: icons)
             #expect(kept == previous)
         }
-        let cleared = await previous.applyingSnapshot(.init(type: "snapshot", payload: .object(["iconRefs": .object(["agents": .object([:])])])), usesReferences: true, host: "sample", store: icons)
+        let cleared = await previous.applyingSnapshot(.init(type: "snapshot", payload: .object(["iconRefs": .object(["agents": .object([:])])])), host: "sample", store: icons)
         #expect(cleared.agents.isEmpty)
     }
 

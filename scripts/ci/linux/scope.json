@@ -1,14 +1,34 @@
 {
-  "schema": 1,
-  "kind": "initial portable source projection; NOT the complete root package",
+  "schema": 2,
+  "kind": "whole-file leaf closure; no platform-service substitutions",
   "sources": [
+    "Annex/Annex/Companion/Domain/CompanionAgentFace.swift",
+    "Annex/Annex/Companion/Domain/CompanionBackgroundTasks.swift",
+    "Annex/Annex/Companion/Domain/CompanionChanges.swift",
     "Annex/Annex/Companion/Domain/CompanionComposerReturnKey.swift",
     "Annex/Annex/Companion/Domain/CompanionComposerSelection.swift",
     "Annex/Annex/Companion/Domain/CompanionDecisionChatJump.swift",
+    "Annex/Annex/Companion/Domain/CompanionDispatcherSettings.swift",
     "Annex/Annex/Companion/Domain/CompanionFeedbackTriggers.swift",
+    "Annex/Annex/Companion/Domain/CompanionOrchestration.swift",
+    "Annex/Annex/Companion/Domain/CompanionPairingLink.swift",
     "Annex/Annex/Companion/Domain/CompanionStateLifetime.swift",
     "Annex/Annex/Companion/Domain/CompanionTerminalLinks.swift",
-    "Annex/Annex/Companion/Domain/CompanionTerminalScreen.swift"
+    "Annex/Annex/Companion/Domain/CompanionTerminalScreen.swift",
+    "Annex/Annex/Companion/Domain/CompanionTextLinks.swift"
+  ],
+  "adapters": [
+    "Annex/Annex/Companion/Adapters/CompanionBuildInfo.swift",
+    "Annex/Annex/Companion/Adapters/CompanionHTMLFixtureSample.swift",
+    "Annex/Annex/Companion/Adapters/CompanionHTMLSamplePages.swift"
+  ],
+  "transport_sources": [
+    "Annex/Annex/Transport/AnnexAgentAddress.swift",
+    "Annex/Annex/Transport/AnnexAppUpdate.swift",
+    "Annex/Annex/Transport/AnnexClock.swift",
+    "Annex/Annex/Transport/AnnexProviderControl.swift",
+    "Annex/Annex/Transport/AnnexUIAction.swift",
+    "Annex/Annex/Transport/AnnexZIPListing.swift"
   ],
   "tests": [
     "Tests/CompanionDomainTests/CompanionComposerReturnKeyTests.swift",
@@ -16,6 +36,11 @@
     "Tests/CompanionDomainTests/CompanionDecisionChatJumpTests.swift",
     "Tests/CompanionDomainTests/CompanionScreenshotFeedbackTests.swift",
     "Tests/CompanionDomainTests/CompanionStateLifetimeTests.swift",
-    "Tests/CompanionDomainTests/CompanionTerminalLinksTests.swift"
+    "Tests/CompanionDomainTests/CompanionTerminalLinksTests.swift",
+    "Tests/CompanionDomainTests/CompanionBuildInfoTests.swift"
+  ],
+  "support": [
+    "Annex/Info.plist",
+    "scripts/testflight.sh"
   ]
 }

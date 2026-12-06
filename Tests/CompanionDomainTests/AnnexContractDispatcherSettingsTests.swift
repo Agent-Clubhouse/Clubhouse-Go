@@ -175,6 +175,32 @@ import Testing
         #expect(sent == ["dispatcher.update", "dispatcher.setModels"])
     }
 
+    @Test func chatBehaviorUsesHostChoicesAndAFieldOnlyUpdateWithAnAuthoritativeReceipt() async throws {
+        let harness = try await start()
+        defer { harness.stop() }
+        let hostID = LiveServiceHarness.hostID
+        let byHand = try ContractFixtures.body("dispatcher-settings.json", "byHand")
+        await harness.transport.setRead("dispatcherSettings", byHand)
+        let settings = try await harness.store.loadDispatcherSettings(hostID: hostID)
+        #expect(settings.behavior.choices.map(\.id) == ["light", "standard", "thorough"])
+        #expect(settings.behavior.choices.map(\.description) == [
+            "Doesn’t check in on its own. Keeps usage low.",
+            "Checks in on your agents occasionally.", "Checks in on your agents frequently."])
+        #expect(settings.behavior.note == "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in.")
+        let receipt = try result("commands/dispatcher.update.json", "accepted")
+        await harness.transport.enqueue(.completed(receipt))
+        // Request Light; this recorded desktop receipt confirms Thorough. Its value wins.
+        let saved = try await harness.store.updateDispatcher(.init(behavior: "light"), hostID: hostID)
+        #expect(saved.behavior.value == "thorough")
+        let command = try #require(await harness.transport.executed.last)
+        #expect(command.type == "dispatcher.update")
+        let raw = try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())
+        #expect(raw["behavior"] == .string("light"))
+        for field in ["model", "effort", "name", "emoji", "color", "personality", "agentId"] {
+            #expect(raw[field] == nil, "A Behavior tap must not rewrite \(field)")
+        }
+    }
+
     @Test func canonicalEquivalentDraftAcknowledgementsReachTheStoreWithTheirExactBytes() async throws {
         let harness = try await start()
         defer { harness.stop() }

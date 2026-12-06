@@ -195,6 +195,61 @@ private func BigInt(_ value: Any?) -> UInt64 { UInt64(value as! String)! }
     #expect(t.stats().buffered == 0)
 }
 
+@Test func retryAfterStrictParsingFloorAnd503Guidance() async throws {
+    let t0 = Date(timeIntervalSince1970: 1_792_567_680) // Wed, 21 Oct 2026 07:28:00 GMT
+    // Invalid / malformed / non-GMT / calendar-rollover headers must return nil.
+    for bad in ["", "   ", "-5", "abc", "nan", "inf", "Infinity", "120s", "1e5", "Jan 1", "error 1", "soon 2026",
+                "Sat, 31 Feb 2026 07:29:30 GMT", "Wed, 21 Oct 2026 07:29:30 PST", "Wed, 21 Oct 2026 25:00:00 GMT"] {
+        #expect(Telemetry.parseRetryAfter(bad, now: t0) == nil, "expected nil for \(bad)")
+    }
+    #expect(Telemetry.parseRetryAfter(nil, now: t0) == nil)
+    #expect(Telemetry.parseRetryAfter("0", now: t0) == 0)
+    #expect(Telemetry.parseRetryAfter("120", now: t0) == 120)
+    #expect(Telemetry.parseRetryAfter(String(repeating: "9", count: 400), now: t0) == TelemetryLimits.maxRetryAfter)
+    #expect(Telemetry.parseRetryAfter("Wed, 21 Oct 2026 07:29:30 GMT", now: t0) == 90)
+    #expect(Telemetry.parseRetryAfter("Wednesday, 21-Oct-26 07:29:30 GMT", now: t0) == 90)
+    #expect(Telemetry.parseRetryAfter("Wed Oct 21 07:29:30 2026", now: t0) == 90)
+    #expect(Telemetry.parseRetryAfter("Wed, 21 Oct 2020 07:28:00 GMT", now: t0) == 0)
+
+    // 429 with zero / past-date enforces 1 s positive floor and blocks same-timestamp repeat flushes.
+    for header in ["0", "0.2", "Wed, 21 Oct 2020 07:28:00 GMT"] {
+        let r = Rig(); let client = try await r.connected(); let t = try telemetry(r, client)
+        t.log(.info, "app.action")
+        await r.network.add { _ in json([:], status: 429, headers: ["retry-after": header]) }
+        #expect(await t.flush() == false)
+        #expect(t.stats().blockedUntil == r.clock.now().addingTimeInterval(TelemetryLimits.minRetryAfter))
+        #expect(await t.flush() == false)
+        #expect(await telemetryRequests(r).count == 1)
+    }
+
+    // 429 with missing or malformed/nan/inf falls back to 60 s flushInterval, never 0-delay.
+    for headers: [String: String] in [[:], ["retry-after": "nan"], ["retry-after": "inf"], ["retry-after": "error 1"], ["retry-after": "-10"]] {
+        let r = Rig(); let client = try await r.connected(); let t = try telemetry(r, client)
+        t.log(.info, "app.action")
+        await r.network.add { _ in json([:], status: 429, headers: headers) }
+        #expect(await t.flush() == false)
+        #expect(t.stats().blockedUntil == r.clock.now().addingTimeInterval(TelemetryLimits.flushInterval))
+        #expect(await t.flush() == false)
+        #expect(await telemetryRequests(r).count == 1)
+    }
+
+    // 503 honors longer valid HTTP-date/delta Retry-After and ignores inf/nan without losing exponential floor.
+    let r503 = Rig(); let client503 = try await r503.connected(); let t503 = try telemetry(r503, client503)
+    t503.log(.info, "app.action")
+    await r503.network.add { _ in json([:], status: 503, headers: ["retry-after": "inf"]) }
+    #expect(await t503.flush() == false)
+    #expect(t503.stats().blockedUntil == r503.clock.now().addingTimeInterval(5))
+    r503.clock.advance(5)
+    let future = r503.clock.now().addingTimeInterval(120)
+    let fmt = DateFormatter(); fmt.locale = Locale(identifier: "en_US_POSIX"); fmt.timeZone = TimeZone(secondsFromGMT: 0); fmt.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+    let httpDate = fmt.string(from: future)
+    await r503.network.add { _ in json([:], status: 503, headers: ["retry-after": httpDate]) }
+    #expect(await t503.flush() == false)
+    #expect(abs(t503.stats().blockedUntil.timeIntervalSince(future)) < 1)
+    #expect(await t503.flush() == false)
+    #expect(await telemetryRequests(r503).count == 2)
+}
+
 @Test func unavailableBacksOffAndBadRequestDrops() async throws {
     let r = Rig(); let client = try await r.connected()
     let t = try telemetry(r, client)

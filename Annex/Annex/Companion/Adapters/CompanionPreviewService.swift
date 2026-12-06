@@ -139,13 +139,6 @@ import ClubhouseTransport
         self.showsLongBlocks = showsLongBlocks
         self.showsLongReply = showsLongReply
     }
-    #if DEBUG
-    private static var reportOnlyPolicy: CompanionOrchestration {
-        .init(mcpReportOnly: true, autoHelpers: true, autoHelpersEffective: false,
-              sources: ["orchestrate": .agent, "crossProjectHelpers": .agent, "connectToDispatcher": .default, "autoHelpers": .agent])
-    }
-    #endif
-
     func events() -> AsyncStream<CompanionEvent> {
         #if DEBUG
         events(homeRowHitAreaArguments: ProcessInfo.processInfo.arguments)
@@ -171,6 +164,15 @@ import ClubhouseTransport
                 let hostID = hosts[1].id
                 hosts[1].dispatcher?.agent?.id.hostID = hostID
                 #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
+                    hosts[0].dispatcherSettings?.models.byHand = true
+                    hosts[0].dispatcherSettings?.behavior.setsModels = false
+                    hosts[0].dispatcherSettings?.behavior.note = "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in."
+                    hosts[0].dispatcherSettings?.behavior.choices = [
+                        .init(id: "light", label: "Light", description: "Doesn’t check in on its own. Keeps usage low."),
+                        .init(id: "standard", label: "Standard", description: "Checks in on your agents occasionally."),
+                        .init(id: "thorough", label: "Thorough", description: "Checks in on your agents frequently.")]
+                }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-named-dispatchers") {
                     hosts[0].dispatcher?.agent?.name = "Navi"
                     hosts[1].dispatcher?.agent?.name = "Echo"
@@ -184,6 +186,16 @@ import ClubhouseTransport
                 #endif
             }
             #if DEBUG
+            // Exercise the real cross-agent banner when the other desktop has no Dispatcher.
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-laptop-needs-you") {
+                for project in hosts[0].projects.indices {
+                    for agent in hosts[0].projects[project].agents.indices where hosts[0].projects[project].agents[agent].status.needsYou {
+                        hosts[0].projects[project].agents[agent].status = .idle
+                    }
+                }
+                hosts[1].connection = .connected
+                hosts[1].projects[0].agents[0].status = .approval
+            }
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-home-five-desktops") {
                 hosts += [
                     .init(id: "preview-office", name: "Office Mac", endpoint: "", connection: .connected, projects: []),
@@ -311,12 +323,6 @@ import ClubhouseTransport
                     hosts[0].dispatcher?.enabled = false
                     hosts[0].dispatcher?.canToggle = true
                 }
-            }
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-report-only"),
-               let project = hosts[0].projects.firstIndex(where: { $0.id == Self.sleepingTarget.projectID }),
-               let agent = hosts[0].projects[project].agents.firstIndex(where: { $0.id == Self.sleepingTarget }) {
-                hosts[0].projects[project].agents[agent].orchestration = Self.reportOnlyPolicy
-                hosts[0].projects[project].agents[agent].parentAgentID = Self.target.agentID
             }
             // Exercise Working independently of assistive layout; keep the default demo unchanged.
             if ProcessInfo.processInfo.arguments.contains("--companion-preview"),
@@ -541,7 +547,7 @@ import ClubhouseTransport
                       contextWindow: Bool = false, helperPresets: Bool = false, autoQuota: Bool = false) -> [CompanionHost] {
         let host = target.hostID
         func agent(_ project: String, _ id: String, _ name: String, _ subtitle: String, _ status: CompanionAgentStatus, model: String? = nil,
-                   minutesAgo: Double, color: String? = nil, quick: Bool = false, freeAgent: Bool = false, extra: CompanionCapabilities = [],
+                   minutesAgo: Double, color: String? = nil, quick: Bool = false, access: CompanionPermissionLevel = .ask, extra: CompanionCapabilities = [],
                    turnStartedAt: Date? = nil, contextUsage: CompanionContextUsage? = nil, executionMode: String? = nil,
                    branch: String? = nil, orchestrator: String? = nil, session: CompanionSessionFacts? = nil,
                    chatControls: CompanionChatControls? = nil, slashCommands: [CompanionSlashCommand]? = nil, exitCode: Int? = nil) -> CompanionAgent {
@@ -553,8 +559,8 @@ import ClubhouseTransport
             var agent = CompanionAgent(id: .init(hostID: host, projectID: project, agentID: id), name: name, subtitle: subtitle, status: status, model: model,
                                        capabilities: capabilities.union(extra),
                                        lastActivity: now.addingTimeInterval(-minutesAgo * 60), turnStartedAt: turnStartedAt, contextUsage: contextUsage)
-            agent.color = color; agent.isQuick = quick; agent.freeAgentMode = freeAgent
-            agent.access = freeAgent ? .auto : .ask
+            agent.color = color; agent.isQuick = quick
+            agent.access = access
             if !quick { agent.isSleepingOnDesktop = status == .sleeping }
             agent.executionMode = executionMode; agent.branch = branch; agent.orchestrator = orchestrator; agent.session = session
             agent.chatControls = chatControls
@@ -573,7 +579,7 @@ import ClubhouseTransport
                                             color: "orange", executionMode: "pty", orchestrator: "claude-code")] : []),
                       color: "teal", emoji: "🌐"),
                 .init(id: "clubhouse", name: "Clubhouse", agents: [
-                    agent("clubhouse", "cedar", "Cedar", "Investigate reconnect behavior", .working, model: "Claude", minutesAgo: 4, color: "emerald", freeAgent: true,
+                    agent("clubhouse", "cedar", "Cedar", "Investigate reconnect behavior", .working, model: "Claude", minutesAgo: 4, color: "emerald", access: .auto,
                           turnStartedAt: now.addingTimeInterval(-65)),
                     agent("clubhouse", sleepingTarget.agentID, "Juniper", "Release notes", .sleeping, model: "Claude", minutesAgo: 60 * 30, color: "violet",
                           orchestrator: "claude-code"),
@@ -589,7 +595,7 @@ import ClubhouseTransport
                     agent("prototype", "birch", "Birch", "Spike the sync engine", .sleeping, minutesAgo: 60 * 24 * 21, color: "amber")
                 ], color: "amber", emoji: "🧪")
             ], richContentAvailable: true, canResolveLinks: true, canStatFiles: true, canSpawn: true, canCreateDurable: true, canEditSettings: true, canStopAgents: true,
-               canAnswerPersistentApprovals: true, canSetFreeAgentMode: true, canSetAccess: true, canSetContextWindow: contextWindow, canOrchestrate: true, providers: [.init(id: "claude-code", name: "Claude Code")], attachments: attachments,
+               canAnswerPersistentApprovals: true, canSetAccess: true, canSetContextWindow: contextWindow, canOrchestrate: true, providers: [.init(id: "claude-code", name: "Claude Code")], attachments: attachments,
                canAnswerHelperRequests: true, helperRequests: helperRequests,
                terminal: .init(projectShell: true, agentShell: true, agentAttach: true),
                dispatcher: dispatcher ? Self.dispatcher(now: now) : nil),
@@ -666,16 +672,20 @@ import ClubhouseTransport
             hosts[0].dispatcher?.agent?.chatControls = controls
             hosts[0].dispatcher?.agent?.contextUsage = .init(used: 99_000, size: 300_000)
         }
+        #if DEBUG
+        return CompanionAntigravityPreview.applying(to: hosts)
+        #else
         return hosts
+        #endif
     }
     /// The Dispatcher, idle after handing River a task.
     static func dispatcher(now: Date) -> CompanionDispatcher {
         var agent = CompanionAgent(id: dispatcherTarget, name: CompanionDispatcher.name, subtitle: "", status: .idle, model: "Opus",
                                    capabilities: [.chat, .steer, .cancel, .approve], executionMode: "chat", lastActivity: now.addingTimeInterval(-3 * 60))
-        agent.isDispatcher = true; agent.freeAgentMode = true; agent.color = "cyan"; agent.orchestrator = "claude-code"
+        agent.isDispatcher = true; agent.color = "cyan"; agent.orchestrator = "claude-code"
         agent.access = .fullAccess
         agent.detail = .init(state: "idle", message: "Sent River the reconnect follow-up")
-        return .init(enabled: true, flagOn: true, canToggle: true, agent: agent)
+        return .init(enabled: true, canToggle: true, agent: agent)
     }
     /// The Dispatcher's chat: your request, and its report back.
     static let dispatcherHistory: [CompanionTimelineItem] = [
@@ -935,7 +945,8 @@ import ClubhouseTransport
         if CompanionContentAcceptanceFixture.enabled {
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
                 while !CompanionContentAcceptanceFixture.statReleased { try await Task.sleep(for: .milliseconds(20)) }
-                return Set(paths.filter { $0 == "sample.md" })
+                return Set(paths.filter { $0 == "sample.md" ||
+                    (ProcessInfo.processInfo.arguments.contains("--companion-preview-bare-file-stat") && $0 == CompanionContentAcceptanceFixture.barePath) })
             }
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-local-links") {
                 // Legacy preview cases model a positive file stat followed by a move, permission change,
@@ -1142,7 +1153,7 @@ import ClubhouseTransport
         var options = CompanionCreateOptions(options: Self.agentOptions,
               mcpCatalog: [.init(id: "github", name: "GitHub", description: "Issues and pull requests"), .init(id: "ado", name: "Azure DevOps", description: nil)],
               mcpDefaults: ["github"], isGitRepo: true, suggestedName: "brave-otter", defaultOrchestrator: "claude-code",
-              defaultColor: "indigo", defaultModel: "default", defaultUseWorktree: true, freeAgentModeAllowed: true, defaultAccess: .ask)
+              defaultColor: "indigo", defaultModel: "default", defaultUseWorktree: true, defaultAccess: .ask)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-quick-spawn-v2") { options.quickSpawnContractVersion = 2 }
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-managed-create") ||
@@ -1390,7 +1401,6 @@ import ClubhouseTransport
                      model: .init(value: routed ? "gpt-6.1-sol" : "opus", editable: .sleeping),
                      contextWindow: showsContextWindow ? Self.previewContext(editable: .sleeping) : nil,
                      runtime: .init(value: "default", editable: .sleeping), resolvedRuntime: "chat",
-                     freeAgentMode: .init(value: false, editable: .sleeping),
                      access: Self.savedAccess,
                      idleSleep: .init(value: .inherit, editable: .always),
                      options: options, idleSleepMinutes: [15, 30, 60, 240], appIdleMinutes: 30,
@@ -1438,22 +1448,18 @@ import ClubhouseTransport
         if target == Self.target, ProcessInfo.processInfo.arguments.contains("--companion-preview-model-alias") {
             result.model.value = "claude-opus-5-5"
         }
-        if sleeping, ProcessInfo.processInfo.arguments.contains("--companion-preview-report-only") {
-            result.orchestration = Self.reportOnlyPolicy
-            result.parentAgentID = Self.target.agentID
-        }
         #endif
         #if DEBUG && canImport(UIKit)
         if CompanionChatContextFixture.enabled { return try CompanionChatContextFixture.read(result, target: target) }
         #endif
         return result
     }
-    /// What the desktop lets you change on the Dispatcher: its CLI, model, runtime, Free Agent Mode and auto-sleep.
+    /// What the desktop lets you change on the Dispatcher: its CLI, model, runtime, Access and auto-sleep.
     static let dispatcherSettings = CompanionAgentSettings(
         state: "running", sleeping: false, name: .init(value: CompanionDispatcher.name, editable: .never), color: .init(value: "cyan", editable: .never),
         emoji: .init(value: nil, editable: .never), orchestrator: .init(value: "claude-code", editable: .always), resolvedOrchestrator: "claude-code",
         model: .init(value: "opus", editable: .always), runtime: .init(value: "chat", editable: .always), resolvedRuntime: "chat",
-        freeAgentMode: .init(value: true, editable: .always), access: .init(value: .fullAccess, editable: .always, choices: accessChoices, startsAt: .fullAccess, defaultLevel: .ask),
+        access: .init(value: .fullAccess, editable: .always, choices: accessChoices, startsAt: .fullAccess, defaultLevel: .ask),
         idleSleep: .init(value: .never, editable: .always),
         options: agentOptions, idleSleepMinutes: [15, 30, 60, 240], appIdleMinutes: 30)
     /// Juniper orchestrates, asking before each helper starts; River doesn't.
@@ -1624,15 +1630,27 @@ extension CompanionPreviewService {
         }
     }
     func dispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
+        #if DEBUG && canImport(UIKit)
+        try CompanionComposerInputFixture.read()
+        #endif
         guard let settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
         return settings
     }
     func updateDispatcher(_ update: AnnexDispatcherUpdate, hostID: String, clientCommandID: String) async throws -> CompanionDispatcherSettings {
         #if DEBUG && canImport(UIKit)
         if CompanionUnicodeFocusFixture.enabled, let name = update.name { throw CompanionUnicodeFocusFixture.requestError(name) }
+        try CompanionComposerInputFixture.record(update, commandID: clientCommandID)
         #endif
         guard var settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
-        if let behavior = update.behavior { settings.behavior.value = behavior }
+        if let behavior = update.behavior {
+            settings.behavior.value = behavior
+            #if DEBUG && canImport(UIKit)
+            if CompanionComposerInputFixture.enabled,
+               ProcessInfo.processInfo.arguments.contains("--companion-input-behavior-receipt-light") {
+                settings.behavior.value = "light"
+            }
+            #endif
+        }
         if let name = update.name { settings.identity.name = name }
         if let color = update.color { settings.identity.color = color }
         switch update.emoji { case .set(let emoji)?: settings.identity.emoji = emoji; case .clear?: settings.identity.emoji = nil; case nil: break }

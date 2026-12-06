@@ -223,11 +223,11 @@ import Testing
         #expect(h.store.agent(for: dispatcher) != nil)
     }
 
-    @Test(arguments: [false, true]) func dispatcherOffOrFlagOffClearsChat(flagOff: Bool) async throws {
+    @Test func dispatcherOffClearsChat() async throws {
         let h = try await start(); defer { h.stop() }
         await h.transport.setRead("chat", LiveServiceHarness.chatSnapshot())
         await h.store.load(dispatcher)
-        await h.transport.emit(.message(.init(type: "dispatcher:changed", payload: .object(["enabled": .bool(flagOff), "flagOn": .bool(!flagOff)]))))
+        await h.transport.emit(.message(.init(type: "dispatcher:changed", payload: .object(["enabled": .bool(false)]))))
         try await h.waitUntil { h.store.agent(for: dispatcher) == nil }
         #expect(!h.store.conversation(for: dispatcher).isLoaded)
     }
@@ -244,7 +244,7 @@ import Testing
         #expect(h.store.agent(for: dispatcher) == nil)
     }
 
-    @Test func explicitNullAndCapabilityFlagOffDiscardChat() async throws {
+    @Test func explicitNullAndCapabilityOffDiscardChat() async throws {
         let h = try await start(); defer { h.stop() }
         await h.transport.setRead("chat", LiveServiceHarness.chatSnapshot())
         await h.store.load(dispatcher)
@@ -254,7 +254,7 @@ import Testing
         await h.transport.emit(h.snapshotEvent(["dispatcher": entry]))
         try await h.waitUntil { h.store.agent(for: dispatcher) != nil }
         await h.store.load(dispatcher)
-        await h.transport.setFeature("dispatcher", .object(["version": .integer(1), "enabled": .bool(true), "flagOn": .bool(false)]))
+        await h.transport.setFeature("dispatcher", .object(["version": .integer(1), "enabled": .bool(false)]))
         try await h.refreshCatalog()
         #expect(h.store.agent(for: dispatcher) == nil)
         #expect(!h.store.conversation(for: dispatcher).isLoaded)

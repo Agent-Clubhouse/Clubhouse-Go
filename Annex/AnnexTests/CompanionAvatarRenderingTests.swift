@@ -29,10 +29,16 @@ import ClubhouseTransport
             context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
         }
         let agentID = try XCTUnwrap(host.dispatcher?.liveAgent?.id.agentID)
+        let version = CompanionIconReference.digest(icon)
+        let metadata: AnnexJSON = .object(["version": .string(version), "type": .string("image/png"),
+            "bytes": .integer(Int64(icon.count)), "width": .integer(16), "height": .integer(16)])
+        await CompanionIconStore.shared.setFetcher(for: cacheHost) { _, _ in
+            .init(status: 200, contentType: "image/png", data: icon, version: version)
+        }
         let initialSnapshot = AnnexEnvelope(type: "snapshot", payload: .object([
-            "agentIcons": .object([agentID: .string("data:image/png;base64," + icon.base64EncodedString())])
+            "iconRefs": .object(["agents": .object([agentID: metadata])])
         ]))
-        var catalog = await CompanionIconCatalog().applyingSnapshot(initialSnapshot, usesReferences: false, host: cacheHost, store: .shared)
+        var catalog = await CompanionIconCatalog().applyingSnapshot(initialSnapshot, host: cacheHost, store: .shared)
         let reference = try XCTUnwrap(catalog.agents[agentID])
         let decoded = await CompanionIconStore.shared.image(for: reference, points: 32)
         XCTAssertNotNil(decoded, "The image case must actually decode through the bounded store")
@@ -41,13 +47,13 @@ import ClubhouseTransport
             var agent = try XCTUnwrap(host.dispatcher?.liveAgent)
             if appearance == "Icon-omitted snapshot" {
                 let omitted = AnnexEnvelope(type: "snapshot", payload: .object([
-                    "agentIcons": .object([:]), "projectIcons": .object([:]),
+                    "iconRefs": .object(["agents": .object([:])]),
                     "snapshotTruncated": .object([
                         "version": .integer(1), "reason": .string("frame_limit"), "bytes": .integer(9 * 1024 * 1024),
-                        "omitted": .array([.string("agentIcons"), .string("projectIcons")])
+                        "omitted": .array([.string("iconRefs")])
                     ])
                 ]))
-                catalog = await catalog.applyingSnapshot(omitted, usesReferences: false, host: cacheHost, store: .shared)
+                catalog = await catalog.applyingSnapshot(omitted, host: cacheHost, store: .shared)
                 XCTAssertEqual(catalog.agents[agentID], reference, "The snapshot must not turn omitted icons into removed images")
             }
             agent.color = "rose"

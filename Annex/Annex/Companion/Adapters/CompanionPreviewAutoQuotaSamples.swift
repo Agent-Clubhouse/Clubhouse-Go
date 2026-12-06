@@ -71,7 +71,6 @@ extension CompanionPreviewService {
         "not_enabled",
         "project_off",
         "orchestration_off",
-        "mcp_off",
         "dispatcher_locked"
       ],
       "cellStates": [
@@ -118,7 +117,6 @@ extension CompanionPreviewService {
       ],
       "reasons": [
         "explicit_request",
-        "persona_pinned",
         "preset_on_cli",
         "only_candidate",
         "lower_pressure",
@@ -161,7 +159,6 @@ extension CompanionPreviewService {
     {
       "autoOff": {
         "dispatcher_locked": "The Dispatcher doesn’t start helpers",
-        "mcp_off": "Clubhouse MCP is off for this agent",
         "not_enabled": "It isn’t turned on",
         "orchestration_off": "This agent doesn’t orchestrate",
         "project_off": "This project turned it off"
@@ -171,7 +168,6 @@ extension CompanionPreviewService {
         "app": "Set for the whole app",
         "default": "Off unless turned on",
         "dispatcher_locked": "Not for the Dispatcher",
-        "mcp_off": "Clubhouse MCP is off for this agent",
         "project": "Set for this project"
       },
       "cell": {
@@ -205,7 +201,6 @@ extension CompanionPreviewService {
         "lower_pressure": "Less of this provider’s weekly limit is used",
         "last_resort_unmeasured": "Its quota is unknown. No provider with readable plan usage was eligible",
         "only_candidate": "The only provider available",
-        "persona_pinned": "Set by the persona",
         "preset_on_cli": "From the helper settings for this difficulty",
         "sticky": "Stayed on the provider chosen last",
         "unknown_fallback": "Its usage couldn’t be checked, and the others are getting close to their limits"

@@ -1,0 +1,12 @@
+{
+  "tag": "v0.10.0",
+  "commit": "4899ae437e59598465fd81683a87737664facd48",
+  "tree": "6c97d18d33e6fde4fd9116d34326d2e7f0bd0201",
+  "manifestURL": "https://github.com/masra91/framebriar/releases/download/v0.10.0/framebriar-swift-0.10.0.sha256",
+  "manifestSHA256": "66abc7a5cb6b97c21c1d07e239904183bd57c1e2d79dcad011b5265367dbda69",
+  "files": 48,
+  "changed": [],
+  "missing": [],
+  "added": [],
+  "result": "PASS"
+}

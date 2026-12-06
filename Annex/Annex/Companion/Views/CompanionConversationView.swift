@@ -11,6 +11,8 @@ struct CompanionConversationView: View, Equatable {
     var isVisible: Bool? = nil
     /// Review's selected page owns the same identity control, with its place in the pager.
     var reviewPosition: String? = nil
+    /// The full-screen Dispatcher supplies Close and Settings; do not add a third, hidden toolbar item.
+    var hasExternalLeadingControls = false
     #if DEBUG
     /// Initial value only for the recovery component's private State; normal callers leave it false.
     var initiallyShowsRecoveryDetails = false
@@ -38,6 +40,7 @@ struct CompanionConversationView: View, Equatable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionOpenAgent) private var openAgent
+    @Environment(\.companionOpenDispatcher) private var openDispatcher
     @Environment(\.companionAgentSettings) private var agentSettings
     @Environment(\.companionSendFeedback) private var sendFeedback
 
@@ -45,7 +48,8 @@ struct CompanionConversationView: View, Equatable {
     // rebuild this chat; its own Observation, State and environment updates still do.
     static func == (lhs: Self, rhs: Self) -> Bool {
         guard lhs.store === rhs.store, lhs.agent == rhs.agent, lhs.showsActions == rhs.showsActions,
-              lhs.isVisible == rhs.isVisible, lhs.reviewPosition == rhs.reviewPosition else { return false }
+              lhs.isVisible == rhs.isVisible, lhs.reviewPosition == rhs.reviewPosition,
+              lhs.hasExternalLeadingControls == rhs.hasExternalLeadingControls else { return false }
         #if DEBUG
         return lhs.initiallyShowsRecoveryDetails == rhs.initiallyShowsRecoveryDetails
             && lhs.debugReadingJump?.id == rhs.debugReadingJump?.id
@@ -73,6 +77,8 @@ struct CompanionConversationView: View, Equatable {
     private var headerLeadingReservation: CGFloat { max(44, headerSideSpan - headerLeadingOrigin) }
     private var headerTrailingReservation: CGFloat { max(2 * 44 + 1, headerSideSpan - headerTrailingInset) }
 
+    var reservesHeaderLeadingAlignment: Bool { !hasExternalLeadingControls }
+
     private func recordHeaderSide(_ frame: CGRect, barWidth: CGFloat, leading: Bool) {
         let inset = max(0, leading ? frame.minX : barWidth - frame.maxX)
         if leading {
@@ -82,7 +88,7 @@ struct CompanionConversationView: View, Equatable {
         headerOverflowMonitor.sampleAccepted()
     }
 
-    private func headerPrincipalWidth(_ availableWidth: CGFloat) -> CGFloat {
+    func headerPrincipalWidth(_ availableWidth: CGFloat) -> CGFloat {
         max(44, (headerBarWidth > 0 ? headerBarWidth : availableWidth) - 2 * (headerSideSpan + 16))
     }
 
@@ -136,7 +142,7 @@ struct CompanionConversationView: View, Equatable {
                 Text("A provider action is awaiting confirmation. Open Agent settings to check its result.")
                     .font(.subheadline).padding(.horizontal)
             }
-            if store.sleepRequests.contains(target), !(agent.isDispatcher && store.host(for: target)?.dispatcher?.mcpOff != nil) {
+            if store.sleepRequests.contains(target) {
                 HStack {
                     CompanionSleepAction(store: store, target: target)
                 }
@@ -206,22 +212,25 @@ struct CompanionConversationView: View, Equatable {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
             if showsActions {
-                // A semantic reservation avoids the native Back/blank-item AX snapshot stall on iOS 26.
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Header alignment", systemImage: "circle") {}
-                        .frame(width: headerLeadingReservation, height: 44)
-                        .hidden()
-                        // Keep measurement outside the hidden content so UIKit lays out the measuring UIView.
-                        .background {
-                            CompanionToolbarIdentityCenter { frame, width in
-                                recordHeaderSide(frame, barWidth: width, leading: true)
-                            } observe: { frame, width in
-                                observeHeader(.leading, frame, barWidth: width, availableWidth: available.size.width)
-                            }
+                if reservesHeaderLeadingAlignment {
+                    // A semantic reservation avoids the native Back/blank-item AX snapshot stall on iOS 26.
+                    ToolbarItem(placement: .topBarLeading) {
+                        HStack(spacing: 0) {
+                            headerLeadingControl
+                            Spacer(minLength: 0)
                         }
-                        .allowsHitTesting(false).accessibilityHidden(true)
+                            .frame(width: headerLeadingReservation, height: 44)
+                            // Keep measurement outside the content, including the hidden alignment fallback.
+                            .background {
+                                CompanionToolbarIdentityCenter { frame, width in
+                                    recordHeaderSide(frame, barWidth: width, leading: true)
+                                } observe: { frame, width in
+                                    observeHeader(.leading, frame, barWidth: width, availableWidth: available.size.width)
+                                }
+                            }
+                    }
+                    .sharedBackgroundVisibility(.hidden)
                 }
-                .sharedBackgroundVisibility(.hidden)
                 // Identity and actions draw their own palette cards, independently of native bar glass.
                 ToolbarItem(placement: .principal) {
                     CompanionConversationIdentityButton(agent: agent, isExpanded: $showHeaderDetails,
@@ -384,6 +393,28 @@ struct CompanionConversationView: View, Equatable {
         }
     }
 
+    @ViewBuilder private var headerLeadingControl: some View {
+        if let openDispatcher, !agent.isDispatcher, !store.isDispatcher(target) {
+            Button { openDispatcher(target.hostID) } label: {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .companionToolbarSecondary()
+            .companionFloatingSurface(Circle(), interactive: true)
+            .accessibilityLabel("Dispatcher")
+            .accessibilityHint("Opens your Dispatcher conversation")
+            .accessibilityIdentifier("companion-chat-dispatcher")
+        } else {
+            Button("Header alignment", systemImage: "circle") {}
+                .frame(width: 44, height: 44)
+                .hidden()
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+
     /// How far the identity's name pill hangs below the navigation bar, at most.
     private static let headerPillClearance: CGFloat = 8
 
@@ -391,8 +422,7 @@ struct CompanionConversationView: View, Equatable {
 
     private var headerAccessibilityLabel: String {
         [agent.displayName, contextName, agent.status.label, headerActivityDetails,
-         (agent.displayedChatAccess?.label
-          ?? (agent.freeAgentMode ? CompanionFreeAgentMode.title : nil)).map { "Access: \($0)" }]
+         agent.displayedChatAccess.map { "Access: \($0.label)" }]
             .compactMap { $0 }.joined(separator: ", ")
     }
 

@@ -8,7 +8,7 @@ import Testing
 
 private func json(_ text: String) throws -> AnnexJSON { try JSONDecoder().decode(AnnexJSON.self, from: Data(text.utf8)) }
 
-private func settings(details: String? = nil, permissions: Bool = true, freeAgentMode: Bool = false, runtime: String = "chat") throws -> CompanionAgentSettings {
+private func settings(details: String? = nil, permissions: Bool = true, runtime: String = "chat") throws -> CompanionAgentSettings {
     let detailsField = details.map { #","details":\#($0)"# } ?? ""
     return try CompanionAgentSettings(json: json(#"""
     {"agentId":"durable_1","projectId":"p1","state":"sleeping","sleeping":true,
@@ -16,7 +16,6 @@ private func settings(details: String? = nil, permissions: Bool = true, freeAgen
       "orchestrator":{"value":null,"resolved":"claude-code","editable":"sleeping"},
       "model":{"value":"opus","editable":"sleeping"},
       "runtime":{"value":"default","resolved":"\#(runtime)","editable":"sleeping"},
-      "freeAgentMode":{"value":\#(freeAgentMode),"editable":"never"},
       "idleSleep":{"value":30,"applies":\#(runtime == "chat"),"editable":"always"}},
      "options":{"orchestrators":[{"id":"claude-code","displayName":"Claude Code","shortName":"CC","available":true,"permissions":\#(permissions),"chat":true,
        "models":[{"id":"opus","label":"Opus 5.5"}]}],"idleSleep":{"minutes":[15,30,60],"appMinutes":30}}\#(detailsField)}
@@ -175,13 +174,12 @@ private let providers = [CompanionProvider(id: "claude-code", name: "Claude Code
 
     @Test func sleepingAgentUsesItsSavedSettings() throws {
         let agent = CompanionAgent(id: target, name: "a", subtitle: "", status: .sleeping, model: "opus")
-        let details = CompanionAgentDetails(agent: agent, providers: providers, settings: try settings(freeAgentMode: true, runtime: "terminal"))
+        let details = CompanionAgentDetails(agent: agent, providers: providers, settings: try settings(runtime: "terminal"))
         #expect(details.model == "Opus 5.5", "Asleep, the model its next wake uses")
         #expect(details.runtime == "Terminal")
         #expect(details.cli == "Claude Code", "No session, so no version")
         #expect(details.effort == nil)
-        #expect(details.access == "Auto or Full access")
-        #expect(details.freeAgentMode)
+        #expect(details.access == nil)
         #expect(details.autoSleep == "Doesn't sleep in a terminal")
         #expect(!details.hasWorkspace)
     }
@@ -192,7 +190,7 @@ private let providers = [CompanionProvider(id: "claude-code", name: "Claude Code
         agent.orchestrator = "codex-cli"
         agent.branch = "main"
         let details = CompanionAgentDetails(agent: agent, providers: providers)
-        #expect(details.runsOn == "codex-cli", "An unlisted CLI shows its id")
+        #expect(details.runsOn == "Codex CLI", "A known CLI keeps its named fallback when the desktop omits its provider catalog")
         #expect(details.runtime == nil)
         #expect(details.model == nil)
         #expect(details.access == nil, "Unknown without a level or the CLI's permission support")
@@ -206,33 +204,29 @@ private let providers = [CompanionProvider(id: "claude-code", name: "Claude Code
         #expect(CompanionAgentDetails(agent: .init(id: target, name: "a", subtitle: "", status: .idle)).cli == nil)
     }
 
-    @Test func liveAccessSupersedesTheSavedBoolean() {
+    @Test func liveAccessSupersedesTheSavedAccess() {
         for level in CompanionPermissionLevel.allCases {
-            for saved in [false, true] {
+            for saved in CompanionPermissionLevel.allCases {
                 var agent = CompanionAgent(id: target, name: "a", subtitle: "", status: .idle)
-                agent.freeAgentMode = saved
+                agent.access = saved
                 agent.session = .init(level: level.rawValue)
                 let details = CompanionAgentDetails(agent: agent)
-                #expect(details.access == level.label)
+                #expect(details.access == (level != saved ? "\(level.label) now, starts at \(saved.label)" : saved.label))
                 #expect(details.accessIsElevated == (level >= .auto))
-                #expect(CompanionFreeAgentMode.elevatedLabel(freeAgentMode: saved, level: level) == (level >= .auto ? level.label : nil))
             }
         }
         var agent = CompanionAgent(id: target, name: "a", subtitle: "", status: .idle)
-        agent.freeAgentMode = true
         agent.session = .init(level: "full_access")
         agent.chatControls = .init(level: .auto)
         #expect(CompanionAgentDetails(agent: agent).access == "Auto", "Use the same exact level as the live picker")
         #expect(CompanionAgentDetails(agent: agent).accessIsElevated)
-        #expect(CompanionFreeAgentMode.elevatedLabel(freeAgentMode: true, level: nil) == "Auto or Full access")
-        #expect(CompanionFreeAgentMode.elevatedLabel(freeAgentMode: false, level: nil) == nil)
     }
 
     @Test func accessFollowsTheDesktopsSettingsCard() {
-        #expect(CompanionAgentDetails.access(level: "full_access", levelNames: [:], freeAgentMode: false, permissions: nil) == "Full access")
-        #expect(CompanionAgentDetails.access(level: nil, levelNames: [:], freeAgentMode: true, permissions: false) == "Set by the CLI")
-        #expect(CompanionAgentDetails.access(level: nil, levelNames: [:], freeAgentMode: false, permissions: true) == "Plan, Ask first or Auto-accept edits")
-        #expect(CompanionAgentDetails.access(level: nil, levelNames: [:], freeAgentMode: true, permissions: nil) == "Auto or Full access")
+        #expect(CompanionAgentDetails.access(level: "full_access", levelNames: [:], permissions: nil) == "Full access")
+        #expect(CompanionAgentDetails.access(level: nil, levelNames: [:], permissions: false) == "Set by the CLI")
+        #expect(CompanionAgentDetails.access(level: nil, levelNames: [:], permissions: true) == nil)
+        #expect(CompanionAgentDetails.access(level: nil, levelNames: [:], permissions: nil) == nil)
         #expect(CompanionSessionFacts.levelLabel("plan") == "Plan")
     }
 }

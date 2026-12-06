@@ -19,6 +19,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
     }
 
     private func openAgentSettings(_ app: XCUIApplication, sleeping: Bool = false) {
+        closeCompanionDispatcherIfPresented(in: app)
         let home = app.tabBars.buttons["Home"]
         if home.waitForExistence(timeout: 5), !home.isSelected { home.tap() }
         let any = app.descendants(matching: .any)
@@ -585,7 +586,9 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         let send = app.buttons["companion-send"]
         XCTAssertLessThanOrEqual(composer.frame.maxY, send.frame.minY, "The placeholder stays above the action row")
-        XCTAssertGreaterThanOrEqual(composer.frame.width, app.frame.width * 0.7, "The ordinary editor keeps the full text row")
+        let imageColumn: CGFloat = app.buttons["companion-attach"].exists ? 52 : 0
+        XCTAssertGreaterThanOrEqual(composer.frame.width, (app.frame.width - imageColumn) * 0.7,
+                                    "The ordinary editor keeps the text row beside the external image control")
         composer.tap()
         composer.typeText("Hey")
         let oneLine = composer.frame.height
