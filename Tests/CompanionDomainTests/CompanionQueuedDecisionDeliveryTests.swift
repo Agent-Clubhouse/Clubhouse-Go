@@ -20,6 +20,10 @@ import Testing
     var holdCancel = false
     var holdResponse = false
     var responseError: Error?
+    var holdEachResponse = false
+    let heldResponseCalls = AsyncStream<String>.makeStream()
+    var responseGates: [String: CheckedContinuation<Void, Error>] = [:]
+    var fullEventValue: AnnexFullEvent?
     var responses: [Response] = []
 
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
@@ -52,7 +56,12 @@ import Testing
     func finishCancel() { let gate = cancelGate; cancelGate = nil; gate?.resume() }
     func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
         responses.append(.init(approvalID: approvalID, optionID: optionID, target: target, commandID: clientCommandID, wasCancelled: Task.isCancelled))
-        if holdResponse {
+        if holdEachResponse {
+            try await withCheckedThrowingContinuation { continuation in
+                responseGates[clientCommandID] = continuation
+                heldResponseCalls.continuation.yield(clientCommandID)
+            }
+        } else if holdResponse {
             await withCheckedContinuation {
                 responseGate = $0
                 responseWaiter?.resume(); responseWaiter = nil
@@ -65,6 +74,14 @@ import Testing
         await withCheckedContinuation { responseWaiter = $0 }
     }
     func finishResponse() { let gate = responseGate; responseGate = nil; gate?.resume() }
+    func finishResponse(_ commandID: String, error: Error? = nil) {
+        let gate = responseGates.removeValue(forKey: commandID)
+        if let error { gate?.resume(throwing: error) } else { gate?.resume() }
+    }
+    func fullEvent(_ reference: CompanionEventReference, target: CompanionTarget) async throws -> AnnexFullEvent {
+        guard let fullEventValue else { throw CompanionServiceError.unavailable("No full event configured") }
+        return fullEventValue
+    }
     func answer(_ questionID: String, answers: [String: CompanionAnswer], target: CompanionTarget, clientCommandID: String) async throws {}
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
     func reconnect(hostID: String) async {}
@@ -551,6 +568,86 @@ import Testing
         #expect(service.responses.isEmpty)
         #expect(await store.respond(current, option: deny) == .attempted)
         #expect(service.responses.map(\.optionID) == [deny.id])
+    }
+
+    private func oldAnswerError(_ outcome: String) -> Error? {
+        switch outcome {
+        case "rejected": CompanionServiceError.rejected("Old answer refused")
+        case "uncertain": CompanionServiceError.uncertain("Old answer unknown")
+        case "incomplete": CompanionServiceError.incompleteRepresentation("Old answer needs review")
+        default: nil
+        }
+    }
+
+    @Test(arguments: ["success", "rejected", "uncertain", "incomplete"], ["epoch", "session", "reviewedPayload", "identical"])
+    func aRetiredAnswerCannotFinalizeOverANewerSubmittingAnswer(outcome: String, replacement: String) async throws {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        service.holdEachResponse = true
+        var calls = service.heldResponseCalls.stream.makeAsyncIterator()
+        let first = Task { await store.respond(approval, option: allow, target: target) }
+        let firstID = try #require(await calls.next())
+        store.apply(.hosts([]))
+        store.apply(.hosts([host(epoch: replacement == "epoch" ? "new-epoch" : "epoch")]))
+        let session = replacement == "session" ? "new-session" : "session"
+        var fresh = approval
+        if replacement == "reviewedPayload" {
+            fresh.summary = "Incomplete input: fresh request B"
+            let event: AnnexJSON = .object(["agentId": .string(target.agentID), "sessionId": .string(session),
+                "seq": .integer(7), "type": .string("permission_request"),
+                "data": .object(["requestId": .string(fresh.id)])])
+            fresh.eventReference = try #require(CompanionEventReference(event: event))
+            let body: AnnexJSON = .object(["version": .integer(1), "agentId": .string(target.agentID),
+                "sessionId": .string(session), "seq": .integer(7), "digest": .string("sha256:" + String(repeating: "a", count: 64)), "event": event])
+            service.fullEventValue = try AnnexFullEvent(data: JSONEncoder().encode(body), agentID: target.agentID, sessionID: session, sequence: 7)
+        }
+        await refresh(store, service: service, approval: fresh, sessionID: session)
+        if let reference = fresh.eventReference {
+            #expect(!store.canApprove(fresh, target: target))
+            let full = try await store.fetchFullEvent(reference, target: target)
+            #expect(store.acknowledgeFullReview(full, reference: reference, target: target))
+            #expect(store.canApprove(fresh, target: target))
+        }
+        let second = Task { await store.respond(fresh, option: allow, target: target) }
+        let secondID = try #require(await calls.next())
+        #expect(firstID != secondID)
+        let submitting = store.conversation(for: target).items
+        let review = store.fullReviews[target]?[fresh.id]
+        #expect(store.pendingCommands.contains(target))
+        service.finishResponse(firstID, error: oldAnswerError(outcome))
+        #expect(await first.value == .attempted)
+        #expect(store.conversation(for: target).items == submitting, "Retired A cannot replace B's payload or resolution")
+        #expect(store.pendingCommands.contains(target), "A cannot release B's command reservation")
+        #expect(store.fullReviews[target]?[fresh.id]?.reference == review?.reference)
+        #expect(store.fullReviews[target]?[fresh.id]?.digest == review?.digest)
+        #expect(store.fullReviewFailures[target]?[fresh.id] == nil)
+        #expect(store.operationErrors[target] == nil)
+        #expect(!store.conversation(for: target).requiresResync)
+        service.finishResponse(secondID)
+        #expect(await second.value == .attempted)
+        var accepted = fresh; accepted.resolution = .allowed
+        #expect(store.conversation(for: target).items == [.approval(accepted)])
+        #expect(!store.pendingCommands.contains(target))
+        #expect(service.responses.count == 2)
+    }
+
+    @Test(arguments: ["success", "rejected", "uncertain", "incomplete"])
+    func shutdownFencesEveryLateAnswerFinalization(outcome: String) async throws {
+        let service = QueuedDecisionService(), store = store(service)
+        service.holdEachResponse = true
+        var calls = service.heldResponseCalls.stream.makeAsyncIterator()
+        let answer = Task { await store.respond(approval, option: allow, target: target) }
+        let id = try #require(await calls.next())
+        store.shutdown()
+        let retired = store.conversation(for: target).items
+        service.finishResponse(id, error: oldAnswerError(outcome))
+        #expect(await answer.value == .attempted)
+        #expect(store.conversation(for: target).items == retired)
+        #expect(store.operationErrors[target] == nil)
+        #expect(store.fullReviewFailures[target]?[approval.id] == nil)
+        #expect(!store.conversation(for: target).requiresResync)
+        #expect(!store.pendingCommands.contains(target))
+        #expect(service.responses.count == 1)
     }
 
     @Test func timerDoesNotCancelTheTaskThatCommitsTheDecision() async {
