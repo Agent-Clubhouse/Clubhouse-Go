@@ -79,7 +79,7 @@ import Testing
         let (store, service, target) = await fixture()
         let scope = try #require(store.fileStatScope(for: target))
         let path = "created-after-held-stat.md", other = "existing.md", oldMissing = "missing.md"
-        await store.requestFileStats([oldMissing], in: scope)
+        await store.requestFileStats([oldMissing, "already-confirmed.md"], in: scope)
         let tool = CompanionTool(id: "dropped-write", name: "apply_patch", summary: "Create file", output: nil,
                                  state: .running, images: [.file(path)])
         if !toolStartsAfterLookup { store.apply(.upsert(target, .tool(tool), sequence: nil)) }
@@ -99,11 +99,12 @@ import Testing
         service.suspended = false
         service.reply?.resume(returning: [other]); service.reply = nil
         await mountedRows.value
-        #expect(store.confirmedFilePaths(in: scope) == [path, other], "The mounted lease must progress without a second request or remount")
+        #expect(store.confirmedFilePaths(in: scope) == [path, other, "already-confirmed.md"], "The mounted lease must progress without a second request or remount")
         #expect(service.requests.filter { $0.contains(path) }.count == 2, "The pre-write miss must be fenced and freshly checked")
-        #expect(service.requests.filter { $0.contains(other) }.count == 1, "The unrelated held reply remains authoritative")
-        await store.requestFileStats([oldMissing], in: scope)
+        #expect(service.requests.filter { $0.contains(other) }.count == 2, "Replacement retires all pending observations: B is re-requested exactly once, without remounting")
+        await store.requestFileStats([oldMissing, "already-confirmed.md"], in: scope)
         #expect(service.requests.filter { $0.contains(oldMissing) }.count == 1, "Older durable negatives remain cached")
+        #expect(service.requests.filter { $0.contains("already-confirmed.md") }.count == 1, "Confirmed positives survive replacement without another stat")
         store.shutdown()
     }
 

@@ -491,7 +491,8 @@ import Observation
         })
         let newlyCompleted = items.filter { !previouslyCompleted.contains($0.id) }
         let paths = Self.filePaths(in: newlyCompleted, completed: true)
-        for scope in Array(fileStatWork.keys) where scope.target == target {
+        for scope in Array(fileStatWork.keys) where scope.target == target && scope.sessionID == conversation(for: target).sessionID {
+            fileStatWork[scope]?.cache.retirePendingForHistoryReplacement()
             fileStatWork[scope]?.cache.invalidateProvisionalMissing()
             fileStatWork[scope]?.cache.invalidateMissing(paths)
         }
@@ -514,9 +515,7 @@ import Observation
         }
         while !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation {
             let paths = fileStatWork[scope]?.requests.values.flatMap { $0 } ?? []
-            let beforeRead = conversation(for: scope.target)
-            let writesAtAdmission = scope.sessionID == beforeRead.sessionID ? Self.filePaths(in: beforeRead.items, completed: false) : []
-            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation, provisional: writesAtAdmission) ?? []
+            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation) ?? []
             guard !batch.isEmpty else { return }
             let authority = fileStatWork[scope]?.cache.authority(for: batch) ?? [:]
             let confirmed: Set<String>

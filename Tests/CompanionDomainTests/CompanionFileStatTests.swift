@@ -168,17 +168,21 @@ import Testing
     #expect(cache.isConfirmed("writing.md"))
 }
 
-@Test func provisionalLookupAuthorityIsRetiredBeforeItsMissingReplyArrives() {
+@Test func authoritativeReplacementRetiresPendingAuthorityWithoutDiscardingAnswers() {
     var cache = CompanionFileStatCache()
     let generation = cache.begin()
-    let paths = cache.nextBatch(["writing.md", "exists.md"], generation: generation, provisional: ["writing.md"])
+    let durable = cache.nextBatch(["positive.md", "negative.md"], generation: generation)
+    cache.complete(durable, confirmed: ["positive.md"], generation: generation)
+    let paths = cache.nextBatch(["writing.md", "exists.md"], generation: generation)
     let authority = cache.authority(for: paths)
-    cache.invalidateProvisionalMissing()
+    cache.retirePendingForHistoryReplacement()
     cache.complete(paths, confirmed: ["exists.md"], generation: generation, authority: authority)
-    #expect(!cache.hasAnswer("writing.md"), "A dropped write cannot turn its pre-write reply into a durable miss")
-    #expect(cache.isConfirmed("exists.md"))
+    #expect(!cache.hasAnswer("writing.md"), "The old missing reply is no longer authoritative")
+    #expect(!cache.hasAnswer("exists.md"), "All outstanding observations must be checked against the replacement")
+    #expect(cache.isConfirmed("positive.md"))
+    #expect(cache.hasAnswer("negative.md"))
     let next = cache.nextBatch(paths, generation: generation)
-    #expect(next == ["writing.md"])
-    cache.complete(next, confirmed: ["writing.md"], generation: generation)
-    #expect(cache.isConfirmed("writing.md"))
+    #expect(next == paths)
+    cache.complete(next, confirmed: Set(paths), generation: generation)
+    #expect(cache.isConfirmed("writing.md") && cache.isConfirmed("exists.md"))
 }
