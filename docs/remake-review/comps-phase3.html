@@ -380,20 +380,40 @@
 
   /* Composer (all controls >=44x44pt, NO pills!) */
   .composer-wrap { padding: 6px 12px 14px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
-  .composer { border-radius: 20px; padding: 8px 8px 6px 12px; display: flex; flex-direction: column; gap: 4px; }
-  .comp-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .composer { border-radius: 18px; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+  .comp-textbox {
+    width: 100%; min-height: 44px; border-radius: 12px;
+    background: color-mix(in srgb, var(--fill) 80%, transparent);
+    border: 1px solid var(--hairline);
+    padding: 0 10px 0 0;
+    display: flex; align-items: center;
+  }
+  .comp-photo-in {
+    width: 44px; min-width: 44px; height: 44px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: flex-start; padding-left: 10px;
+    color: var(--sub); border-radius: 10px;
+  }
+  .comp-photo-in svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .comp-placeholder { flex: 1; min-width: 0; color: var(--sub); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .comp-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .comp-icon {
     min-width: 44px; min-height: 44px; border-radius: 10px;
     display: inline-flex; align-items: center; justify-content: center; font-size: 17px; color: var(--sub);
   }
   .comp-send {
-    min-width: 44px; min-height: 44px; border-radius: 12px; background: var(--tint); color: #fff;
+    min-width: 44px; min-height: 44px; border-radius: 10px; background: var(--tint); color: #fff;
     display: inline-flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 700;
   }
   .comp-stop {
-    min-width: 44px; min-height: 44px; border-radius: 12px; background: var(--amber); color: #111;
+    min-width: 44px; min-height: 44px; border-radius: 10px; background: var(--amber); color: #111;
     display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 800;
   }
+  .seg-ctrl.compact { padding: 2px; border-radius: 8px; }
+  .seg-ctrl.compact .seg-opt {
+    min-height: 44px; min-width: 0; padding: 0 9px; border-radius: 6px;
+    font-size: 11.5px; font-weight: 600; cursor: pointer; border: none; background: transparent;
+  }
+  .seg-ctrl.compact .seg-opt.active { background: var(--card-2); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.22); }
 
   /* Quota meter bar */
   .bar-track { height: 5px; border-radius: 3px; background: var(--fill); overflow: hidden; margin-top: 5px; }
@@ -576,12 +596,15 @@
 
           <div class="composer-wrap">
             <div class="glass composer">
-              <div class="comp-row" style="padding:4px 4px 2px;color:var(--sub);font-size:14px">
-                <span>Message Atlas…</span>
+              <div class="comp-textbox">
+                <div class="comp-photo-in" title="Add photo (44×44pt hit target, inside text box)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="14" height="14" rx="2.5"></rect><circle cx="7.5" cy="9.5" r="1.2"></circle><path d="M4.5 16.5l3.5-3.5 2.8 2.8 2-2 2.7 2.7"></path><path d="M19 4v6M16 7h6"></path></svg>
+                </div>
+                <span class="comp-placeholder">Message Atlas…</span>
               </div>
               <div class="comp-row">
-                <div style="display:flex;gap:2px"><div class="comp-icon">＋</div><div class="comp-icon">≡</div></div>
-                <div class="comp-send">↑</div>
+                <div class="comp-icon" title="Controls (44×44pt)">≡</div>
+                <div class="comp-send" title="Send (44×44pt)">↑</div>
               </div>
             </div>
           </div>
@@ -814,10 +837,10 @@
   <section class="section" data-screen="chat-dispatch">
     <div class="sec-head">
       <div>
-        <h2>3. Chat &amp; Dispatcher — Plain Native Headers, Inline Quota Banner</h2>
-        <p>Plain navigation title buttons (no pills), full-width glass quota-max banner row with 44pt `Switch ›` action, 44×44pt composer controls, and a constant plain Dispatcher switcher header + native Behavior menu.</p>
+        <h2>3. Chat &amp; Dispatcher — Clean Headers, Full-Width Composer, Compact Behaviour Control</h2>
+        <p>Plain navigation title buttons with no chat-header Dispatcher button (the floating root-tabs ✦ button stays). Every composer uses a full-width text box with a small left-justified add-photo button inside it. The Dispatcher composer omits model/effort/provider controls and shows only a compact non-pill Light / Standard / Thorough behaviour control.</p>
       </div>
-      <span class="doc-tag flag">Flagged: #931 in-chat Dispatcher button</span>
+      <span class="doc-tag">Final · Header ✦ Dropped · Floating ✦ Kept</span>
     </div>
 
     <div class="grid-2">
@@ -863,22 +886,22 @@
             </div>
 
             <div class="glass composer">
-              <div class="comp-row" style="padding:4px 4px 2px;color:var(--sub);font-size:14px">
-                <span>Message Sage…</span>
+              <div class="comp-textbox">
+                <div class="comp-photo-in" title="Add photo (44×44pt hit target, inside text box)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="14" height="14" rx="2.5"></rect><circle cx="7.5" cy="9.5" r="1.2"></circle><path d="M4.5 16.5l3.5-3.5 2.8 2.8 2-2 2.7 2.7"></path><path d="M19 4v6M16 7h6"></path></svg>
+                </div>
+                <span class="comp-placeholder">Message Sage…</span>
               </div>
               <div class="comp-row">
-                <div style="display:flex;gap:2px">
-                  <div class="comp-icon" title="Attach image (44×44pt)">＋</div>
-                  <div class="comp-icon" title="Controls (44×44pt)">≡</div>
-                </div>
+                <div class="comp-icon" title="Controls (44×44pt)">≡</div>
                 <div class="comp-send" title="Send (44×44pt)">↑</div>
               </div>
             </div>
           </div>
         </div>
         <ul class="notes">
-          <li><strong>All controls ≥44pt, zero pills:</strong> Plain title header button, full-width glass quota row with 44pt plain <code>Switch ›</code>, and 44×44pt composer icons.</li>
-          <li><strong>Flagged default (#931):</strong> PR `#931` added a Dispatcher button to agent chat headers on `main`. Kept clean here — confirm if you want the in-chat ✦ button kept.</li>
+          <li><strong>Full-width text box, no left column:</strong> The small add-photo button sits left-justified inside the text box (with a 44×44pt hit target); zero pills anywhere.</li>
+          <li><strong>Clean chat header:</strong> No Dispatcher button in agent chat headers — the floating bottom-right ✦ button on the root tabs (Home / Needs you / Search) stays.</li>
         </ul>
       </div>
 
@@ -919,12 +942,18 @@
 
           <div class="composer-wrap">
             <div class="glass composer">
-              <div class="comp-row" style="padding:4px 4px 2px;color:var(--sub);font-size:14px"><span>Message Nova…</span></div>
+              <div class="comp-textbox">
+                <div class="comp-photo-in" title="Add photo (44×44pt hit target, inside text box)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="14" height="14" rx="2.5"></rect><circle cx="7.5" cy="9.5" r="1.2"></circle><path d="M4.5 16.5l3.5-3.5 2.8 2.8 2-2 2.7 2.7"></path><path d="M19 4v6M16 7h6"></path></svg>
+                </div>
+                <span class="comp-placeholder">Message Nova…</span>
+              </div>
               <div class="comp-row">
-                <div style="display:flex;gap:2px;align-items:center">
-                  <div class="comp-icon" title="Attach (44×44pt)">＋</div>
-                  <!-- Plain native menu button (NOT a pill!), >=44pt -->
-                  <span class="text-act t-text" style="font-size:13px;font-weight:600" title="Behavior menu (≥44pt)">Balanced <span style="color:var(--sub);font-size:11px;margin-left:3px">⌄</span></span>
+                <!-- Single compact non-pill behaviour control (no model/effort/provider controls), >=44pt tall -->
+                <div class="seg-ctrl compact" id="dispatcherBehavior" role="radiogroup" aria-label="Dispatcher behaviour">
+                  <button type="button" class="seg-opt" data-behavior="light" aria-pressed="false">Light</button>
+                  <button type="button" class="seg-opt active" data-behavior="standard" aria-pressed="true">Standard</button>
+                  <button type="button" class="seg-opt" data-behavior="thorough" aria-pressed="false">Thorough</button>
                 </div>
                 <div style="display:flex;gap:6px">
                   <div class="comp-stop" title="Interrupt (44×44pt)">■</div>
@@ -936,7 +965,7 @@
         </div>
         <ul class="notes">
           <li><strong>Constant plain header (#806):</strong> Native title menu button (`Nova · Studio Mac ⌄`) with unread dot — zero pills, identical height idle or working.</li>
-          <li><strong>Native Behavior menu (#934):</strong> Plain 44pt <code>Balanced ⌄</code> button opens <code>Quick</code>, <code>Balanced</code>, <code>Deep</code>.</li>
+          <li><strong>Behaviour-only Dispatcher composer:</strong> No model, effort, or provider controls — only a single compact non-pill <code>Light</code> / <code>Standard</code> / <code>Thorough</code> control (interactive above), plus the small left-justified add-photo button inside the full-width text box.</li>
         </ul>
       </div>
     </div>
@@ -1088,7 +1117,7 @@
         <h2>5. App Settings (Telemetry, Diagnostics, Updates) &amp; Terminal</h2>
         <p>Thinner native Settings keeping Telemetry/OTLP (R4/R5), Computer App Self-Update (R11), and read-only Provider Quota — plus edge-to-edge Terminal (R9) with 44pt hardware-key bar. Uses "computer" wording throughout (#948).</p>
       </div>
-      <span class="doc-tag flag">Flagged default: R12 Presets editor cut</span>
+      <span class="doc-tag">R12 Approved &amp; Cut</span>
     </div>
 
     <div class="grid-2">
@@ -1157,7 +1186,7 @@
         </div>
         <ul class="notes">
           <li><strong>R4 &amp; R5 kept, zero SDK bloat:</strong> Diagnostics &amp; OTLP collector live cleanly in one sub-screen powered by native `AnnexOTLPJSON` (no OpenTelemetry SDK).</li>
-          <li><strong>Flagged default (R12):</strong> Read-only Provider Quota stays prominent (pairs with R10); Helper Presets editor stays on the computer unless you ask to keep it.</li>
+          <li><strong>R12 cut (Usage view-only):</strong> Read-only Provider Quota stays prominent (pairs with R10); the Helper Presets editor has been removed from Go.</li>
         </ul>
       </div>
 
@@ -1393,6 +1422,20 @@
     const btn = e.target.closest('.type-btn');
     if (btn) showPreview(btn.dataset.pv);
   });
+  // Interactive Dispatcher behaviour control (Light / Standard / Thorough — non-pill segmented control)
+  const behaviorCtrl = document.getElementById('dispatcherBehavior');
+  if (behaviorCtrl) {
+    behaviorCtrl.addEventListener('click', (e) => {
+      const opt = e.target.closest('.seg-opt');
+      if (!opt) return;
+      behaviorCtrl.querySelectorAll('.seg-opt').forEach(b => {
+        const active = b === opt;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    });
+  }
+
   showPreview('html');
 </script>
 </body>
