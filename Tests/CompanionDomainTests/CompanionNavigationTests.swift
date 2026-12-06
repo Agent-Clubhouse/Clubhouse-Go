@@ -88,11 +88,10 @@ import ClubhouseTransport
             (.needsYou, .init(screen: .dispatcher, control: .needsYouTab)),
             (.search, .init(screen: .needsYou, control: .searchTab)),
             (.home, .init(screen: .search, control: .homeTab)),
-            (.agents, .init(screen: .home, control: .searchTab)),
         ]
         for (tab, expected) in switches {
             #expect(navigation.selectFromTabBar(tab) == expected)
-            #expect(navigation.tab == tab.destination)
+            #expect(navigation.tab == tab)
             #expect(navigation.selectFromTabBar(tab) == nil, "An active-tab tap is not another switch")
         }
         navigation.select(.needsYou) // Programmatic navigation changes state without returning an intent.
@@ -106,13 +105,12 @@ import ClubhouseTransport
         for connection in [CompanionConnection.connected, .offline, .connecting, .reconnecting, .synchronizing, .failed("lost")] {
             var navigation = CompanionNavigation(lastTab: .dispatcher)
             navigation.update(hosts: [host(connection: connection)])
-            #expect(navigation.tabs == [.home, .dispatcher, .needsYou, .search])
+            #expect(navigation.tabs == [.home, .needsYou, .search] && navigation.hasDispatcher)
         }
         var navigation = CompanionNavigation(lastTab: .dispatcher)
         navigation.update(hosts: [host(enabled: false)])
-        #expect(navigation.tabs == [.home, .needsYou, .search])
+        #expect(navigation.tabs == [.home, .needsYou, .search] && !navigation.hasDispatcher)
         #expect(navigation.tab == .home)
-
     }
 
     @Test func launchRestoresEveryTabAndOnlyResolvesDispatchBeforeInteraction() {
@@ -120,10 +118,10 @@ import ClubhouseTransport
         for lastTab in CompanionTab.allCases {
             var navigation = CompanionNavigation(lastTab: lastTab)
             navigation.update(hosts: [])
-            #expect(navigation.tab == (lastTab == .dispatcher ? .home : lastTab.destination))
+            #expect(navigation.tab == (lastTab == .dispatcher ? .home : lastTab))
             navigation.update(hosts: [host()])
-            #expect(navigation.tab == lastTab.destination)
-            navigation.select(.agents)
+            #expect(navigation.tab == lastTab)
+            navigation.select(.search)
             navigation.update(hosts: [host(connection: .offline)])
             navigation.update(hosts: [host()])
             #expect(navigation.tab == .search)
@@ -163,8 +161,8 @@ import ClubhouseTransport
         navigation.update(hosts: [connecting])
         #expect(navigation.tab == .dispatcher && navigation.dispatcherDesktops.count == 1)
         navigation.update(hosts: [host(enabled: false)])
-        #expect(navigation.tab == .home && !navigation.tabs.contains(.dispatcher))
-        navigation.select(.agents)
+        #expect(navigation.tab == .home && !navigation.hasDispatcher)
+        navigation.select(.search)
         navigation.update(hosts: [host(enabled: false)])
         #expect(navigation.tab == .search)
     }
@@ -248,7 +246,7 @@ import ClubhouseTransport
         navigation.update(hosts: [host()])
         let dispatcher = try #require(host().dispatcher?.agent?.id)
         let worker = CompanionTarget(hostID: "mac", projectID: "p", agentID: "worker")
-        for tab in [CompanionTab.home, .needsYou, .agents, .search, .dispatcher] {
+        for tab in [CompanionTab.home, .needsYou, .search, .dispatcher] {
             navigation.select(tab)
             navigation.paths[.home] = [.agent(worker), .agent(dispatcher)]
             navigation.paths[.search] = [.agent(dispatcher)]
@@ -275,7 +273,7 @@ import ClubhouseTransport
         #expect(navigation.dispatcherDesktops.map(\.id) == ["b"])
         navigation.select(.dispatcher)
         navigation.retainPairedDesktops([])
-        #expect(navigation.tab == .home && !navigation.tabs.contains(.dispatcher))
+        #expect(navigation.tab == .home && !navigation.hasDispatcher)
     }
 
     @Test func aLoadingDispatcherDoesNotRemoveProjectPagesFromOtherStacks() {
@@ -353,9 +351,9 @@ import ClubhouseTransport
         for tab in CompanionTab.allCases {
             preferences.lastTab = tab
             let restored = CompanionPreferences(defaults: defaults)
-            #expect(restored.lastTab == tab.destination && restored.dispatcherDesktops == preferences.dispatcherDesktops)
-            #expect(CompanionNavigation(lastTab: restored.lastTab, cached: restored.dispatcherDesktops).tab == tab.destination)
-            #expect(defaults.string(forKey: "companion.lastTab") == tab.destination.rawValue)
+            #expect(restored.lastTab == tab && restored.dispatcherDesktops == preferences.dispatcherDesktops)
+            #expect(CompanionNavigation(lastTab: restored.lastTab, cached: restored.dispatcherDesktops).tab == tab)
+            #expect(defaults.string(forKey: "companion.lastTab") == tab.rawValue)
         }
         defaults.set("unknown-future-tab", forKey: "companion.lastTab")
         #expect(CompanionPreferences(defaults: defaults).lastTab == .home)
@@ -363,15 +361,21 @@ import ClubhouseTransport
         #expect(CompanionPreferences(defaults: defaults).dispatcherDesktops == [])
     }
 
-    @Test func legacyAgentsNavigationUsesSearchAndItsStack() {
+    @MainActor @Test func savedAgentsNavigationMigratesToSearchAndItsStack() throws {
+        let name = "agents-migration-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("agents", forKey: "companion.lastTab")
+        let preferences = CompanionPreferences(defaults: defaults)
         let target = CompanionTarget(hostID: "mac", projectID: "project", agentID: "worker")
-        var navigation = CompanionNavigation(lastTab: .agents)
-        #expect(navigation.tab == .search && !navigation.tabs.contains(.agents))
+        var navigation = CompanionNavigation(lastTab: preferences.lastTab)
+        #expect(navigation.tab == .search && navigation.tabs == [.home, .needsYou, .search])
         navigation.select(.home)
-        navigation.select(.agents)
-        navigation.setPath([.agent(target)], for: .agents, hosts: [])
+        navigation.select(.search)
+        navigation.setPath([.agent(target)], for: .search, hosts: [])
         #expect(navigation.tab == .search && navigation.visibleAgent == target)
-        #expect(navigation.paths[.search] == [.agent(target)] && navigation.paths[.agents] == nil)
+        #expect(navigation.paths[.search] == [.agent(target)])
+        #expect(CompanionTab(rawValue: "agents") == nil, "Only the stored preference migration accepts the retired name")
     }
 
     @MainActor @Test func recentAgentsKeepTheLastThreeDistinctOpenedAcrossLaunches() throws {
