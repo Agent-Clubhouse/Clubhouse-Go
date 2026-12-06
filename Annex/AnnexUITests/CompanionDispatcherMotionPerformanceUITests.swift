@@ -11,9 +11,14 @@ import XCTest
         if XCUIDevice.shared.orientation != .portrait { XCUIDevice.shared.orientation = .portrait }
     }
 
+    private func application() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home", "--companion-preview-long-reply"]
+        return app
+    }
+
     private func sample(_ app: XCUIApplication) {
         if app.state != .notRunning { app.terminate() }
-        app.launchArguments = ["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home", "--companion-preview-long-reply"]
         app.launch()
         let launch = app.buttons["companion-dispatcher-launch"]
         XCTAssertTrue(launch.waitForExistence(timeout: 15))
@@ -22,14 +27,15 @@ import XCTest
 
     private func cycle(_ app: XCUIApplication, screenshots: Bool = false) {
         let launch = app.buttons["companion-dispatcher-launch"]
-        XCTAssertGreaterThanOrEqual(launch.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(launch.frame.height, 44)
+        // Native transforms can round 44pt down by one representable CGFloat; no pixel tolerance.
+        XCTAssertGreaterThanOrEqual(launch.frame.width.nextUp, 44)
+        XCTAssertGreaterThanOrEqual(launch.frame.height.nextUp, 44)
         launch.tap()
         let close = app.buttons["companion-dispatcher-close"]
         XCTAssertTrue(close.waitForExistence(timeout: 10))
         XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        XCTAssertGreaterThanOrEqual(close.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(close.frame.width.nextUp, 44)
+        XCTAssertGreaterThanOrEqual(close.frame.height.nextUp, 44)
         XCTAssertFalse(app.tabBars.firstMatch.isHittable)
         if screenshots {
             let image = XCTAttachment(screenshot: app.screenshot())
@@ -52,13 +58,13 @@ import XCTest
     }
 
     func testDispatcherReferenceScreenshots() {
-        let app = XCUIApplication()
+        let app = application()
         sample(app)
         cycle(app, screenshots: true)
     }
 
     func testWarmDispatcherOpenAndCloseMotion() {
-        let app = XCUIApplication()
+        let app = application()
         sample(app)
         cycle(app) // Warm the retained hosting graph and its transcript outside measurement.
         let options = XCTMeasureOptions()
@@ -67,7 +73,7 @@ import XCTest
     }
 
     func testColdDispatcherOpenAndCloseMotion() {
-        let app = XCUIApplication()
+        let app = application()
         let options = XCTMeasureOptions()
         options.iterationCount = 5
         options.invocationOptions = [.manuallyStart, .manuallyStop]
