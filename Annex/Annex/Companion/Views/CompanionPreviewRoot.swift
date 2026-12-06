@@ -73,9 +73,6 @@ struct CompanionPreviewRoot: View {
             // `--companion-preview-dark` / `-light`: that appearance for this launch only. Changing the simulator's
             // appearance from a UI test doesn't reliably reach the app on every runtime.
             normalPreview.preferredColorScheme(Self.forcedColorScheme)
-                .transformEnvironment(\.accessibilityReduceMotion) { value in
-                    if ProcessInfo.processInfo.arguments.contains("--companion-preview-reduce-motion") { value = true }
-                }
         }
     }
 

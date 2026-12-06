@@ -114,7 +114,7 @@ struct CompanionRootView: View {
         .overlay {
             if navigation.hasDispatcher {
                 CompanionDispatcherPresentation(content: AnyView(rootActions(dispatcherContent)),
-                    presented: navigation.isDispatcherPresented, reduceMotion: reduceMotion,
+                    presented: navigation.isDispatcherPresented, reduceMotion: dispatcherReduceMotion,
                     ready: dispatcherPresentationReady, active: scenePhase == .active,
                     canDismiss: (navigation.paths[.dispatcher] ?? []).isEmpty,
                     interactionID: navigation.dispatcherHostID, close: dismissDispatcherFromGesture)
@@ -279,7 +279,6 @@ struct CompanionRootView: View {
         .environment(\.scenePhase, scenePhase)
         .environment(\.dynamicTypeSize, dynamicTypeSize)
         .environment(\.layoutDirection, layoutDirection)
-        .environment(\.accessibilityReduceMotion, reduceMotion)
         .companionTheme(preferences.sharedTheme(hosts: store.hosts))
         .environment(\.companionHelperLabels, Dictionary(uniqueKeysWithValues: store.hosts.map { ($0.id, $0.helperRoutingLabels) }))
         .environment(\.companionOpenAgent) { target in open(target) }
@@ -292,6 +291,12 @@ struct CompanionRootView: View {
         .environment(\.companionTerminal, .init(availability: { [store] in store.terminalAvailability($0) }, open: { terminal = $0 }))
     }
 
+    private var dispatcherReduceMotion: Bool {
+        #if DEBUG
+        if isPreview, ProcessInfo.processInfo.arguments.contains("--companion-preview-reduce-motion") { return true }
+        #endif
+        return reduceMotion
+    }
     private var dispatcherBadge: Int { store.dispatcherNeedsYouCount + navigation.dispatcherReplies.unreadHostIDs.count }
     private var dispatcherVisibleHostID: String? {
         scenePhase == .active && navigation.isDispatcherPresented && (navigation.paths[.dispatcher] ?? []).isEmpty ? navigation.dispatcherHostID : nil
