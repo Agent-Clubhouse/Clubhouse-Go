@@ -499,7 +499,11 @@ private struct CompanionFloatingSurface<S: Shape>: ViewModifier {
     @Environment(\.companionPalette) private var palette
     func body(content: Content) -> some View {
         content
-            .glassEffect(CompanionFloatingGlass.recipe(palette: palette, interactive: interactive), in: shape)
+            .background {
+                shape.fill(.clear)
+                    .glassEffect(CompanionFloatingGlass.recipe(palette: palette, interactive: interactive), in: shape)
+            }
+            .contentShape(shape)
             .environment(\.colorScheme, palette.isDark ? .dark : .light)
     }
 }

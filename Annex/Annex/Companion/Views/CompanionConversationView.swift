@@ -38,6 +38,7 @@ struct CompanionConversationView: View, Equatable {
     @State private var composerDismissals = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionOpenAgent) private var openAgent
     @Environment(\.companionOpenDispatcher) private var openDispatcher
@@ -199,7 +200,7 @@ struct CompanionConversationView: View, Equatable {
                     VStack(spacing: 0) { otherAgentBanner }
                         .frame(maxWidth: .infinity)
                 }
-                .padding(.top, Self.headerPillClearance)
+                .padding(.top, verticalSizeClass == .compact ? 0 : Self.headerPillClearance)
             }
         }
         }
