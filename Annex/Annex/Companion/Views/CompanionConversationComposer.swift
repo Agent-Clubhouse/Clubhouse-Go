@@ -59,7 +59,7 @@ struct CompanionConversationComposer: View {
     @ScaledMetric(relativeTo: .body) private var composerLineHeight: CGFloat = 24
 
     private var target: CompanionTarget { agent.id }
-    private var conversation: CompanionConversation { store.conversation(for: target) }
+    private var conversation: CompanionConversationChrome { store.conversationChrome(for: target) }
     private var connection: CompanionConnection { store.host(for: target)?.connection ?? .offline }
     private var isAsleep: Bool { agent.capabilities.contains(.wake) && (agent.status == .sleeping || agent.status == .stopped) }
     private var attachmentLimits: CompanionAttachmentLimits? { store.attachmentLimits(for: target) }
@@ -75,7 +75,7 @@ struct CompanionConversationComposer: View {
     private var composerText: Binding<String> {
         Binding(get: { draft.wrappedValue }, set: { text in
             // SwiftUI can invoke the setter twice with the same value for one native edit.
-            if text != draft.wrappedValue { CompanionChatPerformance.edit(target: target, messageCount: conversation.items.count) }
+            if text != draft.wrappedValue { CompanionChatPerformance.edit(target: target, messageCount: conversation.itemCount) }
             #if DEBUG
             if CompanionImagePaste.tracesPreviewTyping {
                 print("COMPOSER_BINDING length=\(text.utf16.count) focused=\(composerFocused)")
@@ -99,6 +99,9 @@ struct CompanionConversationComposer: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordChrome?(.composer, target)
+        #endif
         let caretToken = caretSlashToken
         let matches = slashMatches(for: composerFocused ? caretToken : nil)
         let layout = composerLayout(showsSlashMenu: !matches.isEmpty)
@@ -644,7 +647,7 @@ struct CompanionConversationComposer: View {
     }
 
     /// Only for a transcript already on screen: a first load has its own indicator in the transcript.
-    private var isShowingRefresh: Bool { showRefreshing && conversation.isLoading && !conversation.items.isEmpty }
+    private var isShowingRefresh: Bool { showRefreshing && conversation.isLoading && conversation.itemCount > 0 }
 
     private var composerCaptionText: String? {
         if !connection.canOperate { return "Draft saved while you reconnect" }
@@ -764,8 +767,8 @@ struct CompanionComposerApprovalReviewSheet: View {
         guard let selection, selection.target == target else { return nil }
         if let presentation = selection.presentation,
            store.host(for: target)?.controlEpoch != presentation.epoch
-            || store.conversation(for: target).sessionID != presentation.sessionID { return nil }
-        return store.conversation(for: target).items.lazy.compactMap { item -> CompanionApproval? in
+            || store.conversationChrome(for: target).sessionID != presentation.sessionID { return nil }
+        return store.conversationChrome(for: target).decisionItems.lazy.compactMap { item -> CompanionApproval? in
             if case .approval(let approval) = item, approval.id == selection.approvalID { return approval }
             return nil
         }.first
@@ -775,8 +778,8 @@ struct CompanionComposerApprovalReviewSheet: View {
         guard let selection, selection.target == target else { return nil }
         if let presentation = selection.presentation {
             guard store.host(for: target)?.controlEpoch == presentation.epoch,
-                  store.conversation(for: target).sessionID == presentation.sessionID else { return nil }
-            return store.conversation(for: target).items.compactMap { item -> CompanionPendingDecision? in
+                  store.conversationChrome(for: target).sessionID == presentation.sessionID else { return nil }
+            return store.conversationChrome(for: target).decisionItems.compactMap { item -> CompanionPendingDecision? in
                 switch item {
                 case .approval(let approval): .approval(approval)
                 case .question(let question): .question(question)
@@ -789,7 +792,7 @@ struct CompanionComposerApprovalReviewSheet: View {
 
     func queuePosition(at date: Date) -> String? {
         guard let approval = currentApproval else { return nil }
-        return CompanionChatActivity.queuePosition(of: approval, in: store.conversation(for: target).items, at: date)
+        return CompanionChatActivity.queuePosition(of: approval, in: store.conversationChrome(for: target).decisionItems, at: date)
     }
 
     var canRespond: Bool {

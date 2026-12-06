@@ -97,7 +97,7 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
 
     private var hasGrantRequests: Bool { !store.grantRequests(for: target).isEmpty }
     private var hasPendingDecisions: Bool {
-        !CompanionPendingDecision.pending(in: store.conversation(for: target).items).isEmpty
+        !CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems).isEmpty
     }
 
     /// Measure only minimum Review controls, never the currently chosen full request rows.
