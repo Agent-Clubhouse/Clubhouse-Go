@@ -2,6 +2,7 @@
   "schema": 2,
   "kind": "whole-file Store/projector/value closure; Darwin services stay on Mac",
   "sources": [
+    "Annex/Annex/Companion/Domain/CompanionAgentBufferPresentation.swift",
     "Annex/Annex/Companion/Domain/CompanionAgentDetails.swift",
     "Annex/Annex/Companion/Domain/CompanionAgentFace.swift",
     "Annex/Annex/Companion/Domain/CompanionAgentSettings.swift",
@@ -19,6 +20,7 @@
     "Annex/Annex/Companion/Domain/CompanionComposerReturnKey.swift",
     "Annex/Annex/Companion/Domain/CompanionComposerSelection.swift",
     "Annex/Annex/Companion/Domain/CompanionContent.swift",
+    "Annex/Annex/Companion/Domain/CompanionContentLineTarget.swift",
     "Annex/Annex/Companion/Domain/CompanionConversationState.swift",
     "Annex/Annex/Companion/Domain/CompanionDecisionChatJump.swift",
     "Annex/Annex/Companion/Domain/CompanionDecisionQueue.swift",

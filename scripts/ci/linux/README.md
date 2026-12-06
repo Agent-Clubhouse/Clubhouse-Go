@@ -1,6 +1,6 @@
 # Required Linux package tests and the Mac remainder
 
-CI builds byte-identical whole files listed in `scope.json`: 73 Domain files,
+CI builds byte-identical whole files listed in `scope.json`: 75 Domain files,
 30 Transport files and 23 Adapter files. UIKit-gated fixtures and Darwin-only
 localized presentation methods provide no Linux runtime coverage. The selected
 54 Domain and 18 Transport test/helper files contain 573 test declarations;
