@@ -508,6 +508,37 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         }
     }
 
+    @Test func aConnectionLostDuringWakeHistoryCannotSendAndKeepsTheRefusalVisible() async {
+        let service = ProjectPageService()
+        service.holdHistory = true
+        let (store, target) = wakeStore(service)
+        store.setDraft("Original draft", for: target)
+        var calls = service.historyCalls.stream.makeAsyncIterator()
+        let wake = Task { await store.wake(target, message: "Separate wake") }
+        await calls.next()
+        let agent = store.agent(for: target)!
+        store.apply(.hosts([host([agent], connection: .offline)]))
+        service.historyReply?.resume(returning: .init(items: []))
+        await wake.value
+        #expect(store.selection == target)
+        #expect(store.drafts[target] == "Original draft")
+        #expect(service.sent.isEmpty)
+        #expect(store.operationErrors[target]?.contains("Reconnect to your computer") == true)
+    }
+
+    @Test func wakeRechecksTheFreshHistoryCapabilitiesAndNamesUnsupportedMessages() async {
+        let service = ProjectPageService()
+        service.historyValue.capabilities = [.wake]
+        let (store, target) = wakeStore(service)
+        store.setDraft("Original draft", for: target)
+        await store.wake(target, message: "Separate wake")
+        #expect(store.selection == target)
+        #expect(store.drafts[target] == "Original draft")
+        #expect(service.sent.isEmpty)
+        #expect(store.operationErrors[target]?.contains("doesn't support messages") == true)
+        #expect(store.operationErrors[target]?.contains("try again") == false)
+    }
+
     @Test func changesNeedAConnectedDesktop() async throws {
         let service = ProjectPageService()
         let store = CompanionStore(service: service)

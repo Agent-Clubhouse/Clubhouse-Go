@@ -2198,18 +2198,26 @@ import Observation
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isShutDown, !Task.isCancelled else { return }
         guard host(for: target)?.connection.canOperate == true else {
+            if agent(for: target) != nil { selection = target }
             operationErrors[target] = "Wake message wasn't sent. Reconnect to your computer and try again."
             return
         }
+        // Own the needed read before opening: selection's observer must not start a
+        // background reload that this action cannot await. A pre-existing read stays external.
+        let current = conversation(for: target)
+        let owner: HistoryLoadOwner? = !current.isLoading && (!current.isLoaded || current.requiresResync) ? beginLoad(target) : nil
         selection = target
-        await load(target)
+        if let owner { await finishLoad(target, owner: owner) }
         guard !isShutDown, !Task.isCancelled else { return }
         guard canSend(target) else {
             let conversation = conversation(for: target)
             if let error = conversation.error { operationErrors[target] = "Wake message wasn't sent because conversation history couldn't be loaded: \(error)" }
+            else if host(for: target)?.connection.canOperate != true { operationErrors[target] = "Wake message wasn't sent. Reconnect to your computer and try again." }
             else if conversation.isLoading { operationErrors[target] = "Wake message wasn't sent because history is still loading. Try again when it finishes." }
             else if conversation.requiresResync { operationErrors[target] = "Wake message wasn't sent because the conversation needs to refresh. Try again after it refreshes." }
-            else { operationErrors[target] = "Wake message wasn't sent. This agent isn't ready to receive a message; check the connection and current action, then try again." }
+            else if !canOperate(target) || pendingCommands.contains(target) { operationErrors[target] = "Wake message wasn't sent. Wait for the current action to finish before trying again." }
+            else if agent(for: target) == nil { operationErrors[target] = "Wake message wasn't sent because this agent is no longer available." }
+            else { operationErrors[target] = "Wake message wasn't sent. This agent doesn't support messages from your device. Open it on your computer." }
             return
         }
         // This action owns a separate text-only message. The composer's draft, images and
