@@ -4,7 +4,7 @@ import ClubhouseTransport
 #endif
 
 /// Shared wire-value decoding, independent of connection and image ownership.
-enum CompanionTimestamp {
+nonisolated enum CompanionTimestamp {
     /// Desktop timestamps are milliseconds since 1970, or ISO 8601 strings. Zero means unknown.
     static func date(from value: AnnexJSON) -> Date? {
         switch value {
@@ -18,7 +18,7 @@ enum CompanionTimestamp {
 
 extension CompanionContentRoots {
     /// Each snapshot replaces content eligibility hints, including archived snapshots.
-    static func from(snapshot: AnnexJSON, windows: Bool) -> Self {
+    nonisolated static func from(snapshot: AnnexJSON, windows: Bool) -> Self {
         .init(paths: snapshot["contentRoots"].arrayValue.prefix(16).compactMap { $0.string.flatMap { $0.isEmpty ? nil : $0 } },
               windows: windows, anyPath: snapshot["contentAnyPath"].boolValue)
     }
