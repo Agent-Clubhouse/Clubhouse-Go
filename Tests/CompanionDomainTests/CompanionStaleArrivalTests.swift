@@ -122,6 +122,28 @@ import Testing
         #expect(history.items.map(\.id) == ["message:saved"])
     }
 
+    @Test func aRetiredSessionIsIgnoredWhileCurrentHistoryIsHeld() async throws {
+        let h = try await Harness.start()
+        defer { h.stop() }
+        try await h.loadSession()
+        let current = Harness.chatSnapshot(session: "s2")
+        try await h.loadSession(current)
+        await h.transport.holdNextRead("chat", returning: current)
+        let loading = Task { try await h.service.history(for: h.target) }
+        try await h.waitUntil { await h.transport.isReadPaused("chat") }
+        await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string("agent"), "event": Harness.chatEvent("s1", sequence: 999,
+                type: "session_ended", data: ["reason": .string("idle_timeout")])
+        ]), seq: 100, epoch: "epoch")))
+        // This connection report drains after the late event, including the history buffer path.
+        await h.transport.emit(.connection(.connecting))
+        try await h.waitUntil { h.host?.connection == .connecting }
+        await h.transport.resumeRead("chat")
+        let result = try await loading.value
+        #expect(result.sessionID == "s2")
+        #expect(result.items.map(\.id) == ["message:hello"])
+    }
+
     private func snapshot(sequence: Int64, includeNewProject: Bool, epoch: String = "epoch") -> AnnexTransportEvent {
         var projects: [AnnexJSON] = [.object(["id": .string("project"), "name": .string("Project")])]
         var agents: [String: AnnexJSON] = ["project": .array([.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("idle")])])]
