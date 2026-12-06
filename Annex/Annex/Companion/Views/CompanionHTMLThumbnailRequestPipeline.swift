@@ -34,6 +34,10 @@ import SwiftUI
             }
         }
         guard !Task.isCancelled, isCurrent(), state.wrappedValue.owns(operation) else { return nil }
+        // Timeout, admission pressure and failed reads are transient. Leave no ready record:
+        // the existing task ends quietly, and a later visibility appearance can request again.
+        // Over-cap and rejected sources remain cached to avoid fetching them repeatedly.
+        guard result.status != .failed else { return nil }
         state.wrappedValue.finish(operation, result: result)
         return result.snapshot
     }

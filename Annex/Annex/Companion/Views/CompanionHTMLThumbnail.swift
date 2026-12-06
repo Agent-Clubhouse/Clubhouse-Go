@@ -28,15 +28,17 @@ import CryptoKit
     static func render(path: String, source: String, dark: Bool, timeout: TimeInterval = 4, queueTimeout: TimeInterval = 12,
                        afterAdmission: @MainActor (CompanionHTMLSandbox.Coordinator) async -> Void = { _ in },
                        afterSnapshot: @MainActor () async -> Void = {}) async -> Data? {
-        guard source.utf8.count <= maximumSourceBytes, timeout > 0 else { return nil }
+        guard source.utf8.count <= maximumSourceBytes, timeout > 0, queueTimeout > 0 else { return nil }
         let key = key(path: path, source: source, dark: dark)
         if let hit = cache[key] { remember(hit, for: key); return hit }
-        let deadline = Date().addingTimeInterval(timeout)
+        // Admission is bounded separately; other cards do not spend this card's execution budget.
+        let queueDeadline = Date().addingTimeInterval(queueTimeout)
         while active != nil {
-            guard !Task.isCancelled, Date() < deadline else { return nil }
+            guard !Task.isCancelled, Date() < queueDeadline else { return nil }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
-        guard !Task.isCancelled, Date() < deadline, foregroundCoordinator?.retired != false else { return nil }
+        guard !Task.isCancelled, Date() < queueDeadline, foregroundCoordinator?.retired != false else { return nil }
+        let deadline = Date().addingTimeInterval(timeout)
         // Recheck after admission: another visible card may have populated this entry.
         if let hit = cache[key] { remember(hit, for: key); return hit }
         let token = UUID(); active = token
