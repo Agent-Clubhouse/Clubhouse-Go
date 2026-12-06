@@ -1,7 +1,8 @@
 import CryptoKit
 import Framebriar
-import FramebriarUI
+@testable import FramebriarUI
 import ImageIO
+import notify
 import ObjectiveC
 import SwiftUI
 import UIKit
@@ -10,8 +11,9 @@ import UIKit
 /// Launch arguments: --callback (route through `onFeedbackShake`), --offline, --not-enrolled, --no-capture,
 /// --passthrough-window (a non-key overlay like a host's PassthroughWindow), --model-off (the model's
 /// default report diagnostics mode), --override-on (the first composer passes `.on`), --reenroll-after-open,
-/// --tall-image (the composer gets a very tall screenshot instead of the capture), --fail-first-save (the first
-/// report save throws and writes nothing), --unavailable-secure (the composer is told a secure field stopped capture).
+/// --tall-image (the composer gets a very tall screenshot instead of the capture), --square-image N (a small N-pixel square instead), --fail-first-save (the first
+/// report save throws and writes nothing), --slow-first-save (the first report save takes 6 seconds), --loading-image (the
+/// composer opens as if a picked image is still loading), --unavailable-secure (the composer is told a secure field stopped capture).
 /// The `open-editor` button presents the editor with no composer, as a host's own composer would.
 @MainActor @Observable final class Counters {
     static let shared = Counters()
@@ -28,6 +30,8 @@ import UIKit
     var deliveredInks = ""
     var reportsPosted = 0
     var reportsWithMedia = 0
+    var attachmentProbe = "0 none"
+    var attachmentProbes = 0
 }
 
 func sha(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
@@ -66,10 +70,12 @@ final class MemoryEnrollment: EnrollmentStore, @unchecked Sendable {
     func save(_ record: EnrollmentRecord, scope: String) throws { lock.withLock { self.record = record } }
 }
 final class MemoryQueue: FeedbackStore, @unchecked Sendable {
-    private let lock = NSLock(); private var items: [QueuedFeedback] = []; private var failNext = false
+    private let lock = NSLock(); private var items: [QueuedFeedback] = []; private var failNext = false; private var slowNext = false
     func failNextSave() { lock.withLock { failNext = true } }
+    func slowNextSave() { lock.withLock { slowNext = true } }
     func load(scope: String) throws -> [QueuedFeedback] { lock.withLock { items } }
     func save(_ items: [QueuedFeedback], scope: String) throws {
+        if lock.withLock({ let slow = slowNext; slowNext = false; return slow }) { Thread.sleep(forTimeInterval: 6) }
         try lock.withLock {
             if failNext { failNext = false; throw FramebriarError.storage }
             self.items = items
@@ -109,6 +115,7 @@ final class FakeTransport: HTTPTransport, @unchecked Sendable {
     await client.resume()
     if enrolled { try await client.connect(invitation: String(repeating: "i", count: 43)) }
     if ProcessInfo.processInfo.arguments.contains("--fail-first-save") { queue.failNextSave() }
+    if ProcessInfo.processInfo.arguments.contains("--slow-first-save") { queue.slowNextSave() }
     let model = FeedbackModel(client: client, diagnosticsProvider: {
         FeedbackDiagnostics(windowStart: Date() - 60, windowEnd: Date(), entries: [
             .init(at: Date() - 2, level: .warn, ns: "transport", event: "connect.failed", attrs: ["failure": "timeout", "attempt": 1]),
@@ -134,6 +141,45 @@ enum ChainProbe {
         let implementation = imp_implementationWithBlock(block)
         if !class_addMethod(UIApplication.self, selector, implementation, method_getTypeEncoding(method)) { method_setImplementation(method, implementation) }
     }()
+}
+
+/// What VoiceOver and Switch Control call, which XCUITest can't: it only taps coordinates. A UI test posts one of these
+/// notifications, and the app finds the element in its own accessibility tree. XCUITest's queries keep the tree built.
+enum AccessibilityProbe {
+    static let installed: Void = {
+        var token: Int32 = 0
+        notify_register_dispatch("dev.framebriar.harness.activate-attachment", &token, .main) { _ in
+            MainActor.assumeIsolated { _ = attachment()?.accessibilityActivate() }
+        }
+        // What the row really exposes, for a test to read: a guard in the action would hide one that shouldn't exist.
+        notify_register_dispatch("dev.framebriar.harness.inspect-attachment", &token, .main) { _ in
+            MainActor.assumeIsolated {
+                Counters.shared.attachmentProbes += 1
+                let found = attachment()
+                let state = found.map { "found \($0.accessibilityTraits.contains(.button) ? "button" : "plain") actions:\(($0.accessibilityCustomActions ?? []).map(\.name).joined(separator: ","))" } ?? "missing"
+                Counters.shared.attachmentProbe = "\(Counters.shared.attachmentProbes) \(state)"
+            }
+        }
+        notify_register_dispatch("dev.framebriar.harness.named-action-attachment", &token, .main) { _ in
+            MainActor.assumeIsolated {
+                guard let action = attachment()?.accessibilityCustomActions?.first(where: { $0.name == "Zoom and mark up" }) else { return }
+                _ = action.actionHandler?(action)
+            }
+        }
+    }()
+    @MainActor private static func attachment() -> NSObject? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).lazy.compactMap { find(in: $0) }.first
+    }
+    @MainActor private static func find(in root: NSObject) -> NSObject? {
+        if root.accessibilityLabel == "Attached screenshot" { return root }
+        for child in root.accessibilityElements ?? [] {
+            if let child = child as? NSObject, let found = find(in: child) { return found }
+        }
+        for subview in (root as? UIView)?.subviews ?? [] {
+            if let found = find(in: subview) { return found }
+        }
+        return nil
+    }
 }
 
 /// A non-key overlay window, overriding the same things as Clubhouse Go's PassthroughWindow.
@@ -174,6 +220,7 @@ struct CounterStrip: View {
             Text(verbatim: counters.deliveredInks).accessibilityIdentifier("delivered-inks")
             Text(verbatim: "\(counters.reportsPosted)").accessibilityIdentifier("reports-posted")
             Text(verbatim: "\(counters.reportsWithMedia)").accessibilityIdentifier("reports-with-media")
+            Text(verbatim: counters.attachmentProbe).accessibilityIdentifier("attachment-probe")
         }.font(.caption2)
     }
 }
@@ -227,6 +274,15 @@ struct RootView: View {
         .fullScreenCover(isPresented: $showEditor) {
             if let png = tallImage() {
                 FeedbackScreenshotEditor(png: png, onDone: { _ in showEditor = false }, onCancel: { showEditor = false })
+                    .tint(ProcessInfo.processInfo.arguments.contains("--editor-black-tint") ? Color.black : nil) // Hostile regression fixture tint.
+                    .preferredColorScheme(ProcessInfo.processInfo.arguments.contains("--editor-dark") ? .dark : ProcessInfo.processInfo.arguments.contains("--editor-light") ? .light : nil)
+                    .onAppear {
+                        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+                            for window in scene.windows {
+                                window.traitOverrides.accessibilityContrast = ProcessInfo.processInfo.arguments.contains("--editor-high-contrast") ? .high : .normal
+                            }
+                        }
+                    }
             }
         }
         return Group {
@@ -257,6 +313,21 @@ struct RootView: View {
     return context.makeImage().flatMap { ShakeScreenshot.encodePNG($0) }
 }
 
+/// A small square with a checker pattern, to test zoom on an image smaller than the screen. Side from `--square-image N`.
+@MainActor func squareImage(side: Int) -> Data? {
+    guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+    context.setFillColor(CGColor(srgbRed: 0.2, green: 0.5, blue: 0.9, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+    context.setFillColor(CGColor(srgbRed: 0.95, green: 0.8, blue: 0.2, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: side / 2, height: side / 2))
+    return context.makeImage().flatMap { ShakeScreenshot.encodePNG($0) }
+}
+func squareImageSide() -> Int? {
+    let arguments = ProcessInfo.processInfo.arguments
+    return arguments.firstIndex(of: "--square-image").flatMap { arguments.indices.contains($0 + 1) ? Int(arguments[$0 + 1]) : nil }
+}
+
 /// The way a host routes a shake to its own presenter: from `event.window`, reusing `event.screenshotPNG`.
 @MainActor final class HostPresenter {
     private var overrideOn = ProcessInfo.processInfo.arguments.contains("--override-on")
@@ -265,9 +336,10 @@ struct RootView: View {
         overrideOn = false
         var top = event.window.rootViewController
         while let next = top?.presentedViewController { top = next }
+        let view = FeedbackView(model: model, initialScreenshotPNG: ProcessInfo.processInfo.arguments.contains("--tall-image") ? tallImage() : squareImageSide().flatMap(squareImage) ?? event.screenshotPNG, onClose: { [weak top] in top?.dismiss(animated: true) }, reportDiagnostics: reportDiagnostics,
+                                screenshotUnavailable: ProcessInfo.processInfo.arguments.contains("--unavailable-secure") ? .secureField : event.screenshotUnavailable)
         let host = UIHostingController(rootView: NavigationStack {
-            FeedbackView(model: model, initialScreenshotPNG: ProcessInfo.processInfo.arguments.contains("--tall-image") ? tallImage() : event.screenshotPNG, onClose: { [weak top] in top?.dismiss(animated: true) }, reportDiagnostics: reportDiagnostics,
-                         screenshotUnavailable: ProcessInfo.processInfo.arguments.contains("--unavailable-secure") ? .secureField : event.screenshotUnavailable)
+            if ProcessInfo.processInfo.arguments.contains("--loading-image") { view.preparingImage() } else { view }
         })
         top?.present(host, animated: true)
         if ProcessInfo.processInfo.arguments.contains("--reenroll-after-open") {
@@ -292,6 +364,7 @@ struct RootView: View {
             }
             .task {
                 _ = ChainProbe.installed
+                _ = AccessibilityProbe.installed
                 if model == nil {
                     model = try? await makeHarnessModel(offline: arguments.contains("--offline"), enrolled: !arguments.contains("--not-enrolled"),
                                                      reportDiagnostics: arguments.contains("--model-off") ? .off : .on)
