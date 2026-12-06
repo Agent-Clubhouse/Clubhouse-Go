@@ -1383,14 +1383,21 @@
         "nestedValueProperties": {},
         "properties": {
           "dropped": "Int",
+          "firstMovedEpoch": "TimeInterval ?",
+          "firstMovementSource": "String ?",
           "frames": "Int",
+          "initialOpacity": "Float",
+          "initialTransform": "CGAffineTransform",
           "kind": "String",
           "link": "weak CADisplayLink ?",
           "maximumGap": "CFTimeInterval",
+          "movingView": "weak UIView ?",
           "ownerID": "ObjectIdentifier",
+          "preparationSeconds": "CFTimeInterval",
           "previous": "CFTimeInterval",
-        "preparationSeconds": "CFTimeInterval",
-          "started": "CFTimeInterval"
+          "probeSetupMS": "Double",
+          "started": "CFTimeInterval",
+          "startedEpoch": "TimeInterval"
         },
         "storageMacros": []
       }

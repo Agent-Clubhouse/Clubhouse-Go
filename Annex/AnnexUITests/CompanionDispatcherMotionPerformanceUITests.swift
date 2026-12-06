@@ -33,8 +33,10 @@ import XCTest
                              "The benchmark opens the native trailing slot, never a similarly named row")
         if captureViews {
             FileHandle.standardOutput.write(Data("DISPATCHER_PROFILE_FIRST_OPEN\n".utf8))
+            Thread.sleep(forTimeInterval: 2) // Let the external CPU sampler attach before the first tap.
         }
         launch.tap()
+        Thread.sleep(forTimeInterval: 1) // Runner-only: no AX snapshots may obstruct the live animation.
         let close = app.buttons["companion-dispatcher-close"]
         XCTAssertTrue(close.waitForExistence(timeout: 10))
         XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
@@ -43,6 +45,7 @@ import XCTest
         XCTAssertFalse(app.tabBars.firstMatch.isHittable)
         if captureViews { capture(app, "First Dispatcher fully open") }
         close.tap()
+        Thread.sleep(forTimeInterval: 1)
         XCTAssertTrue(close.waitForNonExistence(timeout: 10))
         XCTAssertTrue(launch.wait(for: \.isHittable, toEqual: true, timeout: 10))
         if captureViews { capture(app, "First close returned to Home") }

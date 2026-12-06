@@ -426,7 +426,7 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
         guard ProcessInfo.processInfo.arguments.contains("--dispatcher-motion-probe") else { return }
         let key = ObjectIdentifier(owner)
         probes.removeValue(forKey: key)?.finish(expired: true)
-        probes[key] = CompanionDispatcherFrameProbe(dispatcherMotionKind: appearing ? "open" : "close", ownerID: key, preparationSeconds: preparationSeconds)
+        probes[key] = CompanionDispatcherFrameProbe(dispatcherMotionKind: appearing ? "open" : "close", ownerID: key, preparationSeconds: preparationSeconds, movingView: (owner as? CompanionDispatcherPresentationOwner)?.hosting?.view)
     }
     static func expire(_ probe: CompanionDispatcherFrameProbe, key: ObjectIdentifier) {
         guard probes[key] === probe else { return }
@@ -442,7 +442,14 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
     private let kind: String
     private let ownerID: ObjectIdentifier
     private let preparationSeconds: CFTimeInterval
-    private let started: CFTimeInterval = CACurrentMediaTime()
+    private var started: CFTimeInterval = 0
+    private var startedEpoch: TimeInterval = 0
+    private var firstMovedEpoch: TimeInterval?
+    private var firstMovementSource: String?
+    private var probeSetupMS: Double = 0
+    private let initialTransform: CGAffineTransform
+    private let initialOpacity: Float
+    private weak var movingView: UIView?
     private var previous: CFTimeInterval
     private var frames = 0
     private var dropped = 0
@@ -451,8 +458,12 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
     // return edge. finish invalidates that link before releasing the trace registry's ownership.
     private weak var link: CADisplayLink?
 
-    init(dispatcherMotionKind: String, ownerID: ObjectIdentifier, preparationSeconds: CFTimeInterval) {
+    init(dispatcherMotionKind: String, ownerID: ObjectIdentifier, preparationSeconds: CFTimeInterval, movingView: UIView?) {
+        let setupStarted = CACurrentMediaTime()
         kind = dispatcherMotionKind
+        self.movingView = movingView
+        initialTransform = movingView?.transform ?? .identity
+        initialOpacity = movingView?.layer.opacity ?? 0
         self.ownerID = ownerID
         self.preparationSeconds = preparationSeconds
         previous = CACurrentMediaTime()
@@ -461,12 +472,17 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
         displayLink.preferredFramesPerSecond = 60
         link = displayLink
         displayLink.add(to: .main, forMode: .common)
+        // Link registration is instrumentation, not an animation frame. Start after it completes.
+        started = CACurrentMediaTime(); previous = started
+        startedEpoch = Date().timeIntervalSince1970
+        probeSetupMS = (started - setupStarted) * 1_000
     }
     // Only scalars, a String and a weak reference are released here; all invalidation is explicit.
     nonisolated deinit {}
 
     @objc private func tick(_ displayLink: CADisplayLink) {
         sample(at: displayLink.timestamp)
+        observeMovement(source: "displayLink")
         frames += 1
         // Even owner release without a completion cannot leave this opt-in diagnostic ticking.
         // An expired row is rejected by the measurement audit rather than called a complete sample.
@@ -480,17 +496,30 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
         dropped += max(0, Int((gap * 60).rounded()) - 1)
         previous = timestamp
     }
+    private func observeMovement(source: String) {
+        guard firstMovedEpoch == nil, let layer = movingView?.layer.presentation(),
+              layer.affineTransform() != initialTransform || layer.opacity != initialOpacity else { return }
+        firstMovedEpoch = Date().timeIntervalSince1970
+        firstMovementSource = source
+    }
     func finish(expired: Bool = false) {
+        observeMovement(source: "completionUpperBound")
         let ended = CACurrentMediaTime()
         // Include a final main-thread stall even if completion runs before another display callback.
         sample(at: ended)
         link?.invalidate(); link = nil
-        let row: [String: Any] = [
+        var row: [String: Any] = [
             "case": ProcessInfo.processInfo.environment["GO_DISPATCHER_MOTION_CASE"] ?? "unknown",
             "kind": kind, "seconds": ended - started, "callbacks": frames,
             "estimatedDroppedFrames": dropped, "maximumGapMS": maximumGap * 1_000,
-            "requestedFPS": 60, "expired": expired, "prepareLayoutMS": preparationSeconds * 1_000
+            "requestedFPS": 60, "expired": expired, "prepareLayoutMS": preparationSeconds * 1_000,
+            "startedEpochMS": startedEpoch * 1_000, "endedEpochMS": Date().timeIntervalSince1970 * 1_000,
+            "probeSetupMS": probeSetupMS
         ]
+        if let firstMovedEpoch {
+            row["firstMovedEpochMS"] = firstMovedEpoch * 1_000
+            row["firstMovementSource"] = firstMovementSource
+        }
         // Numeric-only synthetic measurements, written after sampling has stopped, outside motion.
         // No host, transcript, draft, identity or other app data enters the file.
         do {
