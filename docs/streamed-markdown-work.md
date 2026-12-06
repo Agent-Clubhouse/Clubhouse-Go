@@ -49,3 +49,9 @@ upsert remains deferred even with no worker acknowledgment. The same frame emits
 the immutable input submitted to the worker, so startup cannot depend on a receipt
 that has not arrived. The exact final receipt clears Responding. Reservations and
 source values are pruned with the visible frame and reset on target/session changes.
+
+Worker receipts are tagged with their target/session scope at publication. Frame
+preparation consumes them only when that scope matches the intent ledger. Changing
+the session therefore fences both old requested IDs and old snapshots synchronously,
+even if the new worker has no requests and never publishes an initial empty value.
+An old binding or a late old-session receipt cannot keep a cold final row pending.

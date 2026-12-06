@@ -37,7 +37,9 @@ nonisolated enum CompanionDeferredMarkdown {
         var scope: CompanionStreamRenderIntent.Scope?
         var value: Presentation = .init()
 
-        func forScope(_ scope: CompanionStreamRenderIntent.Scope) -> Presentation { value }
+        func forScope(_ scope: CompanionStreamRenderIntent.Scope) -> Presentation {
+            self.scope == scope ? value : .init()
+        }
     }
 
     /// Single-owner queue, shared by deterministic work tests and the asynchronous UI driver.
