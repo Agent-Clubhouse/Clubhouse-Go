@@ -56,7 +56,7 @@ struct CompanionMachineStateTests {
         let presentation = remote.presentation(now: now)
         #expect(presentation.menuDetail == "Offline\nCan't reach")
         #expect(presentation.detail == "Offline\nCan't reach from this phone")
-        #expect(presentation.menuDetail?.contains("…") == false && presentation.menuDetail?.contains("...") == false)
+        #expect(presentation.menuDetail.contains("…") == false && presentation.menuDetail.contains("...") == false)
         #expect(CompanionMachineState.connected.presentation(now: now).menuDetail == "Connected")
     }
 
