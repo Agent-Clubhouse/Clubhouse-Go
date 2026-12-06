@@ -260,10 +260,7 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     func isDispatcher(_ target: CompanionTarget) -> Bool {
         target.hostID == id && dispatcher.map { $0.projectID == target.projectID } == true
     }
-    /// A project's name for a caption: the project's, or "Dispatcher" for its agent.
-    func placeName(for target: CompanionTarget) -> String? {
-        isDispatcher(target) ? CompanionDispatcher.name : projects.first { $0.id == target.projectID }?.name
-    }
+
 }
 
 /// The desktop's app-wide Dispatcher (#2533): one durable agent outside every project that coordinates orchestrators.

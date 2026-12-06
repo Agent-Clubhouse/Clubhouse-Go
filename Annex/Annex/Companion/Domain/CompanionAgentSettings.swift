@@ -347,12 +347,6 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
     var modelLabel: String {
         options.models(for: orchestrator.value ?? resolvedOrchestrator, keeping: model.value).first { $0.id == model.value }?.label ?? model.value
     }
-    /// Warn before changing CLI when it would drop a saved session, as on the desktop.
-    func orchestratorChangeWarning(to id: String, agentName: String) -> String? {
-        guard changeStartsNewSession, id != (orchestrator.value ?? resolvedOrchestrator) else { return nil }
-        let cli = options.orchestrator(id)?.displayName ?? id
-        return "\(agentName) starts a new session on \(cli) the next time it wakes. Its current conversation can't move to another CLI."
-    }
     static let lockedHint = "Sleep the agent to change these"
 
     /// An `agent.update` result has no option lists; keep the ones already on screen.

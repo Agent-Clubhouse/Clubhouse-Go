@@ -38,7 +38,7 @@ import Testing
         }
     }
 
-    @Test func cliSessionWarningDefaultsFalseAndUsesTheDesktopSentence() throws {
+    @Test func cliSessionChangeFlagDecodesStrictlyAndDefaultsFalse() throws {
         let original = try ContractFixtures.body("agent-settings.json")
         for (raw, expected) in [(AnnexJSON.bool(true), true), (.bool(false), false), (.null, false), (.string("true"), false)] {
             guard case .object(var body) = original, case .object(var settings)? = body["settings"],
@@ -47,9 +47,6 @@ import Testing
             settings["orchestrator"] = .object(cli); body["settings"] = .object(settings)
             let decoded = try CompanionAgentSettings(json: .object(body))
             #expect(decoded.changeStartsNewSession == expected)
-            #expect(decoded.orchestratorChangeWarning(to: "codex-cli", agentName: "Juniper") == (expected
-                    ? "Juniper starts a new session on Codex the next time it wakes. Its current conversation can't move to another CLI." : nil))
-            #expect(decoded.orchestratorChangeWarning(to: decoded.resolvedOrchestrator, agentName: "Juniper") == nil)
             cli.removeValue(forKey: "changeStartsNewSession")
             settings["orchestrator"] = .object(cli); body["settings"] = .object(settings)
             #expect(try CompanionAgentSettings(json: .object(body)).changeStartsNewSession == false)

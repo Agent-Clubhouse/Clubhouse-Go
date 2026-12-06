@@ -43,7 +43,7 @@ private func strings(_ signals: [AnnexAppTelemetry.Signal]) -> [String] {
 @Test func recordsKeepEventTimesAndReachTheSinkOnlyWhileCapturing() throws {
     let telemetry = AnnexTelemetry()
     let collected = Collected()
-    telemetry.setRecordSink { collected.add($0) }
+    let observer = telemetry.observeRecords { collected.add($0) }
     telemetry.record(.pairing)
     #expect(collected.records.isEmpty) // capture off: nothing recorded, nothing forwarded
     telemetry.setEnabled(true)
@@ -53,14 +53,15 @@ private func strings(_ signals: [AnnexAppTelemetry.Signal]) -> [String] {
     #expect(forwarded.events == ["firstToken", "gap"])
     let offsets = try #require(forwarded.eventOffsetsMs)
     #expect(offsets.count == 2 && offsets.allSatisfy { $0 >= 0 && $0 <= forwarded.durationMs })
-    telemetry.setRecordSink(nil)
+    telemetry.removeRecordObserver(observer)
     telemetry.record(.wake)
     #expect(collected.records.count == 1)
 }
 
 @Test func enrollmentCaptureIsSeparateFromTheUsersChoice() {
+    let testCaptureOwner = UUID()
     let telemetry = AnnexTelemetry()
-    telemetry.setEnrolledCapture(true)
+    telemetry.setEnrolledCapture(true, owner: testCaptureOwner)
     #expect(telemetry.isEnabled && telemetry.capturesForEnrollment)
     telemetry.record(.pairing)
     // Turning Connection diagnostics off keeps capturing for enrolled telemetry, without the old records.
@@ -71,11 +72,11 @@ private func strings(_ signals: [AnnexAppTelemetry.Signal]) -> [String] {
     #expect(telemetry.isEnabled && telemetry.snapshot().records.isEmpty) // clear does not switch capture on or off
     // Disconnecting stops capture and forgets everything.
     telemetry.record(.pairing)
-    telemetry.setEnrolledCapture(false)
+    telemetry.setEnrolledCapture(false, owner: testCaptureOwner)
     #expect(!telemetry.isEnabled && telemetry.snapshot().records.isEmpty && !telemetry.capturesForEnrollment)
     // With the user's own capture on, enrollment changes neither capture nor the retained records.
     telemetry.setEnabled(true); telemetry.record(.pairing)
-    telemetry.setEnrolledCapture(true); telemetry.setEnrolledCapture(false)
+    telemetry.setEnrolledCapture(true, owner: testCaptureOwner); telemetry.setEnrolledCapture(false, owner: testCaptureOwner)
     #expect(telemetry.isEnabled && telemetry.snapshot().records.count == 1)
 }
 

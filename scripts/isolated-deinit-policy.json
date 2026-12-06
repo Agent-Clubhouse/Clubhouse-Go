@@ -150,31 +150,6 @@
         ]
       }
     },
-    "AnnexManualClock": {
-      "policy": "arc_only",
-      "source": "Annex/Annex/Transport/AnnexClock.swift",
-      "reason": "Lock-protected value state and Sendable task continuations; no UIKit ownership.",
-      "surface": {
-        "bases": [
-          "@ unchecked Sendable"
-        ],
-        "nestedValueProperties": {
-          "AnnexManualClock.Sleeper": {
-            "continuation": "CheckedContinuation < Void , Error >",
-            "deadline": "Duration"
-          }
-        },
-        "properties": {
-          "cancelled": "Set < UUID >",
-          "elapsed": "Duration",
-          "lock": "NSLock",
-          "origin": "Date",
-          "sleepers": "[ UUID : Sleeper ]",
-          "waiters": "[ ( count : Int , continuation : CheckedContinuation < Void , Never > ) ]"
-        },
-        "storageMacros": []
-      }
-    },
     "CompanionRuntime": {
       "policy": "main_actor_task",
       "source": "Annex/Annex/Companion/Views/CompanionAppRoot.swift",
@@ -1313,6 +1288,31 @@
         "storageMacros": [
           "@ Observable"
         ]
+      }
+    },
+    "AnnexManualClock": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Transport/AnnexClock.swift",
+      "reason": "Lock-protected value state and Sendable task continuations; no UIKit ownership.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {
+          "AnnexManualClock.Sleeper": {
+            "continuation": "CheckedContinuation < Void , Error >",
+            "deadline": "Duration"
+          }
+        },
+        "properties": {
+          "cancelled": "Set < UUID >",
+          "elapsed": "Duration",
+          "lock": "NSLock",
+          "origin": "Date",
+          "sleepers": "[ UUID : Sleeper ]",
+          "waiters": "[ ( count : Int , continuation : CheckedContinuation < Void , Never > ) ]"
+        },
+        "storageMacros": []
       }
     },
     "CompanionDispatcherPresentationOwner": {

@@ -1,3 +1,4 @@
+import AnnexTestSupport
 import Testing
 import Foundation
 import Security

@@ -53,11 +53,10 @@ struct CompanionMachineStateTests {
     @Test func menuDetailUsesACompleteShortWarningWithoutChangingItsAccessibilityWording() {
         let remote = CompanionDispatcherPresence.Remote(machineId: "remote", machineName: "Mac", label: "Chat on Mac",
                                                          state: "offline", link: .init(state: "paused"))
-        let row = CompanionDispatcherSwitcherRow(id: remote.id, presence: remote)
-        #expect(row.detail == "Offline\nCan't reach")
-        #expect(row.accessibilityLabel == "Chat on Mac, Offline\nCan't reach from this phone")
-        #expect(remote.presentation(now: now).detail == "Offline\nCan't reach from this phone")
-        #expect(row.detail?.contains("…") == false && row.detail?.contains("...") == false)
+        let presentation = remote.presentation(now: now)
+        #expect(presentation.menuDetail == "Offline\nCan't reach")
+        #expect(presentation.detail == "Offline\nCan't reach from this phone")
+        #expect(presentation.menuDetail.contains("…") == false && presentation.menuDetail.contains("...") == false)
         #expect(CompanionMachineState.connected.presentation(now: now).menuDetail == "Connected")
     }
 
