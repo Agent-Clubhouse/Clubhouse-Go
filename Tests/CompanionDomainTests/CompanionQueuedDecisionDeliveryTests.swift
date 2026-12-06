@@ -140,7 +140,7 @@ import Testing
         #expect(service.responses.count == 1)
     }
 
-    @Test func resyncDefersUntilAnAuthoritativeSnapshotRestoresTheRequest() async {
+    @Test func resyncDefersUntilACompletedHistoryReadRestoresReadiness() async {
         let service = QueuedDecisionService(), store = store(service)
         defer { store.shutdown() }
         store.apply(.resyncRequired(hostID: target.hostID))
@@ -319,6 +319,19 @@ import Testing
         #expect(service.responses.first?.optionID == deny.id)
         #expect(store.conversation(for: target).items == resolved)
         #expect(store.decisionNotices(for: target).isEmpty)
+    }
+
+    @Test func aDirectTapDuringResyncHasAnExplicitNotSentNoticeWithoutAQueue() async throws {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        store.apply(.resyncRequired(hostID: target.hostID))
+        let presentation = store.decisionPresentation(.approval(approval), target: target)
+        let outcome = await store.respond(presentation, option: deny)
+        #expect(outcome == .notSent(.needsResync))
+        #expect(service.responses.isEmpty)
+        let notice = try #require(store.decisionNotices(for: target).first)
+        #expect(notice.cause == .precondition && notice.action == .approval(approval.id))
+        #expect(notice.message.contains("needs to refresh") && notice.message.hasPrefix("Not sent"))
     }
 
     @Test func timerDoesNotCancelTheTaskThatCommitsTheDecision() async {
