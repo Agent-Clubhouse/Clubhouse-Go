@@ -122,7 +122,8 @@ import XCTest
         let app = launchApp(flags + ["--companion-preview-start-home"], attempts: 1)
         open(app)
         let composer = element(app, "companion-composer")
-        focus(composer, in: app)
+        composer.tap()
+        requireVisibleKeyboard(app, for: composer)
         let draft = "Keep the Dispatcher draft 805"
         composer.typeText(draft)
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", draft), timeout: 5))
