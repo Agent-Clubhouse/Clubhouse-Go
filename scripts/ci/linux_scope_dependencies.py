@@ -78,7 +78,8 @@ def top_types(text):
 
 def violations(root, added):
     root = Path(root)
-    scoped = set(json.loads((root / "scripts/ci/linux/scope.json").read_text())["sources"])
+    scope = json.loads((root / "scripts/ci/linux/scope.json").read_text())
+    scoped = {path for key in ("sources", "adapters", "transport_sources") for path in scope.get(key, [])}
     texts = {p.relative_to(root).as_posix(): code(p.read_text())
              for prefix in ROOTS for p in (root / prefix).rglob("*.swift")}
     owners = {}
