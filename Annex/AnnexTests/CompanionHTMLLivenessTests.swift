@@ -140,6 +140,43 @@ import WebKit
         XCTAssertLessThan(start.duration(to: try XCTUnwrap(stoppedAt)), .milliseconds(5750))
         XCTAssertTrue(coordinator.retired)
     }
+    func testDelayedRepeatedReconfigurationCannotRenewAnOutstandingProbeDeadline() async throws {
+        var calls = 0
+        var releases: [CheckedContinuation<Void, Never>] = []
+        var stoppedAt: ContinuousClock.Instant?
+        let stopped = expectation(description: "Original probe deadline survives repeated setup")
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { _ in stoppedAt = .now; stopped.fulfill() }, compileRules: { identifier, source in
+            calls += 1
+            if calls > 1 { await withCheckedContinuation { releases.append($0) } }
+            return try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
+        })
+        let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
+        let probe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
+        defer { coordinator.retire(); releases.forEach { $0.resume() } }
+        coordinator.update(source: "<h1>Committed old page</h1>", remote: false)
+        try await probe.waitForFinish()
+        _ = try await view.evaluateJavaScript("true")
+        let confirmed = await eventually { coordinator.heartbeat != nil }
+        XCTAssertTrue(confirmed)
+        coordinator.heartbeat?.cancel(); coordinator.heartbeat = nil
+        let start = ContinuousClock.now
+        view.evaluateJavaScript("while (true) {}") { _, _ in }
+        coordinator.ping()
+        let original = try XCTUnwrap(coordinator.pendingProbe)
+        let replacements = Task {
+            for index in 1...2 {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                coordinator.update(source: "<h1>Held replacement \(index)</h1>", remote: false)
+                XCTAssertEqual(coordinator.pendingProbe, original, "Setup must retain the executing document's outstanding probe")
+            }
+        }
+        defer { replacements.cancel() }
+        await fulfillment(of: [stopped], timeout: 7)
+        let elapsed = start.duration(to: try XCTUnwrap(stoppedAt))
+        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(4500))
+        XCTAssertLessThan(elapsed, .milliseconds(5750), "Two and four seconds of consumed budget cannot be renewed by source updates")
+        XCTAssertTrue(coordinator.retired)
+    }
     private func eventually(_ predicate: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while ContinuousClock.now < deadline {
