@@ -562,8 +562,8 @@ jobs:
               -only-testing:ClubhouseGoUITests/FeedbackTriggersUITests/testHeldReportsRequireConfirmationAndCanBeClearedWhileUnenrolled
               -only-testing:ClubhouseGoUITests/CompanionAgentTreeUITests/testProjectUsesSameTreeAndCrossProjectCaption
               -only-testing:ClubhouseGoUITests/CompanionDispatcherPresentationUITests/testSidebarOrCompactLauncherPresentsAboveTheWholeSceneAndReturnsHome
-            step-minutes: 12
-            job-minutes: 22
+            step-minutes: 13
+            job-minutes: 23
     steps:
       - uses: actions/checkout@v4
 
