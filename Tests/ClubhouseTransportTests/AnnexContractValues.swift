@@ -31,4 +31,3 @@ extension Optional where Wrapped == AnnexJSON {
     var list: [AnnexJSON] { if case .array(let values)? = self { values } else { [] } }
     var keys: Set<String> { if case .object(let values)? = self { Set(values.keys) } else { [] } }
 }
-

@@ -39,4 +39,3 @@ nonisolated public struct AnnexNetworkCapability: Decodable, Sendable {
             && event == "network:changed" && pairField == "network"
     }
 }
-

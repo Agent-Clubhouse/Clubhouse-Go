@@ -26,4 +26,3 @@ enum ContractFixtures {
         return try #require(events.first)
     }
 }
-

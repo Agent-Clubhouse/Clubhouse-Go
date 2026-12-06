@@ -37,4 +37,3 @@ nonisolated struct CompanionIconReference: Hashable, Codable, Sendable {
     var identity: Self { var value = self; value.metadata = nil; return value }
 
 }
-
