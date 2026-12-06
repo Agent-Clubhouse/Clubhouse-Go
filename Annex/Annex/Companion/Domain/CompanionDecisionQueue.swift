@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import ClubhouseTransport
 
 /// Holds a swiped approval decision for a short undo window before sending it.
 /// Taps on Allow or Deny send straight away; only swipes go through here.
@@ -21,11 +22,13 @@ import Observation
     }
 
     private(set) var pending: [Pending] = []
+    @ObservationIgnored private let clock: AnnexClock
     @ObservationIgnored private let delay: Duration
     @ObservationIgnored private let commit: @MainActor (Pending) async -> Void
     @ObservationIgnored private var timers: [String: Task<Void, Never>] = [:]
 
-    init(delay: Duration = .seconds(3), commit: @escaping @MainActor (Pending) async -> Void) {
+    init(delay: Duration = .seconds(3), clock: AnnexClock = .live, commit: @escaping @MainActor (Pending) async -> Void) {
+        self.clock = clock
         self.delay = delay
         self.commit = commit
     }
@@ -35,9 +38,9 @@ import Observation
     func schedule(_ decision: Pending) {
         guard !isPending(decision.id) else { return }
         pending.append(decision)
-        let delay = delay
+        let delay = delay, clock = clock
         timers[decision.id] = Task { [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
+            do { try await clock.sleep(delay) } catch { return }
             await self?.send(decision.id)
         }
     }
