@@ -324,7 +324,7 @@ public actor AnnexTransport: AnnexTransporting {
             try Task.checkCancellation()
             if let epoch = route.workflowEpoch, capabilities?.epoch != epoch { throw AnnexTransportError.disconnected }
             let response: AnnexHTTPResponse
-            if let maximumBytes { response = try await io.perform(request, maximumBytes: maximumBytes) }
+            if let maximumBytes { response = try await io.performContent(request, maximumBytes: maximumBytes) }
             else { response = try await io.perform(request) }
             if let maximumBytes, response.data.count > maximumBytes { throw AnnexTransportError.responseTooLarge }
             guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }

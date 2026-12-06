@@ -108,6 +108,9 @@ private actor StubIO: AnnexIO {
         if failure { throw URLError(.networkConnectionLost) }
         throw AnnexTransportError.malformedResponse
     }
+    func performContent(_ request: URLRequest, maximumBytes: Int) throws -> AnnexHTTPResponse {
+        try perform(request, maximumBytes: maximumBytes)
+    }
     func perform(_ request: URLRequest, maximumBytes: Int) throws -> AnnexHTTPResponse {
         limits.append(maximumBytes)
         let response = try perform(request)
