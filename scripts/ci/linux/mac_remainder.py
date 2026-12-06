@@ -24,11 +24,18 @@ def validate(root, directory, sha):
         raise ValueError('Linux test verdict or exact checkout does not match')
     if report.get('scope_sha256') != digest(scope_path):
         raise ValueError('Linux scope does not match')
+    destinations = {'sources': 'Sources/CompanionDomain', 'adapters': 'Sources/CompanionDomain',
+                    'transport_sources': 'Sources/ClubhouseTransport', 'tests': 'Tests/CompanionDomainTests'}
+    copies = {path: 'build/ci-linux-portable/' + destination + '/' + Path(path).name
+              for key, destination in destinations.items() for path in scope.get(key, [])}
+    copies.update({path: 'build/ci-linux-portable/' + path for path in scope.get('support', [])})
     selected = report.get('selected', [])
     if {row['path'] for row in selected} != expected or len(selected) != len(expected):
         raise ValueError('Linux file inventory does not match')
     for row in selected:
         path = root / row['path']
+        if row.get('copy') != copies[row['path']]:
+            raise ValueError('Linux copy destination does not match: ' + row['path'])
         if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()) or digest(path) != row['sha256']:
             raise ValueError('Linux source/test bytes do not match: ' + row['path'])
     return report

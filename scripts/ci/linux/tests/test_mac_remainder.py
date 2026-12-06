@@ -25,7 +25,7 @@ class CoverageUnionTests(unittest.TestCase):
         self.report = {'verdict': {'passed': True}, 'checkout_sha': 'exact',
                        'scope_sha256': remainder.digest(self.scope),
                        'selected': [{'path': str(self.file.relative_to(self.root)),
-                                     'copy': 'build/portable/Sources/CompanionDomain/Leaf.swift',
+                                     'copy': 'build/ci-linux-portable/Sources/CompanionDomain/Leaf.swift',
                                      'sha256': remainder.digest(self.file)}]}
         self.receipt = self.directory / 'portable.json'
         self.save()
@@ -44,6 +44,12 @@ class CoverageUnionTests(unittest.TestCase):
             self.report[key] = original
         self.save(); self.file.write_text('changed bytes')
         with self.assertRaises(ValueError):
+            remainder.validate(self.root, self.directory, 'exact')
+
+    def test_copy_destination_must_match_the_current_scope(self):
+        self.report['selected'][0]['copy'] = 'build/ci-linux-portable/Sources/CompanionDomain/Other.swift'
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'destination'):
             remainder.validate(self.root, self.directory, 'exact')
 
     def test_union_counts_each_native_line_once_and_preserves_denominator(self):
