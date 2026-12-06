@@ -482,20 +482,23 @@ extension CompanionNetworkTests {
         if let pending = inbox.pending { inbox.consume(pending.id) }
         inbox.submit(.appIntent)
         let request = try XCTUnwrap(inbox.pending)
-        let window = try mount(root(nil, ready: false)) { store.shutdown() }
-        let controller = try XCTUnwrap(window.rootViewController as? UIHostingController<CompanionRootView>)
+        @MainActor func mountActive<Content: View>(_ content: Content) throws -> (UIWindow, UIHostingController<Content>) {
+            let window = try mount(content) { store.shutdown() }
+            return (window, try XCTUnwrap(window.rootViewController as? UIHostingController<Content>))
+        }
+        let (window, controller) = try mountActive(root(nil, ready: false).environment(\.scenePhase, .active))
         try await waitUntil { store.selection == target }
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(preferences.lastTab, .dispatcher)
         XCTAssertEqual(inbox.pending?.id, request.id)
-        controller.rootView = root([host.id], ready: true)
+        controller.rootView = root([host.id], ready: true).environment(\.scenePhase, .active)
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(inbox.pending?.id, request.id, "Verified pairing alone cannot launch before the current report")
         XCTAssertEqual(preferences.lastTab, .dispatcher)
         store.apply(.hosts([host]))
         try await waitUntil { inbox.pending == nil && store.selection == target }
         try await waitForRendered("Cached Navi", in: window)
-        controller.rootView = root([], ready: true)
+        controller.rootView = root([], ready: true).environment(\.scenePhase, .active)
         try await waitUntil { preferences.dispatcherDesktops == [] && preferences.lastTab == .home }
         XCTAssertNil(store.selection)
     }
