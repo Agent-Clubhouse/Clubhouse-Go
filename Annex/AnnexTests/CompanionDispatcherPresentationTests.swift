@@ -39,6 +39,27 @@ import SwiftUI
         XCTAssertNil(releasedStore, "Explicit retirement clears both cached content and hosting content")
     }
 
+    func testRetirementDismissesAnInFlightSheetBeforeRemovingTheChild() async throws {
+        let owner = CompanionDispatcherPresentationOwner()
+        let root = UIViewController()
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds
+        root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: true)
+        await owner.settled()
+        let controller = try XCTUnwrap(owner.hosting)
+        let sheet = UIViewController()
+        sheet.modalPresentationStyle = .pageSheet
+        controller.present(sheet, animated: true)
+        await owner.stop().value
+        XCTAssertNil(sheet.presentingViewController)
+        XCTAssertNil(controller.presentedViewController)
+        XCTAssertNil(controller.parent)
+        XCTAssertNil(owner.hosting)
+    }
+
     func testCancelledInteractiveDismissalRestoresTheCompleteOpenState() async throws {
         let owner = CompanionDispatcherPresentationOwner()
         let root = UIViewController()
