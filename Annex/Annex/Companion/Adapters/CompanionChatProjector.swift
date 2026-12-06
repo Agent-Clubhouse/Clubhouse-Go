@@ -133,8 +133,21 @@ struct CompanionChatProjector {
             guard let messageID = data["messageId"]?.string, let text = data["text"]?.string else { return }
             let existing = message(id: messageID)
             let chunk = type == "agent_message_chunk"
-            upsert(.message(.init(id: messageID, role: .assistant, text: chunk ? (existing?.text ?? "") + text : text,
-                                  timestamp: existing?.timestamp ?? time, isStreaming: chunk, subagentID: data["subagentId"]?.string ?? existing?.subagentID)))
+            if chunk {
+                // LiveService publishes this value as an upsert, not a textDelta. Keep
+                // the append witness at the actual wire mutation site across copies.
+                var message = existing ?? .init(id: messageID, role: .assistant, text: "")
+                message.appendStreamingText(text)
+                message.role = .assistant
+                message.timestamp = existing?.timestamp ?? time
+                message.isStreaming = true
+                message.subagentID = data["subagentId"]?.string ?? existing?.subagentID
+                upsert(.message(message))
+            } else {
+                // An authoritative full message is a replacement, including changed UTF-8.
+                upsert(.message(.init(id: messageID, role: .assistant, text: text,
+                                      timestamp: existing?.timestamp ?? time, subagentID: data["subagentId"]?.string ?? existing?.subagentID)))
+            }
         case "tool_call", "tool_call_update":
             guard let toolID = data["toolCallId"]?.string else { return }
             let old = tool(id: toolID)

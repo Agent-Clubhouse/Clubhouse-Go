@@ -1,11 +1,12 @@
 # Required Linux package tests and the Mac remainder
 
-CI builds byte-identical whole files listed in `scope.json`: 75 Domain files,
+CI builds byte-identical whole files listed in `scope.json`: 77 Domain files,
 30 Transport files and 23 Adapter files. UIKit-gated fixtures and Darwin-only
 localized presentation methods provide no Linux runtime coverage. The selected
-54 Domain and 18 Transport test/helper files contain 573 test declarations;
+55 Domain and 18 Transport test/helper files contain 573 test declarations;
 the receipt records actual discovery and execution, including parameterized cases.
 The closure includes the real Store, projector, markdown, decoding and value logic.
+The Foundation-only `CompanionStreamWork` counter and `CompanionStreamRevision` append witness are included for the selected Store, model and text-link sources.
 It does not claim that the Darwin root package builds on Linux. Bonjour discovery
 and its real NetService tests stay on Mac; Linux Foundation has no NetService.
 Foundation Markdown inline intents are also Darwin-only, so the renderer, slicing
@@ -70,3 +71,16 @@ claim. The required Linux preflight can avoid starting the Mac package job on a
 portable regression. The broader portable closure is proven independently before duplicate Mac tests
 can be removed with a validated coverage union. No successful-run Mac speedup is
 claimed merely because Linux now executes more tests.
+
+## Adding package files
+
+New Domain/Transport files referenced by Linux-scoped files must be added to
+scope.json. Check the dependency closure when extracting types into a new file;
+a successful Mac build does not prove the Linux projection builds.
+
+Plan checks changed scoped callers against existing unscoped files and newly
+added files against all scoped callers, across Domain, Transport and Adapters.
+It flags uniquely named, unconditional top-level type references. Comments, strings, nested declarations,
+conditional blocks and ambiguous names are excluded to avoid demanding Darwin
+implementations on Linux. This is a bounded early check, not Swift type checking:
+the required Linux build remains the definitive proof.

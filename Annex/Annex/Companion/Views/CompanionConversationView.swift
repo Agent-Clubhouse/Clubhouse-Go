@@ -711,6 +711,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     #endif
     /// How many of the newest timeline entries are laid out; Show earlier messages adds a page.
     @State private var shownEntries = CompanionTimelineWindow.pageSize
+    @State private var renderedSnapshots = CompanionDeferredMarkdown.ScopedPresentation()
+    @State private var renderIntent = CompanionStreamRenderIntent()
 
     init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, isVisibilityManaged: Bool,
          decisionChatJump: CompanionDecisionChatJump?, entryCapabilities: CompanionCapabilities,
@@ -767,8 +769,11 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         #endif
         let rows = store.timelineRows(for: target)
         let viewport = readingViewport
-        let window = openingWindowStartID.flatMap { CompanionTimelineWindow(rows: rows, startingAt: $0) }
-            ?? CompanionTimelineWindow(rows: rows, limit: shownEntries, retaining: followLatest ? nil : readingBookmark.position.entryID)
+        let renderScope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)
+        let renderPresentation = renderIntent.beginFrame(scope: renderScope, receipt: renderedSnapshots)
+        let window = openingWindowStartID.flatMap { CompanionTimelineWindow(rows: rows, startingAt: $0, deferred: renderPresentation, intent: renderIntent) }
+            ?? CompanionTimelineWindow(rows: rows, limit: shownEntries, retaining: followLatest ? nil : readingBookmark.position.entryID, deferred: renderPresentation, intent: renderIntent)
+        let renderInputs = renderIntent.endFrame()
         let entries = window.entries
         let stops = CompanionAssistantNavigation.targets(in: entries)
         #if DEBUG
@@ -936,6 +941,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             .scrollEdgeEffectStyle(.soft, for: .bottom)
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("companion-transcript")
+            .modifier(CompanionStreamingTimelineRender(scope: renderScope, inputs: renderInputs, snapshots: $renderedSnapshots))
             #if DEBUG
             .onAppear {
                 CompanionReadingRestoreProbe.positionController?(target, { offset in

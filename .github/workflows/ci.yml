@@ -60,6 +60,9 @@ jobs:
         with:
           fetch-depth: 2
 
+      - name: Check new Linux scope dependencies
+        run: python3 scripts/ci/linux_scope_dependencies.py --base HEAD^1
+
       - name: Test CI scripts
         run: python3 -m unittest discover -s scripts/ci/tests
 
