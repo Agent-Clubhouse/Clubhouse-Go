@@ -89,7 +89,7 @@ import WebKit
         try await Task.sleep(for: .milliseconds(150))
         model.release()
         let recovered = await eventually { model.published[model.b.id] != nil }
-        XCTAssertTrue(recovered, "Initial scope activation must not cancel and strand its first request")
+        XCTAssertTrue(recovered, "Initial scope activation must not cancel and strand its first request; \(model.events)")
     }
     func testQueueWaitHasAnIndependentBound() async throws {
         let held = expectation(description: "Renderer held")
@@ -263,6 +263,7 @@ import WebKit
     let holdRender: Bool
     var state = CompanionHTMLThumbnailState()
     var published: [String: Data] = [:]
+    var events: [String] = []
     var onHeld: () -> Void = {}
     private var held: CheckedContinuation<Void, Never>?
     private var didHold = false
@@ -280,6 +281,7 @@ import WebKit
     var presenter: CompanionContentPresenter {
         let revision = state.revision
         return .init(richContentAvailable: true, open: { _ in }, loadHTMLThumbnail: { reference, dark in
+            self.events.append("start \(reference.id) revision=\(revision) current=\(self.state.revision) dark=\(dark)")
             let result = await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
                 scope: "fixture", revision: revision, state: self.binding, isCurrent: { true }, read: {
                     await self.hold(reference, duringRender: false)
@@ -288,6 +290,7 @@ import WebKit
                     await self.hold(reference, duringRender: true)
                     return Data([7])
                 })
+            self.events.append("end \(reference.id) revision=\(revision) current=\(self.state.revision) cancelled=\(Task.isCancelled) result=\(result != nil)")
             if !Task.isCancelled, let result { self.published[reference.id] = result }
             return result
         }, htmlReady: state.ready, htmlRevision: revision)
