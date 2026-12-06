@@ -108,6 +108,10 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
         return true
     }
 
+    func isRetiredSession(_ session: String?, target: CompanionTarget) -> Bool {
+        session.map { chats[target]?.retired.contains($0) == true } ?? false
+    }
+
     func chatRevision(_ target: CompanionTarget) -> UUID? { chats[target]?.revision }
 
     func canInstallHistory(_ session: String?, target: CompanionTarget, since revision: UUID?) -> Bool {

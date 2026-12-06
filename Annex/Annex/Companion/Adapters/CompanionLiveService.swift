@@ -1698,6 +1698,10 @@ import ClubhouseTransport
                 guard let agentID = payload["agentId"]?.string, let event = payload["event"], let target = target(agentID: agentID, hostID: hostID) else { return }
                 if buffers[target] == nil {
                     guard projectionOrder[hostID, default: .init()].admitChat(event, target: target, projectedSession: projections[target]?.sessionID, hostSequence: envelope.seq) else { return }
+                } else if var check = projectionOrder[hostID], check.isRetiredSession(event["sessionId"]?.string, target: target) {
+                    // Admission must also fence the history buffer. Validate without
+                    // granting ownership before the authoritative read reconciles it.
+                    guard check.admitChat(event, target: target, projectedSession: projections[target]?.sessionID, hostSequence: envelope.seq) else { return }
                 }
                 if envelope.replayed != true {
                     let context = envelope.tc?.string.flatMap { AnnexTraceContext(traceparent: $0) }
