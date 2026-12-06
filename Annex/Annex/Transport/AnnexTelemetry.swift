@@ -149,10 +149,8 @@ nonisolated final class AnnexLocalSpanExporter: SpanExporter, @unchecked Sendabl
     private var dropped = 0
     private let capacity: Int
     private let instanceID: UUID
-    private var sink: (@Sendable (AnnexDiagnosticRecord) -> Void)?
     private var observers: [UUID: @Sendable (AnnexDiagnosticRecord) -> Void] = [:]
     init(capacity: Int, instanceID: UUID = UUID()) { self.capacity = min(512, max(1, capacity)); self.instanceID = instanceID }
-    func setSink(_ sink: (@Sendable (AnnexDiagnosticRecord) -> Void)?) { lock.withLock { self.sink = sink } }
     func observe(_ observer: @escaping @Sendable (AnnexDiagnosticRecord) -> Void) -> UUID {
         lock.withLock { let token = UUID(); observers[token] = observer; return token }
     }
@@ -212,9 +210,9 @@ nonisolated final class AnnexLocalSpanExporter: SpanExporter, @unchecked Sendabl
                     failure: failure, measurements: numbers, events: events.map(\.0), eventOffsetsMs: events.map(\.1), uiAction: uiAction)
                 records.append(record); accepted.append(record)
             }
-            return (accepted, Array(observers.values) + (sink.map { [$0] } ?? []))
+            return (accepted, Array(observers.values))
         }
-        // Outside the lock: the sink may record into other telemetry.
+        // Outside the lock: observers may record into other telemetry.
         for recipient in recipients { accepted.forEach(recipient) }
         return .success
     }
@@ -296,7 +294,6 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
     private var localCapture = false
     /// Capture because the user enrolled in developer feedback, whose telemetry exports these records.
     private var enrolledCapture = false
-    private var legacyEnrolledCapture = false
     private var enrolledOwners: Set<UUID> = []
     public var capturesForEnrollment: Bool { lock.withLock { enrolledCapture } }
     @TaskLocal public static var current: AnnexDiagnosticSpan?
@@ -325,11 +322,6 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
     public func setRemoteExportEnabled(_ enabled: Bool) { exporter.setRemoteEnabled(enabled) }
     /// The user's Connection diagnostics choice. Capture stays on while enrolled (`setEnrolledCapture`).
     public func setEnabled(_ enabled: Bool) { lock.withLock { localCapture = enabled; reconfigureLocked() } }
-    /// On while the user is enrolled in developer feedback, so its telemetry has spans to export; off
-    /// (clearing everything, unless the user also chose capture) the moment enrollment ends.
-    public func setEnrolledCapture(_ enabled: Bool) {
-        lock.withLock { legacyEnrolledCapture = enabled; updateEnrolledCaptureLocked() }
-    }
     /// A bridge releases only its own capture lease. Disposing an older bridge cannot turn off
     /// capture required by a newer bridge, or the user's separate local capture choice.
     public func setEnrolledCapture(_ enabled: Bool, owner: UUID) {
@@ -339,14 +331,12 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
         }
     }
     private func updateEnrolledCaptureLocked() {
-        let enabled = legacyEnrolledCapture || !enrolledOwners.isEmpty
+        let enabled = !enrolledOwners.isEmpty
         guard enrolledCapture != enabled else { return }
         let wasOn = localCapture || enrolledCapture
         enrolledCapture = enabled
         if wasOn != (localCapture || enrolledCapture) { reconfigureLocked() }
     }
-    /// Receives each record as it is captured, outside any lock. One sink; nil removes it.
-    public func setRecordSink(_ sink: (@Sendable (AnnexDiagnosticRecord) -> Void)?) { exporter.setSink(sink) }
     /// Independent observers cannot replace each other; removing one leaves the others installed.
     @discardableResult public func observeRecords(_ observer: @escaping @Sendable (AnnexDiagnosticRecord) -> Void) -> UUID { exporter.observe(observer) }
     public func removeRecordObserver(_ token: UUID) { exporter.removeObserver(token) }
@@ -535,7 +525,7 @@ nonisolated extension AnnexCommand {
         case .create: .createAgent
         case .groupCreate, .handoff: .command
         case .update: .updateAgent
-        case .setModel, .setLevel, .setDispatcherEnabled, .updateHelperRouting, .providerPreview, .providerChange, .providerPreviewV2, .providerChangeV2,
+        case .setModel, .setLevel, .setDispatcherEnabled, .updateHelperRouting, .providerPreviewV2, .providerChangeV2,
              .updateDispatcher, .setDispatcherModels, .clearDispatcherChat, .forgetDispatcherEverything: .command
         case .helperApprove, .helperDecline: .helperRequest
         case .answerGrant: .grantRequest

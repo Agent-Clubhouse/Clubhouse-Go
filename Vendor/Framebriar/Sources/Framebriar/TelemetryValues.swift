@@ -21,6 +21,7 @@ public enum TelemetryLimits {
     public static let histogramScale = 8
     public static let histogramBuckets = 160
     public static let maxBackoff: TimeInterval = 600
+    public static let minRetryAfter: TimeInterval = 1
     public static let maxRetryAfter: TimeInterval = 3600
     public static let ringWindow: TimeInterval = 300
     public static let ringLogs = 200

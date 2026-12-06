@@ -162,7 +162,7 @@ import Testing
             "agents": .object(["project": .array([.object(["id": .string("agent"), "name": .string("Custom"),
                 "emoji": .string("🧭"), "icon": .string("agent.png")])])]),
             "quickAgents": .object(["project": .array([.object(["id": .string("q"), "name": .string("flash-fox"), "kind": .string("quick")])])]),
-            "agentIcons": .object(["agent": .string("data:image/png;base64,AQID")])
+            "iconRefs": .object(["agents": .object(["agent": .object(["version": .string("invalid")])])])
         ]))
         try await harness.waitUntil { harness.host?.allAgents.count == 2 }
         let before = CompanionSenderResolver(agents: harness.host!.allAgents)
@@ -172,7 +172,7 @@ import Testing
             "agents": .object(["project": .array([.object(["id": .string("agent"), "name": .string("Updated"), "emoji": .null, "icon": .null])])]),
             "quickAgents": .object([:])
         ]
-        if includesEmptyIconMaps { removal["agentIcons"] = .object([:]) }
+        if includesEmptyIconMaps { removal["iconRefs"] = .object(["agents": .object([:]), "projects": .object([:])]) }
         await harness.transport.emit(harness.snapshotEvent(removal))
         try await harness.waitUntil { harness.host?.allAgents.first?.name == "Updated" }
         let after = CompanionSenderResolver(agents: harness.host!.allAgents)
@@ -190,12 +190,13 @@ import Testing
     @Test func iconsFromTheSnapshotSurviveCatalogRefreshes() async throws {
         let harness = try await Harness.start()
         defer { harness.stop() }
-        let png = try CompanionIconStoreTests.png()
-        let projectIcon = CompanionIconReference.inline(host: Harness.hostID, kind: .project, id: "project", data: png)
-        let agentIcon = CompanionIconReference.inline(host: Harness.hostID, kind: .agent, id: "agent", data: png)
+        let image = try CompanionIconRefsTests.fixture("icon-images.json")["images"].arrayValue[0]
+        let metadata = try #require(CompanionIconMetadata(image))
+        let version = try #require(image["version"]?.string)
+        let projectIcon = CompanionIconReference(host: Harness.hostID, kind: .project, id: "project", version: version, metadata: metadata)
+        let agentIcon = CompanionIconReference(host: Harness.hostID, kind: .agent, id: "agent", version: version, metadata: metadata)
         await harness.transport.emit(harness.snapshotEvent([
-            "projectIcons": .object(["project": .string("data:image/png;base64," + png.base64EncodedString())]),
-            "agentIcons": .object(["agent": .string("data:image/png;base64," + png.base64EncodedString())]),
+            "iconRefs": .object(["projects": .object(["project": image]), "agents": .object(["agent": image])])
         ]))
         try await harness.waitUntil { harness.host?.projects.first?.icon != nil }
         #expect(harness.host?.projects.first?.icon == projectIcon)
@@ -336,6 +337,19 @@ import Testing
             }
             #expect(await !harness.transport.readRoutes.contains { ["chatContent", "chatLink"].contains($0.name) })
         }
+    }
+
+    @Test func boundedThumbnailReadsKeepOversizeRefusalsPermanentAndOrdinaryReadsUnchanged() async throws {
+        let harness = try await richContentHarness()
+        defer { harness.stop() }
+        await harness.transport.failNextRead("chatContent", .responseTooLarge)
+        let refused = try await harness.service.content(.file("large.html"), target: harness.target, maximumBytes: 512)
+        #expect(refused.tooLarge && refused.text == nil && refused.bytes == nil)
+        await harness.transport.setRead("chatContent", .object(["kind": .string("text"), "name": .string("small.html"), "text": .string("<p>ok</p>")]))
+        let small = try await harness.service.content(.file("small.html"), target: harness.target, maximumBytes: 512)
+        #expect(small.text == "<p>ok</p>" && !small.tooLarge)
+        _ = try await harness.service.content(.file("small.html"), target: harness.target)
+        #expect(await harness.transport.contentReadLimits == [512, 512])
     }
 
     @Test func imagesAndFilesArePreviewedFromTheirRoutes() async throws {

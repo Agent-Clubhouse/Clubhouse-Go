@@ -89,23 +89,6 @@ private let envelope: Set<String> = ["version", "commandId", "epoch", "type"]
     }
 }
 
-/// Free Agent Mode is only sent when given: older desktops refuse the field (403 `free_agent_mode_not_allowed`).
-@Test func freeAgentModeIsSentOnlyWhenGiven() throws {
-    let commands: [AnnexCommand.Kind] = [
-        .create(.init(projectID: "p", name: "n", color: "indigo", orchestrator: "o", model: "m", useWorktree: true, mcpIDs: [], branchName: "b", branchFrom: "f", folderName: "d")),
-        .update(.init(agentID: "a", name: "n", color: "rose", emoji: .set("x"), orchestrator: "o", model: "m", runtime: .chat, idleSleep: .never)),
-    ]
-    for kind in commands {
-        let data = try AnnexCommand(commandID: "c", epoch: "e", kind: kind).encoded()
-        #expect(!String(decoding: data, as: UTF8.self).contains("freeAgentMode"))
-    }
-    #expect(try decoded(.create(.init(projectID: "p", name: "n", color: "indigo", freeAgentMode: true)))["freeAgentMode"] == .bool(true))
-    #expect(try decoded(.create(.init(projectID: "p", name: "n", color: "indigo", freeAgentMode: false)))["freeAgentMode"] == .bool(false))
-    let update = try decoded(.update(.init(agentID: "a", freeAgentMode: true)))
-    #expect(keys(update) == envelope.union(["agentId", "freeAgentMode"]))
-    #expect(update["freeAgentMode"] == .bool(true))
-    #expect(!AnnexAgentUpdate(agentID: "a", freeAgentMode: false).isEmpty)
-}
 
 @Test func durableFeaturesNeedTheCommandAndVersionOne() throws {
     func caps(_ json: String) throws -> AnnexCapabilities { try JSONDecoder().decode(AnnexCapabilities.self, from: Data(json.utf8)) }
@@ -215,7 +198,7 @@ private let envelope: Set<String> = ["version", "commandId", "epoch", "type"]
 @Test func managedCreateEncodesOnlyItsSelectionAndProviderOverrides() throws {
     for selection: AnnexAgentCreate.ManagedSelection in [.blank, .template("user-lead")] {
         let value = try decoded(.create(.init(projectID: "p", name: "n", color: "indigo", orchestrator: "claude-code", model: "default",
-                                             freeAgentMode: false, useWorktree: false, mcpIDs: [], branchName: "", branchFrom: "", folderName: "",
+                                             useWorktree: false, mcpIDs: [], branchName: "", branchFrom: "", folderName: "",
                                              orchestration: .init(orchestrate: .set(false)), access: "ask", managedSelection: selection)))
         let selector = selection == .blank ? "blank" : "templateId"
         #expect(keys(value) == envelope.union(["projectId", "name", "color", "orchestrator", "model", "managed", selector]))

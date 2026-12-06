@@ -15,6 +15,8 @@ public struct FeedbackView: View {
 
     @Bindable private var model: FeedbackModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var notes = ""
     @State private var selection: PhotosPickerItem?
     @State private var attachment: ScreenshotAttachment?
@@ -24,6 +26,7 @@ public struct FeedbackView: View {
     @State private var phase = Phase.composing
     @State private var error: String?
     @State private var loading = false
+    @State private var noticesHeight: CGFloat = 0
     private let onClose: (@MainActor () -> Void)?
     private let reportDiagnostics: FeedbackReportDiagnostics?
     private let screenshotUnavailable: FeedbackScreenshotUnavailable?
@@ -41,6 +44,9 @@ public struct FeedbackView: View {
         _attachment = State(initialValue: valid.map { ScreenshotAttachment(png: $0, isCapture: true) })
         self.screenshotUnavailable = valid != nil ? nil : initialScreenshotPNG != nil ? .failed : screenshotUnavailable
     }
+
+    /// For the harness: opens as if a picked image is still loading, which a real picker can't hold still for a test.
+    func preparingImage() -> Self { var view = self; view._loading = State(initialValue: true); return view }
 
     private var sendBlock: FeedbackSendBlock? {
         FeedbackSendBlock.evaluate(status: model.status, notes: notes, hasScreenshot: attachment?.bytesToSend != nil, preparingImage: loading, saving: phase == .saving)
@@ -90,8 +96,38 @@ public struct FeedbackView: View {
         .task { await model.update() }
     }
 
+    /// Not at accessibility text sizes, or in a short window with room for little else once the keyboard is up,
+    /// where it would cover most of the screen: it's the form's first section there.
+    private var pinsIncluded: Bool { !typeSize.isAccessibilitySize && verticalSizeClass != .compact }
+
+    /// What's about to go out, and the switch that changes it, wherever `composer` puts them.
+    @ViewBuilder private var included: some View {
+        if let draft {
+            Text(draft.summary(notes: notes, hasScreenshot: attachment?.bytesToSend != nil, includeDiagnostics: including(draft), screenshotLeftOut: attachment?.included == false))
+                .font(.footnote).accessibilityIdentifier("framebriar-included")
+            if draft.offersDiagnosticsSwitch {
+                Toggle(FeedbackDisclosure.diagnosticsToggle, isOn: $includeDiagnostics).font(.footnote).accessibilityIdentifier("framebriar-diagnostics-switch")
+            }
+        }
+    }
+
+    private var pinnedNotices: some View {
+        VStack(spacing: 0) {
+            if let sendBlock {
+                Text(FeedbackDisclosure.sendBlocked(sendBlock)).font(.caption).padding(.horizontal).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity).accessibilityIdentifier("framebriar-send-reason")
+            }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("framebriar-error")
+            }
+        }
+    }
+
     private var composer: some View {
         Form {
+            // First, so it's on screen when the form opens, as the pinned version is.
+            if !pinsIncluded { Section { included } }
             Section {
                 Text(FeedbackDisclosure.notesPrompt).font(.caption)
                 TextEditor(text: $notes).frame(minHeight: 100).accessibilityLabel("Feedback notes").accessibilityIdentifier("framebriar-notes")
@@ -125,11 +161,7 @@ public struct FeedbackView: View {
                         }
                         Text(FeedbackDisclosure.imageToolsHint).font(.caption)
                     }
-                    Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 260).opacity(attachment.included ? 1 : 0.35)
-                        // Not `onTapGesture` or a default action, either of which would make the image a button to UI tests.
-                        .gesture(TapGesture().onEnded { openEditor() })
-                        .accessibilityLabel("Attached screenshot").accessibilityIdentifier("framebriar-attachment")
-                        .accessibilityAction(named: "Zoom and mark up") { openEditor() }
+                    attachmentRow(image, included: attachment.included)
                 }
             }
             Section {
@@ -145,31 +177,24 @@ public struct FeedbackView: View {
             }
         }
         // Pinned too: below an image, a row at the end of the form would be off screen when it appears.
+        // A long message at an accessibility text size scrolls inside its own bounded area, so it can't cover the form.
         .safeAreaInset(edge: .top) {
-            VStack(spacing: 0) {
-                if let sendBlock {
-                    Text(FeedbackDisclosure.sendBlocked(sendBlock)).font(.caption).padding(.horizontal).padding(.vertical, 6)
-                        .frame(maxWidth: .infinity).accessibilityIdentifier("framebriar-send-reason")
+            if !typeSize.isAccessibilitySize {
+                pinnedNotices.background(.bar)
+            } else if sendBlock != nil || error != nil {
+                ScrollView {
+                    pinnedNotices.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticesHeight = $0 }
                 }
-                if let error {
-                    Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal).padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("framebriar-error")
-                }
+                .frame(height: min(noticesHeight, verticalSizeClass == .compact ? 100 : 200))
+                .background(.bar)
             }
-            .background(.bar)
         }
-        // Pinned, so what's about to go out stays in view however long the form gets.
+        // Pinned, so what's about to go out stays in view however long the form gets. See `pinsIncluded`.
         .safeAreaInset(edge: .bottom) {
-            VStack(alignment: .leading, spacing: 4) {
-                if let draft {
-                    Text(draft.summary(notes: notes, hasScreenshot: attachment?.bytesToSend != nil, includeDiagnostics: including(draft), screenshotLeftOut: attachment?.included == false))
-                        .font(.footnote).accessibilityIdentifier("framebriar-included")
-                    if draft.offersDiagnosticsSwitch {
-                        Toggle(FeedbackDisclosure.diagnosticsToggle, isOn: $includeDiagnostics).font(.footnote).accessibilityIdentifier("framebriar-diagnostics-switch")
-                    }
-                }
+            if pinsIncluded {
+                VStack(alignment: .leading, spacing: 4) { included }
+                    .padding(.horizontal).padding(.vertical, 8).background(.bar)
             }
-            .padding(.horizontal).padding(.vertical, 8).background(.bar)
         }
         .task(id: selection) {
             // A nil selection (first appearance, or Remove) must not discard a pre-attached capture.
@@ -195,8 +220,27 @@ public struct FeedbackView: View {
         }
     }
 
+    /// The whole row opens the editor, because that's the frame assistive technology and UI tests see. A narrow
+    /// thumbnail sits at its left, and on its own would leave the row's center doing nothing. A row that can't
+    /// open it has no action, since any action makes it a button.
+    @ViewBuilder private func attachmentRow(_ image: UIImage, included: Bool) -> some View {
+        let row = Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 260, alignment: .leading).opacity(included ? 1 : 0.35)
+            .padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
+            .listRowInsets(EdgeInsets())
+            .gesture(TapGesture().onEnded { openEditor() })
+            .accessibilityLabel("Attached screenshot").accessibilityIdentifier("framebriar-attachment")
+        if canOpenEditor {
+            row.accessibilityAddTraits(.isButton)
+                .accessibilityAction { openEditor() }
+                .accessibilityAction(named: "Zoom and mark up") { openEditor() }
+        } else {
+            row
+        }
+    }
+
     /// Only while composing and only for an image that's going out.
-    private func openEditor() { if phase == .composing, !loading, attachment?.included == true { editing = true } }
+    private var canOpenEditor: Bool { phase == .composing && !loading && attachment?.included == true }
+    private func openEditor() { if canOpenEditor { editing = true } }
 
     private func result(_ title: String, _ detail: String, sending: Bool) -> some View {
         Form {

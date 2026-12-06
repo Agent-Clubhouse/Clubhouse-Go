@@ -16,7 +16,7 @@ extension CompanionAgentOptions {
                 return .init(id: id, label: model["label"]?.string ?? id, contextWindow: .init(creationJSON: model["contextWindow"]))
             }
             let levels = value["accessLevels"].arrayValue.compactMap { $0.string.flatMap(CompanionPermissionLevel.init(rawValue:)) }
-            return .init(id: id, displayName: value["displayName"]?.string ?? id, shortName: value["shortName"]?.string ?? id,
+            return .init(id: id, displayName: CompanionProviderIdentity.label(id, reported: value["displayName"]?.string), shortName: CompanionProviderIdentity.label(id, reported: value["shortName"]?.string, short: true),
                          badge: value["badge"]?.string, available: value["available"]?.boolOrNil ?? true,
                          unavailableReason: value["unavailableReason"]?.string, permissions: value["permissions"].boolValue,
                          chat: value["chat"].boolValue, models: models,
@@ -62,7 +62,6 @@ extension CompanionCreateOptions {
         defaultColor = defaults?["color"]?.string ?? options.colors.first?.id ?? "indigo"
         defaultModel = defaults?["model"]?.string ?? "default"
         defaultUseWorktree = defaults?["useWorktree"]?.boolOrNil ?? isGitRepo
-        freeAgentModeAllowed = json["freeAgentMode"]?["allowed"].boolValue ?? false
         defaultAccess = defaults?["access"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:))
         quickSpawnContractVersion = json["quickSpawn"]?["contractVersion"]?.integer.flatMap(Int.init(exactly:))
     }
@@ -91,14 +90,6 @@ extension CompanionAgentSettings {
         executionPolicy = CompanionExecutionPolicy(json: json)
         runtime = .init(value: string("runtime") ?? "default", editable: editable("runtime"))
         resolvedRuntime = settings["runtime"]?["resolved"]?.string ?? "chat"
-        // `never` on desktops that keep it for themselves; `sleeping` when the CLI has permission support and the phone may set it.
-        // The Dispatcher takes it at any time, applied on its next start, as its desktop settings page does.
-        let freeAgentEditable: CompanionSettingEditable = switch editable("freeAgentMode") {
-        case .never: .never
-        case .always where json["isDispatcher"].boolValue == true: .always
-        default: .sleeping
-        }
-        freeAgentMode = .init(value: settings["freeAgentMode"]?["value"].boolValue ?? false, editable: freeAgentEditable)
         if let saved = settings["access"] {
             guard let value = saved["value"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:)),
                   let startsAt = saved["startsAt"]?.string.flatMap(CompanionPermissionLevel.init(rawValue:)),
@@ -204,8 +195,6 @@ extension CompanionOrchestration {
         maxHelpers = json["maxHelpers"]?.int.flatMap { $0 > 0 ? $0 : nil } ?? min(5, maxHelpersCap)
         crossProjectHelpers = json["crossProjectHelpers"]?.boolOrNil ?? false
         connectToDispatcher = json["connectToDispatcher"]?.boolOrNil ?? false
-        mcpEnabled = json["mcpEnabled"]?.boolOrNil ?? true
-        mcpReportOnly = json["mcpReportOnly"]?.boolOrNil ?? false
         autoHelpers = json["autoHelpers"]?.boolOrNil
         autoHelpersEffective = json["autoHelpersEffective"]?.boolOrNil
         controls = strings("controls") ?? Self.defaultControls
@@ -264,7 +253,7 @@ extension AnnexAgentUpdate {
         }
         self.init(agentID: agentID, name: change.name, color: change.color, emoji: clearable(change.emoji), orchestrator: change.orchestrator,
                   model: change.model, contextWindow: clearable(change.contextWindow), runtime: change.runtime.flatMap(Runtime.init(rawValue:)),
-                  freeAgentMode: change.freeAgentMode, idleSleep: idle,
+                  idleSleep: idle,
                   orchestration: change.orchestration.map(AnnexOrchestrationPatch.init), access: change.access?.rawValue,
                   sandbox: clearable(change.sandbox), approvalPolicy: clearable(change.approvalPolicy), expectedState: change.expectedState)
     }

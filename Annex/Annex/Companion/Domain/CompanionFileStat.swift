@@ -7,31 +7,72 @@ import ClubhouseTransport
 struct CompanionFileStatCache: Sendable {
     static let batchLimit = 200
     static let capacity = 2_000
-    private var answers: [String: Bool] = [:]
-    private var pending = Set<String>()
-    private var generation = UUID()
+    private struct Lookup: Sendable { var id: UUID; var revision: UInt64 }
+    private var positives: Set<String> = []
+    private var misses: [String: UInt64] = [:]
+    private var pending: [String: Lookup] = [:]
+    private var attempts: [String: [TimeInterval]] = [:]
+    private var lastAttemptRevision: [String: UInt64] = [:]
+    private var owner = UUID()
+    private(set) var revision: UInt64 = 0
+
     mutating func begin() -> UUID {
-        pending.removeAll(); generation = UUID(); return generation
+        if !pending.isEmpty { advanceRevision() }
+        pending.removeAll(); owner = UUID(); return owner
     }
     mutating func cancel(generation token: UUID) {
-        guard generation == token else { return }
-        pending.removeAll(); generation = UUID()
+        guard owner == token else { return }
+        if !pending.isEmpty { advanceRevision() }
+        pending.removeAll(); owner = UUID()
     }
-    var confirmedPaths: Set<String> { Set(answers.compactMap { $0.value ? $0.key : nil }) }
-    func hasAnswer(_ path: String) -> Bool { answers[path] != nil }
-    func isConfirmed(_ path: String) -> Bool { answers[path] == true }
-    mutating func nextBatch(_ paths: [String], generation token: UUID) -> [String] {
-        guard token == generation else { return [] }
+    mutating func advanceRevision() { revision &+= 1 }
+    var confirmedPaths: Set<String> { positives }
+    func hasAnswer(_ path: String, revision requested: UInt64? = nil) -> Bool {
+        positives.contains(path) || misses[path].map { $0 >= (requested ?? revision) } == true
+    }
+    func isConfirmed(_ path: String) -> Bool { positives.contains(path) }
+    func authority(for paths: [String]) -> [String: UUID] {
+        pending.filter { paths.contains($0.key) }.mapValues(\.id)
+    }
+    /// A revision is a demand, not an instruction to retry on a reply. The mounted
+    /// request scheduler chooses the revision; this cache only admits bounded work.
+    mutating func nextBatch(_ paths: [String], generation token: UUID, revision requested: UInt64? = nil,
+                            now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [String] {
+        guard token == owner else { return [] }
+        let requested = requested ?? revision
         var batch: [String] = []
-        for path in paths where answers[path] == nil && !pending.contains(path) {
-            guard answers.count + pending.count < Self.capacity, batch.count < Self.batchLimit else { break }
-            pending.insert(path); batch.append(path)
+        for path in paths where !hasAnswer(path, revision: requested) && pending[path] == nil {
+            if lastAttemptRevision[path].map({ $0 >= requested }) == true { continue }
+            let recent = (attempts[path] ?? []).filter { now - $0 < 60 }
+            guard recent.count < 3 else { continue }
+            if attempts[path] == nil && attempts.count >= Self.capacity { continue }
+            guard batch.count < Self.batchLimit else { break }
+            attempts[path] = recent + [now]
+            lastAttemptRevision[path] = requested
+            pending[path] = .init(id: UUID(), revision: requested)
+            batch.append(path)
         }
         return batch
     }
-    mutating func complete(_ paths: [String], confirmed: Set<String>, generation token: UUID) {
-        guard token == generation else { return }
-        for path in paths where pending.remove(path) != nil { answers[path] = confirmed.contains(path) }
+    /// A mounted demand blocked only by the rolling budget owns one wake;
+    /// answered paths and paths already attempted in this revision need no timer.
+    func nextAdmissionDeadline(_ paths: [String], revision requested: UInt64, now: TimeInterval) -> TimeInterval? {
+        paths.compactMap { path -> TimeInterval? in
+            guard !hasAnswer(path, revision: requested), pending[path] == nil,
+                  lastAttemptRevision[path].map({ $0 < requested }) ?? true else { return nil }
+            let recent = (attempts[path] ?? []).filter { now - $0 < 60 }
+            guard recent.count >= 3 else { return nil }
+            return recent.min().map { $0 + 60 }
+        }.min()
+    }
+    mutating func complete(_ paths: [String], confirmed: Set<String>, generation token: UUID, authority: [String: UUID]? = nil) {
+        guard token == owner else { return }
+        for path in paths {
+            guard let lookup = pending[path], authority == nil || authority?[path] == lookup.id else { continue }
+            pending[path] = nil
+            if confirmed.contains(path) { positives.insert(path); misses[path] = nil }
+            else { misses[path] = lookup.revision }
+        }
     }
 }
 
@@ -84,6 +125,9 @@ struct CompanionFileStatWork: Sendable {
     var generation: UUID
     var requests: [UUID: [String]] = [:]
     var worker: Task<Void, Never>?
+    var queuedWorker: Task<Void, Never>?
+    var workerID: UUID?
+    var workerRevision: UInt64?
     var lastUsed: UInt64 = 0
     init() { generation = cache.begin() }
 }

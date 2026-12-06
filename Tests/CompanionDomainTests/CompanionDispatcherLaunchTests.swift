@@ -7,7 +7,7 @@ import Testing
         var agent = CompanionAgent(id: .init(hostID: id, projectID: "__dispatcher__", agentID: "dispatcher"), name: id, subtitle: "", status: .idle)
         agent.isDispatcher = true
         return .init(id: id, name: id, endpoint: "", connection: connection, projects: [],
-                     dispatcher: .init(enabled: enabled, flagOn: enabled, agent: agent))
+                     dispatcher: .init(enabled: enabled, agent: agent))
     }
     @Test func coldRequestWaitsForRestorationAndUnknownReports() {
         let a = host("a"), b = host("b")

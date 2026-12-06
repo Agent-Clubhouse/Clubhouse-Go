@@ -19,7 +19,7 @@ import CryptoKit
             ("d-agent-dashboard.html", "Operations dashboard", "27ff53d73b824dc964e09db538144f8e69ccd461f502dee0546629e7df2fc0fc")
         ]
         for (name, heading, digest) in cases {
-            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", name)).firstMatch
+            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", name, "Preview of " + name)).firstMatch
             reveal(chip, app: app, direction: .down)
             XCTAssertTrue(chip.isHittable); chip.tap()
             XCTAssertTrue(app.segmentedControls["companion-html-mode"].waitForExistence(timeout: 10))
@@ -33,6 +33,8 @@ import CryptoKit
                 page.buttons["Show active only"].tap()
                 XCTAssertTrue(page.staticTexts["2 example tasks"].waitForExistence(timeout: 5))
             }
+            app.buttons["companion-html-info"].tap()
+        XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["Open in browser (leaves the sandbox)"].exists)
             XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].exists)
             for identifier in ["companion-html-remote", "companion-html-remember"] {
@@ -40,6 +42,7 @@ import CryptoKit
             }
             let capture = XCTAttachment(screenshot: app.screenshot())
             capture.name = "Release chat \(name) no preview flags"; capture.lifetime = .keepAlways; add(capture)
+            app.buttons["companion-html-info-done"].tap()
             app.segmentedControls["companion-html-mode"].buttons["Source"].tap()
             let source = app.textViews["companion-file-source"]
             XCTAssertTrue(source.waitForExistence(timeout: 5))
@@ -49,10 +52,12 @@ import CryptoKit
     }
     func testReleaseBrowserFallbackLeavesSandboxAndReturnsToExactSource() {
         let app = openDemoAgent()
-        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", "c-inline-report.html")).firstMatch
+        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", "c-inline-report.html", "Preview of c-inline-report.html")).firstMatch
         reveal(chip, app: app, direction: .down)
         XCTAssertTrue(chip.isHittable); chip.tap()
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10))
+        app.buttons["companion-html-info"].tap()
+        XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].waitForExistence(timeout: 5))
         app.buttons["Open in browser (leaves the sandbox)"].tap()
         let close = app.buttons.matching(NSPredicate(format: "label == %@", "Close")).firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 15))
@@ -70,10 +75,12 @@ import CryptoKit
     }
     func testReleaseBrowserSwipeDismissAndReopenKeepExactSource() {
         let app = openDemoAgent()
-        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", "c-inline-report.html")).firstMatch
+        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", "c-inline-report.html", "Preview of c-inline-report.html")).firstMatch
         reveal(chip, app: app, direction: .down)
         XCTAssertTrue(chip.isHittable); chip.tap()
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 10))
+        app.buttons["companion-html-info"].tap()
+        XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].waitForExistence(timeout: 5))
         app.buttons["Open in browser (leaves the sandbox)"].tap()
         let close = app.buttons.matching(NSPredicate(format: "label == %@", "Close")).firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 15))
@@ -86,6 +93,8 @@ import CryptoKit
         let capture = XCTAttachment(screenshot: app.screenshot())
         capture.name = "Release exact Source after native Safari swipe dismissal"; capture.lifetime = .keepAlways; add(capture)
         // A completed presentation must release its state so the same file can open a fresh owned session.
+        app.buttons["companion-html-info"].tap()
+        XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].waitForExistence(timeout: 5))
         app.buttons["Open in browser (leaves the sandbox)"].tap()
         XCTAssertTrue(close.waitForExistence(timeout: 15))
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Total: 80"].waitForExistence(timeout: 15))
@@ -95,6 +104,7 @@ import CryptoKit
         assertExactSourceAndObserveCleanup(app, requestedAt: reopenCloseTime, action: "Reopen then Close")
     }
     private func assertExactSourceAndObserveCleanup(_ app: XCUIApplication, requestedAt: TimeInterval, action: String) {
+        app.buttons["companion-html-info-done"].tap()
         let source = app.textViews["companion-file-source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         XCTAssertEqual(SHA256.hash(data: Data((source.value as? String ?? "").utf8)).map { String(format: "%02x", $0) }.joined(), "c295632f70320b1dd4db54421035a30acbce72aaf692a31f5323e29ffc550795")

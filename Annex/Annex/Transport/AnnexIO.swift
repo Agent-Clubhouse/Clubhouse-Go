@@ -8,6 +8,9 @@ nonisolated public struct AnnexHTTPResponse: Sendable {
     public let retryAfter: Int?
     public let contentType: String?
     public let etag: String?
+    public var outputSequence: Int64? = nil
+    public var ptyColumns: Int? = nil
+    public var ptyRows: Int? = nil
     public var serverClient: AnnexPeerClientInfo? = nil
     public init(status: Int, data: Data, retryAfter: Int? = nil, contentType: String? = nil, etag: String? = nil) { self.status = status; self.data = data; self.retryAfter = retryAfter; self.contentType = contentType; self.etag = etag }
 }
@@ -26,9 +29,14 @@ nonisolated public protocol AnnexIO: Sendable {
     func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse
     func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket
     func perform(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse
+    /// Explicit admission for streaming-bounded content; the generic bounded convenience is insufficient.
+    func performContent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse
 }
 
 nonisolated public extension AnnexIO {
+    func performContent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
+        throw AnnexTransportError.unsupportedCapability("streaming-bounded-content")
+    }
     func performFullEvent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         try await perform(request, maximumBytes: min(AnnexFullEvent.maximumBytes, maximumBytes))
     }
@@ -194,6 +202,9 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
     public func perform(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         try await performBounded(request, limit: min(maximumResponseBytes, max(1, maximumBytes)))
     }
+    public func performContent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
+        try await performBounded(request, limit: min(maximumResponseBytes, max(1, maximumBytes)))
+    }
     public func performFullEvent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         try await performBounded(request, limit: min(AnnexFullEvent.maximumBytes, max(1, maximumBytes)), fullEvent: true)
     }
@@ -237,6 +248,9 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
             if http.statusCode >= 400 { diagnostic?.fail(http.statusCode >= 500 ? .server : http.statusCode == 401 ? .authentication : http.statusCode == 403 ? .forbidden : .rejected) }
             let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }.map { max(0, $0) }
             var result = AnnexHTTPResponse(status: http.statusCode, data: body, retryAfter: retryAfter, contentType: http.value(forHTTPHeaderField: "Content-Type"), etag: http.value(forHTTPHeaderField: "ETag"))
+            result.outputSequence = http.value(forHTTPHeaderField: "x-clubhouse-output-seq").flatMap(Int64.init)
+            result.ptyColumns = http.value(forHTTPHeaderField: "x-clubhouse-pty-cols").flatMap(Int.init)
+            result.ptyRows = http.value(forHTTPHeaderField: "x-clubhouse-pty-rows").flatMap(Int.init)
             if clientIdentity != nil { result.serverClient = AnnexPeerClientInfo.header(http.value(forHTTPHeaderField: "X-Clubhouse-Server")) }
             return result
 

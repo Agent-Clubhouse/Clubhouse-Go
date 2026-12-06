@@ -19,7 +19,17 @@ struct CompanionPreviewRoot: View {
                                                                                    showsEmptyConversation: ProcessInfo.processInfo.arguments.contains("--companion-preview-empty-chat"),
                                                                                    showsKeyboardInteractions: ProcessInfo.processInfo.arguments.contains("--companion-preview-keyboard-interactions"),
                                                                                    showsHelperPresets: ProcessInfo.processInfo.arguments.contains("--companion-preview-helper-presets"),
-                                                                                   showsAutoQuota: ProcessInfo.processInfo.arguments.contains("--companion-preview-auto-quota")))
+                                                                                   showsAutoQuota: ProcessInfo.processInfo.arguments.contains("--companion-preview-auto-quota")), draftPersistence: Self.previewDrafts())
+    private static func previewDrafts() -> CompanionLocalDrafts? {
+        guard ProcessInfo.processInfo.arguments.contains("--companion-preview-persist-drafts") else { return nil }
+        let suite = "companion-preview-dispatcher-drafts"
+        if !ProcessInfo.processInfo.arguments.contains("--companion-preview-keep-preferences") {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        guard let defaults = UserDefaults(suiteName: suite) else { return nil }
+        return CompanionLocalDrafts(defaults: defaults)
+    }
+
     /// Fresh each launch, so pins and idle marks from an earlier run don't change what UI tests see.
     @State private var preferences: CompanionPreferences = {
         let suite = ProcessInfo.processInfo.arguments.contains("--companion-preview-helper-tree") ? "companion-preview-tree" : "companion-preview"
@@ -48,6 +58,9 @@ struct CompanionPreviewRoot: View {
     var body: some View {
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-html-gallery") {
             CompanionHTMLFixtureGallery()
+        } else if ProcessInfo.processInfo.arguments.contains("--companion-preview-sheet-chrome") {
+            CompanionSheetChromeFixture(store: store, preferences: preferences)
+                .preferredColorScheme(Self.forcedColorScheme)
         } else if ProcessInfo.processInfo.arguments.contains("--mobile-links-ui-testing") {
             CompanionLinkTapFixture(store: store)
         } else if CompanionPinnedBarsFixture.isEnabled {
@@ -117,15 +130,10 @@ struct CompanionPreviewRoot: View {
                     }
                     .navigationTitle("Settings")
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close", systemImage: "xmark") {
-                                CompanionUIActions.record(.close, on: .settings)
-                                $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil
-                            }
-                                .companionToolbarClose().accessibilityIdentifier("settings-close")
-                        }
-                    }
+                    .companionSheetChrome(kind: .readOnly, dismissIdentifier: "settings-close", onDismiss: {
+                        CompanionUIActions.record(.close, on: .settings)
+                        $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil
+                    })
                     .companionTelemetryScreen(.settings)
                 }
                 .confirmationDialog("Forget \(desktopToForget?.name ?? "desktop")?",

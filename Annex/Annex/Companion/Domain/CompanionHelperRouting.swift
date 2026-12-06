@@ -94,7 +94,7 @@ nonisolated struct CompanionRequestedRouting: Sendable, Equatable {
     var model: String?
     var effort: String?
     var difficulty: String?
-    var summary: String { [provider, model, effort.map { "\($0) effort" }, difficulty].compactMap { $0 }.joined(separator: " · ") }
+    var summary: String { [provider.map { CompanionProviderIdentity.label($0) }, model, effort.map { "\($0) effort" }, difficulty].compactMap { $0 }.joined(separator: " · ") }
 }
 
 nonisolated enum CompanionHelperRoutingError: Error, LocalizedError {

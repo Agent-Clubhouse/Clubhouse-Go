@@ -9,7 +9,7 @@ import ClubhouseTransport
                                    name: name, subtitle: "", status: .waiting)
         agent.isDispatcher = true
         return .init(id: id, name: id, endpoint: "", connection: .connected, projects: [],
-                     dispatcher: .init(enabled: true, flagOn: true, agent: agent))
+                     dispatcher: .init(enabled: true, agent: agent))
     }
 
     @Test func titleFollowsTheVisibleDesktopAndCurrentAgentName() {
@@ -53,10 +53,7 @@ import ClubhouseTransport
             #expect(unnamed.dispatcher?.agent?.displayName == "Dispatcher")
             #expect(navigation.dispatcherTitle(hosts: [unnamed]) == "Dispatcher")
         }
-        var mcpOff = named
-        mcpOff.dispatcher?.enabled = false
-        mcpOff.dispatcher?.mcpOff = .init(json: .object(["offReason": .string("mcp_off"), "running": .bool(false)]))
-        #expect(navigation.dispatcherTitle(hosts: [mcpOff]) == "Navi", "MCP-off retains the agent's known identity")
+
     }
 
     @Test func exactControllerSnapshotNameNeedsNoSettingsToNameTheChat() throws {
@@ -78,7 +75,6 @@ import ClubhouseTransport
         let store = CompanionStore(service: CompanionPreviewService())
         store.hosts = [named]
         #expect(agent.displayName == "Navi")
-        #expect(named.placeName(for: agent.id) == "Dispatcher")
         #expect(store.attentionItems().first?.agent.displayName == "Navi")
         #expect(store.attentionItems().first?.projectName == "Dispatcher")
         #expect(store.reviewEntries.first?.agent.displayName == "Navi")
@@ -87,7 +83,6 @@ import ClubhouseTransport
         var unnamed = named
         unnamed.dispatcher?.agent?.name = ""
         store.hosts = [unnamed]
-        #expect(unnamed.placeName(for: agent.id) == "Dispatcher")
         #expect(store.attentionItems().first?.projectName == "Dispatcher")
         #expect(store.reviewEntries.first?.projectName == "Dispatcher")
 

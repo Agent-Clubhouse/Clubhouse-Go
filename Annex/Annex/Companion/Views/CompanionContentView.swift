@@ -12,10 +12,15 @@ struct CompanionContentPresenter {
     var open: @MainActor (CompanionContentReference) -> Void
     var fileStats = Set<String>()
     var statScope: CompanionFileStatScope?
+    var statRevision: UInt64 = 0
     var requestStats: @MainActor ([String]) async -> Void = { _ in }
     var details: [String: CompanionContentChipDetails] = [:]
     var loadDetails: @MainActor (CompanionContentReference) async -> Void = { _ in }
     /// The bytes for an image in a user message, for its inline thumbnail.
+    var loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { _, _ in nil }
+    var htmlReady = Set<String>()
+    var htmlRevision = 0
+    var computerName: String = "Desktop"
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
 }
 
@@ -47,6 +52,7 @@ private struct CompanionContentPreviews: ViewModifier {
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
+    @State private var htmlState = CompanionHTMLThumbnailState()
     @State private var detailsLoading = false
     @State private var detailsEpoch = UUID()
     @State private var fullEvent: CompanionEventReference?
@@ -71,7 +77,8 @@ private struct CompanionContentPreviews: ViewModifier {
             })
             .environment(\.companionContentPresenter, .init(richContentAvailable: store.richContentAvailable(for: target),
                                                              contentRoots: roots, open: { selected = $0 },
-                                                             fileStats: store.confirmedFilePaths(in: scope), statScope: scope, requestStats: { paths in
+                                                             fileStats: store.confirmedFilePaths(in: scope), statScope: scope,
+                                                             statRevision: store.fileStatRevision(in: scope), requestStats: { paths in
                     guard let scope else { return }
                     await store.requestFileStats(paths, in: scope)
                 }, details: details, loadDetails: { reference in
@@ -85,6 +92,20 @@ private struct CompanionContentPreviews: ViewModifier {
                         if details.count >= 24 { details.removeAll() }
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
+                                                             loadHTMLThumbnail: { reference, dark in
+                    let epoch = detailsEpoch
+                    return await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
+                        scope: scope.map(AnyHashable.init), state: $htmlState,
+                        isCurrent: {
+                            epoch == detailsEpoch && store.richContentAvailable(for: target) &&
+                            store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope
+                        }, read: {
+                            try? await store.content(reference, target: target, contentRoots: archiveRoots, maximumFileBytes: CompanionHTMLThumbnail.maximumSourceBytes)
+                        }, didRead: { content in
+                            if details.count >= 24 { details.removeAll() }
+                            details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
+                        })
+                }, htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: store.host(for: target)?.name ?? "Desktop",
                                                              loadImage: { await store.imageData($0, target: target) }))
             #if DEBUG
             .overlay(alignment: .topTrailing) {
@@ -96,27 +117,43 @@ private struct CompanionContentPreviews: ViewModifier {
             #endif
             .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
             .onChange(of: roots) { _, _ in invalidateDetails() }
+            .companionHTMLThumbnailScope(scope.map(AnyHashable.init), state: $htmlState)
             .onChange(of: scope) { previous, current in
                 // Navigation keeps cached sessions. Only replacing this snapshot's roots retires it.
                 guard let previous, let current, previous.target == current.target,
                       previous.sessionID == current.sessionID, previous.roots != current.roots else { return }
                 store.retireFileStatScope(previous)
             }
+            .onChange(of: completedHTMLPaths) { previous, current in
+                for (event, paths) in current where previous[event] != paths {
+                    for path in paths {
+                        for reference in [CompanionContentReference.file(path), .link(path)] {
+                            for dark in [false, true] {
+                                let key = reference.id + ":" + String(dark)
+                                htmlState.invalidate([key])
+                            }
+                        }
+                    }
+                }
+            }
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                detailsEpoch = UUID(); details.removeAll()
+                detailsEpoch = UUID(); details.removeAll(); htmlState.reset()
             }
             .sheet(item: $fullEvent) { reference in
                 CompanionFullEventReview(reference: reference, target: target, store: store)
             }
             .sheet(item: $selected) { reference in
                 CompanionContentView(reference: reference, store: store, target: target, archiveRoots: archiveRoots, loaded: { await remember($0, for: reference) }) { selected = nil }
-                    .presentationDetents([.large])
                     .interactiveDismissDisabled(false)
             }
     }
+    private var completedHTMLPaths: [String: [String]] {
+        CompanionHTMLThumbnailState.completedPaths(in: store.conversation(for: target).items)
+    }
     private func invalidateDetails() {
+        htmlState.reset()
         detailsEpoch = UUID()
         details.removeAll()
         selected = nil
@@ -135,6 +172,7 @@ private struct CompanionContentPreviews: ViewModifier {
 private struct CompanionStatRequest: Hashable {
     var scope: CompanionFileStatScope?
     var paths: [String]
+    var revision: UInt64
 }
 /// Explicit taps only: no remote URL fetches, filesystem probing or media prefetch.
 /// Nothing shows when the desktop can't serve content; the conversation shows one hint instead.
@@ -155,7 +193,7 @@ struct CompanionContentLinks: View {
                 }
                 // Only materialized timeline rows request metadata. Pending paths add no AX nodes.
                 .accessibilityHidden(confirmed.isEmpty)
-                .task(id: CompanionStatRequest(scope: presenter.statScope, paths: paths)) {
+                .task(id: CompanionStatRequest(scope: presenter.statScope, paths: paths, revision: presenter.statRevision)) {
                     guard presenter.statScope != nil, !paths.isEmpty else { return }
                     await presenter.requestStats(paths)
                 }
@@ -174,7 +212,7 @@ struct CompanionContentHint: View {
     }
 }
 
-private struct CompanionContentView: View {
+struct CompanionContentView: View {
     let reference: CompanionContentReference
     let store: CompanionStore
     let target: CompanionTarget
@@ -220,6 +258,10 @@ private struct CompanionContentPage: View {
     @State private var saving = false
     @State private var exportError: String?
 
+    private var compactHTML: Bool {
+        guard let content else { return false }
+        return content.permitsScriptedHTML && CompanionHTMLPreviewPolicy.enabled && CompanionHTMLPreviewPolicy.isHTML(content)
+    }
     var body: some View {
         GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 16) {
@@ -236,7 +278,7 @@ private struct CompanionContentPage: View {
                             .accessibilityIdentifier("companion-link-not-allowed")
                     }
                 }
-                if let content {
+                if let content, !compactHTML {
                     Text("\(content.typeLabel) • \(content.sizeLabel)")
                         .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("companion-content-metadata")
@@ -280,7 +322,7 @@ private struct CompanionContentPage: View {
                         } else if content.permitsScriptedHTML, CompanionHTMLPreviewPolicy.enabled, CompanionHTMLPreviewPolicy.isHTML(content) {
                             CompanionHTMLFileView(content: content, identity: store.host(for: target)?.contentPermissionScope.map {
                                 .init(hostID: target.hostID, pairingScope: $0, projectID: target.projectID, desktopPath: content.desktopPath)
-                            })
+                            }, origin: "\(store.host(for: target)?.name ?? "Desktop") • \(store.agent(for: target)?.name ?? target.agentID)")
                         } else if CompanionSyntaxPreview.extensions.contains((content.name as NSString).pathExtension.lowercased()) || (content.name as NSString).pathExtension.lowercased() == "csv" {
                             CompanionStructuredFileView(content: content)
                         } else {
@@ -307,12 +349,12 @@ private struct CompanionContentPage: View {
                         }
                     }
                 }
-            }.padding(20).frame(maxWidth: 900).frame(maxWidth: .infinity).frame(height: geometry.size.height)
+            }.padding(compactHTML ? 0 : 20).frame(maxWidth: 900).frame(maxWidth: .infinity).frame(height: geometry.size.height)
         }
         .privacySensitive()
         .navigationTitle(content?.name ?? "Desktop preview")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done", action: close).accessibilityIdentifier("companion-preview-done") } }
+        .companionSheetChrome(kind: .readOnly, dismissIdentifier: "companion-preview-done", onDismiss: close)
         .task(id: source) { if loadedSource != source { await load() } }
         .fileExporter(isPresented: $saving, document: saveArtifact.map { CompanionArtifactDocument(artifact: $0) },
                       contentType: saveArtifact?.contentType ?? .pdf, defaultFilename: saveArtifact?.filename) { result in
@@ -336,6 +378,7 @@ private struct CompanionContentPage: View {
                 shareArtifact = nil
                 exportError = error
             }
+            .companionSheetChrome(kind: .system, size: .compact)
         }
         .alert("Couldn't export this file", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
             Button("OK", role: .cancel) { exportError = nil }

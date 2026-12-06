@@ -8,6 +8,13 @@ This adapter follows the existing service and the optional incident v1 contract 
 
 In Xcode, add this `adapters/swift` directory as a local Swift Package and link `Framebriar`; link `FramebriarUI` only if using its views. For an app in a separate repository, vendor this directory with its manifest, Sources, Tests and README, and record the source commit. A Git remote package URL requires a manifest at the repository root; this monorepo subdirectory is not a remotely published package. Do not publish a new package or tag as part of integration.
 
+## Source update: screenshot editor Undo
+
+Undo now pairs semantic label and background colors instead of inheriting the host tint,
+including in dark mode and Increase Contrast. Its action and disabled conditions are unchanged.
+Adopt this source fix by vendoring the entire adapter at the reviewed immutable commit and
+verifying file hashes; there is no remote SPM package, tag, API deployment or runtime dependency update.
+
 ## App-lifetime setup
 
 Use the actual **server-approved game ID** for the mobile product. Do not infer enrollment scope from the bundle identifier or reuse a desktop invitation without owner confirmation. `buildSHA` is a real 7–40 lowercase hexadecimal source revision, or `nil`, never an app version. Storage scope is endpoint + game, stable across build upgrades.
@@ -116,7 +123,7 @@ The Swift tests use synthetic credentials, injected clocks and in-memory transpo
 
 ## The composer
 
-`FeedbackView` is one screen: notes, the image with Replace and Remove and tap to edit, a pinned summary of what will be sent, one switch for diagnostics, and **Send** in the top bar. There is no review step: the Send tap is the consent. Shake and screenshot triggers only open it. While Send is unavailable, a line at the top says why.
+`FeedbackView` is one screen: notes, the image with Replace and Remove and tap to edit, a summary of what will be sent, one switch for diagnostics, and **Send** in the top bar. The summary and switch are pinned below the form, except at accessibility text sizes and in a short window, where they're the form's first section so they can't cover most of the screen. There is no review step: the Send tap is the consent. Shake and screenshot triggers only open it. While Send is unavailable, a line at the top says why.
 
 The summary is built from the values that go on the wire, for example `Included: note · screenshot · recent diagnostics (12 events)`. Every statement the composer makes about content or delivery lives in [`FeedbackDisclosure.swift`](Sources/FramebriarUI/FeedbackDisclosure.swift), so that's the one file to review.
 
@@ -325,7 +332,7 @@ Source-compatible: `FeedbackView(model:initialScreenshotPNG:)`, `ReviewedFeedbac
 3. **Wording.** "Review feedback" and "Submit reviewed feedback" are gone, so update copy that mentions them, such as Settings help text and `FRAMEBRIAR_INTEGRATION.md`. Remove "Include incident trace references" from anything describing the form: the one switch covers diagnostics and incident references. Your own disclosure mentioning reports should say they can include recent diagnostics.
 4. **UI tests.**
    - Removed: buttons `Review feedback`, `Submit reviewed feedback`, `Remove attachment`, `Choose screenshot to review`.
-   - Kept: `framebriar-attachment`, `framebriar-captured-screen-note`.
+   - Kept: `framebriar-attachment`, `framebriar-captured-screen-note`. Since the release after 0.9.0, `framebriar-attachment` is a button to UI tests while the image can be opened, and an image otherwise, so look it up with `descendants(matching: .any)`.
    - New: `framebriar-send`, `framebriar-send-reason`, `framebriar-included`, `framebriar-diagnostics-switch`, `framebriar-remove-attachment`, `framebriar-notes`, `framebriar-result-title`, `framebriar-result-detail`, `framebriar-done`, `framebriar-error`.
    - A fixture that calls `motionEnded` on the first responder gets nothing when there is no first responder. Post the Darwin notification `com.apple.UIKit.SimulatorShake` instead, as `Harness/UITests` does, which on the simulator goes through UIKit's real delivery.
 5. **Queues** from older builds still load: a report with no field sends no field.

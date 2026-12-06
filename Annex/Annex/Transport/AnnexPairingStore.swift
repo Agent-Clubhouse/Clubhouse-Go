@@ -42,14 +42,6 @@ nonisolated public protocol AnnexPairingStore: Sendable {
     func remove(hostID: String) async throws
 }
 
-public actor MemoryAnnexPairingStore: AnnexPairingStore {
-    private var records: [String: AnnexSavedPairing] = [:]
-    public init() {}
-    public func loadAll() -> [AnnexSavedPairing] { Array(records.values) }
-    public func save(_ pairing: AnnexSavedPairing) { records[pairing.host.hostID] = pairing }
-    public func remove(hostID: String) { records.removeValue(forKey: hostID) }
-}
-
 /// Instantiating this type performs no writes. save is called only after the
 /// user explicitly chooses persistent pairing. Tests never use this store.
 public actor KeychainAnnexPairingStore: AnnexPairingStore {

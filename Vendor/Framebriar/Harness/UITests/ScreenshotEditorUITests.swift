@@ -15,7 +15,7 @@ final class ScreenshotEditorUITests: XCTestCase {
         notify_post("com.apple.UIKit.SimulatorShake")
         XCTAssertTrue(app.navigationBars["Send feedback"].waitForExistence(timeout: 5))
     }
-    private var attachment: XCUIElement { app.images["framebriar-attachment"] }
+    private var attachment: XCUIElement { app.descendants(matching: .any)["framebriar-attachment"] }
     private var canvas: XCUIElement { app.descendants(matching: .any)["framebriar-editor-canvas"] }
     private var undo: XCUIElement { app.buttons["framebriar-editor-undo"] }
     private var hint: XCUIElement { app.staticTexts["framebriar-editor-hint"] }
@@ -23,6 +23,7 @@ final class ScreenshotEditorUITests: XCTestCase {
 
     /// Scrolls the form until `element`'s center is between the pinned bars, because a tap under one lands on the bar.
     /// With a long note or the keyboard up, either bar can be over it, and the form stays scrolled after the editor closes.
+    /// On a small phone a row below the first screen isn't built yet, so one that doesn't exist counts as below.
     private func clear(_ element: XCUIElement) -> XCUIElement {
         let form = app.collectionViews.firstMatch
         // The form's margin, so a drag never starts on the image or the notes.
@@ -30,7 +31,7 @@ final class ScreenshotEditorUITests: XCTestCase {
         for _ in 0..<8 {
             var top = app.navigationBars["Send feedback"].frame.maxY
             for id in ["framebriar-error", "framebriar-send-reason"] where app.staticTexts[id].exists { top = max(top, app.staticTexts[id].frame.maxY) }
-            let bottom = app.staticTexts["framebriar-included"].frame.minY, y = element.frame.midY
+            let bottom = app.staticTexts["framebriar-included"].frame.minY, y = element.exists ? element.frame.midY : bottom
             if y < top + 8 { start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 120))) }
             else if y > bottom - 8 { start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -120))) }
             else { break }
@@ -40,6 +41,7 @@ final class ScreenshotEditorUITests: XCTestCase {
     }
 
     private func openEditor() {
+        clear(attachment)
         XCTAssertTrue(attachment.waitForExistence(timeout: 5))
         clear(attachment).tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 5), "The image opens the editor. Image at \(attachment.frame), summary at \(app.staticTexts["framebriar-included"].frame)")
@@ -60,6 +62,41 @@ final class ScreenshotEditorUITests: XCTestCase {
         XCTAssertTrue(app.buttons["open-sheet"].waitForExistence(timeout: 5))
     }
     private func label(_ id: String) -> String { app.staticTexts[id].label }
+
+    /// Uses generated pixels directly, never a shake or screen capture from another app.
+    func testUndoContrastWithBlackHostTint() {
+        for dark in [false, true] {
+            for increased in [false, true] {
+                app = XCUIApplication()
+                app.launchArguments = ["--callback", "--no-capture", "--editor-black-tint"]
+                    + (dark ? ["--editor-dark"] : ["--editor-light"])
+                    + (increased ? ["--editor-high-contrast"] : [])
+                app.launch()
+                XCTAssertTrue(app.buttons["open-editor"].waitForExistence(timeout: 15))
+                app.buttons["open-editor"].tap()
+                XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+                let mode = "\(dark ? "dark" : "light")-\(increased ? "increased" : "standard")"
+                XCTAssertFalse(undo.isEnabled)
+                attachUndo(mode + "-disabled")
+                choose("Pen")
+                drag(from: CGVector(dx: 0.2, dy: 0.2), to: CGVector(dx: 0.8, dy: 0.3))
+                marks("1 mark")
+                XCTAssertTrue(undo.isEnabled && undo.isHittable)
+                attachUndo(mode + "-enabled")
+                undo.tap()
+                marks("0 marks")
+                XCTAssertFalse(undo.isEnabled)
+                app.buttons["framebriar-editor-cancel"].tap()
+            }
+        }
+    }
+
+    private func attachUndo(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "Undo-" + name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
 
     func testZoomIsReportedAndMarksDontMoveTheImage() {
         openComposer(); openEditor()
@@ -176,6 +213,21 @@ final class ScreenshotEditorUITests: XCTestCase {
         XCTAssertGreaterThan(Int(label("delivered-black")) ?? 0, 10_000)
     }
 
+    /// A synthetic `pinch(withScale: 2)` leaves an iPad at 100% with any image, with or without the composer's sheet,
+    /// so it says nothing about zoom there. A larger scale gets through, and a small image zooms like a full-size one.
+    func testASmallImageZooms() {
+        openComposer("--square-image", "120"); openEditor()
+        XCTAssertTrue(canvasValue.hasSuffix(" 100% zoom"), "Opens fitted: \(canvasValue)")
+        canvas.pinch(withScale: 10, velocity: 5)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertFalse(canvasValue.hasSuffix(" 100% zoom"), "Pinch zooms: \(canvasValue)")
+        canvas.pinch(withScale: 0.1, velocity: -5)
+        wait(for: [expectation(for: NSPredicate(format: "value ENDSWITH ' 100% zoom'"), evaluatedWith: canvas)], timeout: 5)
+        canvas.doubleTap()
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertFalse(canvasValue.hasSuffix(" 100% zoom"), "Double-tap zooms: \(canvasValue)")
+    }
+
     func testRotationKeepsMarksAndTheEditorUsable() {
         openComposer(); openEditor()
         choose("Redact")
@@ -219,6 +271,8 @@ final class ScreenshotEditorUITests: XCTestCase {
         wait(for: [expectation(for: NSPredicate(format: "label != '0'"), evaluatedWith: app.staticTexts["count-chain"])], timeout: 5)
         XCTAssertEqual(label("count-perform"), "1", "Only the shake that opened the composer")
         XCTAssertEqual(label("count-capture"), "1", "Nothing captured the editor")
+        // The harness's last row, which a small phone doesn't build until it's scrolled to.
+        if !app.staticTexts["composer-state"].exists { app.swipeUp() }
         XCTAssertEqual(label("composer-state"), "closed", "The open count balances after the cover")
     }
 

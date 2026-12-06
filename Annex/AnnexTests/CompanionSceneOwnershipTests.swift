@@ -1,3 +1,4 @@
+import AnnexTestSupport
 import XCTest
 import SwiftUI
 import Framebriar
@@ -11,9 +12,9 @@ import Darwin
     func testBackgroundFlushesTheLatestDraftBeforeSuspensionAndReload() async throws {
         let suite = "go-draft-background-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let clock = ClubhouseGo.AnnexManualClock(origin: Date(timeIntervalSince1970: 0))
+        let clock = ClubhouseTransport.AnnexManualClock(origin: Date(timeIntervalSince1970: 0))
         let persistence = SceneDraftPersistence()
-        let store = CompanionStore(service: CompanionPreviewService(), draftPersistence: persistence, clock: clock.clock)
+        let store = CompanionStore(service: CompanionPreviewService(), draftPersistence: persistence, clock: ClubhouseGo.AnnexClock(now: clock.clock.now, sleep: clock.clock.sleep, monotonicNow: clock.clock.monotonicNow))
         let preferences = CompanionPreferences(defaults: defaults)
         CompanionSceneTestSupport.makeStoreAndPreferences = { (store, preferences) }
         var restoredRegistrations = false

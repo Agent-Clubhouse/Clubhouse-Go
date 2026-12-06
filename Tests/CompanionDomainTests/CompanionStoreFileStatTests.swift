@@ -4,13 +4,315 @@ import Testing
 @testable import CompanionDomain
 
 @Suite @MainActor struct CompanionStoreFileStatTests {
-    private func fixture() async -> (CompanionStore, StatService, CompanionTarget) {
+    private func fixture(clock: AnnexClock = .live) async -> (CompanionStore, StatService, CompanionTarget) {
         let service = StatService()
-        let store = CompanionStore(service: service)
+        let store = CompanionStore(service: service, clock: clock)
         store.apply(.hosts(CompanionPreviewService.hosts(now: .now)))
         let target = CompanionPreviewService.target
         await store.load(target)
         return (store, service, target)
+    }
+
+    @Test(arguments: ["Write", "apply_patch", "NotebookEdit"])
+    func completedWriteRechecksAnEarlierMissingPathOnItsLaterMention(_ toolName: String) async throws {
+        let (store, service, target) = await fixture()
+        let path = "/Volumes/Sample/Workspace/.clubhouse/agents/Sample-Helper/sample-page.html"
+        service.roots = .init(anyPath: true)
+        await store.load(target, force: true)
+        let scope = try #require(store.fileStatScope(for: target))
+        var write = CompanionTool(id: "write", name: toolName, summary: "Create sample page", output: nil, state: .running,
+                                  images: [.file(path)], kind: .edit)
+        store.apply(.upsert(target, .tool(write), sequence: nil))
+        service.missingPaths.insert(path)
+        await store.requestFileStats([path, "sample.md"], in: scope)
+        #expect(!store.confirmedFilePaths(in: scope).contains(path))
+        #expect(store.confirmedFilePaths(in: scope).contains("sample.md"))
+        service.missingPaths.remove(path)
+        write.state = .completed
+        store.apply(.upsert(target, .tool(write), sequence: nil))
+        let message = CompanionMessage(id: "later", role: .assistant, text: "Here is the file:\n\n\(path)")
+        store.apply(.upsert(target, .message(message), sequence: nil))
+        let references = CompanionContentReference.references(in: .message(message))
+        await store.requestFileStats(references.flatMap { $0.statPaths() }, in: scope)
+        #expect(store.confirmedFilePaths(in: scope).contains(path))
+        #expect(service.requests.count == 2)
+        #expect(service.requests.last == [path], "Already confirmed files must not be fetched again")
+        await store.requestFileStats([path], in: scope)
+        #expect(service.requests.count == 2, "Re-rendering and scrolling must still reuse answers")
+        store.shutdown()
+    }
+
+    @Test(arguments: ["history", "timeline", "reset", "reset-without-tool"], [false, true])
+    func authoritativeRecoveryRechecksPendingWriteWithoutItsCompletionEvent(_ recovery: String, _ missingPredatesTool: Bool) async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "created-after-stat.md"
+        var tool = CompanionTool(id: "lost-completion", name: "apply_patch", summary: "Create file", output: nil,
+                                 state: .running, images: [.file(path)])
+        service.missingPaths.insert(path)
+        if missingPredatesTool { await store.requestFileStats([path], in: scope) }
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        await store.requestFileStats([path], in: scope)
+        #expect(!store.confirmedFilePaths(in: scope).contains(path))
+        await store.requestFileStats([path], in: scope)
+        let beforeRecovery = missingPredatesTool ? 2 : 1
+        #expect(service.requests.count == beforeRecovery, "A running write changes the generation once; re-rendering does not retry")
+        service.missingPaths.remove(path)
+        tool.state = .completed
+        let mention = CompanionTimelineItem.message(.init(id: "later", role: .assistant, text: path))
+        let items: [CompanionTimelineItem] = recovery == "reset-without-tool" && !missingPredatesTool ? [mention] : [.tool(tool), mention]
+        // Deliberately never deliver a completed-tool upsert.
+        if recovery == "history" {
+            service.items = items
+            await store.load(target, force: true)
+        } else {
+            store.apply(.timeline(target, items: items, sequence: 10, reset: recovery.hasPrefix("reset"), sessionID: service.sessionID))
+        }
+        #expect(store.fileStatScope(for: target) == scope, "Recovery must exercise the same-session cache")
+        await store.requestFileStats([path], in: scope)
+        #expect(store.confirmedFilePaths(in: scope).contains(path), "Authoritative recovery must retire the pre-write missing result")
+        #expect(service.requests.count == beforeRecovery + 1)
+        store.shutdown()
+    }
+
+    @Test(arguments: ["history", "timeline", "reset"], [false, true])
+    func authoritativeRecoveryFencesHeldPreWriteMissWhenTheToolDisappears(_ recovery: String, _ toolStartsAfterLookup: Bool) async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "created-after-held-stat.md", other = "existing.md", oldMissing = "missing.md"
+        await store.requestFileStats([oldMissing, "already-confirmed.md"], in: scope)
+        let tool = CompanionTool(id: "dropped-write", name: "apply_patch", summary: "Create file", output: nil,
+                                 state: .running, images: [.file(path)])
+        if !toolStartsAfterLookup { store.apply(.upsert(target, .tool(tool), sequence: nil)) }
+        service.suspended = true
+        let mountedRows = Task { await store.requestFileStats([path, other], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        if toolStartsAfterLookup { store.apply(.upsert(target, .tool(tool), sequence: nil)) }
+        let mentions: [CompanionTimelineItem] = [.message(.init(id: "retained-row", role: .assistant, text: path + " " + other))]
+        // The authoritative replacement omits the tool entirely; no completion is delivered.
+        if recovery == "history" {
+            service.items = mentions
+            await store.load(target, force: true)
+        } else {
+            store.apply(.timeline(target, items: mentions, sequence: 10, reset: recovery == "reset", sessionID: service.sessionID))
+        }
+        #expect(store.fileStatScope(for: target) == scope)
+        service.suspended = false
+        service.reply?.resume(returning: [other]); service.reply = nil
+        await mountedRows.value
+        #expect(store.confirmedFilePaths(in: scope) == [path, other, "already-confirmed.md"], "The mounted lease must progress without a second request or remount")
+        #expect(service.requests.filter { $0.contains(path) }.count == 2, "The pre-write miss must be fenced and freshly checked")
+        #expect(service.requests.filter { $0.contains(other) }.count == 1, "A retired positive reply is good news and must not be fetched again")
+        await store.requestFileStats([oldMissing, "already-confirmed.md"], in: scope)
+        #expect(service.requests.filter { $0.contains(oldMissing) }.count == 2, "An older miss is rechecked once in the new generation")
+        await store.requestFileStats([oldMissing], in: scope)
+        #expect(service.requests.filter { $0.contains(oldMissing) }.count == 2, "The same generation never retries a missing answer")
+        #expect(service.requests.filter { $0.contains("already-confirmed.md") }.count == 1, "Confirmed positives survive replacement without another stat")
+        store.shutdown()
+    }
+
+    @Test(arguments: [false, true])
+    func liveToolProgressDoesNotRetireHeldStatsOrStarveConfirmedFiles(_ missingWhileRunning: Bool) async throws {
+        let (store, service, target) = await fixture()
+        var projector = CompanionChatProjector()
+        let path = "progress.md"
+        func event(_ type: String, _ seq: Int64, _ data: [String: AnnexJSON]) -> AnnexJSON {
+            .object(["sessionId": .string(service.sessionID), "seq": .integer(seq), "type": .string(type), "data": .object(data)])
+        }
+        projector.apply(event("tool_call", 1, ["toolCallId": .string("working"), "toolName": .string("Write"), "status": .string("in_progress"), "rawOutput": .string("`" + path + "`"), "locations": .array([.object(["path": .string(path)])])]))
+        #expect(projector.items.flatMap { CompanionContentReference.references(in: $0) }.contains(.file(path)), "The projected tool must itself reference the file")
+        store.apply(projector.liveUpdate(for: event("tool_call", 1, [:]), target: target, previousSessionID: service.sessionID))
+        let scope = try #require(store.fileStatScope(for: target))
+        service.suspended = true
+        var mountedFinished = false
+        let mounted = Task { await store.requestFileStats([path], in: scope); mountedFinished = true }
+        while service.reply == nil { await Task.yield() }
+        #expect(store.confirmedFilePaths(in: scope).isEmpty)
+        for wave in 0..<3 {
+            for update in 0..<3 {
+                let seq = Int64(2 + wave * 3 + update)
+                let progress = event("tool_call_update", seq, ["toolCallId": .string("working"), "status": .string("in_progress"), "title": .string("Progress \(seq)")])
+                projector.apply(progress)
+                let timeline = projector.liveUpdate(for: progress, target: target, previousSessionID: service.sessionID)
+                if case .timeline = timeline {} else { Issue.record("This must exercise the real rich-event timeline path") }
+                store.apply(timeline)
+            }
+            service.reply?.resume(returning: missingWhileRunning ? [] : [path]); service.reply = nil
+            while service.reply == nil && !mountedFinished { await Task.yield() }
+            if mountedFinished { break }
+        }
+        service.suspended = false
+        service.reply?.resume(returning: [path]); service.reply = nil
+        await mounted.value
+        #expect(service.requests.count == 1, "Progress timelines must not cause one stat per round trip")
+        if missingWhileRunning {
+            #expect(!store.confirmedFilePaths(in: scope).contains(path))
+            let completed = event("tool_call_update", 20, ["toolCallId": .string("working"), "status": .string("completed")])
+            projector.apply(completed)
+            store.apply(projector.liveUpdate(for: completed, target: target, previousSessionID: service.sessionID))
+            await store.requestFileStats([path], in: scope)
+            #expect(service.requests.count == 2, "Only completion permits the missing path's one fresh lookup")
+        }
+        #expect(store.confirmedFilePaths(in: scope).contains(path), "Live progress cannot starve good news")
+        store.shutdown()
+    }
+
+    @Test func repeatedReplacementsAndMissingRepliesHaveABoundedRequestBudget() async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "repeated-missing.md"
+        service.suspended = true
+        var finished = false
+        let mounted = Task { await store.requestFileStats([path], in: scope); finished = true }
+        while service.reply == nil { await Task.yield() }
+        for sequence in 1...8 {
+            store.apply(.timeline(target, items: [.message(.init(id: "replacement-\(sequence)", role: .assistant, text: path))],
+                                  sequence: sequence, reset: true, sessionID: service.sessionID))
+            service.reply?.resume(returning: []); service.reply = nil
+            while service.reply == nil && !finished && service.requests.count < 3 { await Task.yield() }
+            if finished || service.requests.count >= 3 { break }
+        }
+        mounted.cancel() // capped demand remains mounted until its wake or explicit cancellation
+        service.suspended = false
+        service.reply?.resume(returning: []); service.reply = nil
+        await mounted.value
+        #expect(service.requests.count == 3, "Replacement/missing interleaving must not create round-trip-rate stats")
+        #expect(store.confirmedFilePaths(in: scope).isEmpty)
+        store.shutdown()
+    }
+
+    @Test func referenceLossThenAuthoritativeDropCannotMakeAHeldMissDurable() async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "lost-reference.md"
+        var tool = CompanionTool(id: "reference-loss", name: "Write", summary: "Working", output: "`" + path + "`", state: .running)
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = true
+        let mounted = Task { await store.requestFileStats([path], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        tool.output = "Writing is still in progress"
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = false
+        service.missingPaths.insert(path)
+        service.reply?.resume(returning: []); service.reply = nil
+        await mounted.value
+        #expect(!store.confirmedFilePaths(in: scope).contains(path))
+        service.missingPaths.remove(path)
+        store.apply(.timeline(target, items: [.message(.init(id: "later-after-drop", role: .assistant, text: path))],
+                              sequence: 20, reset: true, sessionID: service.sessionID))
+        await store.requestFileStats([path], in: scope)
+        #expect(store.confirmedFilePaths(in: scope).contains(path), "A lost running-tool reference cannot leave a durable missing result")
+        #expect(service.requests.count <= 3)
+        store.shutdown()
+    }
+
+    @Test(arguments: [false, true])
+    func cappedMountedDemandWakesWithoutAnotherGenerationOrRequest(_ cancelBeforeWake: Bool) async throws {
+        let time = AnnexManualClock()
+        let (store, service, target) = await fixture(clock: time.clock)
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "cooldown.md"
+        service.missingPaths.insert(path)
+        for generation in 1...3 {
+            store.apply(.timeline(target, items: [], sequence: generation, reset: true, sessionID: service.sessionID))
+            let read = Task { await store.requestFileStats([path], in: scope) }
+            await time.waitForSleepers(1); time.advance(by: .milliseconds(150))
+            await read.value
+        }
+        #expect(service.requests.count == 3)
+        store.apply(.timeline(target, items: [], sequence: 4, reset: true, sessionID: service.sessionID))
+        service.missingPaths.remove(path)
+        let mounted = Task { await store.requestFileStats([path], in: scope) }
+        await time.waitForSleepers(1); time.advance(by: .milliseconds(150))
+        await time.waitForSleepers(1) // the one monotonic cooldown wake
+        #expect(service.requests.count == 3)
+        if cancelBeforeWake { mounted.cancel(); await mounted.value }
+        time.advance(by: .seconds(60)) // no new generation and no second request call
+        await mounted.value
+        #expect(service.requests.count == (cancelBeforeWake ? 3 : 4))
+        #expect(store.confirmedFilePaths(in: scope).contains(path) == !cancelBeforeWake)
+        #expect(time.sleeperCount == 0)
+        store.shutdown()
+    }
+
+    @Test func projectedFinalMessageReplacementInvalidatesMissButStreamingAppendDoesNot() async throws {
+        let (store, service, target) = await fixture()
+        var projector = CompanionChatProjector()
+        let path = "replaced.md"
+        func message(_ seq: Int64, _ text: String) -> AnnexJSON {
+            .object(["sessionId": .string(service.sessionID), "seq": .integer(seq), "type": .string("agent_message"),
+                     "data": .object(["messageId": .string("final"), "text": .string(text)])])
+        }
+        for (seq, text) in [(Int64(1), "First `" + path + "`"), (Int64(2), "First `" + path + "` plus more")] {
+            let event = message(seq, text); projector.apply(event)
+            store.apply(projector.liveUpdate(for: event, target: target, previousSessionID: service.sessionID))
+            let scope = try #require(store.fileStatScope(for: target))
+            service.missingPaths.insert(path)
+            await store.requestFileStats([path], in: scope)
+        }
+        #expect(service.requests.count == 1, "Streaming appends retain the same missing generation")
+        let replacement = message(3, "Replacement: `" + path + "`")
+        projector.apply(replacement)
+        store.apply(projector.liveUpdate(for: replacement, target: target, previousSessionID: service.sessionID))
+        service.missingPaths.remove(path)
+        let scope = try #require(store.fileStatScope(for: target))
+        await store.requestFileStats([path], in: scope)
+        #expect(service.requests.count == 2)
+        #expect(store.confirmedFilePaths(in: scope).contains(path))
+        store.shutdown()
+    }
+
+    @Test(arguments: [false, true])
+    func toolCompletionDoesNotAbandonAnotherVisibleRowsHeldStat(_ cachedMissing: Bool) async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "created.md", other = "existing.md"
+        var tool = CompanionTool(id: "write", name: "apply_patch", summary: "Create file", output: nil,
+                                 state: .running, images: [.file(path)])
+        if cachedMissing {
+            service.missingPaths.insert(path)
+            await store.requestFileStats([path], in: scope)
+            service.missingPaths.remove(path)
+        }
+        // This durable negative predates the running tool; a pending write's
+        // own negative is provisional and covered by the recovery regression.
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = true
+        let writingRow = cachedMissing ? nil : Task { await store.requestFileStats([path], in: scope) }
+        let unchangedRow = Task { await store.requestFileStats([other], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        #expect(service.requests.last?.contains(other) == true)
+        tool.state = .completed
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = false
+        service.reply?.resume(returning: [other]); service.reply = nil
+        await unchangedRow.value
+        await writingRow?.value
+        #expect(store.confirmedFilePaths(in: scope).contains(other), "B's existing view lease must finish without another request or remount")
+        #expect(service.requests.filter { $0.contains(other) }.count == 1)
+        store.shutdown()
+    }
+
+    @Test func completionFencesAnEarlierInflightMissingReply() async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        var tool = CompanionTool(id: "patch", name: "apply_patch", summary: "Create sample", output: nil,
+                                 state: .running, images: [.file("sample.md")])
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = true
+        let earlier = Task { await store.requestFileStats(["sample.md"], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        tool.state = .completed
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = false
+        service.reply?.resume(returning: []); service.reply = nil
+        await earlier.value
+        #expect(store.confirmedFilePaths(in: scope) == ["sample.md"], "The pre-write reply cannot replace the fresh result")
+        let count = service.requests.count
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        await store.requestFileStats(["sample.md"], in: scope)
+        #expect(service.requests.count == count, "Repeated completion must not re-stat confirmed files")
+        store.shutdown()
     }
 
     @Test func returningToConversationReusesConfirmedAndMissingResults() async throws {
@@ -162,15 +464,17 @@ import Testing
 @MainActor private final class StatService: CompanionService {
     var roots = CompanionContentRoots()
     var sessionID = "sample-session"
+    var items: [CompanionTimelineItem] = []
     var requests: [[String]] = []
     var suspended = false
+    var missingPaths = Set<String>()
     var reply: CheckedContinuation<Set<String>, Never>?
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: [], sessionID: sessionID, contentRoots: roots) }
+    func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: items, sessionID: sessionID, contentRoots: roots) }
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
         requests.append(paths)
         if suspended { return await withCheckedContinuation { reply = $0 } }
-        return Set(paths.filter { $0 != "missing.md" })
+        return Set(paths.filter { $0 != "missing.md" && !missingPaths.contains($0) })
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}

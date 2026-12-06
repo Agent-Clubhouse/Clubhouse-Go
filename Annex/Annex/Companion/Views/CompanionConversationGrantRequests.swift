@@ -97,7 +97,7 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
 
     private var hasGrantRequests: Bool { !store.grantRequests(for: target).isEmpty }
     private var hasPendingDecisions: Bool {
-        !CompanionPendingDecision.pending(in: store.conversation(for: target).items).isEmpty
+        !CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems).isEmpty
     }
 
     /// Measure only minimum Review controls, never the currently chosen full request rows.
@@ -200,20 +200,7 @@ struct CompanionConversationGrantRequests: View {
             }
         }
         .sheet(isPresented: $showsReview) {
-            NavigationStack {
-                ScrollView(.vertical) { cards(requests) }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .accessibilityIdentifier("companion-grant-review-scroll")
-                    .navigationTitle("Review permission")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close", systemImage: "xmark") { showsReview = false }.companionToolbarClose()
-                                .accessibilityIdentifier("companion-grant-review-close")
-                        }
-                    }
-            }
-            .presentationDetents([.large])
+            CompanionGrantReviewSheet(content: cards(requests), close: { showsReview = false })
         }
         .onChange(of: requests.isEmpty) { _, empty in
             if empty { showsReview = false }
@@ -262,5 +249,20 @@ struct CompanionConversationGrantRequests: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 16).padding(.vertical, 6)
+    }
+}
+
+struct CompanionGrantReviewSheet<Content: View>: View {
+    let content: Content
+    let close: () -> Void
+    var body: some View {
+        NavigationStack {
+            ScrollView(.vertical) { content }
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("companion-grant-review-scroll")
+                .navigationTitle("Review permission")
+                .navigationBarTitleDisplayMode(.inline)
+                .companionSheetChrome(kind: .readOnly, dismissIdentifier: "companion-grant-review-close", onDismiss: close)
+        }
     }
 }

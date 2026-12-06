@@ -79,6 +79,24 @@ import XCTest
         XCTAssertTrue(element(app, "companion-context-report").exists, "The explicit settings row retains the reported context details")
     }
 
+    func testConversationDetailsLiveInTheHeaderWithoutARepeatedMenuSection() {
+        let app = launchApp(["--companion-preview"], attempts: 1)
+        openRiver(app)
+        let identity = app.buttons["companion-chat-header"]
+        let details = element(app, "companion-chat-details")
+        waitAndTap(identity, until: details, attempts: 1)
+        XCTAssertEqual(element(app, "companion-chat-host-tag").label, "Studio Mac / Clubhouse")
+        XCTAssertEqual(element(app, "companion-chat-details-model").label, "Opus")
+        waitAndTap(identity, untilGone: details, attempts: 1)
+        let actions = app.buttons["conversation-actions-menu"]
+        assertMinimumTarget(actions, "Conversation actions")
+        waitAndTap(actions, until: app.buttons["Refresh conversation"], attempts: 1)
+        XCTAssertFalse(app.staticTexts["Conversation details"].exists,
+                       "Project, computer and model details have one home in the disclosed header")
+        XCTAssertTrue(app.buttons["Conversation archive"].exists)
+        XCTAssertTrue(app.buttons["companion-context-settings-menu"].exists)
+    }
+
     func testOfflineAndReconnectingActivityShowsLastKnownStateWithoutTimer() {
         for state in ["offline", "synchronizing"] {
             let app = launchApp(["--companion-preview", "--companion-preview-header-fixture", "--companion-header-" + state], attempts: 1)

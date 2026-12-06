@@ -62,7 +62,12 @@ public struct FeedbackScreenshotEditor: View {
                     Button("Cancel") { onCancel() }.disabled(flattening).accessibilityIdentifier("framebriar-editor-cancel")
                 }
                 ToolbarItem(placement: .principal) {
-                    Button("Undo") { _ = marks.popLast() }.disabled(marks.isEmpty || flattening).accessibilityIdentifier("framebriar-editor-undo")
+                    Button("Undo") { _ = marks.popLast() }
+                        // Principal items inherit the host tint, which can be black in dark mode.
+                        // Pair semantic text and surface colors instead of relying on that tint.
+                        .buttonStyle(EditorUndoButtonStyle())
+                        .disabled(marks.isEmpty || flattening)
+                        .accessibilityIdentifier("framebriar-editor-undo")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if flattening { ProgressView() } else {
@@ -128,6 +133,19 @@ public struct FeedbackScreenshotEditor: View {
             flattening = false
             if let flattened { onDone(flattened, marks) } else { problem = FeedbackDisclosure.editorCannotFinish }
         }
+    }
+}
+
+/// Own the disabled appearance too: inherited styles can dim the label and surface twice.
+private struct EditorUndoButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Color(uiColor: isEnabled ? .label : .secondaryLabel))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Color(uiColor: .systemBackground), in: Capsule())
+            .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
 

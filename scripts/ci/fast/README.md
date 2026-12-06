@@ -26,7 +26,7 @@ area hosted suites are ordered by p75 cost and use at most 180 discretionary
 seconds. Edited/protected scopes are never cut to meet that budget. Package-only
 tests still belong to unchanged CI, not this simulator bundle.
 
-`timings.json` preserves Cracked's Dec 1 per-UI-method data and derives hosted
+`scripts/ci/ui_timings.json` preserves Cracked's Dec 1 per-UI-method data and derives hosted
 first-attempt p50/p75 from its `attempts.jsonl.gz` since Nov 22. Unknown methods
 reserve 60s each. Both pass/fail historical costs are observations, not upper
 bounds. Fixed smoke is 332.5s summed p75; adding a 420s build/setup envelope gives

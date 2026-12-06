@@ -98,7 +98,7 @@ import UIKit
         let navi = app.buttons["dispatcher-desktop-preview-studio"]
         XCTAssertTrue(navi.waitForExistence(timeout: 15)); navi.tap()
         XCTAssertTrue(app.navigationBars["Navi"].waitForExistence(timeout: 5))
-        app.tabBars.buttons["Home"].tap()
+        selectCompanionRootTab("Home", in: app)
         let otherAgent = app.buttons["agent-preview-laptop-river"]
         XCTAssertTrue(scrollTo(otherAgent, in: app, maxSwipes: 12))
         otherAgent.tap()
@@ -116,7 +116,7 @@ import UIKit
             "--companion-preview-keep-preferences", "--ui-testing-fast"]
         app.launch()
         XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.tabBars.buttons["Dispatch"].waitForNonExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["companion-dispatcher-launch"].waitForNonExistence(timeout: 15))
         // Existing cold-launch mirroring may change the legacy host before that report arrives.
         // Set H after removal: cleared D gives Laptop/Echo, while stale Studio D would give Navi.
         XCTAssertTrue(scrollTo(otherAgent, in: app, maxSwipes: 12))
@@ -126,7 +126,7 @@ import UIKit
         app.launchArguments = args + ["--companion-preview-keep-preferences", "--ui-testing-fast"]
         app.launch()
         // A known-empty cache stays on Home; enter the newly available tab before checking its saved choice.
-        let dispatch = app.tabBars.buttons["Dispatch"]
+        let dispatch = app.buttons["companion-dispatcher-launch"]
         XCTAssertTrue(dispatch.waitForExistence(timeout: 15))
         XCTAssertTrue(dispatch.isHittable)
         dispatch.tap()
