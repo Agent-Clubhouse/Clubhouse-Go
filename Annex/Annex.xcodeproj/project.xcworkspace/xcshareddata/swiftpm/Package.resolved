@@ -2,15 +2,6 @@
   "originHash" : "84599fe567928d6d2f3076c74618272027fe9037f55191f683d190fb9f106b9d",
   "pins" : [
     {
-      "identity" : "opentelemetry-swift-core",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/open-telemetry/opentelemetry-swift-core.git",
-      "state" : {
-        "revision" : "c6fcee77cfc21ba400366f12475217c7b6e1d605",
-        "version" : "2.6.0"
-      }
-    },
-    {
       "identity" : "swift-atomics",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-atomics.git",
