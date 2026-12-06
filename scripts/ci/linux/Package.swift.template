@@ -2,7 +2,7 @@
 import PackageDescription
 
 // Whole, byte-identical production/test files; no platform substitutes.
-let package = Package(name: "ClubhousePortableLogic", targets: [
+let package = Package(name: "ClubhousePortableLogic", platforms: [.macOS(.v14)], targets: [
     .target(name: "ClubhouseTransport"),
     .target(name: "CompanionDomain", dependencies: ["ClubhouseTransport"]),
     .testTarget(name: "CompanionDomainTests", dependencies: ["CompanionDomain", "ClubhouseTransport"])
