@@ -28,6 +28,9 @@ env:
   PROJECT: Annex/Annex.xcodeproj
   SCHEME: ClubhouseGo
 
+# Fast gate (user-approved fix-forward, 2026-12-06): pull requests run Plan, Swift packages, Build for testing and
+# Release build only. UI scopes, hosted and iPad tests run on pushes to main, the daily run, manual runs and `ci:full`.
+#
 # changes ─┬─ swift-packages                       (fast lane: vendor check, swift test, coverage ratchet)
 #          ├─ build ── ui-tests × N shards + iPad   (build once, test-without-building)
 #          └─ release-build                         (parallel; not on the critical path)
@@ -297,7 +300,7 @@ jobs:
   ui-tests:
     name: ${{ matrix.name }}
     needs: [changes, build]
-    if: needs.changes.outputs.ui == 'true'
+    if: needs.changes.outputs.ui == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))
     runs-on: macos-26
     # Shards are balanced by measured time (scripts/ci/ui_scope.py pack; the full matrix from ui_shards.py).
     # Keep per-test hang deadlines and retry reporting unchanged.
@@ -425,7 +428,7 @@ jobs:
   hosted-tests:
     name: Hosted unit tests
     needs: [changes, build]
-    if: needs.changes.outputs.unit == 'true'
+    if: needs.changes.outputs.unit == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))
     runs-on: macos-26
     # Predicted 7 setup + 17 tests (measured p90). The test step's own deadline is 25 minutes, so verification,
     # uploads and the 6-minute runtime observation always run inside the job; scripts/ci/tests checks these numbers.
@@ -533,7 +536,7 @@ jobs:
   ipad-tests:
     name: iPad ${{ matrix.name }}
     needs: [changes, build]
-    if: needs.changes.outputs.ipad == 'true'
+    if: needs.changes.outputs.ipad == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))
     runs-on: macos-26
     # Setup (simulator creation and boot included) + the test step's deadline + verification and upload.
     timeout-minutes: ${{ matrix.job-minutes }}
