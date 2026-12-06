@@ -5,6 +5,33 @@ import WebKit
 @testable import ClubhouseGo
 
 @MainActor final class CompanionHTMLThumbnailLifecycleTests: XCTestCase {
+    func testCancelledHeldReadDoesNotOwnTheReplacementLease() async {
+        var state = CompanionHTMLThumbnailState()
+        state.activate("fixture")
+        let binding = Binding(get: { state }, set: { state = $0 })
+        let held = expectation(description: "Cancelled read remains held")
+        var release: CheckedContinuation<Void, Never>?
+        let first = Task {
+            await CompanionHTMLThumbnailRequestPipeline.load(reference: .file("held.html"), dark: false,
+                scope: "fixture", revision: state.revision, state: binding, isCurrent: { true }, read: {
+                    held.fulfill()
+                    await withCheckedContinuation { release = $0 }
+                    return CompanionContent(kind: "text", name: "held.html", mimeType: "text/html", text: "old")
+                }, render: { _, _, _ in XCTFail("Cancelled work must not render"); return nil })
+        }
+        await fulfillment(of: [held], timeout: 5)
+        first.cancel()
+        let replacement = await CompanionHTMLThumbnailRequestPipeline.load(reference: .file("held.html"), dark: false,
+            scope: "fixture", revision: state.revision, state: binding, isCurrent: { true }, read: {
+                CompanionContent(kind: "text", name: "held.html", mimeType: "text/html", text: "new")
+            }, render: { _, _, _ in Data([7]) })
+        XCTAssertEqual(replacement, Data([7]), "Cancellation must release ownership before a visible replacement begins")
+        release?.resume()
+        let old = await first.value
+        XCTAssertNil(old)
+        XCTAssertEqual(state.cached(CompanionContentReference.file("held.html").id + ":false")?.snapshot, Data([7]),
+                       "Late cancelled work must not abandon or overwrite its replacement")
+    }
     func testStaleTaskCannotAcquireAfterScopeActivationOrCompletion() async {
         for activating in [true, false] {
             var state = CompanionHTMLThumbnailState()
