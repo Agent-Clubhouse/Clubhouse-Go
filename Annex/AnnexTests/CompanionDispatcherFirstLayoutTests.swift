@@ -146,14 +146,18 @@ import SwiftUI
     func testPlatformDurationAndRelativeDelayBothResume() async {
         let duration = expectation(description: "Task.sleep(for: 10ms) resumed")
         let relative = expectation(description: "Task.sleep(nanoseconds: 10ms) resumed")
+        let wrapped = expectation(description: "AnnexClock.live.sleep(10ms) resumed")
         let first = Task { @MainActor in
             do { try await Task.sleep(for: .milliseconds(10)); duration.fulfill() } catch { }
         }
         let second = Task { @MainActor in
             do { try await Task.sleep(nanoseconds: 10_000_000); relative.fulfill() } catch { }
         }
-        defer { first.cancel(); second.cancel() }
-        await fulfillment(of: [duration, relative], timeout: 2)
+        let third = Task { @MainActor in
+            do { try await ClubhouseGo.AnnexClock.live.sleep(.milliseconds(10)); wrapped.fulfill() } catch { }
+        }
+        defer { first.cancel(); second.cancel(); third.cancel() }
+        await fulfillment(of: [duration, relative, wrapped], timeout: 2)
     }
 
     private func assertFirstLayout(reduceMotion: Bool) async throws {
