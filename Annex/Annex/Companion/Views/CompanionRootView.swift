@@ -23,7 +23,6 @@ struct CompanionRootView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var dispatcherPresentationReady = false
-    @State private var dispatcherDismissalProgress: CGFloat = 0
     @State private var dispatcherPresentationGeneration: UInt64 = 0
     private struct DispatcherPresentationID: Hashable {
         let store: ObjectIdentifier
@@ -116,7 +115,9 @@ struct CompanionRootView: View {
             if navigation.hasDispatcher {
                 CompanionDispatcherPresentation(content: AnyView(rootActions(dispatcherContent)),
                     presented: navigation.isDispatcherPresented, reduceMotion: reduceMotion,
-                    ready: dispatcherPresentationReady, active: scenePhase == .active, dismissalProgress: dispatcherDismissalProgress)
+                    ready: dispatcherPresentationReady, active: scenePhase == .active,
+                    canDismiss: (navigation.paths[.dispatcher] ?? []).isEmpty,
+                    interactionID: navigation.dispatcherHostID, close: dismissDispatcherFromGesture)
                     .id(DispatcherPresentationID(store: ObjectIdentifier(store), generation: dispatcherPresentationGeneration))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
@@ -126,7 +127,6 @@ struct CompanionRootView: View {
         .onChange(of: navigation.dispatcherDesktops.map(\.id).sorted()) { previous, next in
             if !Set(previous).isSubset(of: Set(next)) { dispatcherPresentationGeneration &+= 1 }
         }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { dispatcherDismissalProgress = 0 } }
         .onChange(of: dispatcherReplyCache, initial: true) { _, _ in updateDispatcherReplies() }
         .onChange(of: dispatcherVisibleHostID) { _, _ in updateDispatcherReplies() }
         .onChange(of: dispatcherFollowsLatest) { _, _ in updateDispatcherReplies() }
@@ -144,7 +144,7 @@ struct CompanionRootView: View {
         .task { store.start(); mirrorSelection() }
         .onChange(of: navigation.tab) { previous, next in
             if previous == .dispatcher && next != .dispatcher {
-                clearExternalLaunchPresentations(); dispatcherComposerFocus = nil; dispatcherDismissalProgress = 0
+                clearExternalLaunchPresentations(); dispatcherComposerFocus = nil
             }
             mirrorSelection()
         }
@@ -309,26 +309,28 @@ struct CompanionRootView: View {
     private func updateDispatcherReplies() {
         navigation.dispatcherReplies.update(dispatcherReplyCache, visibleHostID: dispatcherVisibleHostID, followsLatest: dispatcherFollowsLatest)
     }
-    private func closeDispatcher() { navigation.closeDispatcher(); dispatcherDismissalProgress = 0; mirrorSelection() }
+    private func closeDispatcher() { navigation.closeDispatcher(); mirrorSelection() }
+    private func dismissDispatcherFromGesture() -> Bool {
+        guard navigation.isDispatcherPresented, (navigation.paths[.dispatcher] ?? []).isEmpty else { return false }
+        closeDispatcher(); return true
+    }
     private var dispatcherContent: some View {
         let root = AnyView(dispatcherRoot)
-        return CompanionDispatcherDismissalSurface(progress: $dispatcherDismissalProgress,
-            canDismiss: (navigation.paths[.dispatcher] ?? []).isEmpty, close: closeDispatcher) {
-            stack(.dispatcher) {
-                CompanionDispatcherRootBody { root }
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Close Dispatcher", systemImage: "xmark", action: closeDispatcher)
-                                .labelStyle(.iconOnly).dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                                .frame(width: 44, height: 44).contentShape(Rectangle())
-                                .buttonStyle(.plain).companionToolbarSecondary()
-                                .companionFloatingSurface(Circle(), interactive: true)
-                                .accessibilityIdentifier("companion-dispatcher-close")
-                        }
-                        .sharedBackgroundVisibility(.hidden)
+        return stack(.dispatcher) {
+            CompanionDispatcherRootBody { root }
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Close Dispatcher", systemImage: "xmark", action: closeDispatcher)
+                            .labelStyle(.iconOnly).dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                            .buttonStyle(.plain).companionToolbarSecondary()
+                            .companionFloatingSurface(Circle(), interactive: true)
+                            .accessibilityIdentifier("companion-dispatcher-close")
                     }
-            }
+                    .sharedBackgroundVisibility(.hidden)
+                }
         }
+        .accessibilityAction(.escape, closeDispatcher)
     }
 
     /// Home's root, built apart from the tab view's `body` so that expression stays cheap to type-check.
@@ -409,7 +411,6 @@ struct CompanionRootView: View {
               let desktop = navigation.dispatcherDesktops.first(where: { $0.id == hostID }),
               let target = desktop.target else { return }
         clearExternalLaunchPresentations()
-        dispatcherDismissalProgress = 0
         navigation.chooseDispatcher(hostID: hostID)
         navigation.select(.dispatcher)
         preferences.lastDispatcherHostID = hostID
@@ -609,9 +610,6 @@ struct CompanionHomeView: View {
     @State private var arrangingEntries: [CompanionProjectEntry] = []
     @Environment(\.companionPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.companionTerminal) private var terminal
     @Environment(\.companionAgentSettings) private var agentSettings

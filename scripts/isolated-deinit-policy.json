@@ -1326,9 +1326,9 @@
     },
     "CompanionDispatcherPresentationOwner": {
       "policy": "main_actor_task",
-      "reason": "Retained native child-host owner for #805. UI-affine storage is the anchor UIView, optional UIHostingController<AnyView>, erased SwiftUI content and optional UIViewPropertyAnimator. Empty/isolated teardown is forbidden: nonisolated deinit copies every strong UI owner into a real MainActor Task, cancels native animation, balances appearance, removes child containment, clears hosting content and releases the graph there. Animation generations fence stale completions after cancellation. Explicit dismantle/host-membership replacement uses the same task transfer before clearing fields. The scheduled admission task captures self weakly and drops its task handle before reconciliation; animator animation/completion closures capture owner weakly. transitionSource is a weak UIView; remaining fields are Bool/CGFloat/CGRect/UInt64/String values. No factory or callback retaining a Store/owner cycle is stored. Ordinary close hides the retained child and disables its hit/AX scope; sign-out, host removal and scene/root teardown dismantle and retire it. Exact surface and deinit body are gated.",
+      "reason": "Retained native child-host owner for #805. Strong UI-affine storage is the anchor UIView, UIHostingController<AnyView>, erased SwiftUI content, UIViewPropertyAnimator and UIPanGestureRecognizer. The recognizer target has only a weak owner pointer. A MainActor close callback captures root state bindings, never a reference back to this owner. Nonisolated deinit transfers all strong UI fields, the target, close callback and appearance flag into a real MainActor Task; retirement removes the recognizer, awaits and dismisses child-owned sheets, cancels animation, balances appearance, removes containment and clears hosting content. Explicit dismantle captures the same resources before clearing storage; its task captures no self. Admission and animator callbacks capture self weakly; transitionSource is a weak UIView. Other fields are scalar values and an optional String interaction identity. Animation generations fence stale completions. Ordinary close hides the retained child and disables its hit/AX scope. Sign-out, known host removal, store replacement and scene/root teardown dismantle it. Exact surface and deinit body are gated.",
       "source": "Annex/Annex/Companion/Views/CompanionDispatcherPresentation.swift",
-      "deinit": "nonisolated deinit { Task { @ MainActor [ anchor , hosting , content , animator , appearanceInFlight ] in await CompanionDispatcherPresentationOwner . retire ( hosting , animator : animator , finishAppearance : appearanceInFlight ) withExtendedLifetime ( ( anchor , hosting , content , animator ) ) { } } }",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ anchor , hosting , content , animator , appearanceInFlight , pan , gestureTarget , closeRequested ] in await CompanionDispatcherPresentationOwner . retire ( hosting , animator : animator , finishAppearance : appearanceInFlight , anchor : anchor , pan : pan , target : gestureTarget ) withExtendedLifetime ( ( anchor , hosting , content , animator , pan , gestureTarget , closeRequested ) ) { } } }",
       "surface": {
         "bases": [
           "NSObject"
@@ -1339,19 +1339,42 @@
           "animationGeneration": "UInt64",
           "animator": "UIViewPropertyAnimator ?",
           "appearanceInFlight": "Bool",
+          "canDismiss": "Bool",
+          "closeRequested": "@ MainActor ( ) -> Bool",
           "content": "AnyView",
           "dismissalProgress": "CGFloat",
           "disposed": "Bool",
+          "gestureTarget": "CompanionDispatcherPanTarget ?",
           "hosting": "UIHostingController < AnyView > ?",
+          "interactionID": "String ?",
           "lastProgress": "CGFloat",
+          "pan": "UIPanGestureRecognizer ?",
           "presented": "Bool",
           "reduceMotion": "Bool",
           "scheduled": "Task < Void , Never > ?",
           "shown": "Bool",
           "sourceRect": "CGRect",
+          "suspendingGesture": "Bool",
           "transitionKind": "String",
           "transitionSource": "weak UIView ?",
           "working": "Bool"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionDispatcherPanTarget": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionDispatcherPresentation.swift",
+      "reason": "Native recognizer target/delegate for #805. Its sole stored property is a weak CompanionDispatcherPresentationOwner pointer. NSObject base has no app-owned UI storage; there are no handles, tasks, closures or teardown effects. All recognizer callbacks hop to the declared MainActor synchronously, and explicit nonisolated empty deinit releases only weak storage. The retained hosting owner removes its recognizer on MainActor before releasing this target.",
+      "surface": {
+        "bases": [
+          "NSObject",
+          "UIGestureRecognizerDelegate",
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "owner": "weak CompanionDispatcherPresentationOwner ?"
         },
         "storageMacros": []
       }
