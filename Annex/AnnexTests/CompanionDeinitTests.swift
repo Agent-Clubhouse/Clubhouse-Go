@@ -42,7 +42,7 @@ private enum DeinitTestLocal { @TaskLocal static var marker = 0 }
         var retainedStore = runtime?.store
         weak var previousRuntime = runtime
         weak var previousPresenter = runtime?.feedbackPresenter
-        _ = retainedStore?.providerFlow(for: .init(hostID: "qa", projectID: "qa", agentID: "qa"))
+        _ = retainedStore?.providerV2Flow(for: .init(hostID: "qa", projectID: "qa", agentID: "qa"), requestedRuntime: "terminal")
         runtime = nil
         for _ in 0..<500 {
             if previousPresenter == nil { break }
@@ -84,7 +84,7 @@ private enum DeinitTestLocal { @TaskLocal static var marker = 0 }
         let runtime = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
         if includeProviderFlow {
             let target = CompanionTarget(hostID: "qa", projectID: "qa", agentID: "qa")
-            _ = runtime.store.providerFlow(for: target)
+            _ = runtime.store.providerV2Flow(for: target, requestedRuntime: "terminal")
             _ = runtime.store.timelineProjection(for: target).rows(for: .init(items: [.notice(id: "qa", text: "qa")]))
             runtime.store.readingBookmark(for: target).viewport.frames = ["qa": 0...100]
             _ = runtime.store.transcriptExpansion(for: target).part(messageID: "qa", index: 0)

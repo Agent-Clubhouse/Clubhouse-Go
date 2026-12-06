@@ -6,14 +6,15 @@ import Testing
 /// Synthetic command spies also run unchanged against main as the fail-before.
 @Suite @MainActor struct CompanionProviderBoundaryTests {
     private func harness(supported: Bool) async throws -> LiveServiceHarness {
-        try await LiveServiceHarness.start { transport in
+        let apply = try CompanionSleepConfirmationTests.capability()
+        return try await LiveServiceHarness.start { transport in
             await transport.setAgents(.array([.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("sleeping"), "orchestrator": .string("claude-code")])]))
             await transport.addCommands(["agent.stop", "agent.update", "agent.providerPreview", "agent.providerChange"])
             await transport.setFeature("agentSettings", .object(["version": .integer(1)]))
-            if supported { await transport.setFeature("providerControl", .object(["version": .integer(1), "preview": .string("agent.providerPreview"), "change": .string("agent.providerChange"), "stoppedAcknowledgment": .bool(true), "strictStart": .bool(true)])) }
+            if supported { await transport.setFeature("providerControlV2", apply) }
         }
     }
-    private var legacySettings: AnnexJSON {
+    private var currentSettings: AnnexJSON {
         .object(["state": .string("sleeping"), "sleeping": .bool(true), "settings": .object([
             "name": .object(["value": .string("Agent"), "editable": .string("sleeping")]),
             "orchestrator": .object(["value": .string("claude-code"), "resolved": .string("claude-code"), "editable": .string("sleeping")]),
@@ -25,8 +26,8 @@ import Testing
     @Test(arguments: [false, true])
     func genericCrossProviderUpdateNeverDispatchesEvenWithGuidedSupport(supported: Bool) async throws {
         let harness = try await harness(supported: supported); defer { harness.stop() }
-        await harness.transport.setRead("agentSettings", legacySettings)
-        await harness.transport.enqueue(.completed(legacySettings))
+        await harness.transport.setRead("agentSettings", currentSettings)
+        await harness.transport.enqueue(.completed(currentSettings))
         do {
             _ = try await harness.service.updateSettings(.init(orchestrator: "codex-cli"), target: harness.target, clientCommandID: "unsafe-update")
             Issue.record("A generic update must not switch providers")
@@ -38,10 +39,10 @@ import Testing
 
     @Test func sameProviderNoOpIsStrippedWhileUnrelatedSettingKeepsItsAuthority() async throws {
         let harness = try await harness(supported: false); defer { harness.stop() }
-        await harness.transport.setRead("agentSettings", legacySettings)
+        await harness.transport.setRead("agentSettings", currentSettings)
         _ = try await harness.service.updateSettings(.init(orchestrator: "claude-code"), target: harness.target, clientCommandID: "no-op")
         #expect(await harness.transport.executed.isEmpty)
-        await harness.transport.enqueue(.completed(legacySettings))
+        await harness.transport.enqueue(.completed(currentSettings))
         _ = try await harness.service.updateSettings(.init(orchestrator: "claude-code", model: "default"), target: harness.target, clientCommandID: "model-only")
         let command = try #require(await harness.transport.executed.last)
         let payload = try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())

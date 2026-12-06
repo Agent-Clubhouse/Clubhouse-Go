@@ -215,13 +215,6 @@ Checked entries identify callbacks adopted by the API or app-owned leaf follow-u
 | [ ] | [CompanionFullEventReview.swift:78](../Annex/Annex/Companion/Views/CompanionFullEventReview.swift#L78) | Follow-up owner to assign | `ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }` |
 | [ ] | [CompanionFullEventReview.swift:81](../Annex/Annex/Companion/Views/CompanionFullEventReview.swift#L81) | Follow-up owner to assign | `Button("Reviewed") {` |
 | [ ] | [CompanionFullEventReview.swift:91](../Annex/Annex/Companion/Views/CompanionFullEventReview.swift#L91) | Follow-up owner to assign | `Button("Close review") { dismiss() }` |
-| [x] | [CompanionGuidedProviderScreen.swift:41](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L41) | ux-structure leaf callbacks | `Button {` |
-| [x] | [CompanionGuidedProviderScreen.swift:67](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L67) | ux-structure leaf callbacks | `Button("Check previous result") {` |
-| [x] | [CompanionGuidedProviderScreen.swift:78](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L78) | ux-structure leaf callbacks | `Button("Refresh preview") {` |
-| [x] | [CompanionGuidedProviderScreen.swift:85](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L85) | ux-structure leaf callbacks | `Button("Save provider") {` |
-| [x] | [CompanionGuidedProviderScreen.swift:94](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L94) | ux-structure leaf callbacks | `Button("Start new session") {` |
-| [x] | [CompanionGuidedProviderScreen.swift:115](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L115) | ux-structure leaf callbacks | `Button("Start new session") {` |
-| [x] | [CompanionGuidedProviderScreen.swift:119](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L119) | ux-structure leaf callbacks | `Button("Cancel", role: .cancel) { CompanionUIActions.record(.cancel, on: .providerSettings) }` |
 | [ ] | [CompanionHelperPresetsView.swift:15](../Annex/Annex/Companion/Views/CompanionHelperPresetsView.swift#L15) | Native opening hook pending | `NavigationLink {` |
 | [ ] | [CompanionHelperPresetsView.swift:60](../Annex/Annex/Companion/Views/CompanionHelperPresetsView.swift#L60) | Native opening hook pending | `DisclosureGroup {` |
 | [x] | [CompanionHelperPresetsView.swift:89](../Annex/Annex/Companion/Views/CompanionHelperPresetsView.swift#L89) | ux-structure leaf callbacks | `Button("Reset all presets") { reset(.init(), control: .resetAllHelperPresets) }.disabled(!canEdit)` |

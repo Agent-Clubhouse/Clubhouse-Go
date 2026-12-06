@@ -70,15 +70,13 @@ import Testing
 
     @Test func applyAndStartAreSeparatelyNegotiatedAndMalformedIsNotAbsent() throws {
         let raw = try capabilities(), caps = try raw.decode(AnnexCapabilities.self)
-        #expect(caps.supportsProviderControl && caps.supportsProviderApplyV2 && caps.supportsProviderStartV2)
+        #expect(caps.supportsProviderApplyV2 && caps.supportsProviderStartV2)
         let noStart = try replace(raw, key: "providerStartV2", with: nil).decode(AnnexCapabilities.self)
         #expect(noStart.supportsProviderApplyV2 && !noStart.supportsProviderStartV2)
         let malformed = try replace(raw, key: "providerControlV2", with: .string("unknown")).decode(AnnexCapabilities.self)
         #expect(malformed.providerControlV2Advertised && !malformed.supportsProviderApplyV2)
-        #expect(malformed.supportsProviderControl, "Malformed V2 must not alter legacy capability decoding, or authorize a downgrade")
-        let oldRaw = try at(fixture(), "oldHost/capabilities/response/body")
-        let old = try oldRaw.decode(AnnexCapabilities.self)
-        #expect(!old.providerControlV2Advertised && !old.supportsProviderApplyV2 && old.supportsProviderControl)
+        let absent = try replace(raw, key: "providerControlV2", with: nil).decode(AnnexCapabilities.self)
+        #expect(!absent.providerControlV2Advertised && !absent.supportsProviderApplyV2)
     }
 
     @Test func missingUnknownOrMalformedPlatformCannotGrantManagedStart() throws {
@@ -140,7 +138,7 @@ import Testing
 
     @Test func platformRefusalsDoNotEraseIndependentlySupportedUnmanagedEditing() throws {
         let fixture = try fixture(), caps = try at(fixture, "windowsRefusals/capabilities/body").decode(AnnexCapabilities.self)
-        #expect(caps.supportsProviderControl && caps.supportsProviderApplyV2 && !caps.supportsProviderStartV2)
+        #expect(caps.supportsProviderApplyV2 && !caps.supportsProviderStartV2)
         let capability = try #require(caps.providerControlV2)
         let managed = try at(fixture, "preview/body/result").decode(AnnexProviderPreviewV2.self)
         #expect(!managed.permitsApply(capability: capability))
