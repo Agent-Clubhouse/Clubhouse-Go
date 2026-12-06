@@ -19,6 +19,11 @@ import Testing
     var responseGate: CheckedContinuation<Void, Never>?
     private var responseWaiter: CheckedContinuation<Void, Never>?
     var holdCancel = false
+    var holdSend = false
+    var sendGate: CheckedContinuation<Void, Never>?
+    private var sendWaiter: CheckedContinuation<Void, Never>?
+    var cancelError: Error?
+    var sendError: Error?
     var holdResponse = false
     var responseError: Error?
     var holdEachResponse = false
@@ -42,7 +47,21 @@ import Testing
     func finishHistory(_ history: CompanionHistory) {
         let gate = historyGate; historyGate = nil; gate?.resume(returning: history)
     }
-    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
+    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
+        if holdSend {
+            await withCheckedContinuation {
+                sendGate = $0
+                sendWaiter?.resume(); sendWaiter = nil
+            }
+        }
+        if let sendError { throw sendError }
+        return .init(clientCommandID: request.clientCommandID)
+    }
+    func waitForSend() async {
+        if sendGate != nil { return }
+        await withCheckedContinuation { sendWaiter = $0 }
+    }
+    func finishSend() { let gate = sendGate; sendGate = nil; gate?.resume() }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {
         if holdCancel {
             await withCheckedContinuation {
@@ -50,6 +69,7 @@ import Testing
                 cancelWaiter?.resume(); cancelWaiter = nil
             }
         }
+        if let cancelError { throw cancelError }
     }
     func waitForCancel() async {
         if cancelGate != nil { return }
@@ -702,6 +722,55 @@ import Testing
         #expect(!store.pendingCommands.contains(target), "The original owner still releases its own obsolete reservation")
         #expect(store.canApprove(fresh, target: target))
         #expect(service.responses.count == 1)
+    }
+
+    @Test(arguments: ["cancel", "send"], [false, true])
+    func aRetiredOtherCommandCannotReleaseAFreshApprovalBarrier(kind: String, fails: Bool) async throws {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown(); service.finishCancel(); service.finishSend(); service.finishAllResponses() }
+        service.holdCancel = kind == "cancel"
+        service.holdSend = kind == "send"
+        if fails {
+            service.cancelError = CompanionServiceError.rejected("Old cancel refused")
+            service.sendError = CompanionServiceError.rejected("Old send refused")
+        }
+        store.setDraft("Old send", for: target)
+        let old = Task {
+            if kind == "cancel" { await store.cancel(target) }
+            else { await store.sendDraft(to: target) }
+        }
+        if kind == "cancel" { await service.waitForCancel() } else { await service.waitForSend() }
+        #expect(store.pendingCommands.contains(target))
+        store.apply(.hosts([]))
+        store.apply(.hosts([host(epoch: "fresh-epoch")]))
+        var b = approval; b.id = "B"
+        var c = approval; c.id = "C"
+        await refresh(store, service: service, approval: b, sessionID: "fresh-session")
+        store.apply(.upsert(target, .approval(c), sequence: 2))
+        store.setDraft("New typing", for: target)
+        service.holdEachResponse = true
+        var calls = service.heldResponseCalls.stream.makeAsyncIterator()
+        let current = heldAnswer(store, service: service, request: b)
+        let currentID = try heldCommandID(await calls.next())
+        if kind == "cancel" { service.finishCancel() } else { service.finishSend() }
+        await old.value
+        #expect(store.pendingCommands.contains(target), "Retired cleanup must not remove B's barrier")
+        #expect(store.operationErrors[target] == nil)
+        #expect(store.drafts[target] == "New typing")
+        let competing = heldAnswer(store, service: service, request: c)
+        if case .invoked(let unexpectedID) = await calls.next() {
+            Issue.record("C entered the service while B was still submitting")
+            service.finishResponse(unexpectedID)
+        }
+        #expect(await competing.value == .notSent(.commandInFlight))
+        #expect(service.responses.map(\.approvalID) == [b.id])
+        #expect(store.pendingCommands.contains(target))
+        service.finishResponse(currentID)
+        #expect(await current.value == .attempted)
+        var accepted = b; accepted.resolution = .allowed
+        #expect(store.conversation(for: target).items.contains(.approval(accepted)))
+        #expect(store.conversation(for: target).items.contains(.approval(c)))
+        #expect(!store.pendingCommands.contains(target))
     }
 
     @Test func timerDoesNotCancelTheTaskThatCommitsTheDecision() async {
