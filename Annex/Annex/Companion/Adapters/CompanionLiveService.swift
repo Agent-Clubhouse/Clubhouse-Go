@@ -114,6 +114,7 @@ import ClubhouseTransport
     private var snapshotEpochs: [String: String] = [:]
     private var appUpdateCheckRevisions: [CompanionCommandKey: UUID] = [:]
     private var pendingEvents: [String: [AnnexTransportEvent]] = [:]
+    private var snapshotWork: [String: UUID] = [:]
     private var eventDrainTasks: [String: Task<Void, Never>] = [:]
     private var overflowRecoveryTasks: [String: Task<Void, Never>] = [:]
     private let streamDiagnostics = CompanionStreamDiagnostics()
@@ -1330,6 +1331,7 @@ import ClubhouseTransport
         eventDrainTasks.removeValue(forKey: hostID)?.cancel()
         overflowRecoveryTasks.removeValue(forKey: hostID)?.cancel()
         pendingEvents.removeValue(forKey: hostID)
+        snapshotWork.removeValue(forKey: hostID)
         cancelRefresh(hostID: hostID)
         cancelHelperLabels(hostID: hostID)
     }
@@ -1636,6 +1638,9 @@ import ClubhouseTransport
                     await onNetwork?(hostID, snapshot)
                 }
             case "snapshot":
+                let work = UUID()
+                snapshotWork[hostID] = work
+                defer { if snapshotWork[hostID] == work { snapshotWork.removeValue(forKey: hostID) } }
                 applyGroupProjects(payload["groupProjects"], hostID: hostID)
                 applyProjectLinks(payload, hostID: hostID)
                 applyDispatcherPresence(payload["dispatcherPresence"], hostID: hostID)
@@ -1730,6 +1735,13 @@ import ClubhouseTransport
             default: break
             }
         }
+    }
+
+    private func hasPendingSnapshot(hostID: String) -> Bool {
+        snapshotWork[hostID] != nil || pendingEvents[hostID]?.contains { event in
+            if case .message(let envelope) = event { return envelope.type == "snapshot" }
+            return false
+        } == true
     }
 
     private func refresh(hostID: String) async {
@@ -1864,7 +1876,7 @@ import ClubhouseTransport
             let agents = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
-            if projectionOrder[hostID]?.snapshotRevision == snapshotRevision {
+            if projectionOrder[hostID]?.snapshotRevision == snapshotRevision, !hasPendingSnapshot(hostID: hostID) {
                 applyCatalog(.object(["projects": projects, "agents": .object(agents), "quickAgents": quickCatalog[hostID] ?? .object([:])]), hostID: hostID)
             }
             if needsCatchUp.contains(hostID) {
@@ -1878,7 +1890,7 @@ import ClubhouseTransport
         } catch {
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
-            if projectionOrder[hostID]?.snapshotRevision == snapshotRevision {
+            if projectionOrder[hostID]?.snapshotRevision == snapshotRevision, !hasPendingSnapshot(hostID: hostID) {
                 hosts[hostID]?.connection = .failed(Self.readableError(error))
                 hosts[hostID]?.catalogRefreshFailed = true
             } else {
