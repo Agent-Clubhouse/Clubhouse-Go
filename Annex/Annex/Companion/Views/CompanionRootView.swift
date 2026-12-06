@@ -1792,7 +1792,8 @@ struct CompanionNeedsYouView: View {
         guard case .approval(let approval) = item.kind else { return }
         let presentation = store.decisionPresentation(.approval(approval), target: item.agent.id)
         decisions.schedule(.init(approval: approval, option: option, target: item.agent.id, agentName: item.agent.name,
-                                 epoch: presentation.epoch, sessionID: presentation.sessionID, attemptID: presentation.attemptID))
+                                 epoch: presentation.epoch, sessionID: presentation.sessionID, attemptID: presentation.attemptID,
+                                 scopeGeneration: presentation.scopeGeneration))
     }
 }
 

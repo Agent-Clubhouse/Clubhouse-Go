@@ -1039,6 +1039,12 @@ import Observation
     // A value-only witness shared by queued presentations and every direct/raw answer.
     // Retain the last attempt while this chat exists: even a refused answer supersedes old intent.
     private var approvalAttempts: [CompanionTarget: [String: UUID]] = [:]
+    // Lifetime tombstones: unlike request records, these are never cleared or reset.
+    // Checked increment refuses overflow instead of ever reusing a captured scope.
+    private var approvalScopeGenerations: [CompanionTarget: UInt64] = [:]
+    func approvalScopeGeneration(for target: CompanionTarget) -> UInt64 {
+        approvalScopeGenerations[target] ?? 0
+    }
     func approvalAttemptID(_ decisionID: String, target: CompanionTarget) -> UUID? {
         approvalAttempts[target]?[decisionID]
     }
@@ -2715,6 +2721,10 @@ import Observation
                     gone.insert(agent.id)
                 }
             }
+        }
+        let removedHostTargets = hosts.filter { removedHosts.contains($0.id) }.flatMap { $0.allAgents.map(\.id) }
+        for target in gone.union(removedHostTargets) {
+            approvalScopeGenerations[target, default: 0] += 1
         }
         for target in gone {
             approvalAttempts[target] = nil

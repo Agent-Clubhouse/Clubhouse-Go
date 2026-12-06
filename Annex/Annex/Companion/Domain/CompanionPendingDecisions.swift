@@ -90,12 +90,13 @@ struct CompanionDecisionPresentation: Equatable, Hashable, Sendable {
     let sessionID: String?
     let decision: CompanionPendingDecision
     var attemptID: UUID? = nil
+    var scopeGeneration: UInt64 = 0
 
     // Equality also compares the entire payload. Colliding hashes for same-ID replacement
     // payloads are safe; dictionaries still require full presentation equality.
     func hash(into hasher: inout Hasher) {
         hasher.combine(target); hasher.combine(epoch); hasher.combine(sessionID)
-        hasher.combine(decision.id); hasher.combine(attemptID)
+        hasher.combine(decision.id); hasher.combine(attemptID); hasher.combine(scopeGeneration)
     }
 }
 
@@ -103,12 +104,13 @@ extension CompanionStore {
     func decisionPresentation(_ decision: CompanionPendingDecision, target: CompanionTarget) -> CompanionDecisionPresentation {
         .init(target: target, epoch: host(for: target)?.controlEpoch,
               sessionID: conversationChrome(for: target).sessionID, decision: decision,
-              attemptID: approvalAttemptID(decision.id, target: target))
+              attemptID: approvalAttemptID(decision.id, target: target), scopeGeneration: approvalScopeGeneration(for: target))
     }
 
     func currentDecision(for presentation: CompanionDecisionPresentation) -> CompanionPendingDecision? {
         guard host(for: presentation.target)?.controlEpoch == presentation.epoch,
-              conversationChrome(for: presentation.target).sessionID == presentation.sessionID else { return nil }
+              conversationChrome(for: presentation.target).sessionID == presentation.sessionID,
+              approvalScopeGeneration(for: presentation.target) == presentation.scopeGeneration else { return nil }
         return CompanionPendingDecision.pending(in: conversationChrome(for: presentation.target).decisionItems)
             .first { $0 == presentation.decision }
     }

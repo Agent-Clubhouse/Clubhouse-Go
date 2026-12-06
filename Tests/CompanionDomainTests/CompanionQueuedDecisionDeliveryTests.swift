@@ -444,7 +444,7 @@ import Testing
         #expect(service.responses.map(\.optionID) == [deny.id, allow.id])
     }
 
-    @Test(arguments: ["computer", "project", "agent", "epoch", "session", "payload", "attempt"])
+    @Test(arguments: ["computer", "project", "agent", "epoch", "session", "payload", "attempt", "scope"])
     func undoAndTimersUseTheEntirePresentation(context: String) async {
         let clock = AnnexManualClock()
         let first = pending()
@@ -456,6 +456,7 @@ import Testing
         case "epoch": second.epoch = "other"
         case "session": second.sessionID = "other"
         case "payload": second.approval.summary = "A replacement request"
+        case "scope": second.scopeGeneration = 1
         default: second.attemptID = UUID()
         }
         let (events, signal) = AsyncStream<CompanionDecisionQueue.Pending>.makeStream()
@@ -505,8 +506,51 @@ import Testing
         #expect(service.responses.map(\.optionID) == (refusedDirectAnswer ? [deny.id] : []), "Removal irreversibly retires the old Allow")
         #expect(queue.pending.isEmpty)
         let fresh = store.decisionPresentation(.approval(approval), target: target)
-        #expect(await store.respond(fresh, option: allow) == .attempted, "A fresh human answer after reappearance is still allowed")
+        var freshSwipe = pending(allowing: true)
+        freshSwipe.attemptID = fresh.attemptID
+        freshSwipe.scopeGeneration = fresh.scopeGeneration
+        queue.schedule(freshSwipe)
+        await queue.send(freshSwipe.id)
+        #expect(await commits.next() == .attempted, "A fresh human swipe after reappearance is still allowed")
         #expect(service.responses.map(\.optionID) == (refusedDirectAnswer ? [deny.id, allow.id] : [allow.id]))
+    }
+
+    @Test func removingAnotherComputerDoesNotRetireThisTargetsQueuedAnswer() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        var otherHost = host()
+        otherHost.id = "other-computer"
+        var otherAgent = otherHost.projects[0].agents[0]
+        otherAgent.id.hostID = otherHost.id
+        otherHost.projects[0].agents = [otherAgent]
+        store.apply(.hosts([host(), otherHost]))
+        let queue = CompanionDecisionQueue { await store.respond($0.presentation, option: $0.option) }
+        let decision = pending(allowing: true)
+        queue.schedule(decision)
+        store.apply(.hosts([host()]))
+        #expect(store.approvalScopeGeneration(for: target) == 0)
+        #expect(store.approvalScopeGeneration(for: otherAgent.id) > 0)
+        await queue.send(decision.id)
+        #expect(service.responses.map(\.optionID) == [allow.id])
+        #expect(service.responses.first?.target == target)
+    }
+
+    @Test func eachRemovalRetiresPresentationsCapturedAfterThePreviousRemoval() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        store.apply(.hosts([]))
+        store.apply(.hosts([host()]))
+        await refresh(store, service: service, approval: approval)
+        let betweenRemovals = store.decisionPresentation(.approval(approval), target: target)
+        store.apply(.hosts([]))
+        store.apply(.hosts([host()]))
+        await refresh(store, service: service, approval: approval)
+        let current = store.decisionPresentation(.approval(approval), target: target)
+        #expect(current.scopeGeneration > betweenRemovals.scopeGeneration)
+        #expect(await store.respond(betweenRemovals, option: allow) == .notSent(.requestChanged))
+        #expect(service.responses.isEmpty)
+        #expect(await store.respond(current, option: deny) == .attempted)
+        #expect(service.responses.map(\.optionID) == [deny.id])
     }
 
     @Test func timerDoesNotCancelTheTaskThatCommitsTheDecision() async {
