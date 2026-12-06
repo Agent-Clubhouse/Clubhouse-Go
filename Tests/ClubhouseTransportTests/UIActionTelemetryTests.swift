@@ -22,11 +22,12 @@ import OpenTelemetrySdk
 }
 
 @Test func enrolledUIActionsStopWhenEnrollmentEnds() {
+    let testCaptureOwner = UUID()
     let telemetry = AnnexTelemetry()
-    telemetry.setEnrolledCapture(true)
+    telemetry.setEnrolledCapture(true, owner: testCaptureOwner)
     telemetry.recordAction(screen: .agentSettings, control: .selectModel)
     #expect(telemetry.snapshot().records.count == 1)
-    telemetry.setEnrolledCapture(false)
+    telemetry.setEnrolledCapture(false, owner: testCaptureOwner)
     telemetry.recordAction(screen: .agentSettings, control: .selectModel)
     #expect(!telemetry.isEnabled && telemetry.snapshot().records.isEmpty)
 }
@@ -49,7 +50,7 @@ import OpenTelemetrySdk
 
 @Test func uiActionRecordsRoundTripAndOldRecordsRemainReadable() throws {
     let telemetry = AnnexTelemetry(); telemetry.setEnabled(true)
-    telemetry.recordAction(screen: .project, control: .openTerminal)
+    telemetry.recordAction(screen: .project, control: .openProjectTerminal)
     let record = try #require(telemetry.snapshot().records.last)
     let encoded = try JSONEncoder().encode(record)
     #expect(try JSONDecoder().decode(AnnexDiagnosticRecord.self, from: encoded).uiAction == record.uiAction)

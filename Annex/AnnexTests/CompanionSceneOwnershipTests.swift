@@ -1,3 +1,4 @@
+import AnnexTestSupport
 import XCTest
 import SwiftUI
 import Framebriar
@@ -11,9 +12,9 @@ import Darwin
     func testBackgroundFlushesTheLatestDraftBeforeSuspensionAndReload() async throws {
         let suite = "go-draft-background-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let clock = ClubhouseGo.AnnexManualClock(origin: Date(timeIntervalSince1970: 0))
+        let clock = AnnexTestSupport.AnnexManualClock(origin: Date(timeIntervalSince1970: 0))
         let persistence = SceneDraftPersistence()
-        let store = CompanionStore(service: CompanionPreviewService(), draftPersistence: persistence, clock: clock.clock)
+        let store = CompanionStore(service: CompanionPreviewService(), draftPersistence: persistence, clock: ClubhouseGo.AnnexClock(now: clock.clock.now, sleep: clock.clock.sleep))
         let preferences = CompanionPreferences(defaults: defaults)
         CompanionSceneTestSupport.makeStoreAndPreferences = { (store, preferences) }
         var restoredRegistrations = false
@@ -513,7 +514,7 @@ import Darwin
                                        verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "cd", count: 32)))
         let credentials = MemoryAnnexCredentialStore()
         await credentials.save(try AnnexCredential(bearerToken: "qa-only"), for: host.hostID)
-        let clock = ClubhouseTransport.AnnexManualClock(), io = SceneOfflineIO()
+        let clock = AnnexTestSupport.AnnexManualClock(), io = SceneOfflineIO()
         var transport: AnnexTransport? = AnnexTransport(host: host, credentials: credentials, io: io, clock: clock.clock)
         weak var previousTransport = transport
         var owner: CompanionStateLifetime<CompanionRuntime>? = CompanionStateLifetime {

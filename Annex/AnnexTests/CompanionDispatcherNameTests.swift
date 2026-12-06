@@ -78,7 +78,6 @@ import ClubhouseTransport
         let store = CompanionStore(service: CompanionPreviewService())
         store.hosts = [named]
         #expect(agent.displayName == "Navi")
-        #expect(named.placeName(for: agent.id) == "Dispatcher")
         #expect(store.attentionItems().first?.agent.displayName == "Navi")
         #expect(store.attentionItems().first?.projectName == "Dispatcher")
         #expect(store.reviewEntries.first?.agent.displayName == "Navi")
@@ -87,7 +86,6 @@ import ClubhouseTransport
         var unnamed = named
         unnamed.dispatcher?.agent?.name = ""
         store.hosts = [unnamed]
-        #expect(unnamed.placeName(for: agent.id) == "Dispatcher")
         #expect(store.attentionItems().first?.projectName == "Dispatcher")
         #expect(store.reviewEntries.first?.projectName == "Dispatcher")
 

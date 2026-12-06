@@ -1,3 +1,4 @@
+import AnnexTestSupport
 #if os(macOS)
 import Testing
 import Foundation
