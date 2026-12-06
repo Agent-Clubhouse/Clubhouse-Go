@@ -231,9 +231,6 @@ struct CompanionRootView: View {
     }
 
     private func rootActions<Content: View>(_ content: Content) -> some View {
-        let dispatcher: (@MainActor (String) -> Void)?
-        if navigation.dispatcherDesktops.isEmpty { dispatcher = nil }
-        else { dispatcher = { hostID in openDispatcherFromHeader(hostID) } }
         let settings = CompanionAgentSettingsAction(canOpen: { [store] in store.canEditSettings($0) },
             open: { settingsTarget = $0 }, openDetails: { detailsTarget = $0 })
         let wake = CompanionAgentWakeAction(choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
@@ -246,7 +243,6 @@ struct CompanionRootView: View {
         .companionTheme(preferences.sharedTheme(hosts: store.hosts))
         .environment(\.companionHelperLabels, Dictionary(uniqueKeysWithValues: store.hosts.map { ($0.id, $0.helperRoutingLabels) }))
         .environment(\.companionOpenAgent) { target in open(target) }
-        .environment(\.companionOpenDispatcher, dispatcher)
         .environment(\.companionAgentSettings, settings)
         .environment(\.companionAgentWake, wake)
         .environment(\.companionOpenReview) { review = $0 }
@@ -390,15 +386,6 @@ struct CompanionRootView: View {
         navigation.open(target, hosts: store.hosts)
         mirrorSelection()
         preferences.lastHostID = target.hostID
-    }
-
-    private func openDispatcherFromHeader(_ sourceHostID: String) {
-        guard let hostID = navigation.prepareDispatcher(fromHostID: sourceHostID) else { return }
-        preferences.lastDispatcherHostID = hostID
-        preferences.lastHostID = hostID
-        navigation.select(.dispatcher)
-        mirrorSelection()
-        CompanionUIActions.record(.messageDispatcher, on: .conversation)
     }
 
     private func mirrorSelection() {

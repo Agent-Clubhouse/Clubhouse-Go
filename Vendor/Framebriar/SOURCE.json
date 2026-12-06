@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/masra91/framebriar",
-  "commit": "4899ae437e59598465fd81683a87737664facd48",
+  "commit": "72af7f8aa7a8e3b9333b9b673828acccaed47c90",
   "subdirectory": "adapters/swift",
   "files": {
     ".gitignore": "acc718146d21aae829cba1761475e05de39d73209d83af2ab8487a74843cead0",
