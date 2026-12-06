@@ -264,8 +264,10 @@ struct CompanionRootView: View {
         preferences.lastHostID = target.hostID
     }
 
-    private func openDispatcherFromHeader() {
-        guard !navigation.dispatcherDesktops.isEmpty else { return }
+    private func openDispatcherFromHeader(_ sourceHostID: String) {
+        guard let hostID = navigation.prepareDispatcher(fromHostID: sourceHostID) else { return }
+        preferences.lastDispatcherHostID = hostID
+        preferences.lastHostID = hostID
         navigation.select(.dispatcher)
         mirrorSelection()
         CompanionUIActions.record(.messageDispatcher, on: .conversation)

@@ -376,8 +376,9 @@ struct CompanionConversationView: View {
 
     @ViewBuilder private var headerLeadingControl: some View {
         if let openDispatcher, !agent.isDispatcher, !store.isDispatcher(target) {
-            Button(action: openDispatcher) {
+            Button { openDispatcher(target.hostID) } label: {
                 Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
