@@ -73,6 +73,9 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
 
     func update(content: AnyView, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
         guard !disposed else { return }
+        #if DEBUG
+        CompanionDispatcherWarmupDiagnostics.record(stage: 0, flags: ["active": active, "presented": presented, "content": warmupContent != nil, "key": warmupKey != nil, "opened": hasOpened])
+        #endif
         self.content = content; self.presented = presented; self.reduceMotion = reduceMotion
         self.canDismiss = canDismiss; self.closeRequested = close
         if self.interactionID != interactionID { warmedKey = nil }
@@ -266,14 +269,23 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     }
 
     private func prepareCachedContent() {
+        #if DEBUG
+        CompanionDispatcherWarmupDiagnostics.record(stage: 2, flags: ["disposed": disposed, "presented": presented, "shown": shown, "working": working, "opened": hasOpened,
+            "content": warmupContent != nil, "key": warmupKey != nil, "parent": parentController() != nil, "keyWindow": anchor.window?.isKeyWindow == true, "hasSize": anchor.bounds.width > 0])
+        #endif
         guard !disposed, !presented, !shown, !working, !hasOpened,
               let warmupContent, let key = warmupKey,
               let parent = parentController(), parent.presentedViewController == nil,
               anchor.window?.isKeyWindow == true, anchor.bounds.width > 0 else { return }
-        // Do not steal a keyboard or do this work during another interaction.
+        // Hosting views can be first responders for keyboard commands without editing text.
+        // Skip a real text editor or an in-progress control interaction, not the responder chain itself.
         func interacting(_ view: UIView) -> Bool {
-            view.isFirstResponder || (view as? UIControl)?.isTracking == true || view.subviews.contains(where: interacting)
+            (view is any UITextInput && view.isFirstResponder) || (view as? UIControl)?.isTracking == true || view.subviews.contains(where: interacting)
         }
+        #if DEBUG
+        func genericResponder(_ view: UIView) -> Bool { view.isFirstResponder || view.subviews.contains(where: genericResponder) }
+        CompanionDispatcherWarmupDiagnostics.record(stage: 3, flags: ["genericResponder": genericResponder(parent.view), "editingOrTracking": interacting(parent.view)])
+        #endif
         guard !interacting(parent.view) else { return }
         let started = CACurrentMediaTime()
         let id = OSSignpostID(log: CompanionDispatcherMotionTrace.log, object: self)
@@ -609,6 +621,24 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
             // The benchmark validates the exact sample count; missing diagnostics cannot pass it.
             os_log(.error, log: CompanionDispatcherMotionTrace.log, "Dispatcher frame probe write failed")
         }
+    }
+}
+#endif
+
+#if DEBUG
+/// Opt-in readiness diagnostics only: booleans and fixed stage numbers, no identity or content.
+@MainActor enum CompanionDispatcherWarmupDiagnostics {
+    static func record(stage: Int, flags: [String: Bool]) {
+        guard ProcessInfo.processInfo.arguments.contains("--dispatcher-warmup-readiness") else { return }
+        var row: [String: Any] = flags
+        row["stage"] = stage
+        guard var data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else { return }
+        data.append(10)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("DispatcherWarmupReadiness.jsonl")
+        if !FileManager.default.fileExists(atPath: url.path) { try? Data().write(to: url) }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? handle.close() }
+        try? handle.seekToEnd(); try? handle.write(contentsOf: data)
     }
 }
 #endif

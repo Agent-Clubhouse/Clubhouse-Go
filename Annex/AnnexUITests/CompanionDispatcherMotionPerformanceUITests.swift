@@ -51,6 +51,17 @@ import XCTest
         if captureViews { capture(app, "First close returned to Home") }
     }
 
+    func testWarmupReadinessProbe() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home",
+            "--companion-preview-long-reply", "--companion-preview-cached-dispatcher", "--dispatcher-motion-probe", "--dispatcher-warmup-readiness"]
+        app.launchEnvironment["GO_DISPATCHER_MOTION_CASE"] = "readiness"
+        app.launch()
+        defer { app.terminate() }
+        Thread.sleep(forTimeInterval: 3)
+        cycle(app, captureViews: true)
+    }
+
     func testFirstOpenThenEightMeasuredWarmMaximizeMinimizePairs() {
         let app = XCUIApplication()
         app.launchArguments = ["--companion-preview", "--companion-preview-dispatcher",

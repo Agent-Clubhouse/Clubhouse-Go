@@ -99,6 +99,9 @@ struct CompanionPreviewRoot: View {
                         guard !Task.isCancelled else { return }
                         if store.hasReceivedHostReport {
                             await store.loadOnOpen(CompanionPreviewService.dispatcherTarget)
+                            let chrome = store.conversationChrome(for: CompanionPreviewService.dispatcherTarget)
+                            CompanionDispatcherWarmupDiagnostics.record(stage: 1, flags: ["loaded": chrome.isLoaded, "loading": chrome.isLoading, "resync": chrome.requiresResync, "streaming": chrome.hasStreamingAssistant,
+                                "agent": store.agent(for: CompanionPreviewService.dispatcherTarget) != nil])
                             return
                         }
                         do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
