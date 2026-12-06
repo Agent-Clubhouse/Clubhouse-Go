@@ -1370,6 +1370,23 @@
         },
         "storageMacros": []
       }
+    },
+    "AnnexClientInfoLock": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Transport/AnnexClientInfoLock.swift",
+      "reason": "Owns only a cached optional String and the platform lock (OSAllocatedUnfairLock on Darwin, NSLock elsewhere). All mutable access occurs inside the lock; synchronous Sendable callbacks never escape or remain stored. No UI object, actor-owned callback, task or teardown resource is retained. Empty nonisolated deinit has no thread-affine work.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "native": "OSAllocatedUnfairLock < String ? >",
+          "mutex": "NSLock",
+          "value": "String ?"
+        },
+        "storageMacros": []
+      }
     }
   },
   "captureSites": {

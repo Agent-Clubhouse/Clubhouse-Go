@@ -89,4 +89,50 @@ struct CompanionMachineStateTests {
             #expect(remote.detailText(now: now) == "Offline\nCan't reach from this device")
         }
     }
+    @Test func switcherUsesFreshestReportAndStableSourceTieBreakWithoutDuplicatingSavedDesktop() throws {
+        let saved = try JSONDecoder().decode(CompanionDispatcherDesktop.self, from: Data(
+            #"{"id":"remote","name":"Saved Mac","displayName":"Sample"}"#.utf8))
+        func reporter(_ id: String, age: TimeInterval, state: String) -> CompanionHost {
+            var host = CompanionHost(id: id, name: id, endpoint: "", connection: .connected, projects: [])
+            host.dispatcherPresenceReceivedAt = now.addingTimeInterval(age)
+            host.dispatcherPresence = .init(remotes: [
+                .init(machineId: "remote", machineName: "Reported Mac", label: "Reported chat",
+                      state: state, link: .init(state: "active"))
+            ])
+            return host
+        }
+        let older = reporter("old", age: -10, state: "offline")
+        let winner = reporter("a", age: 0, state: "working")
+        let tied = reporter("z", age: 0, state: "asleep")
+        var unobserved = reporter("unobserved", age: 100, state: "off")
+        unobserved.dispatcherPresenceReceivedAt = nil
+        for hosts in [[older, winner, tied, unobserved], [unobserved, tied, winner, older]] {
+            let rows = CompanionDispatcherSwitcherRow.rows(desktops: [saved], hosts: hosts)
+            let row = try #require(rows.first)
+            #expect(rows.count == 1 && row.id == saved.id && row.desktop == saved)
+            #expect(row.presence?.state == "working")
+            #expect(row.label == "Sample on Saved Mac" && row.detail == "Working")
+            #expect(row.accessibilityLabel == "Sample on Saved Mac, Working")
+        }
+    }
+
+    @Test func switcherKeepsUnpairedRemotesAndSortsEqualChatNamesByMachineThenIdentity() {
+        var host = CompanionHost(id: "source", name: "Source", endpoint: "", connection: .connected, projects: [])
+        host.dispatcherPresenceReceivedAt = now
+        host.dispatcherPresence = .init(remotes: [
+            .init(machineId: "z", machineName: "Beta", dispatcherName: "Sample",
+                  label: "Sample on Beta", state: "offline", link: .init(state: "paused")),
+            .init(machineId: "b", machineName: "Alpha", dispatcherName: "Sample",
+                  label: "Sample on Alpha", state: "online", link: .init(state: "active")),
+            .init(machineId: "a", machineName: "Alpha", dispatcherName: "Sample",
+                  label: "Sample on Alpha", state: "working", link: .init(state: "active"))
+        ])
+        let rows = CompanionDispatcherSwitcherRow.rows(desktops: [], hosts: [host])
+        #expect(rows.map(\.id) == ["a", "b", "z"])
+        #expect(rows.allSatisfy { $0.desktop == nil })
+        #expect(rows.last?.label == "Sample on Beta")
+        #expect(rows.last?.detail == "Offline\nCan't reach")
+        #expect(rows.last?.accessibilityLabel == "Sample on Beta, Offline\nCan't reach from this device")
+    }
+
 }

@@ -2156,8 +2156,7 @@ import ClubhouseTransport
     }
     /// Each snapshot replaces the content hints. Missing or malformed any-path is false, including in archives.
     nonisolated static func contentRoots(from snapshot: AnnexJSON, windows: Bool) -> CompanionContentRoots {
-        .init(paths: snapshot["contentRoots"].arrayValue.prefix(16).compactMap { $0.string.flatMap { $0.isEmpty ? nil : $0 } },
-              windows: windows, anyPath: snapshot["contentAnyPath"].boolValue)
+        CompanionContentRoots.from(snapshot: snapshot, windows: windows)
     }
     /// A project's name and identity. The desktop's `displayName` overrides its `name`.
     nonisolated static func project(_ value: AnnexJSON, id: String, agents: [CompanionAgent], icon: CompanionIconReference?) -> CompanionProject {
@@ -2183,12 +2182,7 @@ import ClubhouseTransport
     nonisolated static let exitedStatuses: Set<String> = ["completed", "failed", "cancelled"]
     /// Desktop timestamps are milliseconds since 1970, or ISO 8601 strings. Zero means unknown.
     nonisolated static func date(from value: AnnexJSON) -> Date? {
-        switch value {
-        case .integer(let ms) where ms > 0: Date(timeIntervalSince1970: Double(ms) / 1000)
-        case .number(let ms) where ms > 0: Date(timeIntervalSince1970: ms / 1000)
-        case .string(let text): try? Date(text, strategy: .iso8601)
-        default: nil
-        }
+        CompanionTimestamp.date(from: value)
     }
     private func target(agentID: String, hostID: String) -> CompanionTarget? {
         hosts[hostID]?.allAgents.first { $0.id.agentID == agentID }?.id

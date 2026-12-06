@@ -59,16 +59,6 @@ enum CompanionMachineState: Equatable, Sendable {
         }
     }
 
-    func presentation(lastSeen: Date? = nil, linkBlocked: Bool = false, now: Date = Date()) -> CompanionMachineStatePresentation {
-        var text = label
-        if self == .offline, let lastSeen {
-            let formatter = RelativeDateTimeFormatter()
-            formatter.unitsStyle = .abbreviated
-            text += " · last seen \(formatter.localizedString(for: min(lastSeen, now), relativeTo: now))"
-        }
-        return .init(label: text, symbol: symbol,
-                     detail: linkBlocked ? "\(text)\n\(CompanionMachineStatePresentation.unreachableFromPhone)" : text)
-    }
 }
 
 struct CompanionMachineStatePresentation: Equatable, Sendable {
@@ -102,9 +92,6 @@ enum CompanionConnection: Equatable, Sendable {
         }
     }
     var label: String { machineState.label }
-    func presentation(lastSeen: Date? = nil, linkBlocked: Bool = false, now: Date = Date()) -> CompanionMachineStatePresentation {
-        machineState.presentation(lastSeen: lastSeen, linkBlocked: linkBlocked, now: now)
-    }
     /// The state as a sentence about one desktop, such as "Looking for Mac…".
     func sentence(hostName name: String) -> String {
         switch self {

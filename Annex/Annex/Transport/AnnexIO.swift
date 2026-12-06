@@ -1,52 +1,6 @@
 import Foundation
 import Security
 
-nonisolated public struct AnnexHTTPResponse: Sendable {
-    public let status: Int
-    public let data: Data
-    /// Seconds from a `Retry-After` header, when the host sends one (429s).
-    public let retryAfter: Int?
-    public let contentType: String?
-    public let etag: String?
-    public var outputSequence: Int64? = nil
-    public var ptyColumns: Int? = nil
-    public var ptyRows: Int? = nil
-    public var serverClient: AnnexPeerClientInfo? = nil
-    public init(status: Int, data: Data, retryAfter: Int? = nil, contentType: String? = nil, etag: String? = nil) { self.status = status; self.data = data; self.retryAfter = retryAfter; self.contentType = contentType; self.etag = etag }
-}
-
-nonisolated public protocol AnnexWebSocket: Sendable {
-    func receive() async throws -> Data
-    func send(_ data: Data) async throws
-    func ping() async throws
-    func close() async
-}
-
-/// Injection boundary for deterministic protocol tests. Implementations MUST
-/// honor TrustedAnnexHost before sending any credential or application bytes.
-nonisolated public protocol AnnexIO: Sendable {
-    func performFullEvent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse
-    func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse
-    func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket
-    func perform(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse
-    /// Explicit admission for streaming-bounded content; the generic bounded convenience is insufficient.
-    func performContent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse
-}
-
-nonisolated public extension AnnexIO {
-    func performContent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
-        throw AnnexTransportError.unsupportedCapability("streaming-bounded-content")
-    }
-    func performFullEvent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
-        try await perform(request, maximumBytes: min(AnnexFullEvent.maximumBytes, maximumBytes))
-    }
-    func perform(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
-        let result = try await perform(request)
-        guard result.data.count <= maximumBytes else { throw AnnexTransportError.responseTooLarge }
-        return result
-    }
-}
-
 /// A task lease outlives the socket wrapper when cancel is still completing.
 /// Releasing the caller's IO must not invalidate its session before the close frame is sent.
 nonisolated final class AnnexWebSocketOwnerLease: @unchecked Sendable {
