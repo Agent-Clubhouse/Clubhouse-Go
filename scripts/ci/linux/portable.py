@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 from probe import checkout_sha, run
 
@@ -33,18 +34,23 @@ def prepare(root, output, scope, template):
     if not output.is_relative_to(root / 'build') or output == root / 'build':
         raise ValueError('Projection output must be a private directory below build/')
     rows, expected = [], []
+    cleaned, destination_names = set(), {}
     for key, prefix, destination in [
         ('sources', 'Annex/Annex/Companion/Domain', 'Sources/CompanionDomain'),
+        ('adapters', 'Annex/Annex/Companion/Adapters', 'Sources/CompanionDomain'),
+        ('transport_sources', 'Annex/Annex/Transport', 'Sources/ClubhouseTransport'),
         ('tests', 'Tests/CompanionDomainTests', 'Tests/CompanionDomainTests'),
     ]:
         target = output / destination
         if not target.resolve().is_relative_to(output):
             raise ValueError('Generated source directory escapes the private projection')
         target.mkdir(parents=True, exist_ok=True)
-        for stale in target.glob('*.swift'):
-            stale.unlink()
-        names = set()
-        for name in scope[key]:
+        if destination not in cleaned:
+            for stale in target.glob('*.swift'):
+                stale.unlink()
+            cleaned.add(destination)
+        names = destination_names.setdefault(destination, set())
+        for name in scope.get(key, []):
             path = root / name
             if path.is_symlink() or not path.resolve().is_relative_to(root / prefix) or path.suffix != '.swift':
                 raise ValueError(f'Not a regular source in the owned source family: {name}')
@@ -59,6 +65,13 @@ def prepare(root, output, scope, template):
                 row['declarations'] = declarations(path.read_text())
                 expected += row['declarations']
             rows.append(row)
+    for name in scope.get('support', []):
+        path, copied = root / name, output / name
+        if path.is_symlink() or not path.resolve().is_relative_to(root) or not copied.resolve().is_relative_to(output):
+            raise ValueError('Support file escapes checkout/projection')
+        copied.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, copied)
+        rows.append({'path': name, 'copy': str(copied.relative_to(root)), 'sha256': digest(path), 'support': True})
     duplicate = [n for n, count in Counter(expected).items() if count > 1]
     if duplicate:
         raise ValueError(f'Ambiguous bare names need qualified discovery support before expansion: {duplicate}')
@@ -96,7 +109,7 @@ def main():
     output = ROOT / args.output
     results = ROOT / args.results
     results.mkdir(parents=True, exist_ok=True)
-    report = {'kind': 'PARTIAL portable logic only; root package remains unsupported on Linux',
+    report = {'kind': 'Whole-file portable leaf targets; Darwin remainder stays on Mac',
               'checkout_sha': checkout_sha(), 'pr_head_sha': os.environ.get('PR_HEAD_SHA'),
               'swift': subprocess.check_output(['swift', '--version'], text=True).strip(), 'commands': []}
 
@@ -104,14 +117,15 @@ def main():
         (results / 'portable.json').write_text(json.dumps(report, indent=2) + '\n')
 
     try:
+        report['scope_sha256'] = digest(SCRIPT / 'scope.json')
         report.update(prepare(ROOT, output, json.loads((SCRIPT / 'scope.json').read_text()),
                               (SCRIPT / 'Package.swift.template').read_text()))
         save()
+        jobs = os.environ.get('GO_SWIFT_PACKAGE_JOBS', '4')
         commands = [
-            ('build-cold', ['swift', 'build', '--build-tests', '-j', '4', '--package-path', str(output)]),
+            ('build-cold', ['swift', 'build', '--enable-code-coverage', '--build-tests', '-j', jobs, '--package-path', str(output)]),
             ('discovery', ['swift', 'test', '--package-path', str(output), 'list', '--skip-build']),
-            ('tests', ['swift', 'test', '--package-path', str(output), '--skip-build']),
-            ('build-warm', ['swift', 'build', '--build-tests', '-j', '4', '--package-path', str(output)]),
+            ('tests', ['swift', 'test', '--enable-code-coverage', '--package-path', str(output), '--skip-build']),
         ]
         for name, command in commands:
             row = run(command, results / (name + '.log'))
@@ -128,13 +142,20 @@ def main():
                 raise RuntimeError(f'Source/test copy changed during execution: {file["path"]}')
         if not report['verdict']['passed']:
             raise RuntimeError('Missing test discovery or nonpassing/empty test result')
+        binary_dir = Path(subprocess.check_output(['swift', 'build', '--package-path', str(output), '--show-bin-path'], text=True).strip())
+        binary = binary_dir / 'ClubhousePortableLogicPackageTests.xctest'
+        if binary.is_dir():
+            binary = binary / 'Contents/MacOS/ClubhousePortableLogicPackageTests'
+        with (results / 'coverage.lcov').open('w') as coverage:
+            subprocess.run((['xcrun'] if sys.platform == 'darwin' else []) + ['llvm-cov', 'export', '-format=lcov', str(binary),
+                            '-instr-profile=' + str(binary_dir / 'codecov/default.profdata')], stdout=coverage, check=True)
     except Exception as error:
         report['error'] = str(error)
         report['verdict'] = {**report.get('verdict', {}), 'passed': False}
     save()
-    summary = ['## Portable Swift logic (advisory, partial)', '',
+    summary = ['## Portable Swift leaf packages', '',
                '**This is not the root package or Darwin acceptance.** Security/CryptoKit block the unchanged root/vendor packages.',
-               'Existing full Mac tests and coverage are unchanged.', '',
+               'The Mac remainder and the hash-verified union line-coverage ratchet are required too.', '',
                f"Verdict: {report['verdict']['passed']}; selected {len(report.get('selected', []))} whole files; "
                f"discovered declarations expected: {len(report.get('expected_declarations', []))}.", '',
                '| Command | Exit | Seconds | Tests executed |', '| --- | ---: | ---: | ---: |']

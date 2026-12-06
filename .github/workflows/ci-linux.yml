@@ -1,23 +1,18 @@
-name: CI Linux (advisory)
+name: CI Linux
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-linux-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
 jobs:
   portable-logic:
-    name: Portable Swift logic (partial, non-required)
+    name: Portable Swift leaf packages
     runs-on: ubuntu-latest
     container: swift:6.2-noble
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
