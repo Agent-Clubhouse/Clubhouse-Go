@@ -10,6 +10,7 @@ import Testing
         var target: CompanionTarget
         var commandID: String
         var wasCancelled: Bool
+        var reviewedDigest: String?
     }
     var historyGate: CheckedContinuation<CompanionHistory, Error>?
     private var historyWaiter: CheckedContinuation<Void, Never>?
@@ -55,7 +56,10 @@ import Testing
     }
     func finishCancel() { let gate = cancelGate; cancelGate = nil; gate?.resume() }
     func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
-        responses.append(.init(approvalID: approvalID, optionID: optionID, target: target, commandID: clientCommandID, wasCancelled: Task.isCancelled))
+        try await respond(to: approvalID, optionID: optionID, reviewedDigest: nil, target: target, clientCommandID: clientCommandID)
+    }
+    func respond(to approvalID: String, optionID: String, reviewedDigest: String?, target: CompanionTarget, clientCommandID: String) async throws {
+        responses.append(.init(approvalID: approvalID, optionID: optionID, target: target, commandID: clientCommandID, wasCancelled: Task.isCancelled, reviewedDigest: reviewedDigest))
         if holdEachResponse {
             try await withCheckedThrowingContinuation { continuation in
                 responseGates[clientCommandID] = continuation
@@ -613,6 +617,7 @@ import Testing
         #expect(firstID != secondID)
         let submitting = store.conversation(for: target).items
         let review = store.fullReviews[target]?[fresh.id]
+        #expect(service.responses.last?.reviewedDigest == review?.digest)
         #expect(store.pendingCommands.contains(target))
         service.finishResponse(firstID, error: oldAnswerError(outcome))
         #expect(await first.value == .attempted)
