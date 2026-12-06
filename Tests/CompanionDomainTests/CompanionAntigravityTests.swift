@@ -45,6 +45,28 @@ import Testing
         #expect(CompanionProviderIdentity.label("sample-provider", reported: "  \n\t ") == "sample-provider")
         #expect(CompanionProviderIdentity.label("sample-provider", reported: "") == "sample-provider")
     }
+    @Test func ordinaryPreviewDoesNotInventRecordedChatsOrCLISnapshots() async {
+        let preview = CompanionPreviewService()
+        do {
+            _ = try await preview.sessions(for: CompanionPreviewService.target)
+            Issue.record("Ordinary preview must not invent Antigravity archive records")
+        } catch CompanionServiceError.unavailable(let message) {
+            #expect(message == "This desktop does not support conversation archives yet.")
+        } catch { Issue.record("Unexpected sessions error: \(error)") }
+        do {
+            _ = try preview.archive(for: CompanionPreviewService.target, sessionID: "sample-chat-record")
+            Issue.record("Ordinary preview must not open the fictional archive")
+        } catch CompanionServiceError.unavailable(let message) {
+            #expect(message == "This desktop does not support conversation archives yet.")
+        } catch { Issue.record("Unexpected archive error: \(error)") }
+        do {
+            _ = try await preview.agentBuffer(for: CompanionPreviewService.target)
+            Issue.record("Ordinary preview must not invent a CLI buffer")
+        } catch CompanionServiceError.unavailable(let message) {
+            #expect(message == "This desktop does not offer a CLI snapshot.")
+        } catch { Issue.record("Unexpected buffer error: \(error)") }
+    }
+
     @Test func autoRoutingKeepsResolvedAntigravityModelAndEffort() throws {
         let route = try #require(CompanionHelperRoutingDecision(json: .object([
             "mode": .string("auto"), "reason": .string("capacity"),
@@ -122,6 +144,21 @@ import Testing
             #expect(agent.sessionHistory?.rawValue == row["sessionHistory"]?.string)
             #expect(agent.orchestrator == row["orchestrator"]?.string)
         }
+    }
+
+    @Test func chatRuntimeCannotReadThePTYBuffer() async throws {
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setAgents(.array([.object(["id": .string("agent"), "name": .string("Sample ACP"),
+                "status": .string("running"), "executionMode": .string("chat"), "orchestrator": .string("antigravity-cli")])]))
+        })
+        defer { h.stop() }
+        do {
+            _ = try await h.service.agentBuffer(for: h.target)
+            Issue.record("ACP chat must not call the terminal-buffer route")
+        } catch CompanionServiceError.unavailable(let message) {
+            #expect(message == "Reconnect to the agent's terminal on your desktop.")
+        }
+        #expect(await h.transport.bufferReads.isEmpty)
     }
 
     @Test func terminalBufferFailuresHaveReadableRecoveryMessages() async throws {
