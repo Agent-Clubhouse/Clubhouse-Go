@@ -9,6 +9,51 @@ import SwiftUI
         var body: some View { Text("Cached hosts: \(store.hosts.count)") }
     }
 
+    func testFirstPresentationWaitsForAnAttachedContainerWithoutAnotherUpdate() async throws {
+        let clock = ClubhouseGo.AnnexManualClock()
+        let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
+        owner.update(content: AnyView(Text("Cold Dispatcher")), presented: true, reduceMotion: true)
+        await clock.waitForSleepers()
+        XCTAssertNil(owner.hosting)
+        let root = UIViewController()
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        clock.advance(by: .milliseconds(16))
+        await owner.settled()
+        XCTAssertTrue(owner.hosting?.parent === root)
+        XCTAssertFalse(try XCTUnwrap(owner.hosting).view.isHidden)
+        await owner.stop().value
+    }
+
+    func testAnUnattachedPresentationCancelsItsWaitAndDoesNotRetainItsOwner() async {
+        let clock = ClubhouseGo.AnnexManualClock()
+        var owner: CompanionDispatcherPresentationOwner? = CompanionDispatcherPresentationOwner(clock: clock.clock)
+        weak var released = owner
+        owner?.update(content: AnyView(Text("Cold Dispatcher")), presented: true, reduceMotion: false)
+        await clock.waitForSleepers()
+        let admission = owner?.scheduled
+        await owner?.stop().value
+        owner = nil
+        await admission?.value
+        XCTAssertEqual(clock.sleeperCount, 0)
+        XCTAssertNil(released)
+    }
+
+    func testRealLeadingControlsLeaveRoomForTheTitleAtSmallPhoneWidths() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.shutdown() }
+        var agent = CompanionAgent(id: .init(hostID: "header", projectID: "project", agentID: "dispatcher"),
+                                   name: "Dispatcher", subtitle: "", status: .idle)
+        agent.isDispatcher = true
+        let view = CompanionConversationView(store: store, agent: agent, hasExternalLeadingControls: true)
+        XCTAssertFalse(view.reservesHeaderLeadingAlignment)
+        for width in [375.0, 390.0, 402.0] {
+            XCTAssertGreaterThanOrEqual(view.headerPrincipalWidth(width), 110, "Close and Settings must not add a phantom third reservation")
+        }
+    }
+
     func testCrossFadeRetainsTheSameHostingControllerAcrossCloseAndReopenThenRetiresIt() async throws {
         let owner = CompanionDispatcherPresentationOwner()
         let root = UIViewController()
@@ -33,6 +78,8 @@ import SwiftUI
         owner.update(content: AnyView(StoreContent(store: store!, marker: marker)), presented: false, reduceMotion: true)
         await owner.settled()
         XCTAssertTrue(initial!.view.isHidden)
+        XCTAssertEqual(initial!.view.transform, .identity)
+        XCTAssertEqual(initial!.view.alpha, 1)
         XCTAssertFalse(initial!.view.accessibilityViewIsModal)
         XCTAssertTrue(owner.hosting === initial, "Closing preserves the Dispatcher editor graph")
         owner.update(content: AnyView(StoreContent(store: store!, marker: marker)), presented: true, reduceMotion: true, close: { [store] in _ = store?.hosts.count; return false })
@@ -168,7 +215,7 @@ import SwiftUI
 // Completion waiting is test support, not a polling helper shipped in the app target.
 @MainActor private extension CompanionDispatcherPresentationOwner {
     func settled() async {
-        await scheduled?.value
+        while let scheduled { await scheduled.value }
         guard let animator, animator.state == .active else { return }
         await withCheckedContinuation { continuation in animator.addCompletion { _ in continuation.resume() } }
     }

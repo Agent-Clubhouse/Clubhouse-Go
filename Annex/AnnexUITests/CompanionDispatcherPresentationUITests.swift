@@ -46,6 +46,19 @@ import XCTest
         XCTAssertTrue(bar.buttons["Search"].isSelected)
         capture(app, "Three ordinary tabs without a Dispatcher")
     }
+    func testDispatcherHeaderKeepsReadableRoomBesideCloseAndSettings() {
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home"], attempts: 1)
+        open(app)
+        let header = app.buttons["companion-chat-header"]
+        XCTAssertTrue(waitFor(header, NSPredicate { _, _ in header.frame.width >= 80 }, timeout: 5),
+                      "The Dispatcher name must not collapse into the former 44-point principal")
+        let close = app.buttons["companion-dispatcher-close"]
+        XCTAssertTrue(close.isHittable)
+        XCTAssertGreaterThanOrEqual(header.frame.minX, close.frame.maxX)
+        XCTAssertTrue(app.buttons["conversation-actions-menu"].isHittable)
+        capture(app, "Readable Dispatcher title beside the real leading controls")
+    }
+
     func testBackSwipeAndHeaderSwipeDownCloseAndAShortDragCancels() {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home"], attempts: 1)
         open(app)
