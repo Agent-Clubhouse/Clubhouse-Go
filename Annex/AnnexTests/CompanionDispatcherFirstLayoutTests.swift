@@ -34,6 +34,15 @@ import SwiftUI
         XCTAssertTrue(owner.anchor.accessibilityElementsHidden)
         XCTAssertFalse(owner.anchor.accessibilityViewIsModal)
         XCTAssertFalse(owner.anchor.isUserInteractionEnabled)
+        owner.update(content: AnyView(Text("Deferred hidden snapshot")), presented: false, reduceMotion: false,
+                     warmupContent: content, warmupKey: "cached-history")
+        owner.reconcile()
+        await Task.yield()
+        hosting.view.layoutIfNeeded()
+        func hasPreparedMarker(_ view: UIView) -> Bool {
+            view is DispatcherInitialLayoutMarkerView || view.subviews.contains(where: hasPreparedMarker)
+        }
+        XCTAssertTrue(hasPreparedMarker(hosting.view), "Root reports must not discard the prepared graph before the first tap")
         owner.update(content: content, presented: true, reduceMotion: false)
         owner.reconcile()
         XCTAssertTrue(owner.hosting === hosting, "The first tap reuses the warmed native controller")
