@@ -252,7 +252,7 @@ test('Clubhouse Go live E2E desktop fixture', async () => {
 
   if (process.env.E2E_OTLP_CERT && process.env.E2E_OTLP_KEY) {
     const endpoint = await electronApp.evaluate(async (_, material) => {
-      const https = require('node:https');
+      const https = process.getBuiltinModule('https') as typeof import('node:https');
       const root = globalThis as any;
       root.__otlpEvidence = { batches: 0, spans: [], requests: [] };
       const server = https.createServer({ cert: material.cert, key: material.key }, (req: any, res: any) => {
