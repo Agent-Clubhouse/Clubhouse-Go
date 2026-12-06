@@ -5,3 +5,15 @@ nonisolated enum CompanionStreamWork {
     enum Event: Sendable { case parsedBytes(Int), scannedBytes(Int), messageIDComparison, fallback }
     @TaskLocal static var record: (@Sendable (Event) -> Void)? = nil
 }
+
+/// Synchronous parse accounting. The observer is TaskLocal and never escapes this call;
+/// the meter owns only a lock and an integer, including when tests collect concurrent jobs.
+nonisolated final class CompanionStreamByteMeter: @unchecked Sendable {
+    nonisolated deinit {}
+    private let lock: NSLock = NSLock()
+    private var bytes: Int = 0
+    func record(_ event: CompanionStreamWork.Event) {
+        if case .parsedBytes(let count) = event { lock.withLock { bytes += count } }
+    }
+    var total: Int { lock.withLock { bytes } }
+}

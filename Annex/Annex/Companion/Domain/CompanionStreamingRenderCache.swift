@@ -26,9 +26,9 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
         access(messageID) { $0.render(text, streaming: streaming) }
     }
 
-    func slices(messageID: String, text: String, streaming: Bool, budget: Int) -> [CompanionMessageSlice] {
+    func slices(messageID: String, text: String, streaming: Bool, budget: Int, revision: CompanionStreamRevision? = nil) -> [CompanionMessageSlice] {
         access(messageID) { entry in
-            let document = entry.render(text, streaming: streaming)
+            let document = entry.render(text, streaming: streaming, revision: revision)
             if entry.budget != budget {
                 let groups = CompanionMessageSlices.split(document.blocks, budget: budget)
                 entry.slices = groups.enumerated().map { index, group in
@@ -71,6 +71,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
 
     private struct Entry {
         var source: String = ""
+        var revision: CompanionStreamRevision?
         var streaming: Bool?
         var settled: [CompanionMarkdownBlock] = []
         var settledBytes: Int = 0
@@ -80,18 +81,39 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
         var referenceDependent: Bool = false
         var cost: Int = 0
 
-        mutating func render(_ text: String, streaming nextStreaming: Bool) -> CompanionMarkdownDocument {
-            if streaming == nextStreaming && source.utf8.elementsEqual(text.utf8) { return document }
-            let appending = text.utf8.count >= source.utf8.count && text.utf8.starts(with: source.utf8)
+        mutating func render(_ text: String, streaming nextStreaming: Bool, revision nextRevision: CompanionStreamRevision? = nil) -> CompanionMarkdownDocument {
+            defer { revision = nextRevision }
+            let appending: Bool
+            if let nextRevision {
+                // Only the message mutation site can advance this witness. Source replacements
+                // get a fresh generation, even if String equality considers their UTF-8 equal.
+                precondition(nextRevision.byteCount == text.utf8.count)
+                if revision == nextRevision && streaming == nextStreaming { return document }
+                appending = revision.map {
+                    $0.generation == nextRevision.generation && $0.revision <= nextRevision.revision
+                        && $0.byteCount <= nextRevision.byteCount
+                } ?? false
+            } else {
+                CompanionStreamWork.record?(.scannedBytes(source.utf8.count))
+                if streaming == nextStreaming && source.utf8.elementsEqual(text.utf8) { return document }
+                CompanionStreamWork.record?(.scannedBytes(source.utf8.count))
+                appending = text.utf8.count >= source.utf8.count && text.utf8.starts(with: source.utf8)
+            }
             if !appending {
                 settled = []; settledBytes = 0; referenceDependent = false
             }
-            let suffix = String(decoding: text.utf8.dropFirst(settledBytes), as: UTF8.self)
             // Reference definitions can alter ANY earlier inline; never reuse a prefix then.
             // CR/CRLF source positions and an unbounded compound tail also use the legacy parser.
-            if referenceDependent || text.utf8.contains(13) || suffix.utf8.count > 16 * 1_024 {
+            let containsCR: Bool
+            if let nextRevision { containsCR = nextRevision.containsCR }
+            else {
+                CompanionStreamWork.record?(.scannedBytes(text.utf8.count))
+                containsCR = text.utf8.contains(13)
+            }
+            if referenceDependent || containsCR || text.utf8.count - settledBytes > 16 * 1_024 {
                 return full(text, streaming: nextStreaming)
             }
+            let suffix = Self.suffix(text, after: settledBytes)
             let split = nextStreaming ? CompanionMarkdown.splitUnsettledTail(suffix) : (settled: suffix, tail: nil as String?)
             let markup = AnnexTelemetry.shared.measurePerformance(.markdownParse, textBytes: split.settled.utf8.count) {
                 CompanionMarkdown.markup(split.settled)
@@ -135,6 +157,15 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             }
             source = text; streaming = nextStreaming; budget = nil; slices = []
             return document
+        }
+
+        /// Native UTF-8 storage gives direct suffix access without walking the settled
+        /// prefix to form a String.Index. The uncommon foreign-storage copy happens only
+        /// inside a budget-admitted parse, never on each incoming transport delta.
+        private static func suffix(_ text: String, after offset: Int) -> String {
+            text.utf8.withContiguousStorageIfAvailable { bytes in
+                String(decoding: bytes.dropFirst(offset), as: UTF8.self)
+            } ?? String(decoding: text.utf8.dropFirst(offset), as: UTF8.self)
         }
 
         private static func hasUnresolvedReference(_ node: Markup) -> Bool {

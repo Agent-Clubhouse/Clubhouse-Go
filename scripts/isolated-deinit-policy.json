@@ -567,7 +567,7 @@
     "CompanionStreamingRenderCache": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionStreamingRenderCache.swift",
-      "reason": "Reviewed replacement for CompanionMessageSlices.Box: NSLock plus String-keyed Entry value storage, String LRU order and Int bounds/costs. Entry owns only source String, Bool/Int options and existing Sendable markdown/slice value graphs (AttributedString, URL/String, arrays and enums). No Markup AST, view, callback, task, service or transport is retained. Every access is locked; empty nonisolated deinit performs no cleanup or actor work. Constructors accept only Int limits. Store conversation values add a String-to-(Int,Int) index and Bool edit fence; these add no reference owner or teardown work.",
+      "reason": "Reviewed replacement for CompanionMessageSlices.Box: NSLock plus String-keyed Entry value storage, String LRU order and Int bounds/costs. Entry owns only source String, Bool/Int options and existing Sendable markdown/slice value graphs (AttributedString, URL/String, arrays and enums). No Markup AST, view, callback, task, service or transport is retained. Every access is locked; empty nonisolated deinit performs no cleanup or actor work. Constructors accept only Int limits. Store conversation values add a String-to-(Int,Int) index and Bool edit fence; these add no reference owner or teardown work. The optional append witness contains UUID/UInt64/Int/Bool values only; replacements reset its generation.",
       "surface": {
         "bases": [
           "@ unchecked Sendable"
@@ -578,6 +578,7 @@
             "cost": "Int",
             "document": "CompanionMarkdownDocument",
             "referenceDependent": "Bool",
+            "revision": "CompanionStreamRevision ?",
             "settled": "[ CompanionMarkdownBlock ]",
             "settledBytes": "Int",
             "slices": "[ CompanionMessageSlice ]",
@@ -1401,6 +1402,46 @@
           "native": "OSAllocatedUnfairLock < String ? >",
           "mutex": "NSLock",
           "value": "String ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionStreamByteMeter": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionStreamWork.swift",
+      "reason": "NSLock and Int only. The TaskLocal observer exists only for the synchronous parse call and is not stored on the meter. No UI, service, task, callback or continuation is retained. Empty nonisolated teardown is safe on any executor.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "bytes": "Int",
+          "lock": "NSLock"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionStreamRenderInbox": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionStreamRenderSession.swift",
+      "reason": "NSLock, Bool/UInt64 flags and one optional Submission value. The submission owns only arrays of String, UUID/UInt64/Int/Bool request values. No UI owner, task, continuation, service or callback is stored; offer/take/close are locked and teardown performs no work.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {
+          "CompanionStreamRenderInbox.Submission": {
+            "inputs": "[ CompanionDeferredMarkdown . Input ]",
+            "sequence": "UInt64"
+          }
+        },
+        "properties": {
+          "closed": "Bool",
+          "latest": "Submission ?",
+          "lock": "NSLock",
+          "scheduled": "Bool",
+          "sequence": "UInt64 ?"
         },
         "storageMacros": []
       }

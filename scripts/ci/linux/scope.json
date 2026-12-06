@@ -180,6 +180,7 @@
     "Tests/CompanionDomainTests/CompanionStoreFailureTests.swift",
     "Tests/CompanionDomainTests/CompanionStoreFileStatTests.swift",
     "Tests/CompanionDomainTests/CompanionStoreTests.swift",
+    "Tests/CompanionDomainTests/CompanionStreamRevisionTests.swift",
     "Tests/CompanionDomainTests/CompanionStructuredPreviewTests.swift",
     "Tests/CompanionDomainTests/CompanionTerminalLinksTests.swift",
     "Tests/CompanionDomainTests/CompanionThemeContrastTests.swift",

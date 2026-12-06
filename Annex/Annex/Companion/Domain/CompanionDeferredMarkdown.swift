@@ -6,12 +6,12 @@ import Foundation
 nonisolated enum CompanionDeferredMarkdown {
     struct Input: Sendable {
         struct Key: Sendable, Equatable {
-            var id: String
-            var source: CompanionStreamRevision
-            var streaming: Bool
+            let id: String
+            let source: CompanionStreamRevision
+            let streaming: Bool
         }
-        var key: Key
-        var text: String
+        let key: Key
+        let text: String
         init(id: String, message: CompanionMessage) {
             key = .init(id: id, source: message.streamRevision, streaming: message.isStreaming)
             text = message.text
@@ -19,9 +19,9 @@ nonisolated enum CompanionDeferredMarkdown {
     }
 
     struct Snapshot: Sendable, Equatable {
-        var key: Input.Key
-        var text: String
-        var slices: [CompanionMessageSlice]
+        let key: Input.Key
+        let text: String
+        let slices: [CompanionMessageSlice]
     }
 
     /// Single-owner queue, shared by deterministic work tests and the asynchronous UI driver.
@@ -37,9 +37,16 @@ nonisolated enum CompanionDeferredMarkdown {
         private var pending: [String: Input] = [:]
         private var order: [String] = []
         private var sequence: UInt64?
+        private var available: Double
+        private var lastRefill = Duration.zero
+        private var lastStart: Duration?
         private(set) var snapshots: [String: Snapshot] = [:]
 
-        init(budget: Budget = .init()) { self.budget = budget }
+        init(budget: Budget = .init()) {
+            self.budget = Budget(burst: max(0, budget.burst), bytesPerSecond: max(1, budget.bytesPerSecond),
+                                 interval: max(.zero, budget.interval))
+            available = Double(max(0, budget.burst))
+        }
 
         mutating func submit(_ inputs: [Input], sequence: UInt64) {
             if let old = self.sequence, sequence < old { return }
@@ -53,22 +60,49 @@ nonisolated enum CompanionDeferredMarkdown {
                 if snapshots[id]?.key.source.generation != input.key.source.generation {
                     snapshots[id] = nil
                 }
-                if snapshots[id]?.key == input.key { continue }
+                if snapshots[id]?.key == input.key {
+                    pending[id] = nil; order.removeAll { $0 == id }; continue
+                }
                 if pending[id] == nil { order.append(id) }
                 pending[id] = input
             }
         }
 
-        func delay(at now: Duration) -> Duration? { order.isEmpty ? nil : .zero }
+        /// Actual cmark input, from both parser entry points, debits one shared token bucket.
+        /// Admission requires a nonnegative balance, so one non-cancellable cmark invocation
+        /// may overdraw it; the next job waits out that exact debt. Therefore cumulative work
+        /// is at most burst + rate × elapsed + the largest single admitted job. The minimum
+        /// interval coalesces frequent tiny deltas too. Final renders obey the same budget.
+        func delay(at now: Duration) -> Duration? {
+            guard !order.isEmpty else { return nil }
+            let balance = min(Double(budget.burst), available + seconds(max(.zero, now - lastRefill)) * Double(budget.bytesPerSecond))
+            let debt = balance < -0.000_001 ? Duration.nanoseconds(Int64(ceil(-balance / Double(budget.bytesPerSecond) * 1e9))) : .zero
+            let interval = lastStart.map { max(.zero, $0 + budget.interval - now) } ?? .zero
+            return max(debt, interval)
+        }
 
         mutating func renderNext(at now: Duration) -> Snapshot? {
-            guard let id = order.first, let input = pending.removeValue(forKey: id) else { return nil }
+            guard delay(at: now) == .zero, let id = order.first,
+                  let input = pending.removeValue(forKey: id) else { return nil }
             order.removeFirst()
-            let slices = cache.slices(messageID: id, text: input.text, streaming: input.key.streaming,
-                                      budget: CompanionMessageSlices.defaultBudget)
+            available = min(Double(budget.burst), available + seconds(max(.zero, now - lastRefill)) * Double(budget.bytesPerSecond))
+            lastRefill = max(lastRefill, now); lastStart = now
+            let meter = CompanionStreamByteMeter()
+            let observer = CompanionStreamWork.record
+            let slices = CompanionStreamWork.$record.withValue({ event in
+                meter.record(event); observer?(event)
+            }) {
+                cache.slices(messageID: id, text: input.text, streaming: input.key.streaming,
+                             budget: CompanionMessageSlices.defaultBudget, revision: input.key.source)
+            }
+            available -= Double(meter.total)
             let snapshot = Snapshot(key: input.key, text: input.text, slices: slices)
             snapshots[id] = snapshot
             return snapshot
+        }
+
+        private func seconds(_ duration: Duration) -> Double {
+            Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
         }
     }
 }

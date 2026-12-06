@@ -73,6 +73,115 @@ import Testing
         #expect(queue.delay(at: .seconds(1)) == nil)
     }
 
+    @Test func debtCoalescesToTheLatestInputAndStillRendersAfterTypingStops() throws {
+        let budget = CompanionDeferredMarkdown.Queue.Budget(burst: 0, bytesPerSecond: 1_024, interval: .milliseconds(50))
+        var queue = CompanionDeferredMarkdown.Queue(budget: budget)
+        var message = CompanionMessage(id: "debt", role: .assistant, text: "```\n" + String(repeating: "code\n", count: 150), isStreaming: true)
+        queue.submit([.init(id: message.id, message: message)], sequence: 1)
+        let first = try #require(queue.renderNext(at: .zero))
+        try check(first)
+        for sequence in 2...100 {
+            message.appendStreamingText(" more")
+            queue.submit([.init(id: message.id, message: message)], sequence: UInt64(sequence))
+            #expect(queue.renderNext(at: .zero) == nil)
+        }
+        let delay = try #require(queue.delay(at: .zero))
+        #expect(delay >= .milliseconds(50))
+        let latest = try #require(queue.renderNext(at: delay))
+        #expect(latest.key.source == message.streamRevision)
+        #expect(latest.text.utf8.elementsEqual(message.text.utf8))
+        try check(latest)
+        #expect(queue.delay(at: delay) == nil)
+        // Repeating a view submission performs no parse and consumes no new time/budget.
+        queue.submit([.init(id: message.id, message: message)], sequence: 101)
+        #expect(queue.renderNext(at: delay) == nil)
+    }
+
+    @Test func timelineUsesOnlyMatchingSnapshotsAndKeepsRespondingUntilTheFinalParse() throws {
+        let id = "message:m"
+        var message = CompanionMessage(id: "m", role: .assistant, text: "one", isStreaming: true)
+        let rows: [CompanionTimelineRow] = [.item(.message(message))]
+        let pending = CompanionTimelineWindow(rows: rows, limit: 10, deferred: [:])
+        guard case .slice(_, let placeholder) = pending.entries.first else { Issue.record("Missing pending row"); return }
+        #expect(placeholder.id == id && placeholder.blocks.isEmpty)
+        var queue = CompanionDeferredMarkdown.Queue()
+        queue.submit([.init(id: id, message: message)], sequence: 1)
+        _ = try #require(queue.renderNext(at: .zero))
+        message.appendStreamingText(" two"); message.isStreaming = false
+        let finalRows: [CompanionTimelineRow] = [.item(.message(message))]
+        let waiting = CompanionTimelineWindow(rows: finalRows, limit: 10, deferred: queue.snapshots)
+        guard case .slice(_, let oldSlice) = waiting.entries.last else { Issue.record("Missing previous prefix"); return }
+        #expect(oldSlice.awaitingUpdate)
+        queue.submit([.init(id: id, message: message)], sequence: 2)
+        _ = try #require(queue.renderNext(at: .seconds(1)))
+        let finished = CompanionTimelineWindow(rows: finalRows, limit: 10, deferred: queue.snapshots)
+        guard case .slice(_, let finalSlice) = finished.entries.last else { Issue.record("Missing final row"); return }
+        #expect(!finalSlice.awaitingUpdate)
+        #expect(finalSlice.blocks == CompanionMarkdown.parse(message.text).blocks)
+        message.text = "replacement"; message.isStreaming = true
+        let replaced = CompanionTimelineWindow(rows: [.item(.message(message))], startingAt: id, deferred: queue.snapshots)
+        guard case .slice(_, let newPlaceholder) = replaced?.entries.first else { Issue.record("Missing replacement row"); return }
+        #expect(newPlaceholder.blocks.isEmpty)
+    }
+
+    @Test func inboxRetainsOnlyTheLatestSubmissionAndRejectsLateOrClosedWriters() {
+        let inbox = CompanionStreamRenderInbox()
+        var message = CompanionMessage(id: "m", role: .assistant, text: "1", isStreaming: true)
+        #expect(inbox.offer([.init(id: "m", message: message)], sequence: 1))
+        for sequence in 2...100 {
+            message.appendStreamingText("x")
+            #expect(!inbox.offer([.init(id: "m", message: message)], sequence: UInt64(sequence)))
+        }
+        #expect(!inbox.offer([], sequence: 99))
+        #expect(!inbox.releaseIfEmpty())
+        let submission = inbox.take()
+        #expect(submission?.sequence == 100)
+        #expect(submission?.inputs.first?.text == message.text)
+        #expect(inbox.take() == nil)
+        #expect(inbox.releaseIfEmpty())
+        #expect(inbox.offer([], sequence: 101))
+        inbox.close()
+        #expect(!inbox.offer([], sequence: 102))
+        #expect(inbox.take() == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func sessionPublishesExactPrefixesAndCancelsDeferredWork() async throws {
+        let session = CompanionStreamRenderSession(budget: .init(burst: 0, bytesPerSecond: 1_024 * 1_024, interval: .milliseconds(10)))
+        let stream = await session.updates()
+        var iterator = stream.makeAsyncIterator()
+        var message = CompanionMessage(id: "m", role: .assistant, text: "Use [later].\n", isStreaming: true)
+        session.submit([.init(id: "m", message: message)], sequence: 1)
+        let first = try #require(await iterator.next()?["m"])
+        try check(first)
+        for sequence in 2...100 {
+            message.appendStreamingText("text ")
+            session.submit([.init(id: "m", message: message)], sequence: UInt64(sequence))
+        }
+        message.appendStreamingText("\n\n[later]: https://example.com\n")
+        message.isStreaming = false
+        let finalInput = CompanionDeferredMarkdown.Input(id: "m", message: message)
+        session.submit([finalInput], sequence: 101)
+        var receivedFinal = false
+        while let batch = await iterator.next() {
+            if let snapshot = batch["m"] {
+                try check(snapshot)
+                if snapshot.key == finalInput.key { receivedFinal = true; break }
+            }
+        }
+        #expect(receivedFinal)
+        // Closing retires pending work and ends the subscription. Already-published
+        // buffered frames are still exact; writers after close cannot restart the worker.
+        message.text = "new generation"; message.isStreaming = true
+        session.submit([.init(id: "m", message: message)], sequence: 102)
+        await session.close()
+        while let batch = await iterator.next() {
+            if let snapshot = batch["m"] { try check(snapshot) }
+        }
+        session.submit([finalInput], sequence: 103)
+        var closed = await session.updates().makeAsyncIterator()
+        #expect(await closed.next() == nil)
+    }
+
     private func check(_ snapshot: CompanionDeferredMarkdown.Snapshot) throws {
         let full = CompanionMarkdown.parse(snapshot.text, streaming: snapshot.key.streaming)
         let groups = CompanionMessageSlices.split(full.blocks, budget: CompanionMessageSlices.defaultBudget)
