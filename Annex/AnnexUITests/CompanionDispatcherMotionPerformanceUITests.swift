@@ -16,13 +16,24 @@ import XCTest
         image.name = name; image.lifetime = .keepAlways; add(image)
     }
 
+    private func launcher(_ app: XCUIApplication) -> XCUIElement {
+        // iOS's native bottom accessory can preserve the label but omit its SwiftUI identifier.
+        app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                        "companion-dispatcher-launch", "Dispatcher")).firstMatch
+    }
+
     private func cycle(_ app: XCUIApplication, captureViews: Bool = false) {
-        let launch = app.buttons["companion-dispatcher-launch"]
+        let launch = launcher(app)
         XCTAssertTrue(launch.waitForExistence(timeout: 15))
         XCTAssertTrue(launch.wait(for: \.isHittable, toEqual: true, timeout: 10))
         // Native transforms can round 44pt down by one representable CGFloat; no pixel tolerance.
         XCTAssertGreaterThanOrEqual(launch.frame.width.nextUp, 44)
         XCTAssertGreaterThanOrEqual(launch.frame.height.nextUp, 44)
+        XCTAssertGreaterThan(launch.frame.midX, app.tabBars.buttons["Search"].frame.maxX,
+                             "The benchmark opens the native trailing slot, never a similarly named row")
+        if captureViews {
+            FileHandle.standardOutput.write(Data("DISPATCHER_PROFILE_FIRST_OPEN\n".utf8))
+        }
         launch.tap()
         let close = app.buttons["companion-dispatcher-close"]
         XCTAssertTrue(close.waitForExistence(timeout: 10))
@@ -45,7 +56,7 @@ import XCTest
         app.launchEnvironment["GO_DISPATCHER_MOTION_CASE"] = "driver"
         app.launch()
         defer { app.terminate() }
-        let launch = app.buttons["companion-dispatcher-launch"]
+        let launch = launcher(app)
         if !launch.waitForExistence(timeout: 20) {
             capture(app, "Missing initial Dispatcher launcher")
             let tree = XCTAttachment(string: app.debugDescription)
