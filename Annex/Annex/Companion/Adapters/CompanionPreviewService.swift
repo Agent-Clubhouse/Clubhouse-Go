@@ -534,8 +534,10 @@ import ClubhouseTransport
                                      kind: .read, location: "Tests/Fixture\(index).swift"))
             }
             if showsReadingScenario {
-                continuation?.yield(.upsert(Self.target, .message(.init(id: "reading-live", role: .assistant,
-                    text: String(repeating: "Streaming preview reply. ", count: step + (showsLongReply ? 100 : 0)), isStreaming: true)), sequence: nil))
+                let chunk = step == 1 && showsLongReply
+                    ? String(repeating: "Streaming preview reply. ", count: 101)
+                    : "Streaming preview reply. "
+                continuation?.yield(.textDelta(Self.target, messageID: "reading-live", text: chunk, sequence: nil))
             }
             for tool in updates {
                 guard case .enqueued = continuation?.yield(.upsert(Self.target, .tool(tool), sequence: nil)) else { return }

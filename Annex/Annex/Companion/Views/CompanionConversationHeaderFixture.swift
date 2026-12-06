@@ -257,8 +257,7 @@ struct CompanionConversationHeaderFixture: View {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { return }
                 tick += 1
-                store.apply(.upsert(target, .message(.init(id: "header-fixture-stream", role: .assistant,
-                    text: String(repeating: "Streaming reply chunk. ", count: tick))), sequence: nil))
+                store.apply(.textDelta(target, messageID: "header-fixture-stream", text: "Streaming reply chunk. ", sequence: nil))
                 let contextTick = recordsHeaderReflow ? tick % 100 : tick
                 host.projects[0].agents[0].contextUsage = .init(used: 40_000 + 1_000 * contextTick, size: 200_000, reportedAt: .now)
                 store.apply(.hosts([host]))
