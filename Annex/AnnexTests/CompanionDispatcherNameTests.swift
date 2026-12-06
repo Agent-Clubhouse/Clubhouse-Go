@@ -119,10 +119,12 @@ import ClubhouseTransport
             defaults.removePersistentDomain(forName: suite)
         }
         func title(in controller: UIViewController) -> String? {
+            if let presented = controller.presentedViewController, let title = title(in: presented) { return title }
             if let navigation = controller as? UINavigationController, navigation.viewIfLoaded?.window != nil {
                 return navigation.navigationBar.topItem?.title
             }
-            return controller.children.lazy.compactMap { title(in: $0) }.first
+            // The native Dispatcher is attached above the retained Home navigation controller.
+            return controller.children.reversed().lazy.compactMap { title(in: $0) }.first
         }
         func awaitTitle(_ expected: String) async throws {
             for _ in 0..<100 {

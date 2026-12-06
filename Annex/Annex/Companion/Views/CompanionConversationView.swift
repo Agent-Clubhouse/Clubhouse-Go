@@ -711,6 +711,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     #endif
     /// How many of the newest timeline entries are laid out; Show earlier messages adds a page.
     @State private var shownEntries = CompanionTimelineWindow.pageSize
+    @State private var lastSavedReadingPosition: CompanionReadingPosition?
     @State private var renderedSnapshots = CompanionDeferredMarkdown.ScopedPresentation()
     @State private var renderIntent = CompanionStreamRenderIntent()
 
@@ -1119,8 +1120,14 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction,
               !readingViewport.isScrollingToTop,
               readingViewport.restoration == nil || readingViewport.restoration?.outcome != nil else { return }
-        readingBookmark.position.followsLatest = followLatest
-        readingBookmark.position.capture(offset: metrics.normalizedOffset, frames: readingViewport.frames)
+        var next = readingBookmark.position
+        next.followsLatest = followLatest
+        next.capture(offset: metrics.normalizedOffset, frames: readingViewport.frames)
+        // A deferred paint can deliver identical geometry again after arrival or a light touch.
+        // Keep the first save, but do not turn a repeated observation into new reading intent.
+        guard next != lastSavedReadingPosition else { return }
+        readingBookmark.position = next
+        lastSavedReadingPosition = next
         #if DEBUG
         traceOpening(.saved, firstEntryID: nil)
         #endif
