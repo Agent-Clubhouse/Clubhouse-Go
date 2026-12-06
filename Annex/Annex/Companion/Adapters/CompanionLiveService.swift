@@ -1296,15 +1296,21 @@ import ClubhouseTransport
     private func clearFullReviews(hostID: String) {
         fullReviews = fullReviews.filter { $0.key.hostID != hostID }
         reviewGenerations[hostID] = UUID()
-        projectionOrder[hostID, default: .init()].invalidateReads()
+    }
+    private func retireProjectionReads(hostID: String) {
         historyGenerations = historyGenerations.filter { $0.key.hostID != hostID }
         buffers = buffers.filter { $0.key.hostID != hostID }
+    }
+    private func invalidateProjectionReads(hostID: String) {
+        projectionOrder[hostID, default: .init()].invalidateReads()
+        retireProjectionReads(hostID: hostID)
     }
     private func invalidateEvents(hostID: String) {
         retireRemoteReads(hostID: hostID)
         hosts[hostID]?.groupProjects = nil
         hosts[hostID]?.groupProjectsError = nil
         clearFullReviews(hostID: hostID)
+        invalidateProjectionReads(hostID: hostID)
         streamDiagnostics.disconnect(hostID: hostID)
         eventGenerations.removeValue(forKey: hostID)
         eventTasks.removeValue(forKey: hostID)?.cancel()
@@ -1368,7 +1374,16 @@ import ClubhouseTransport
         }
         if case .message(let envelope) = event {
             if envelope.type == "snapshot" {
+                let token = projectionOrder[hostID]?.token
                 guard projectionOrder[hostID, default: .init()].admitSnapshot(envelope) else { return }
+                if token != projectionOrder[hostID]?.token {
+                    clearFullReviews(hostID: hostID)
+                    retireProjectionReads(hostID: hostID)
+                    beginSynchronizing(hostID: hostID)
+                    needsCatchUp.insert(hostID)
+                    emit(.resyncRequired(hostID: hostID)); emitHosts()
+                    scheduleRefresh(hostID: hostID)
+                }
             } else if !projectionOrder[hostID, default: .init()].admitEvent(envelope) { return }
         }
         if case .message(let envelope) = event, let payload = envelope.payload {
@@ -1438,6 +1453,7 @@ import ClubhouseTransport
         pendingEvents.removeValue(forKey: hostID)
         cancelRefresh(hostID: hostID)
         clearFullReviews(hostID: hostID)
+        invalidateProjectionReads(hostID: hostID)
         streamDiagnostics.disconnect(hostID: hostID)
         beginSynchronizing(hostID: hostID)
         needsCatchUp.insert(hostID)
@@ -1547,7 +1563,11 @@ import ClubhouseTransport
     private func receive(_ event: AnnexTransportEvent, hostID: String) async {
         switch event {
         case .connection(let state):
-            if state != .connected { streamDiagnostics.disconnect(hostID: hostID); clearFullReviews(hostID: hostID) }
+            if state != .connected {
+                streamDiagnostics.disconnect(hostID: hostID)
+                clearFullReviews(hostID: hostID)
+                invalidateProjectionReads(hostID: hostID)
+            }
             switch state {
             case .connected:
                 // Every socket snapshot emits connected, including broadcasts on the same socket.
@@ -1587,6 +1607,7 @@ import ClubhouseTransport
         case .resyncRequired:
             retireRemoteReads(hostID: hostID)
             clearFullReviews(hostID: hostID)
+            invalidateProjectionReads(hostID: hostID)
             // The next snapshot is whole; events missed since may have reopened a request.
             beginSynchronizing(hostID: hostID)
             emit(.resyncRequired(hostID: hostID)); emitHosts()
@@ -1752,7 +1773,9 @@ import ClubhouseTransport
                     // epoch cannot revive an old witness without a new host read.
                     providerV2CapabilityRevisions[hostID] = UUID()
                 }
-                guard projectionOrder[hostID, default: .init()].observeControlEpoch(newCapabilities?.epoch) else { refreshAgain.insert(hostID); return }
+                let token = projectionOrder[hostID]?.token
+                guard projectionOrder[hostID, default: .init()].observeControlEpoch(newCapabilities?.epoch) else { return }
+                if projectionOrder[hostID]?.token != token { retireProjectionReads(hostID: hostID) }
                 capabilities[hostID] = newCapabilities
                 if let epoch = newCapabilities?.epoch { hosts[hostID]?.controlEpoch = epoch }
                 hosts[hostID]?.canUpdateApp = newCapabilities?.supportsAppUpdate == true
