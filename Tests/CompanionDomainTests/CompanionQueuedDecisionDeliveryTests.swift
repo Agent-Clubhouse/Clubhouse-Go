@@ -356,7 +356,7 @@ import Testing
         #expect(await store.respond(approval, option: deny, target: target) == .attempted)
         #expect(store.conversation(for: target).items.contains(.approval(approval)))
         service.responseError = nil
-        store.operationErrors[target] = nil
+        store.dismissError(for: target)
         clock.advance(by: .seconds(3))
         #expect(await commits.next() == .notSent(.alreadyHandled))
         #expect(service.responses.map(\.optionID) == [deny.id], "An older Allow cannot follow a human's refused Deny")
