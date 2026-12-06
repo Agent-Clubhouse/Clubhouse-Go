@@ -50,6 +50,38 @@ enum CompanionPendingDecision: Equatable, Identifiable {
     }
 }
 
+/// Only preflight failures can be retried. Once the service is invoked its outcome may be ambiguous.
+enum CompanionDecisionResponseOutcome: Equatable, Sendable {
+    case attempted
+    case notSent(NotSentReason)
+
+    enum NotSentReason: Equatable, Sendable {
+        case shutDown, requestChanged, reconnecting, loadingHistory, needsResync, commandInFlight, unavailable, reviewRequired
+        var canRetry: Bool {
+            switch self {
+            case .loadingHistory, .needsResync, .commandInFlight: true
+            default: false
+            }
+        }
+        var detail: String {
+            switch self {
+            case .loadingHistory: "was blocked while conversation history was loading. Answer again when ready."
+            case .needsResync: "was blocked because the conversation needs to refresh. Answer again when ready."
+            case .commandInFlight: "was blocked by another command in progress. Answer again when ready."
+            case .reviewRequired: "needs the current complete request reviewed before allowing it."
+            case .requestChanged: "no longer matches the current pending request. Check the latest conversation."
+            case .unavailable: "cannot be sent with the current connection or permissions. Review the current request."
+            case .reconnecting: "was blocked while reconnecting. Answer again."
+            case .shutDown: "was blocked because this session has closed."
+            }
+        }
+    }
+    var canRetry: Bool {
+        if case .notSent(let reason) = self { return reason.canRetry }
+        return false
+    }
+}
+
 /// A presented callback cannot answer a same-ID replacement, a new session, or a restarted desktop.
 struct CompanionDecisionPresentation: Equatable {
     let target: CompanionTarget
@@ -71,9 +103,13 @@ extension CompanionStore {
             .first { $0 == presentation.decision }
     }
 
-    func respond(_ presentation: CompanionDecisionPresentation, option: CompanionApprovalOption) async {
-        guard case .approval(let approval) = currentDecision(for: presentation) else { return }
-        await respond(approval, option: option, target: presentation.target)
+    @discardableResult
+    func respond(_ presentation: CompanionDecisionPresentation, option: CompanionApprovalOption) async -> CompanionDecisionResponseOutcome {
+        guard case .approval(let approval) = presentation.decision else { return .notSent(.requestChanged) }
+        guard currentDecision(for: presentation) == presentation.decision else {
+            return approvalResponseNotSent(.requestChanged, approval: approval, option: option, target: presentation.target)
+        }
+        return await respond(approval, option: option, target: presentation.target)
     }
 
     func answer(_ presentation: CompanionDecisionPresentation, answers: [String: CompanionAnswer]) async {

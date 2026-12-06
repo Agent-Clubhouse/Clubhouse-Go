@@ -24,10 +24,11 @@ import ClubhouseTransport
     private(set) var pending: [Pending] = []
     @ObservationIgnored private let clock: AnnexClock
     @ObservationIgnored private let delay: Duration
-    @ObservationIgnored private let commit: @MainActor (Pending) async -> Void
+    @ObservationIgnored private let commit: @MainActor (Pending) async -> CompanionDecisionResponseOutcome
+    @ObservationIgnored private var inFlight: Set<String> = []
     @ObservationIgnored private var timers: [String: Task<Void, Never>] = [:]
 
-    init(delay: Duration = .seconds(3), clock: AnnexClock = .live, commit: @escaping @MainActor (Pending) async -> Void) {
+    init(delay: Duration = .seconds(3), clock: AnnexClock = .live, commit: @escaping @MainActor (Pending) async -> CompanionDecisionResponseOutcome) {
         self.clock = clock
         self.delay = delay
         self.commit = commit
@@ -36,12 +37,13 @@ import ClubhouseTransport
     func isPending(_ approvalID: String) -> Bool { pending.contains { $0.id == approvalID } }
 
     func schedule(_ decision: Pending) {
-        guard !isPending(decision.id) else { return }
+        guard !isPending(decision.id), !inFlight.contains(decision.id) else { return }
         pending.append(decision)
         let delay = delay, clock = clock
         timers[decision.id] = Task { [weak self] in
             do { try await clock.sleep(delay) } catch { return }
-            await self?.send(decision.id)
+            guard !Task.isCancelled else { return }
+            await self?.commitPending(decision.id, cancelTimer: false)
         }
     }
 
@@ -52,9 +54,18 @@ import ClubhouseTransport
 
     /// Sends now instead of waiting out the undo window.
     func send(_ approvalID: String) async {
-        timers.removeValue(forKey: approvalID)?.cancel()
+        await commitPending(approvalID, cancelTimer: true)
+    }
+
+    private func commitPending(_ approvalID: String, cancelTimer: Bool) async {
+        guard !Task.isCancelled, !inFlight.contains(approvalID) else { return }
+        let timer = timers.removeValue(forKey: approvalID)
+        if cancelTimer { timer?.cancel() }
         guard let index = pending.firstIndex(where: { $0.id == approvalID }) else { return }
         let decision = pending.remove(at: index)
-        await commit(decision)
+        inFlight.insert(approvalID)
+        let outcome = await commit(decision)
+        inFlight.remove(approvalID)
+        if outcome.canRetry { schedule(decision) }
     }
 }

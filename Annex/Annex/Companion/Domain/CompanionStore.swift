@@ -1035,17 +1035,36 @@ import Observation
         catch { fail(error, for: target) }
     }
 
-    func respond(_ approval: CompanionApproval, option: CompanionApprovalOption, target: CompanionTarget) async {
-        guard !isShutDown,
-              conversation(for: target).items.contains(.approval(approval)),
-              approval.eventReference.map({ $0.sessionID == conversation(for: target).sessionID }) ?? true else { return }
+    @discardableResult
+    func respond(_ approval: CompanionApproval, option: CompanionApprovalOption, target: CompanionTarget) async -> CompanionDecisionResponseOutcome {
+        guard !isShutDown else { return .notSent(.shutDown) }
+        guard conversation(for: target).items.contains(.approval(approval)),
+              approval.eventReference.map({ $0.sessionID == conversation(for: target).sessionID }) ?? true else {
+            return approvalResponseNotSent(.requestChanged, approval: approval, option: option, target: target)
+        }
         let action = CompanionDecisionNotice.Action.approval(approval.id)
         if blockDecisionWhileReconnecting(action, hostID: target.hostID, target: target,
-                                          label: "\(option.label) for \(agent(for: target)?.displayName ?? target.agentID)") { return }
-        guard canOperate(target), agent(for: target)?.capabilities.contains(.approve) == true,
-              !pendingCommands.contains(target), !approval.isExpired(at: Date()), approval.resolution == .pending, approval.options.contains(option),
-              (!option.allows || canApprove(approval, target: target)),
-              option.isAnswerable(persistentApprovals: canAnswerPersistentApprovals(target)) else { return }
+                                          label: "\(option.label) for \(agent(for: target)?.displayName ?? target.agentID)") { return .notSent(.reconnecting) }
+        guard agent(for: target)?.capabilities.contains(.approve) == true,
+              !approval.isExpired(at: Date()), approval.resolution == .pending, approval.options.contains(option),
+              option.isAnswerable(persistentApprovals: canAnswerPersistentApprovals(target)) else {
+            return approvalResponseNotSent(.unavailable, approval: approval, option: option, target: target)
+        }
+        if conversationChrome(for: target).isLoading {
+            return approvalResponseNotSent(.loadingHistory, approval: approval, option: option, target: target)
+        }
+        if conversationChrome(for: target).requiresResync {
+            return approvalResponseNotSent(.needsResync, approval: approval, option: option, target: target)
+        }
+        if pendingCommands.contains(target) {
+            return approvalResponseNotSent(.commandInFlight, approval: approval, option: option, target: target)
+        }
+        guard canOperate(target) else {
+            return approvalResponseNotSent(.unavailable, approval: approval, option: option, target: target)
+        }
+        guard !option.allows || canApprove(approval, target: target) else {
+            return approvalResponseNotSent(.reviewRequired, approval: approval, option: option, target: target)
+        }
         dismissDecisionNotice(hostID: target.hostID, action: action, target: target)
         var submitted = approval
         submitted.resolution = .submitting
@@ -1055,7 +1074,7 @@ import Observation
         defer { pendingCommands.remove(target) }
         do {
             try await service.respond(to: approval.id, optionID: option.id, reviewedDigest: option.allows && fullReviews[target]?[approval.id]?.reference == approval.eventReference ? fullReviews[target]?[approval.id]?.digest : nil, target: target, clientCommandID: UUID().uuidString)
-            guard approvalIsSubmitting(approval.id, target: target) else { return }
+            guard approvalIsSubmitting(approval.id, target: target) else { return .attempted }
             submitted.resolution = option.allows ? .allowed : .denied
             upsert(.approval(submitted), target: target)
         } catch {
@@ -1063,7 +1082,7 @@ import Observation
             if option.allows, case CompanionServiceError.incompleteRepresentation = error {
                 fullReviewFailures[target, default: [:]][approval.id] = "Review the full request before allowing it, or review it on the computer."
             }
-            guard approvalIsSubmitting(approval.id, target: target) else { return }
+            guard approvalIsSubmitting(approval.id, target: target) else { return .attempted }
             if case CompanionServiceError.rejected = error {
                 upsert(.approval(approval), target: target)
             } else if case CompanionServiceError.incompleteRepresentation = error {
@@ -1075,6 +1094,17 @@ import Observation
             }
             fail(error, for: target)
         }
+        return .attempted
+    }
+
+    /// Every refused preflight has a visible explanation; shutdown must not resurrect cleared store state.
+    func approvalResponseNotSent(_ reason: CompanionDecisionResponseOutcome.NotSentReason, approval: CompanionApproval,
+                                option: CompanionApprovalOption, target: CompanionTarget) -> CompanionDecisionResponseOutcome {
+        guard !isShutDown else { return .notSent(.shutDown) }
+        recordDecisionNotice(.approval(approval.id), hostID: target.hostID, target: target,
+                             label: "\(option.label) for \(agent(for: target)?.displayName ?? target.agentID)",
+                             detail: reason.detail, cause: .precondition)
+        return .notSent(reason)
     }
 
     func canApprove(_ approval: CompanionApproval, target: CompanionTarget) -> Bool {

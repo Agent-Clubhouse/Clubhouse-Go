@@ -4,9 +4,23 @@ import Testing
 @testable import CompanionDomain
 
 @MainActor private final class QueuedDecisionService: CompanionService {
+    struct Response {
+        var approvalID: String
+        var optionID: String
+        var target: CompanionTarget
+        var commandID: String
+        var wasCancelled: Bool
+    }
     var historyGate: CheckedContinuation<CompanionHistory, Error>?
     private var historyWaiter: CheckedContinuation<Void, Never>?
-    var responses: [String] = []
+    var cancelGate: CheckedContinuation<Void, Never>?
+    private var cancelWaiter: CheckedContinuation<Void, Never>?
+    var responseGate: CheckedContinuation<Void, Never>?
+    private var responseWaiter: CheckedContinuation<Void, Never>?
+    var holdCancel = false
+    var holdResponse = false
+    var responseError: Error?
+    var responses: [Response] = []
 
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
@@ -23,8 +37,34 @@ import Testing
         let gate = historyGate; historyGate = nil; gate?.resume(returning: history)
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
-    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
-    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws { responses.append(approvalID) }
+    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {
+        if holdCancel {
+            await withCheckedContinuation {
+                cancelGate = $0
+                cancelWaiter?.resume(); cancelWaiter = nil
+            }
+        }
+    }
+    func waitForCancel() async {
+        if cancelGate != nil { return }
+        await withCheckedContinuation { cancelWaiter = $0 }
+    }
+    func finishCancel() { let gate = cancelGate; cancelGate = nil; gate?.resume() }
+    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
+        responses.append(.init(approvalID: approvalID, optionID: optionID, target: target, commandID: clientCommandID, wasCancelled: Task.isCancelled))
+        if holdResponse {
+            await withCheckedContinuation {
+                responseGate = $0
+                responseWaiter?.resume(); responseWaiter = nil
+            }
+        }
+        if let responseError { throw responseError }
+    }
+    func waitForResponse() async {
+        if responseGate != nil { return }
+        await withCheckedContinuation { responseWaiter = $0 }
+    }
+    func finishResponse() { let gate = responseGate; responseGate = nil; gate?.resume() }
     func answer(_ questionID: String, answers: [String: CompanionAnswer], target: CompanionTarget, clientCommandID: String) async throws {}
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
     func reconnect(hostID: String) async {}
@@ -33,45 +73,243 @@ import Testing
 @Suite @MainActor struct CompanionQueuedDecisionDeliveryTests {
     private let target = CompanionTarget(hostID: "computer", projectID: "project", agentID: "agent")
     private var deny: CompanionApprovalOption { .init(id: "deny", label: "Deny", kind: .rejectOnce) }
-    private var approval: CompanionApproval { .init(id: "request", toolName: "Shell", summary: "Run a command", options: [deny]) }
-
+    private var allow: CompanionApprovalOption { .init(id: "allow", label: "Allow once", kind: .allowOnce) }
+    private var approval: CompanionApproval { .init(id: "request", toolName: "Shell", summary: "Run a command", options: [allow, deny]) }
+    private func host(epoch: String = "epoch", connection: CompanionConnection = .connected) -> CompanionHost {
+        .init(id: target.hostID, name: "Computer", endpoint: "computer.local", connection: connection,
+              projects: [.init(id: target.projectID, name: "Project", agents: [
+                .init(id: target, name: "Agent", subtitle: "Task", status: .approval, capabilities: [.chat, .approve, .cancel])
+              ])], controlEpoch: epoch)
+    }
     private func store(_ service: QueuedDecisionService) -> CompanionStore {
         let store = CompanionStore(service: service)
-        store.apply(.hosts([.init(id: target.hostID, name: "Computer", endpoint: "computer.local", connection: .connected,
-            projects: [.init(id: target.projectID, name: "Project", agents: [
-                .init(id: target, name: "Agent", subtitle: "Task", status: .approval, capabilities: [.chat, .approve])
-            ])], controlEpoch: "epoch")]))
+        store.apply(.hosts([host()]))
         store.apply(.timeline(target, items: [.approval(approval)], sequence: 1, reset: true, sessionID: "session"))
         return store
     }
-    private var pending: CompanionDecisionQueue.Pending {
-        .init(approval: approval, option: deny, target: target, agentName: "Agent", epoch: "epoch", sessionID: "session")
+    private func pending(allowing: Bool = false) -> CompanionDecisionQueue.Pending {
+        .init(approval: approval, option: allowing ? allow : deny, target: target, agentName: "Agent", epoch: "epoch", sessionID: "session")
+    }
+    private func queue(_ store: CompanionStore, clock: AnnexManualClock,
+                       signal: AsyncStream<CompanionDecisionResponseOutcome>.Continuation) -> CompanionDecisionQueue {
+        CompanionDecisionQueue(clock: clock.clock) { decision in
+            let outcome = await store.respond(decision.presentation, option: decision.option)
+            signal.yield(outcome)
+            return outcome
+        }
     }
 
-    @Test func historyLoadAtUndoDeadlineDoesNotDropSwipedDecision() async throws {
+    @Test(arguments: [false, true])
+    func historyLoadAtUndoDeadlineDoesNotDropSwipedDecision(allowing: Bool) async throws {
         let service = QueuedDecisionService(), store = store(service)
         defer { store.shutdown() }
         let clock = AnnexManualClock()
-        let (events, signal) = AsyncStream<Void>.makeStream()
+        let (events, signal) = AsyncStream<CompanionDecisionResponseOutcome>.makeStream()
         defer { signal.finish() }
         var commits = events.makeAsyncIterator()
-        let queue = CompanionDecisionQueue(clock: clock.clock) { decision in
-            await store.respond(decision.presentation, option: decision.option)
-            signal.yield(())
-        }
+        let queue = queue(store, clock: clock, signal: signal)
         let load = Task { await store.load(target, force: true) }
         await service.waitForHistory()
         #expect(store.conversation(for: target).isLoading)
-        queue.schedule(pending)
+        let decision = pending(allowing: allowing)
+        queue.schedule(decision)
         await clock.waitForSleepers()
         clock.advance(by: .seconds(3))
-        await commits.next()
+        #expect(await commits.next() == .notSent(.loadingHistory))
+        await clock.waitForSleepers()
         #expect(service.responses.isEmpty)
-        #expect(queue.isPending(approval.id) || !store.decisionNotices(for: target).isEmpty,
-                "The timer must retain the answer or explain why it was not sent")
-        queue.undo(approval.id)
+        #expect(queue.pending == [decision], "Keep the original answer, target, epoch and session")
         service.finishHistory(.init(items: [.approval(approval)], sessionID: "session"))
         await load.value
+        clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .attempted)
+        #expect(service.responses.map(\.optionID) == [decision.option.id])
+        #expect(service.responses.first?.target == target)
+        #expect(service.responses.first?.wasCancelled == false)
+        #expect(queue.pending.isEmpty)
+        #expect(store.decisionNotices(for: target).isEmpty)
+        await queue.send(approval.id)
+        #expect(service.responses.count == 1)
+    }
+
+    @Test func resyncDefersUntilAnAuthoritativeSnapshotRestoresTheRequest() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        store.apply(.resyncRequired(hostID: target.hostID))
+        let clock = AnnexManualClock()
+        let (events, signal) = AsyncStream<CompanionDecisionResponseOutcome>.makeStream()
+        defer { signal.finish() }
+        var commits = events.makeAsyncIterator()
+        let queue = queue(store, clock: clock, signal: signal)
+        queue.schedule(pending())
+        await clock.waitForSleepers(); clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .notSent(.needsResync))
+        await clock.waitForSleepers()
+        #expect(queue.isPending(approval.id) && service.responses.isEmpty)
+        store.apply(.timeline(target, items: [.approval(approval)], sequence: 2, reset: true, sessionID: "session"))
+        #expect(!store.conversation(for: target).requiresResync)
+        clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .attempted)
+        #expect(service.responses.map(\.optionID) == [deny.id])
+        #expect(queue.pending.isEmpty)
+    }
+
+    @Test func anotherCommandInFlightDoesNotConsumeTheQueuedAnswer() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        service.holdCancel = true
+        let cancel = Task { await store.cancel(target) }
+        await service.waitForCancel()
+        let clock = AnnexManualClock()
+        let (events, signal) = AsyncStream<CompanionDecisionResponseOutcome>.makeStream()
+        defer { signal.finish() }
+        var commits = events.makeAsyncIterator()
+        let queue = queue(store, clock: clock, signal: signal)
+        queue.schedule(pending())
+        await clock.waitForSleepers(); clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .notSent(.commandInFlight))
+        await clock.waitForSleepers()
+        #expect(queue.isPending(approval.id) && service.responses.isEmpty)
+        service.finishCancel(); await cancel.value
+        clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .attempted)
+        #expect(service.responses.count == 1 && service.responses.first?.optionID == deny.id)
+    }
+
+    @Test func undoAfterDeferralCancelsTheRetainedAnswer() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        store.apply(.resyncRequired(hostID: target.hostID))
+        let clock = AnnexManualClock()
+        let (events, signal) = AsyncStream<CompanionDecisionResponseOutcome>.makeStream()
+        defer { signal.finish() }
+        var commits = events.makeAsyncIterator()
+        let queue = queue(store, clock: clock, signal: signal)
+        queue.schedule(pending())
+        await clock.waitForSleepers(); clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .notSent(.needsResync))
+        await clock.waitForSleepers()
+        queue.undo(approval.id)
+        store.apply(.timeline(target, items: [.approval(approval)], sequence: 2, reset: true, sessionID: "session"))
+        clock.advance(by: .seconds(3))
+        await queue.send(approval.id)
+        #expect(queue.pending.isEmpty && service.responses.isEmpty)
+        #expect(clock.sleeperCount == 0)
+    }
+
+    @Test(arguments: ["epoch", "session", "request"])
+    func aDeferredAnswerCannotFollowAReplacementPresentation(replacement: String) async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        store.apply(.resyncRequired(hostID: target.hostID))
+        let clock = AnnexManualClock()
+        let (events, signal) = AsyncStream<CompanionDecisionResponseOutcome>.makeStream()
+        defer { signal.finish() }
+        var commits = events.makeAsyncIterator()
+        let queue = queue(store, clock: clock, signal: signal)
+        queue.schedule(pending(allowing: true))
+        await clock.waitForSleepers(); clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .notSent(.needsResync))
+        await clock.waitForSleepers()
+        if replacement == "epoch" { store.apply(.hosts([host(epoch: "replacement")])) }
+        var current = approval
+        if replacement == "request" { current.summary = "A different command with the same request identifier" }
+        store.apply(.timeline(target, items: [.approval(current)], sequence: 2, reset: true,
+                              sessionID: replacement == "session" ? "replacement" : "session"))
+        let items = store.conversation(for: target).items
+        clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .notSent(.requestChanged))
+        #expect(queue.pending.isEmpty && service.responses.isEmpty)
+        #expect(store.conversation(for: target).items == items)
+        #expect(!store.decisionNotices(for: target).isEmpty)
+    }
+
+    @Test func concurrentSendAndRescheduleCannotCommitTheSameAnswerTwice() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        service.holdResponse = true
+        let queue = CompanionDecisionQueue { await store.respond($0.presentation, option: $0.option) }
+        queue.schedule(pending())
+        let first = Task { await queue.send(approval.id) }
+        await service.waitForResponse()
+        queue.schedule(pending())
+        await queue.send(approval.id)
+        #expect(service.responses.count == 1)
+        service.finishResponse(); await first.value
+        #expect(queue.pending.isEmpty)
+        await queue.send(approval.id)
+        #expect(service.responses.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func anInvokedServiceIsNeverAutomaticallyRetried(ambiguous: Bool) async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        service.responseError = ambiguous ? CompanionServiceError.uncertain("Lost reply") : CompanionServiceError.rejected("Refused")
+        let clock = AnnexManualClock()
+        let queue = CompanionDecisionQueue(clock: clock.clock) { await store.respond($0.presentation, option: $0.option) }
+        queue.schedule(pending())
+        await clock.waitForSleepers()
+        await queue.send(approval.id)
+        #expect(queue.pending.isEmpty && service.responses.count == 1)
+        #expect(store.operationErrors[target] != nil)
+        clock.advance(by: .seconds(30))
+        await queue.send(approval.id)
+        #expect(service.responses.count == 1)
+        #expect(clock.sleeperCount == 0)
+    }
+
+    @Test func reconnectingRecordsTheExistingNoticeWithoutAutomaticReplay() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        store.apply(.hosts([host(connection: .reconnecting)]))
+        let clock = AnnexManualClock()
+        let queue = CompanionDecisionQueue(clock: clock.clock) { await store.respond($0.presentation, option: $0.option) }
+        queue.schedule(pending())
+        await clock.waitForSleepers()
+        await queue.send(approval.id)
+        #expect(queue.pending.isEmpty && service.responses.isEmpty)
+        #expect(store.decisionNotices(for: target).first?.cause == .reconnecting)
+        #expect(store.decisionNotices(for: target).first?.message.contains("Answer again") == true)
+        store.apply(.hosts([host()]))
+        clock.advance(by: .seconds(30))
+        await queue.send(approval.id)
+        #expect(service.responses.isEmpty && clock.sleeperCount == 0)
+    }
+
+    @Test func shutdownStopsTheRetryWithoutResurrectingStoreState() async {
+        let service = QueuedDecisionService(), store = store(service)
+        let clock = AnnexManualClock()
+        let queue = CompanionDecisionQueue(clock: clock.clock) { await store.respond($0.presentation, option: $0.option) }
+        queue.schedule(pending())
+        await clock.waitForSleepers()
+        store.shutdown()
+        await queue.send(approval.id)
+        #expect(queue.pending.isEmpty && service.responses.isEmpty)
+        #expect(store.decisionNotices.isEmpty)
+    }
+
+    @Test func aDirectAnswerThatWinsDuringDeferralIsNotSentAgain() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        store.apply(.resyncRequired(hostID: target.hostID))
+        let clock = AnnexManualClock()
+        let (events, signal) = AsyncStream<CompanionDecisionResponseOutcome>.makeStream()
+        defer { signal.finish() }
+        var commits = events.makeAsyncIterator()
+        let queue = queue(store, clock: clock, signal: signal)
+        queue.schedule(pending())
+        await clock.waitForSleepers(); clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .notSent(.needsResync))
+        await clock.waitForSleepers()
+        store.apply(.timeline(target, items: [.approval(approval)], sequence: 2, reset: true, sessionID: "session"))
+        await store.respond(approval, option: deny, target: target)
+        let resolved = store.conversation(for: target).items
+        clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .notSent(.requestChanged))
+        #expect(queue.pending.isEmpty && service.responses.count == 1)
+        #expect(service.responses.first?.optionID == deny.id)
+        #expect(store.conversation(for: target).items == resolved)
     }
 
     @Test func timerDoesNotCancelTheTaskThatCommitsTheDecision() async {
@@ -79,8 +317,8 @@ import Testing
         let (events, signal) = AsyncStream<Bool>.makeStream()
         defer { signal.finish() }
         var commits = events.makeAsyncIterator()
-        let queue = CompanionDecisionQueue(clock: clock.clock) { _ in signal.yield(Task.isCancelled) }
-        queue.schedule(pending)
+        let queue = CompanionDecisionQueue(clock: clock.clock) { _ in signal.yield(Task.isCancelled); return .attempted }
+        queue.schedule(pending())
         await clock.waitForSleepers()
         clock.advance(by: .seconds(3))
         #expect(await commits.next() == false)

@@ -524,7 +524,7 @@
     "CompanionDecisionQueue": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionDecisionQueue.swift",
-      "reason": "Values/tasks plus commit closure. Reviewed production construction captures only CompanionStore, whose reviewed concrete service/persistence graph is UI-free; no raw UI capture permitted. Pending presentation witnesses add only optional epoch/session Strings; no new ownership or cleanup.",
+      "reason": "Values/tasks plus commit closure. Reviewed production construction captures only CompanionStore, whose reviewed concrete service/persistence graph is UI-free; no raw UI capture permitted. Pending presentation witnesses add only optional epoch/session Strings; no new ownership or cleanup. The injected Sendable AnnexClock uses the capture-free live clock in production; tests use a locked manual clock. The in-flight reservation is a Set of String values. The commit returns only a Sendable outcome/reason enum, and timers still capture Queue weakly. No UI owner, teardown callback or isolated cleanup was added.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {
@@ -538,8 +538,10 @@
           }
         },
         "properties": {
-          "commit": "@ MainActor ( Pending ) async -> Void",
+          "clock": "AnnexClock",
+          "commit": "@ MainActor ( Pending ) async -> CompanionDecisionResponseOutcome",
           "delay": "Duration",
+          "inFlight": "Set < String >",
           "pending": "[ Pending ]",
           "timers": "[ String : Task < Void , Never > ]"
         },
