@@ -70,3 +70,15 @@ claim. The required Linux preflight can avoid starting the Mac package job on a
 portable regression. The broader portable closure is proven independently before duplicate Mac tests
 can be removed with a validated coverage union. No successful-run Mac speedup is
 claimed merely because Linux now executes more tests.
+
+## Adding package files
+
+New Domain/Transport files referenced by Linux-scoped files must be added to
+scope.json. Check the dependency closure when extracting types into a new file;
+a successful Mac build does not prove the Linux projection builds.
+
+Plan checks newly added files for uniquely named, unconditional top-level type
+references from scoped sources. Comments, strings, nested declarations,
+conditional blocks and ambiguous names are excluded to avoid demanding Darwin
+implementations on Linux. This is a bounded early check, not Swift type checking:
+the required Linux build remains the definitive proof.
