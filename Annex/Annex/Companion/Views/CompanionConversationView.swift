@@ -41,7 +41,6 @@ struct CompanionConversationView: View, Equatable {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionOpenAgent) private var openAgent
-    @Environment(\.companionOpenDispatcher) private var openDispatcher
     @Environment(\.companionAgentSettings) private var agentSettings
     @Environment(\.companionSendFeedback) private var sendFeedback
 
@@ -216,12 +215,10 @@ struct CompanionConversationView: View, Equatable {
                 if reservesHeaderLeadingAlignment {
                     // A semantic reservation avoids the native Back/blank-item AX snapshot stall on iOS 26.
                     ToolbarItem(placement: .topBarLeading) {
-                        HStack(spacing: 0) {
-                            headerLeadingControl
-                            Spacer(minLength: 0)
-                        }
+                        Button("Header alignment", systemImage: "circle") {}
                             .frame(width: headerLeadingReservation, height: 44)
-                            // Keep measurement outside the content, including the hidden alignment fallback.
+                            .hidden()
+                            // Keep measurement outside the hidden content so UIKit lays out the measuring UIView.
                             .background {
                                 CompanionToolbarIdentityCenter { frame, width in
                                     recordHeaderSide(frame, barWidth: width, leading: true)
@@ -229,6 +226,7 @@ struct CompanionConversationView: View, Equatable {
                                     observeHeader(.leading, frame, barWidth: width, availableWidth: available.size.width)
                                 }
                             }
+                            .allowsHitTesting(false).accessibilityHidden(true)
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }
@@ -387,28 +385,6 @@ struct CompanionConversationView: View, Equatable {
             }
             .environment(\.companionComposerCompactHeight, compactHeight)
             .modifier(CompanionOfferedWidth())
-        }
-    }
-
-    @ViewBuilder private var headerLeadingControl: some View {
-        if let openDispatcher, !agent.isDispatcher, !store.isDispatcher(target) {
-            Button { openDispatcher(target.hostID) } label: {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .companionToolbarSecondary()
-            .companionFloatingSurface(Circle(), interactive: true)
-            .accessibilityLabel("Dispatcher")
-            .accessibilityHint("Opens your Dispatcher conversation")
-            .accessibilityIdentifier("companion-chat-dispatcher")
-        } else {
-            Button("Header alignment", systemImage: "circle") {}
-                .frame(width: 44, height: 44)
-                .hidden()
-                .allowsHitTesting(false).accessibilityHidden(true)
         }
     }
 
