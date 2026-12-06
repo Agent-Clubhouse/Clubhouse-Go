@@ -281,8 +281,14 @@ import SwiftUI
         let bar = try XCTUnwrap(tabBar(root.view))
         let dispatcher = try XCTUnwrap(bar.items?.first { $0.title == "Dispatcher" })
         XCTAssertEqual(dispatcher.badgeValue, "1")
-        // The real root owns the native warm-up and the unread checkpoint.
-        try await Task.sleep(for: .milliseconds(2_300))
+        // The real root owns both the native warm-up and the unread checkpoint. Require
+        // actual preparation so a skipped warm-up cannot make this assertion vacuously pass.
+        func preparedController(_ controller: UIViewController) -> UIHostingController<AnyView>? {
+            if let hosting = controller as? UIHostingController<AnyView>, hosting.viewIfLoaded?.isHidden == true { return hosting }
+            return controller.children.lazy.compactMap { preparedController($0) }.first
+        }
+        for _ in 0..<50 where preparedController(root) == nil { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertNotNil(preparedController(root))
         XCTAssertEqual(dispatcher.badgeValue, "1", "Hidden preparation cannot acknowledge an unread reply")
         XCTAssertNil(store.selection)
         XCTAssertEqual(service.historyReads, 1)
