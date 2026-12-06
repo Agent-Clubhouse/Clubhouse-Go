@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import os
 
 /// Native child containment leaves the app's existing sheet/alert presenter in charge.
 /// Known removals and store identity changes dismantle this owner; additions keep existing editors.
@@ -76,7 +77,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         installPanIfNeeded()
         pan?.isEnabled = active && presented && canDismiss
         // Keep the currently visible graph through zoom-out; install the hidden snapshot after completion.
-        if presented || (!shown && !working) { hosting?.rootView = content }
+        if presented || (!shown && !working) { updateHostedContent() }
         if !active {
             scheduled?.cancel(); scheduled = nil
             cancelAnimation(); lastProgress = 0
@@ -144,7 +145,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         guard !disposed else { return }
         guard let parent = parentController() ?? hosting?.parent else { return }
         if !presented && !shown {
-            hosting?.rootView = content
+            updateHostedContent()
             cacheSource(in: anchor)
             return
         }
@@ -169,6 +170,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             if shown, let view = hosting?.view { anchor.bringSubviewToFront(view) }
             return
         }
+        CompanionDispatcherMotionTrace.begin(self, appearing: presented)
         if hosting == nil { hosting = UIHostingController(rootView: content) }
         guard let hosting else { return }
         let appearing = presented
@@ -211,6 +213,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         }
         animation.addCompletion { [weak self, weak parent] _ in
             guard let self, !self.disposed, self.animationGeneration == generation else { return }
+            CompanionDispatcherMotionTrace.end(self, appearing: appearing)
             self.animator = nil; self.working = false
             self.finishAppearance()
             self.hosting?.view.isUserInteractionEnabled = self.shown
@@ -241,6 +244,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         view.alpha = 1 - progress
     }
     private func cancelAnimation() {
+        if working { CompanionDispatcherMotionTrace.end(self, appearing: shown) }
         animationGeneration &+= 1
         if let animator, animator.state == .active { animator.stopAnimation(true) }
         animator = nil; working = false
@@ -261,10 +265,15 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         hosting.view.accessibilityElementsHidden = !visible
         if !visible {
             hosting.view.transform = .identity; hosting.view.alpha = 1
-            hosting.rootView = content
+            updateHostedContent()
         }
         hosting.parent?.setNeedsStatusBarAppearanceUpdate()
     }
+    private func updateHostedContent() {
+        guard let hosting else { return }
+        CompanionDispatcherMotionTrace.updateContent(self) { hosting.rootView = content }
+    }
+
     private func finishAppearance() {
         guard appearanceInFlight else { return }
         hosting?.endAppearanceTransition(); appearanceInFlight = false
@@ -306,6 +315,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     }
 
     @discardableResult func stop() -> Task<Void, Never> {
+        if working { CompanionDispatcherMotionTrace.end(self, appearing: shown) }
         disposed = true; animationGeneration &+= 1
         let retiredAdmission = scheduled
         scheduled = nil
@@ -366,4 +376,25 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
         return owner?.shouldBegin(pan) ?? false
     }
     @MainActor func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+}
+
+/// Status-only native intervals: no content, host identity or retained presentation owner.
+@MainActor private enum CompanionDispatcherMotionTrace {
+    static let log = OSLog(subsystem: "com.Agent-Clubhouse.Go", category: "DispatcherMotion")
+    static func begin(_ owner: AnyObject, appearing: Bool) {
+        let id = OSSignpostID(log: log, object: owner)
+        if appearing { os_signpost(.animationBegin, log: log, name: "DispatcherOpen", signpostID: id) }
+        else { os_signpost(.animationBegin, log: log, name: "DispatcherClose", signpostID: id) }
+    }
+    static func end(_ owner: AnyObject, appearing: Bool) {
+        let id = OSSignpostID(log: log, object: owner)
+        if appearing { os_signpost(.end, log: log, name: "DispatcherOpen", signpostID: id) }
+        else { os_signpost(.end, log: log, name: "DispatcherClose", signpostID: id) }
+    }
+    static func updateContent(_ owner: AnyObject, _ update: () -> Void) {
+        let id = OSSignpostID(log: log, object: owner)
+        os_signpost(.begin, log: log, name: "DispatcherContentUpdate", signpostID: id)
+        update()
+        os_signpost(.end, log: log, name: "DispatcherContentUpdate", signpostID: id)
+    }
 }
