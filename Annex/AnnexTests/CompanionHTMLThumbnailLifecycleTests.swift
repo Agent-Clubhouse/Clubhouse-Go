@@ -37,6 +37,32 @@ import WebKit
         let recovered = await eventually { model.published[model.b.id] != nil }
         XCTAssertTrue(recovered, "Initial scope activation must not cancel and strand its first request")
     }
+    func testQueuedCardGetsItsOwnRenderBudgetAfterAdmission() async throws {
+        let held = expectation(description: "First renderer held")
+        var release: CheckedContinuation<Void, Never>?
+        let first = Task {
+            await CompanionHTMLThumbnail.render(path: "queue-first-" + UUID().uuidString,
+                source: "<p>First</p>", dark: false, timeout: 15, afterAdmission: { _ in
+                    held.fulfill()
+                    await withCheckedContinuation { release = $0 }
+                })
+        }
+        defer { release?.resume(); first.cancel() }
+        await fulfillment(of: [held], timeout: 5)
+        var admitted = false
+        let second = Task {
+            await CompanionHTMLThumbnail.render(path: "queue-second-" + UUID().uuidString,
+                source: "<p>Second</p>", dark: false, afterAdmission: { _ in admitted = true })
+        }
+        defer { second.cancel() }
+        // Queue waiting exceeds the four-second execution budget, without doing any B work.
+        try await Task.sleep(for: .milliseconds(4300))
+        release?.resume(); release = nil
+        _ = await first.value
+        let snapshot = await second.value
+        XCTAssertTrue(admitted, "Waiting behind another visible card must not consume this card's render budget")
+        XCTAssertNotNil(snapshot, "A queued card must receive a full render budget once admitted")
+    }
     func testLateRetiredRendererCannotAcceptAnotherRenderersSnapshot() async throws {
         let aReady = expectation(description: "A document served and held")
         let bReady = expectation(description: "B snapshot ready and held")
