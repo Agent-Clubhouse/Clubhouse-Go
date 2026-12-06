@@ -41,6 +41,53 @@ import SwiftUI
         XCTAssertNil(released)
     }
 
+    func testUnattachedAdmissionStopsAt120TicksAndALaterUpdateCanPresent() async throws {
+        let clock = ClubhouseGo.AnnexManualClock()
+        let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
+        owner.update(content: AnyView(Text("Cold Dispatcher")), presented: true, reduceMotion: true)
+        let admission = owner.scheduled
+        let completed = expectation(description: "Bounded container admission finished")
+        let completion = Task { await admission?.value; completed.fulfill() }
+        for _ in 0..<120 {
+            await clock.waitForSleepers()
+            clock.advance(by: .milliseconds(16))
+        }
+        await fulfillment(of: [completed], timeout: 5)
+        XCTAssertNil(owner.scheduled, "A later update must be allowed to try again")
+        XCTAssertEqual(clock.sleeperCount, 0)
+        XCTAssertNil(owner.hosting)
+        owner.update(content: AnyView(Text("Attached Dispatcher")), presented: true, reduceMotion: true)
+        await clock.waitForSleepers()
+        let root = UIViewController()
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        clock.advance(by: .milliseconds(16))
+        await owner.settled()
+        XCTAssertTrue(owner.hosting?.parent === root)
+        await owner.stop().value
+        await completion.value
+    }
+
+    func testDeinitCancelsAnUnattachedAdmissionOnMainActor() async {
+        let clock = ClubhouseGo.AnnexManualClock()
+        var owner: CompanionDispatcherPresentationOwner? = CompanionDispatcherPresentationOwner(clock: clock.clock)
+        owner?.update(content: AnyView(Text("Cold Dispatcher")), presented: true, reduceMotion: false)
+        await clock.waitForSleepers()
+        let admission = owner?.scheduled
+        let completed = expectation(description: "Deinit cancelled container admission")
+        let completion = Task { await admission?.value; completed.fulfill() }
+        weak var released = owner
+        owner = nil
+        await fulfillment(of: [completed], timeout: 5)
+        XCTAssertNil(released)
+        XCTAssertTrue(admission?.isCancelled == true)
+        XCTAssertEqual(clock.sleeperCount, 0)
+        clock.advance(by: .milliseconds(16)) // Clean up even if the cancellation regression fails.
+        await completion.value
+    }
+
     func testRealLeadingControlsLeaveRoomForTheTitleAtSmallPhoneWidths() {
         let store = CompanionStore(service: CompanionPreviewService())
         defer { store.shutdown() }
