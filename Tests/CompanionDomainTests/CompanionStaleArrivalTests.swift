@@ -74,13 +74,49 @@ import Testing
         #expect(h.host?.projects.map(\.id).sorted() == ["new-project", "project"])
     }
 
-    private func snapshot(sequence: Int64, includeNewProject: Bool) -> AnnexTransportEvent {
+    @Test func oldEpochHistoryCannotCommitOrLeaveTheNewSessionBuffered() async throws {
+        let h = try await Harness.start()
+        defer { h.stop() }
+        try await h.loadSession()
+        await h.transport.holdNextRead("chat", returning: Harness.chatSnapshot())
+        let oldRead = Task { @MainActor in
+            do { _ = try await h.service.history(for: h.target); return false }
+            catch is CancellationError { return true }
+            catch { return false }
+        }
+        try await h.waitUntil { await h.transport.isReadPaused("chat") }
+        await h.transport.setEpoch("control-2")
+        await h.transport.setRead("chat", Harness.chatSnapshot(session: "s2"))
+        guard case .message(var fresh) = snapshot(sequence: 1, includeNewProject: false, epoch: "stream-2") else { return }
+        fresh.controlEpoch = "control-2"
+        await h.transport.emit(.message(fresh))
+        try await h.waitUntil { h.host?.controlEpoch == "control-2" && h.host?.connection == .connected }
+        await h.transport.resumeRead("chat")
+        let discarded = await oldRead.value
+        #expect(discarded)
+        for (sequence, type, data) in [
+            (Int64(1), "session_started", [String: AnnexJSON]()),
+            (Int64(2), "agent_message_chunk", ["messageId": .string("fresh"), "text": .string("New epoch reply")])
+        ] {
+            var envelope = AnnexEnvelope(type: "chat:event", payload: .object([
+                "agentId": .string("agent"), "event": Harness.chatEvent("s2", sequence: sequence, type: type, data: data)
+            ]), seq: sequence + 1, epoch: "stream-2")
+            envelope.controlEpoch = "control-2"
+            await h.transport.emit(.message(envelope))
+        }
+        try await h.waitUntil {
+            h.store.conversation(for: h.target).items.contains { if case .message(let m) = $0 { m.id == "fresh" } else { false } }
+        }
+        #expect(h.store.conversation(for: h.target).sessionID == "s2")
+    }
+
+    private func snapshot(sequence: Int64, includeNewProject: Bool, epoch: String = "epoch") -> AnnexTransportEvent {
         var projects: [AnnexJSON] = [.object(["id": .string("project"), "name": .string("Project")])]
         var agents: [String: AnnexJSON] = ["project": .array([.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("idle")])])]
         if includeNewProject {
             projects.append(.object(["id": .string("new-project"), "name": .string("New project")]))
             agents["new-project"] = .array([])
         }
-        return .message(.init(type: "snapshot", payload: .object(["projects": .array(projects), "agents": .object(agents)]), lastSeq: sequence, epoch: "epoch"))
+        return .message(.init(type: "snapshot", payload: .object(["projects": .array(projects), "agents": .object(agents)]), lastSeq: sequence, epoch: epoch))
     }
 }
