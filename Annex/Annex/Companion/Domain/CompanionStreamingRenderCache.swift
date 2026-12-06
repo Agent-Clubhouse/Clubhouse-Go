@@ -163,9 +163,11 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
         /// prefix to form a String.Index. The uncommon foreign-storage copy happens only
         /// inside a budget-admitted parse, never on each incoming transport delta.
         private static func suffix(_ text: String, after offset: Int) -> String {
-            text.utf8.withContiguousStorageIfAvailable { bytes in
+            if let suffix = text.utf8.withContiguousStorageIfAvailable({ bytes in
                 String(decoding: bytes.dropFirst(offset), as: UTF8.self)
-            } ?? String(decoding: text.utf8.dropFirst(offset), as: UTF8.self)
+            }) { return suffix }
+            CompanionStreamWork.record?(.scannedBytes(text.utf8.count))
+            return String(decoding: text.utf8.dropFirst(offset), as: UTF8.self)
         }
 
         private static func hasUnresolvedReference(_ node: Markup) -> Bool {

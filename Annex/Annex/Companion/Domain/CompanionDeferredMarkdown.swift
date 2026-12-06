@@ -79,6 +79,7 @@ nonisolated enum CompanionDeferredMarkdown {
         }
 
         /// Actual cmark input, from both parser entry points, debits one shared token bucket.
+        /// Any foreign-storage UTF-8 prefix copy is charged too, never free scan work.
         /// Admission requires a nonnegative balance, so one non-cancellable cmark invocation
         /// may overdraw it; the next job waits out that exact debt. Therefore cumulative work
         /// is at most burst + rate × elapsed + the largest single admitted job. The minimum

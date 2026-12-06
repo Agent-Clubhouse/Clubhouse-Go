@@ -13,7 +13,10 @@ nonisolated final class CompanionStreamByteMeter: @unchecked Sendable {
     private let lock: NSLock = NSLock()
     private var bytes: Int = 0
     func record(_ event: CompanionStreamWork.Event) {
-        if case .parsedBytes(let count) = event { lock.withLock { bytes += count } }
+        switch event {
+        case .parsedBytes(let count), .scannedBytes(let count): lock.withLock { bytes += count }
+        default: break
+        }
     }
     var total: Int { lock.withLock { bytes } }
 }

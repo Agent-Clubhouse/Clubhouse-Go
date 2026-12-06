@@ -28,6 +28,7 @@ The witness survives copied snapshots and skipped revisions. Any direct text rep
 starts a new generation, including canonically equivalent Strings with different UTF-8.
 Only witnessed appends bypass prefix validation; synchronous callers still validate bytes.
 Suffix extraction uses contiguous UTF-8 storage to avoid walking the settled prefix.
+If a foreign-storage String needs a prefix copy, those bytes debit the bucket too.
 Fallback scans/parses happen only inside admitted jobs, under the same work budget.
 
 Regression streams include open code, an unbounded list, an unbounded paragraph,
