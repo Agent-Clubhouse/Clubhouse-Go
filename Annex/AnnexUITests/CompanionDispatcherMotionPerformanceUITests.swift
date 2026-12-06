@@ -1,0 +1,68 @@
+import XCTest
+
+/// Opt-in Release simulator benchmark. It deliberately bypasses ReliableUITestCase's
+/// --ui-testing-fast flag, which disables UIKit animations and cannot prove motion quality.
+@MainActor final class CompanionDispatcherMotionPerformanceUITests: XCTestCase {
+    override func setUpWithError() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["GO_DISPATCHER_MOTION_BENCHMARK"] == "1",
+                          "Opt-in Release animation measurements; ordinary CI retains the functional motion tests")
+        continueAfterFailure = false
+        executionTimeAllowance = 300
+        if XCUIDevice.shared.orientation != .portrait { XCUIDevice.shared.orientation = .portrait }
+    }
+
+    private func sample(_ app: XCUIApplication) {
+        if app.state != .notRunning { app.terminate() }
+        app.launchArguments = ["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home", "--companion-preview-long-reply"]
+        app.launch()
+        let launch = app.buttons["companion-dispatcher-launch"]
+        XCTAssertTrue(launch.waitForExistence(timeout: 15))
+        XCTAssertTrue(launch.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    }
+
+    private func cycle(_ app: XCUIApplication) {
+        let launch = app.buttons["companion-dispatcher-launch"]
+        XCTAssertGreaterThanOrEqual(launch.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(launch.frame.height, 44)
+        launch.tap()
+        let close = app.buttons["companion-dispatcher-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertGreaterThanOrEqual(close.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+        XCTAssertFalse(app.tabBars.firstMatch.isHittable)
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(launch.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    }
+
+    private func metrics(_ app: XCUIApplication) -> [any XCTMetric] {
+        [XCTOSSignpostMetric(subsystem: "com.Agent-Clubhouse.Go", category: "DispatcherMotion", name: "DispatcherOpen"),
+         XCTOSSignpostMetric(subsystem: "com.Agent-Clubhouse.Go", category: "DispatcherMotion", name: "DispatcherClose"),
+         XCTOSSignpostMetric(subsystem: "com.Agent-Clubhouse.Go", category: "DispatcherMotion", name: "DispatcherContentUpdate"),
+         XCTHitchMetric(application: app), XCTClockMetric()]
+    }
+
+    func testWarmDispatcherOpenAndCloseMotion() {
+        let app = XCUIApplication()
+        sample(app)
+        cycle(app) // Warm the retained hosting graph and its transcript outside measurement.
+        let options = XCTMeasureOptions()
+        options.iterationCount = 8
+        measure(metrics: metrics(app), options: options) { cycle(app) }
+    }
+
+    func testColdDispatcherOpenAndCloseMotion() {
+        let app = XCUIApplication()
+        let options = XCTMeasureOptions()
+        options.iterationCount = 5
+        options.invocationOptions = [.manuallyStart, .manuallyStop]
+        measure(metrics: metrics(app), options: options) {
+            sample(app)
+            startMeasuring()
+            cycle(app)
+            stopMeasuring()
+            app.terminate()
+        }
+    }
+}
