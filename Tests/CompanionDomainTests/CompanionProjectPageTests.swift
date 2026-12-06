@@ -143,10 +143,14 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
 @MainActor private final class ProjectPageService: CompanionService {
     var sent: [CompanionSendRequest] = []
     var historyValue = CompanionHistory(items: [])
+    var historyError: Error?
     var changesValue = CompanionChanges(isRepository: true, branch: "main", files: [])
     var diffs: [String] = []
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
-    func history(for target: CompanionTarget) async throws -> CompanionHistory { historyValue }
+    func history(for target: CompanionTarget) async throws -> CompanionHistory {
+        if let historyError { throw historyError }
+        return historyValue
+    }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
         sent.append(request); return .init(clientCommandID: request.clientCommandID)
     }
@@ -226,6 +230,22 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         #expect(service.sent.isEmpty)
         #expect(store.drafts[terminal.id] == "hello")
         #expect(store.operationErrors[terminal.id]?.contains("can't be woken") == true)
+    }
+
+    @Test func wakeWithAMessagePreservesTheExistingDraftAndNamesAHistoryFailure() async {
+        let service = ProjectPageService()
+        service.historyError = CompanionServiceError.unavailable("History could not be loaded: connection interrupted")
+        let store = CompanionStore(service: service)
+        let sleeper = CompanionAgent(id: .init(hostID: "host", projectID: "project", agentID: "juniper"), name: "Juniper", subtitle: "",
+                                     status: .sleeping, capabilities: [.chat, .wake])
+        store.apply(.hosts([host([sleeper])]))
+        let original = "  Keep my typed draft\nwithout editing it  "
+        store.setDraft(original, for: sleeper.id)
+        await store.wake(sleeper.id, message: "A separate wake message")
+        #expect(store.drafts[sleeper.id] == original)
+        #expect(service.sent.isEmpty)
+        #expect(store.operationErrors[sleeper.id]?.contains("History could not be loaded") == true)
+        #expect(store.operationErrors[sleeper.id]?.contains("can't be woken") == false)
     }
 
     @Test func changesNeedAConnectedDesktop() async throws {
