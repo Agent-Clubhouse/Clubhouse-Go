@@ -97,8 +97,12 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
             chat.session = session; chat.revision = UUID()
             chat.hostSequence = hostSequence ?? chat.hostSequence
         }
-        if event["type"]?.string == "session_started", let hostSequence {
-            chat.hostSequence = max(chat.hostSequence ?? hostSequence, hostSequence)
+        if event["type"]?.string == "session_started" {
+            if let hostSequence {
+                if chat.hostSequence.map({ hostSequence > $0 }) ?? true {
+                    chat.hostSequence = hostSequence; chat.revision = UUID()
+                }
+            } else { chat.revision = UUID() }
         }
         chats[target] = chat
         return true
