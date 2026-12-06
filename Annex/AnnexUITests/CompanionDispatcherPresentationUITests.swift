@@ -100,6 +100,23 @@ import XCTest
         XCTAssertTrue(waitFor(launch, NSPredicate(format: "label == %@", "Dispatcher"), timeout: 5), "Viewing that Dispatcher clears its unread badge")
     }
 
+    func testSidebarOrCompactLauncherPresentsAboveTheWholeSceneAndReturnsHome() {
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home"], attempts: 1)
+        let launcher = app.buttons["companion-dispatcher-launch"]
+        XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 10))
+        let sidebar = app.buttons["ToggleSideBar"]
+        if !launcher.isHittable, sidebar.exists && sidebar.isHittable { sidebar.tap() }
+        XCTAssertTrue(launcher.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        assertMinimumTarget(launcher, "Sidebar or compact Dispatcher launch")
+        waitAndTap(launcher, until: app.buttons["companion-dispatcher-close"])
+        XCTAssertTrue(element(app, "companion-composer").isHittable)
+        XCTAssertFalse(app.tabBars.firstMatch.isHittable)
+        capture(app, "Dispatcher owns the complete iPad or compact scene")
+        waitAndTap(app.buttons["companion-dispatcher-close"], until: launcher)
+        XCTAssertTrue(app.navigationBars["Clubhouse"].isHittable)
+        XCTAssertTrue(launcher.isHittable)
+    }
+
     func testReduceMotionPresentationAndColdLaunchRestoreTheDispatcherDraft() {
         let flags = ["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-reduce-motion", "--companion-preview-persist-drafts"]
         let app = launchApp(flags + ["--companion-preview-start-home"], attempts: 1)

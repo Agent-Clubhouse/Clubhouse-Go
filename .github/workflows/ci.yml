@@ -561,6 +561,7 @@ jobs:
               -only-testing:ClubhouseGoUITests/FeedbackTriggersUITests/testClearQueuedFeedbackIsReachableFromEnrollmentSheetAndSettings
               -only-testing:ClubhouseGoUITests/FeedbackTriggersUITests/testHeldReportsRequireConfirmationAndCanBeClearedWhileUnenrolled
               -only-testing:ClubhouseGoUITests/CompanionAgentTreeUITests/testProjectUsesSameTreeAndCrossProjectCaption
+              -only-testing:ClubhouseGoUITests/CompanionDispatcherPresentationUITests/testSidebarOrCompactLauncherPresentsAboveTheWholeSceneAndReturnsHome
             step-minutes: 12
             job-minutes: 22
     steps:
