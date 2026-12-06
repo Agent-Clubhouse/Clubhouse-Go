@@ -90,6 +90,11 @@ struct CompanionDispatcherReplyCheckpoint: Equatable {
     var target: CompanionTarget
     var sessionID: String?
     var latestAssistantID: String?
+    init(target: CompanionTarget, chrome: CompanionConversationChrome) {
+        self.target = target
+        sessionID = chrome.sessionID
+        latestAssistantID = chrome.latestAssistantID
+    }
     init(target: CompanionTarget, conversation: CompanionConversation) {
         self.target = target
         sessionID = conversation.sessionID

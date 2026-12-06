@@ -45,7 +45,7 @@ import XCTest
         image.tap()
         XCTAssertTrue(app.buttons["Copy image"].waitForExistence(timeout: 15), "Pinned Annex bytes must decode into a native image")
         let imageShot = XCTAttachment(screenshot: app.screenshot()); imageShot.name = "Authenticated experimental image preview"; imageShot.lifetime = .keepAlways; add(imageShot)
-        app.buttons["Done"].tap()
+        app.buttons["Close"].tap()
         let file = app.buttons["src/phone-preview.txt"]
         XCTAssertTrue(file.waitForExistence(timeout: 10))
         if !file.isHittable { app.swipeUp() }
@@ -53,7 +53,7 @@ import XCTest
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "PHONE_PREVIEW_CONFIRMED")).firstMatch.waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["Copy preview"].exists)
         let textShot = XCTAttachment(screenshot: app.screenshot()); textShot.name = "Authenticated bounded local file preview"; textShot.lifetime = .keepAlways; add(textShot)
-        app.buttons["Done"].tap()
+        app.buttons["Close"].tap()
         if !app.buttons["Settings"].isHittable { app.navigationBars.buttons.element(boundBy: 0).tap() }
         app.buttons["Settings"].tap()
         let feedback = app.buttons["Invitation & enrollment"]

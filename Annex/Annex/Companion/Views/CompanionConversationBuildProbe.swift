@@ -1,8 +1,11 @@
 #if DEBUG
 /// A non-observable, opt-in hook for hosted rendering regressions. It never records transcript content.
 @MainActor enum CompanionConversationBuildProbe {
-    enum Kind { case body, timeline }
+    enum Kind: Equatable { case body, timeline }
     static var record: ((Kind, CompanionTarget) -> Void)?
+    enum ChromeKind: Equatable { case composer, header }
+    static var recordChrome: ((ChromeKind, CompanionTarget) -> Void)?
+    static var recordMessage: ((String) -> Void)?
 }
 
 /// Opt-in, read-only evidence of the exact values passed to actual transcript row constructors.

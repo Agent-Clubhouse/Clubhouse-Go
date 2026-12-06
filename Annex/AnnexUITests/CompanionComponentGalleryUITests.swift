@@ -81,6 +81,6 @@ import XCTest
         app.buttons["gallery-settings"].tap()
         XCTAssertTrue(app.navigationBars["Gallery settings"].waitForExistence(timeout: 5))
         capture("Gallery configuration")
-        app.buttons["Done"].tap()
+        app.buttons["Close"].tap()
     }
 }

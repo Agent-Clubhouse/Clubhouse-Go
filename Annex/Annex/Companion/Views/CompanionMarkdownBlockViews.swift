@@ -272,10 +272,8 @@ struct CompanionMarkdownBlockSheet: View {
             .privacySensitive()
             .navigationTitle(preview.title)
             .navigationBarTitleDisplayMode(.inline)
+            .companionSheetChrome(kind: .readOnly, dismissIdentifier: "companion-markdown-block-done", onDismiss: close)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done", systemImage: "xmark", action: close).companionToolbarClose().accessibilityIdentifier("companion-markdown-block-done")
-                }
                 ToolbarItemGroup(placement: .bottomBar) {
                     Button(preview.copyTitle, systemImage: "doc.on.doc") { UIPasteboard.general.string = preview.copyText }
                         .labelStyle(.titleAndIcon).companionToolbarSecondary()

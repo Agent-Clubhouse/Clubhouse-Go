@@ -45,8 +45,32 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         try app.performAccessibilityAudit(for: .contrast) { issue in
             // Audit the reported navigation control, not selectable ANSI output.
             guard let element = issue.element else { return false }
-            return element.identifier != "terminal-done" && element.label != "Done"
+            return element.identifier != "terminal-done" && element.label != "Close"
         }
+    }
+
+    func testCloseKeepsCustomTerminalForegroundContrast() throws {
+        // A dark purple app accent deliberately differs from the terminal's bright green text.
+        let colors = ##"{"base":"#05080b","text":"#b0ffb0","accent":"#27002f","surface0":"#101419"}"##
+        let app = launchApp(["--companion-preview", "--companion-preview-dark"],
+                            environment: ["CLUBHOUSE_PREVIEW_THEME": colors], attempts: 1)
+        let output = openProjectTerminal(app)
+        waitForOutput(output, containing: "clubhouse %")
+        element(app, "terminal-keyboard").tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let close = element(app, "terminal-done")
+        XCTAssertEqual(close.label, "Close")
+        XCTAssertGreaterThanOrEqual(close.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+        if ProcessInfo.processInfo.environment["CLUBHOUSE_CAPTURE_SHEET_CHROME"] == "1" {
+            screenshot(app, "Private custom terminal Close contrast")
+        }
+        try app.performAccessibilityAudit(for: .contrast) { issue in
+            guard let element = issue.element else { return false }
+            return element.identifier != "terminal-done" && element.label != "Close"
+        }
+        close.tap()
+        XCTAssertTrue(output.waitForNonExistence(timeout: 5))
     }
 
     func testDraggingOutputDismissesKeyboardAndKeepsInputAndSelection() {
@@ -140,7 +164,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         // The in-app browser covers the app; the page itself can't load an invented address, and that's fine.
         // Safari's own bar and Done button (identifier "Close"); the terminal's Done is a different control.
         XCTAssertTrue(element(app, "TopBrowserBar").waitForExistence(timeout: 15), "Open shows the address in the in-app browser")
-        let done = app.buttons["Close"]
+        let done = element(app, "TopBrowserBar").buttons["Close"]
         XCTAssertTrue(done.waitForExistence(timeout: 5), "The in-app browser has its Done button")
         XCTAssertEqual(app.state, .runningForeground, "The app stays in the foreground")
         XCTAssertFalse(element(app, "terminal-output").isHittable, "The browser covers the terminal")
