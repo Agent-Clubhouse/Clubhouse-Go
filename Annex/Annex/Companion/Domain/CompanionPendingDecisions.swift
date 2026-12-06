@@ -1,7 +1,7 @@
 import Foundation
 
 /// Requests recovered outside the transcript tail still precede newer requests; submitting stays until settled.
-enum CompanionPendingDecision: Equatable, Identifiable {
+enum CompanionPendingDecision: Equatable, Identifiable, Sendable {
     case approval(CompanionApproval)
     case question(CompanionQuestion)
 
@@ -50,30 +50,98 @@ enum CompanionPendingDecision: Equatable, Identifiable {
     }
 }
 
+/// Only preflight failures can be retried. Once the service is invoked its outcome may be ambiguous.
+enum CompanionDecisionResponseOutcome: Equatable, Sendable {
+    case attempted
+    case notSent(NotSentReason)
+
+    enum NotSentReason: Equatable, Sendable {
+        case shutDown, requestChanged, alreadyHandled, reconnecting, loadingHistory, needsResync, commandInFlight, unavailable, reviewRequired
+        var canRetry: Bool {
+            switch self {
+            case .loadingHistory, .needsResync, .commandInFlight: true
+            default: false
+            }
+        }
+        var detail: String {
+            switch self {
+            case .loadingHistory: "was blocked while conversation history was loading. Answer again when ready."
+            case .needsResync: "was blocked because the conversation needs to refresh. Answer again when ready."
+            case .commandInFlight: "was blocked by another command in progress. Answer again when ready."
+            case .reviewRequired: "needs the current complete request reviewed before allowing it."
+            case .requestChanged: "no longer matches the current pending request. Check the latest conversation."
+            case .alreadyHandled: "already has a response or an outcome shown in this conversation."
+            case .unavailable: "cannot be sent with the current connection or permissions. Review the current request."
+            case .reconnecting: "was blocked while reconnecting. Answer again."
+            case .shutDown: "was blocked because this session has closed."
+            }
+        }
+    }
+    var canRetry: Bool {
+        if case .notSent(let reason) = self { return reason.canRetry }
+        return false
+    }
+}
+
 /// A presented callback cannot answer a same-ID replacement, a new session, or a restarted desktop.
-struct CompanionDecisionPresentation: Equatable {
+struct CompanionDecisionPresentation: Equatable, Hashable, Sendable {
     let target: CompanionTarget
     let epoch: String?
     let sessionID: String?
     let decision: CompanionPendingDecision
+    var attemptID: UUID? = nil
+    var scopeGeneration: UInt64 = 0
+
+    // Equality also compares the entire payload. Colliding hashes for same-ID replacement
+    // payloads are safe; dictionaries still require full presentation equality.
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(target); hasher.combine(epoch); hasher.combine(sessionID)
+        hasher.combine(decision.id); hasher.combine(attemptID); hasher.combine(scopeGeneration)
+    }
 }
 
 extension CompanionStore {
     func decisionPresentation(_ decision: CompanionPendingDecision, target: CompanionTarget) -> CompanionDecisionPresentation {
         .init(target: target, epoch: host(for: target)?.controlEpoch,
-              sessionID: conversationChrome(for: target).sessionID, decision: decision)
+              sessionID: conversationChrome(for: target).sessionID, decision: decision,
+              attemptID: approvalAttemptID(decision.id, target: target), scopeGeneration: approvalScopeGeneration(for: target))
     }
 
     func currentDecision(for presentation: CompanionDecisionPresentation) -> CompanionPendingDecision? {
         guard host(for: presentation.target)?.controlEpoch == presentation.epoch,
-              conversationChrome(for: presentation.target).sessionID == presentation.sessionID else { return nil }
+              conversationChrome(for: presentation.target).sessionID == presentation.sessionID,
+              approvalScopeGeneration(for: presentation.target) == presentation.scopeGeneration else { return nil }
         return CompanionPendingDecision.pending(in: conversationChrome(for: presentation.target).decisionItems)
             .first { $0 == presentation.decision }
     }
 
-    func respond(_ presentation: CompanionDecisionPresentation, option: CompanionApprovalOption) async {
-        guard case .approval(let approval) = currentDecision(for: presentation) else { return }
-        await respond(approval, option: option, target: presentation.target)
+    @discardableResult
+    func respond(_ presentation: CompanionDecisionPresentation, option: CompanionApprovalOption) async -> CompanionDecisionResponseOutcome {
+        guard case .approval(let approval) = presentation.decision else { return .notSent(.requestChanged) }
+        guard host(for: presentation.target)?.controlEpoch == presentation.epoch,
+              conversationChrome(for: presentation.target).sessionID == presentation.sessionID else {
+            return approvalResponseNotSent(.requestChanged, approval: approval, option: option, target: presentation.target)
+        }
+        guard currentDecision(for: presentation) == presentation.decision else {
+            if approvalAlreadyHandled(approval, target: presentation.target) { return .notSent(.alreadyHandled) }
+            return approvalResponseNotSent(.requestChanged, approval: approval, option: option, target: presentation.target)
+        }
+        // Any service invocation retires all earlier intentions for this request, including
+        // a direct answer whose refusal restored the original pending payload.
+        guard presentation.attemptID == approvalAttemptID(presentation.decision.id, target: presentation.target) else {
+            return .notSent(.alreadyHandled)
+        }
+        return await respond(approval, option: option, target: presentation.target)
+    }
+
+    func approvalAlreadyHandled(_ approval: CompanionApproval, target: CompanionTarget) -> Bool {
+        guard approval.eventReference.map({ $0.sessionID == conversationChrome(for: target).sessionID }) ?? true,
+              let item = conversationChrome(for: target).decisionItems.first(where: { $0.id == "approval:\(approval.id)" }),
+              case .approval(let current) = item,
+              [.submitting, .allowed, .denied, .uncertain].contains(current.resolution) else { return false }
+        var original = approval
+        original.resolution = current.resolution
+        return original == current
     }
 
     func answer(_ presentation: CompanionDecisionPresentation, answers: [String: CompanionAnswer]) async {

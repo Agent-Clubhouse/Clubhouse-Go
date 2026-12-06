@@ -1782,7 +1782,7 @@ struct CompanionNeedsYouView: View {
     }
 
     private func swipeOption(_ item: CompanionAttentionItem, kind: CompanionApprovalOption.Kind) -> CompanionApprovalOption? {
-        guard case .approval(let approval) = item.kind, !decisions.isPending(approval.id),
+        guard case .approval(let approval) = item.kind, !decisions.isPending(store.decisionPresentation(.approval(approval), target: item.agent.id)),
               store.canOperate(item.agent.id), item.agent.capabilities.contains(.approve) else { return nil }
         guard kind != .allowOnce || store.canApprove(approval, target: item.agent.id) else { return nil }
         return approval.options.first { $0.kind == kind }
@@ -1790,9 +1790,10 @@ struct CompanionNeedsYouView: View {
 
     private func schedule(_ item: CompanionAttentionItem, _ option: CompanionApprovalOption) {
         guard case .approval(let approval) = item.kind else { return }
+        let presentation = store.decisionPresentation(.approval(approval), target: item.agent.id)
         decisions.schedule(.init(approval: approval, option: option, target: item.agent.id, agentName: item.agent.name,
-                                 epoch: store.host(for: item.agent.id)?.controlEpoch,
-                                 sessionID: store.conversation(for: item.agent.id).sessionID))
+                                 epoch: presentation.epoch, sessionID: presentation.sessionID, attemptID: presentation.attemptID,
+                                 scopeGeneration: presentation.scopeGeneration))
     }
 }
 
@@ -1861,7 +1862,7 @@ struct CompanionAttentionCard: View {
 
     @ViewBuilder private var actions: some View {
         switch item.kind {
-        case .approval(let approval) where decisions.isPending(approval.id):
+        case .approval(let approval) where decisions.isPending(store.decisionPresentation(.approval(approval), target: item.agent.id)):
             Label("Sending in a moment…", systemImage: "clock").font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
         case .approval(let approval):
             let canRespond = store.canOperate(item.agent.id) && item.agent.capabilities.contains(.approve)
