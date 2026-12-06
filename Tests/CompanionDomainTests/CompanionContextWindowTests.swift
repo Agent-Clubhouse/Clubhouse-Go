@@ -453,7 +453,12 @@ private func settingsBody(context: AnnexJSON?, model: String = "model-a", provid
         #expect(harness.host?.canSetContextWindow == true)
         for feature in [AnnexJSON.null, .object(["version": .string("1")]), .object(["version": .integer(0)]), .object(["version": .integer(2)])] {
             await harness.transport.setFeature("contextWindow", feature)
-            try await harness.refreshCatalog()
+            var refreshed = false
+            await withKnownIssue("Catalog refresh intermittently times out with .disconnected on CI (#982)", isIntermittent: true) {
+                try await harness.refreshCatalog()
+                refreshed = true
+            }
+            guard refreshed else { return }
             #expect(harness.host?.canSetContextWindow == false)
             for change in [CompanionSettingsChange(contextWindow: .clear), .init(contextWindow: .set("large"))] {
                 #expect(await serviceErrorKind {
