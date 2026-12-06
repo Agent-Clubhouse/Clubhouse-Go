@@ -85,8 +85,8 @@ import XCTest
         let identity = app.buttons["companion-chat-header"]
         let details = element(app, "companion-chat-details")
         waitAndTap(identity, until: details, attempts: 1)
-        XCTAssertFalse(element(app, "companion-chat-host-tag").label.isEmpty)
-        XCTAssertFalse(element(app, "companion-chat-details-model").label.isEmpty)
+        XCTAssertEqual(element(app, "companion-chat-host-tag").label, "Studio Mac / Clubhouse")
+        XCTAssertEqual(element(app, "companion-chat-details-model").label, "Opus")
         waitAndTap(identity, untilGone: details, attempts: 1)
         let actions = app.buttons["conversation-actions-menu"]
         assertMinimumTarget(actions, "Conversation actions")
