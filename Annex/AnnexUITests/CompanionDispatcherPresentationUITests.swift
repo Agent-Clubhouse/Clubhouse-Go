@@ -11,7 +11,8 @@ import XCTest
     }
     private func open(_ app: XCUIApplication) {
         let launch = app.buttons["companion-dispatcher-launch"]
-        XCTAssertTrue(launch.waitForExistence(timeout: 10) && launch.isHittable)
+        XCTAssertTrue(launch.waitForExistence(timeout: 10))
+        XCTAssertTrue(launch.wait(for: \.isHittable, toEqual: true, timeout: 5))
         assertMinimumTarget(launch, "Dispatcher launch")
         waitAndTap(launch, until: app.buttons["companion-dispatcher-close"])
         XCTAssertFalse(app.tabBars.firstMatch.isHittable, "The full-screen Dispatcher owns the bottom edge")
@@ -44,6 +45,26 @@ import XCTest
         XCTAssertTrue(bar.buttons["Search"].isSelected)
         capture(app, "Three ordinary tabs without a Dispatcher")
     }
+    func testBackSwipeAndHeaderSwipeDownCloseAndAShortDragCancels() {
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home"], attempts: 1)
+        open(app)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let edge = origin.withOffset(CGVector(dx: 8, dy: app.frame.height * 0.35))
+        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: 26, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(app.buttons["companion-dispatcher-close"].isHittable, "A short drag cancels to the complete open state")
+        XCTAssertTrue(element(app, "companion-composer").isHittable)
+        XCTAssertFalse(app.tabBars.firstMatch.isHittable)
+        capture(app, "Cancelled Dispatcher back drag")
+        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: app.frame.width * 0.7, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(app.buttons["companion-dispatcher-close"].waitForNonExistence(timeout: 5))
+        open(app)
+        let header = app.buttons["companion-chat-header"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+        header.press(forDuration: 0.05, thenDragTo: header.withOffset(CGVector(dx: 0, dy: 260)), withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(app.buttons["companion-dispatcher-close"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
+        capture(app, "Dispatcher returned after both dismissal gestures")
+    }
+
     func testZoomedDispatcherCanOpenAndDismissItsContextSheet() {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home", "--companion-preview-context-window"], attempts: 1)
         open(app)
@@ -57,7 +78,7 @@ import XCTest
     }
 
     func testReduceMotionPresentationAndColdLaunchRestoreTheDispatcherDraft() {
-        let flags = ["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-reduce-motion"]
+        let flags = ["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-reduce-motion", "--companion-preview-persist-drafts"]
         let app = launchApp(flags + ["--companion-preview-start-home"], attempts: 1)
         open(app)
         let composer = element(app, "companion-composer")

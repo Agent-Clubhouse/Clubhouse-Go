@@ -143,6 +143,7 @@ import UIKit
         // #529 reverses #444: Dispatch offers the same Settings as Home, from its own leading gear.
         XCTAssertTrue(app.buttons["dispatcher-settings"].exists, "#529 keeps Settings reachable from Dispatch")
         func changeConnectionThroughHomeSettings(_ action: String) {
+            closeCompanionDispatcherIfPresented(in: app)
             let home = app.buttons.matching(NSPredicate(format: "label == %@", "Home")).firstMatch
             XCTAssertTrue(home.waitForExistence(timeout: 5))
             home.tap()
@@ -157,7 +158,7 @@ import UIKit
             XCTAssertTrue(close.waitForExistence(timeout: 5))
             close.tap()
             XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 5))
-            let dispatch = app.buttons.matching(NSPredicate(format: "label == %@", "Dispatch")).firstMatch
+            let dispatch = app.buttons["companion-dispatcher-launch"]
             XCTAssertTrue(dispatch.waitForExistence(timeout: 5))
             dispatch.tap()
             XCTAssertTrue(app.navigationBars["Dispatcher"].waitForExistence(timeout: 5))

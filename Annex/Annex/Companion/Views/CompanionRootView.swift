@@ -1,7 +1,7 @@
 import SwiftUI
 import ClubhouseTransport
 
-/// Tab bar on iPhone (Home, Dispatch, Needs you and Search), a sidebar on iPad.
+/// Home, Needs you and ordinary Search, with a separate Dispatcher launch slot and iPad sidebar.
 /// Each tab keeps its own navigation stack; `store.selection` mirrors the agent on screen.
 struct CompanionRootView: View {
     @Bindable var store: CompanionStore
@@ -18,6 +18,9 @@ struct CompanionRootView: View {
         let id: UUID
         let desktops: [CompanionDispatcherDesktop]
     }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dispatcherPresentationReady = false
+    @State private var dispatcherDismissalProgress: CGFloat = 0
     @State private var dispatcherLaunchPrompt: DispatcherLaunchPrompt?
     @State private var dispatcherLaunchChoice: String?
     @State private var externalLaunchDismissal = false
@@ -101,6 +104,24 @@ struct CompanionRootView: View {
 
     var body: some View {
         presentedTabs
+        .overlay {
+            if navigation.hasDispatcher {
+                CompanionDispatcherPresentation(content: AnyView(rootActions(dispatcherContent)),
+                    presented: navigation.isDispatcherPresented, reduceMotion: reduceMotion,
+                    ready: dispatcherPresentationReady, dismissalProgress: dispatcherDismissalProgress)
+                    .id(navigation.dispatcherDesktops.map(\.id).sorted())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea()
+            }
+        }
+        .onAppear { dispatcherPresentationReady = true }
+        .onChange(of: dispatcherReplyCache, initial: true) { _, _ in updateDispatcherReplies() }
+        .onChange(of: dispatcherVisibleHostID) { _, _ in updateDispatcherReplies() }
+        .onChange(of: dispatcherFollowsLatest) { _, _ in updateDispatcherReplies() }
+        .onChange(of: navigation.dispatcherHostID, initial: true) { _, next in
+            if let next { preferences.lastDispatcherHostID = next }
+            updateDispatcherReplies()
+        }
         .onChange(of: CompanionDispatcherLaunchInbox.shared.pending, initial: true) { _, _ in handleDispatcherLaunch() }
         .onChange(of: externalLaunchReady) { _, _ in handleDispatcherLaunch() }
         .onChange(of: navigation.dispatcherDesktops) { _, _ in handleDispatcherLaunch() }
@@ -109,7 +130,10 @@ struct CompanionRootView: View {
         #endif
         .modifier(CompanionHelperStartAlerts(store: store))
         .task { store.start(); mirrorSelection() }
-        .onChange(of: navigation.tab) { _, _ in mirrorSelection() }
+        .onChange(of: navigation.tab) { previous, next in
+            if previous == .dispatcher && next != .dispatcher { clearExternalLaunchPresentations(); dispatcherDismissalProgress = 0 }
+            mirrorSelection()
+        }
         .onChange(of: navigation.visibleAgent) { _, _ in mirrorSelection() }
         .onChange(of: store.hosts, initial: true) { _, hosts in
             preferences.refreshAppearanceCache()
@@ -205,6 +229,85 @@ struct CompanionRootView: View {
         handleDispatcherLaunch()
     }
 
+    private var tabContent: some View {
+        TabView(selection: Binding(get: { navigation.baseTab }, set: {
+            if let action = navigation.selectFromTabBar($0) {
+                CompanionUIActions.record(action.control, on: action.screen)
+            }
+            mirrorSelection()
+        })) {
+            Tab("Home", systemImage: "house", value: CompanionTab.home) {
+                stack(.home) { homeRoot }
+            }
+            Tab("Needs you", systemImage: "tray", value: CompanionTab.needsYou) {
+                stack(.needsYou) { CompanionNeedsYouView(store: store, decisions: decisions) }
+            }
+            .badge(store.needsYouCount)
+            Tab("Search", systemImage: "magnifyingglass", value: CompanionTab.search) {
+                stack(.search) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents, agentSort: preferences.projectSort) }
+            }
+            if navigation.hasDispatcher {
+                Tab(value: CompanionTab.dispatcher, role: .search) { Color.clear } label: {
+                    Label("Dispatcher", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+                .badge(dispatcherBadge)
+                .accessibilityLabel(Text(dispatcherBadge > 0 ? "Dispatcher, \(dispatcherBadge) new" : "Dispatcher"))
+                .accessibilityIdentifier("companion-dispatcher-launch")
+            }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
+    }
+
+    private func rootActions<Content: View>(_ content: Content) -> some View {
+        content
+        .companionTheme(preferences.sharedTheme(hosts: store.hosts))
+        .environment(\.companionHelperLabels, Dictionary(uniqueKeysWithValues: store.hosts.map { ($0.id, $0.helperRoutingLabels) }))
+        .environment(\.companionOpenAgent) { target in open(target) }
+        .environment(\.companionOpenDispatcher, navigation.dispatcherDesktops.isEmpty ? nil : openDispatcherFromHeader)
+        .environment(\.companionAgentSettings, .init(canOpen: { [store] in store.canEditSettings($0) }, open: { settingsTarget = $0 },
+                                                      openDetails: { detailsTarget = $0 }))
+        .environment(\.companionAgentWake, .init(choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
+                                                   wake: { [store] target, choice in Task { await store.wake(target, choice) } }))
+        .environment(\.companionOpenReview) { review = $0 }
+        .environment(\.companionTerminal, .init(availability: { [store] in store.terminalAvailability($0) }, open: { terminal = $0 }))
+    }
+
+    private var dispatcherBadge: Int { store.dispatcherNeedsYouCount + navigation.dispatcherReplies.unreadHostIDs.count }
+    private var dispatcherVisibleHostID: String? {
+        navigation.isDispatcherPresented && (navigation.paths[.dispatcher] ?? []).isEmpty ? navigation.dispatcherHostID : nil
+    }
+    private var dispatcherFollowsLatest: Bool {
+        navigation.dispatcherTarget.map { store.readingBookmark(for: $0).followsLatest } ?? true
+    }
+    private var dispatcherReplyCache: [String: CompanionDispatcherReplyCheckpoint] {
+        Dictionary(uniqueKeysWithValues: navigation.dispatcherDesktops.compactMap { desktop -> (String, CompanionDispatcherReplyCheckpoint)? in
+            guard let target = desktop.target else { return nil }
+            let chrome = store.conversationChrome(for: target)
+            return chrome.isLoaded ? (desktop.id, .init(target: target, chrome: chrome)) : nil
+        })
+    }
+    private func updateDispatcherReplies() {
+        navigation.dispatcherReplies.update(dispatcherReplyCache, visibleHostID: dispatcherVisibleHostID, followsLatest: dispatcherFollowsLatest)
+    }
+    private func closeDispatcher() { navigation.closeDispatcher(); dispatcherDismissalProgress = 0; mirrorSelection() }
+    private var dispatcherContent: some View {
+        CompanionDispatcherDismissalSurface(progress: $dispatcherDismissalProgress,
+            canDismiss: (navigation.paths[.dispatcher] ?? []).isEmpty, close: closeDispatcher) {
+            stack(.dispatcher) {
+                CompanionDispatcherRootBody { AnyView(dispatcherRoot) }
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Close Dispatcher", systemImage: "xmark", action: closeDispatcher)
+                                .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                                .accessibilityIdentifier("companion-dispatcher-close")
+                        }
+                    }
+            }
+        }
+    }
+
     /// Home's root, built apart from the tab view's `body` so that expression stays cheap to type-check.
     private var homeRoot: some View {
         let pair: () -> Void = { navigation.interact(); onPair() }
@@ -232,7 +335,7 @@ struct CompanionRootView: View {
         })) {
             content().navigationDestination(for: CompanionRoute.self) { route in
                 switch route {
-                case .agent(let target): destination(target)
+                case .agent(let target): destination(target, visible: which == navigation.tab)
                 case .project(let project):
                     CompanionProjectPage(store: store, preferences: preferences, project: project, onNewAgent: { spawnLaunch = .init(project: $0) })
                         .companionTheme(preferences.theme(forHost: project.hostID, hosts: store.hosts))
@@ -283,6 +386,7 @@ struct CompanionRootView: View {
               let desktop = navigation.dispatcherDesktops.first(where: { $0.id == hostID }),
               let target = desktop.target else { return }
         clearExternalLaunchPresentations()
+        dispatcherDismissalProgress = 0
         navigation.chooseDispatcher(hostID: hostID)
         navigation.select(.dispatcher)
         preferences.lastDispatcherHostID = hostID
@@ -317,17 +421,10 @@ struct CompanionRootView: View {
     /// Retain each desktop’s editor state; hidden conversations unmount their transcript content.
     /// The store’s per-target reading bookmark restores the visible transcript after tab or desktop switches.
     private var dispatcherRoot: some View {
-        let cached = Dictionary(uniqueKeysWithValues: navigation.dispatcherDesktops.compactMap { desktop -> (String, CompanionDispatcherReplyCheckpoint)? in
-            guard let target = desktop.target else { return nil }
-            let chrome = store.conversationChrome(for: target)
-            guard chrome.isLoaded else { return nil }
-            return (desktop.id, .init(target: target, chrome: chrome))
-        })
-        let followsLatest = navigation.dispatcherTarget.map { store.readingBookmark(for: $0).followsLatest } ?? true
+
         let isStreaming = navigation.dispatcherTarget.map { target in
             store.conversationChrome(for: target).hasStreamingAssistant
         } ?? false
-        let visibleHostID = navigation.tab == .dispatcher && (navigation.paths[.dispatcher] ?? []).isEmpty ? navigation.dispatcherHostID : nil
         let conversations = ZStack {
             ForEach(navigation.dispatcherDesktops) { desktop in
                 let visible = navigation.tab == .dispatcher && navigation.dispatcherHostID == desktop.id
@@ -379,31 +476,20 @@ struct CompanionRootView: View {
         .navigationTitle(navigation.dispatcherTitle(hosts: store.hosts))
         .navigationBarTitleDisplayMode(.inline)
         .companionTelemetryScreen(.dispatcher)
-        .onChange(of: cached, initial: true) { _, next in
-            navigation.dispatcherReplies.update(next, visibleHostID: visibleHostID, followsLatest: followsLatest)
-        }
-        .onChange(of: visibleHostID) { _, next in
-            navigation.dispatcherReplies.update(cached, visibleHostID: next, followsLatest: followsLatest)
-        }
-        .onChange(of: followsLatest) { _, next in
-            navigation.dispatcherReplies.update(cached, visibleHostID: visibleHostID, followsLatest: next)
-        }
-        .onChange(of: navigation.dispatcherHostID, initial: true) { _, next in
-            if let next { preferences.lastDispatcherHostID = next }
-        }
+
     }
 
-    private func conversation(_ agent: CompanionAgent, visible: Bool? = nil) -> some View {
+    private func conversation(_ agent: CompanionAgent, visible: Bool? = nil, showsActions: Bool? = nil) -> some View {
         VStack(spacing: 0) {
             if isPreview { CompanionPreviewLabel().padding(6).frame(maxWidth: .infinity) }
-            CompanionConversationView(store: store, agent: agent, showsActions: visible ?? true, isVisible: visible).equatable()
+            CompanionConversationView(store: store, agent: agent, showsActions: showsActions ?? visible ?? true, isVisible: visible).equatable()
         }
         .companionTheme(preferences.theme(forHost: agent.id.hostID, hosts: store.hosts))
     }
 
-    @ViewBuilder private func destination(_ target: CompanionTarget) -> some View {
+    @ViewBuilder private func destination(_ target: CompanionTarget, visible: Bool) -> some View {
         if let agent = store.agent(for: target) {
-            conversation(agent)
+            conversation(agent, visible: visible, showsActions: true)
             // The composer owns the bottom edge in a chat, as in Messages.
             .toolbar(.hidden, for: .tabBar)
             .id(target)

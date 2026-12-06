@@ -1,0 +1,214 @@
+import SwiftUI
+import UIKit
+
+/// Native child containment leaves the app's existing sheet/alert presenter in charge.
+/// Membership identity changes dismantle this owner, retiring all removed-host editor graphs.
+struct CompanionDispatcherPresentation: UIViewRepresentable {
+    let content: AnyView
+    let presented: Bool
+    let reduceMotion: Bool
+    let ready: Bool
+    let dismissalProgress: CGFloat
+
+    func makeCoordinator() -> CompanionDispatcherPresentationOwner { CompanionDispatcherPresentationOwner() }
+    func makeUIView(context: Context) -> UIView { context.coordinator.anchor }
+    func updateUIView(_ view: UIView, context: Context) {
+        guard ready else { return }
+        context.coordinator.update(content: content, presented: presented, reduceMotion: reduceMotion, dismissalProgress: dismissalProgress)
+    }
+    static func dismantleUIView(_ view: UIView, coordinator: CompanionDispatcherPresentationOwner) { coordinator.stop() }
+}
+
+@MainActor final class CompanionDispatcherPresentationOwner: NSObject {
+    let anchor: UIView = {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false; view.accessibilityElementsHidden = true
+        return view
+    }()
+    private(set) var hosting: UIHostingController<AnyView>?
+    private(set) var transitionKind = "crossFade"
+    private var content = AnyView(EmptyView())
+    private var presented = false
+    private var shown = false
+    private var reduceMotion = false
+    private var working = false
+    private var disposed = false
+    private var dismissalProgress: CGFloat = 0
+    private var lastProgress: CGFloat = 0
+    private var sourceRect: CGRect = .zero
+    private var appearanceInFlight = false
+    private(set) var animator: UIViewPropertyAnimator?
+    private(set) var scheduled: Task<Void, Never>?
+    private weak var transitionSource: UIView?
+
+    nonisolated deinit {
+        // Keep UIKit/SwiftUI owners alive until a real MainActor task (#349), never isolated deinit.
+        Task { @MainActor [anchor, hosting, content, animator, appearanceInFlight] in
+            CompanionDispatcherPresentationOwner.retire(hosting, animator: animator, finishAppearance: appearanceInFlight)
+            withExtendedLifetime((anchor, hosting, content, animator)) {}
+        }
+    }
+
+    func update(content: AnyView, presented: Bool, reduceMotion: Bool, dismissalProgress: CGFloat = 0) {
+        guard !disposed else { return }
+        self.content = content; self.presented = presented; self.reduceMotion = reduceMotion
+        self.dismissalProgress = min(0.95, max(0, dismissalProgress))
+        hosting?.rootView = content
+        guard scheduled == nil else { return }
+        scheduled = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            self?.scheduled = nil
+            self?.reconcile()
+        }
+    }
+
+    private func reconcile() {
+        guard !disposed else { return }
+        guard let parent = parentController() ?? hosting?.parent else { return }
+        if !presented && !shown {
+            cacheSource(in: anchor)
+            return
+        }
+        if presented && dismissalProgress > 0 {
+            cancelAnimation()
+            applyProgress(dismissalProgress, in: anchor)
+            lastProgress = dismissalProgress
+            return
+        }
+        guard !working else { return }
+        if presented == shown && lastProgress == 0 {
+            if shown, let view = hosting?.view { anchor.bringSubviewToFront(view) }
+            return
+        }
+        if hosting == nil { hosting = UIHostingController(rootView: content) }
+        guard let hosting else { return }
+        let appearing = presented
+        if appearing && !shown {
+            cacheSource(in: anchor)
+            let attaching = hosting.parent == nil
+            if attaching { parent.addChild(hosting) }
+            hosting.view.transform = .identity
+            hosting.view.frame = anchor.bounds
+            hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            hosting.view.backgroundColor = .clear
+            if hosting.view.superview !== anchor { anchor.addSubview(hosting.view) }
+            else { anchor.bringSubviewToFront(hosting.view) }
+            if attaching { hosting.didMove(toParent: parent) }
+            hosting.view.isHidden = false
+            anchor.window?.endEditing(true)
+            anchor.isUserInteractionEnabled = true; anchor.accessibilityElementsHidden = false
+            hosting.beginAppearanceTransition(true, animated: true)
+            appearanceInFlight = true
+            applyProgress(1, in: anchor)
+        } else if !appearing {
+            hosting.view.endEditing(true)
+            hosting.beginAppearanceTransition(false, animated: true)
+            appearanceInFlight = true
+        }
+        anchor.accessibilityViewIsModal = appearing
+        hosting.view.accessibilityViewIsModal = appearing
+        hosting.view.accessibilityElementsHidden = !appearing
+        transitionKind = reduceMotion ? "crossFade" : "zoom"
+        shown = appearing; working = true; lastProgress = 0
+        let animation = UIViewPropertyAnimator(duration: reduceMotion ? 0.2 : 0.36, curve: .easeInOut)
+        animator = animation
+        animation.addAnimations { [weak self] in
+            guard let self else { return }
+            self.applyProgress(appearing ? 0 : 1, in: self.anchor)
+        }
+        animation.addCompletion { [weak self, weak parent] _ in
+            guard let self, !self.disposed else { return }
+            self.animator = nil; self.working = false
+            self.finishAppearance()
+            if !self.shown {
+                self.hosting?.view.isHidden = true
+                self.anchor.isUserInteractionEnabled = false; self.anchor.accessibilityElementsHidden = true
+            }
+            parent?.setNeedsStatusBarAppearanceUpdate()
+            UIAccessibility.post(notification: .screenChanged, argument: self.shown ? self.hosting?.view : self.sourceView())
+            self.reconcile()
+        }
+        animation.startAnimation()
+    }
+
+    private func applyProgress(_ progress: CGFloat, in container: UIView) {
+        guard let view = hosting?.view else { return }
+        let bounds = container.bounds
+        let source = sourceRect.isEmpty ? CGRect(x: bounds.maxX - 66, y: bounds.maxY - 88, width: 44, height: 44) : sourceRect
+        if reduceMotion {
+            view.transform = .identity
+        } else {
+            let x = source.midX - bounds.midX, y = source.midY - bounds.midY
+            let sx = source.width / max(1, bounds.width), sy = source.height / max(1, bounds.height)
+            view.transform = CGAffineTransform(translationX: x * progress, y: y * progress)
+                .scaledBy(x: 1 + (sx - 1) * progress, y: 1 + (sy - 1) * progress)
+        }
+        view.alpha = 1 - progress
+    }
+    private func cancelAnimation() {
+        animator?.stopAnimation(true); animator = nil; working = false
+        finishAppearance()
+    }
+    private func finishAppearance() {
+        guard appearanceInFlight else { return }
+        hosting?.endAppearanceTransition(); appearanceInFlight = false
+    }
+    private func parentController() -> UIViewController? {
+        var responder: UIResponder? = anchor
+        while let current = responder {
+            if var controller = current as? UIViewController {
+                // Reach the containment root (including iPad's sidebar), but stay inside a presented demo scene.
+                while let parent = controller.parent { controller = parent }
+                return controller
+            }
+            responder = current.next
+        }
+        return nil
+    }
+    private func cacheSource(in container: UIView) {
+        guard let source = sourceView(), source.bounds.width > 0, source.bounds.height > 0 else { return }
+        transitionSource = source
+        sourceRect = source.convert(source.bounds, to: container)
+    }
+    func sourceView() -> UIView? {
+        func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
+        if let root = parentController()?.viewIfLoaded ?? anchor.window?.rootViewController?.viewIfLoaded {
+            let views = descendants(root)
+            for identifier in ["companion-chat-dispatcher", "companion-dispatcher-launch"] {
+                if let source = views.first(where: { $0.accessibilityIdentifier == identifier && !$0.isHidden && $0.alpha > 0 }) { return source }
+            }
+            if let bar = views.compactMap({ $0 as? UITabBar }).first {
+                return descendants(bar).compactMap { $0 as? UIControl }
+                    .filter { !$0.isHidden && $0.alpha > 0 && $0.bounds.width >= 44 }
+                    .max { $0.convert($0.bounds, to: bar).midX < $1.convert($1.bounds, to: bar).midX } ?? transitionSource
+            }
+        }
+        return transitionSource
+    }
+
+    @discardableResult func stop() -> Task<Void, Never> {
+        disposed = true; scheduled?.cancel(); scheduled = nil
+        let retired = hosting, retiredAnimator = animator, retainedContent = content
+        let retiringAppearance = appearanceInFlight
+        appearanceInFlight = false
+        anchor.isUserInteractionEnabled = false; anchor.accessibilityElementsHidden = true; anchor.accessibilityViewIsModal = false
+        hosting = nil; animator = nil; content = AnyView(EmptyView()); transitionSource = nil
+        return Task { @MainActor in
+            CompanionDispatcherPresentationOwner.retire(retired, animator: retiredAnimator, finishAppearance: retiringAppearance)
+            withExtendedLifetime((retired, retiredAnimator, retainedContent)) {}
+        }
+    }
+    private static func retire(_ controller: UIHostingController<AnyView>?, animator: UIViewPropertyAnimator?, finishAppearance: Bool) {
+        animator?.stopAnimation(true)
+        guard let controller else { return }
+        if finishAppearance { controller.endAppearanceTransition() }
+        controller.viewIfLoaded?.endEditing(true)
+        controller.willMove(toParent: nil)
+        controller.viewIfLoaded?.removeFromSuperview()
+        let parent = controller.parent
+        controller.removeFromParent()
+        controller.rootView = AnyView(EmptyView())
+        parent?.setNeedsStatusBarAppearanceUpdate()
+    }
+}

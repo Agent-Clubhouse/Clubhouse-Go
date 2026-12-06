@@ -47,7 +47,7 @@ import XCTest
         XCTAssertNotEqual(composer.value as? String, draft, "The agent draft must not become a Dispatcher draft")
         XCTAssertFalse(app.buttons["companion-chat-dispatcher"].exists, "The Dispatcher does not link to itself")
         capture(app, "Dispatcher after the header action")
-        waitAndTap(app.tabBars.buttons["Home"], until: app.buttons["companion-chat-dispatcher"])
+        waitAndTap(app.buttons["companion-dispatcher-close"], until: app.buttons["companion-chat-dispatcher"])
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", draft), timeout: 5))
         XCTAssertFalse(app.staticTexts[draft].exists, "Navigation must not send the retained draft")
     }
@@ -66,7 +66,7 @@ import XCTest
         XCTAssertTrue(studio.waitForExistence(timeout: 10))
         studio.tap()
         XCTAssertTrue(studio.wait(for: \.isSelected, toEqual: true, timeout: 5))
-        app.tabBars.buttons["Home"].tap()
+        selectCompanionRootTab("Home", in: app)
         let laptopAgent = element(app, "agent-preview-laptop-river")
         XCTAssertTrue(scrollUntilExists(laptopAgent, in: app) && scrollTo(laptopAgent, in: app))
         waitAndTap(laptopAgent, until: app.buttons["companion-chat-dispatcher"])

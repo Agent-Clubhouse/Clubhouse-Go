@@ -1323,6 +1323,37 @@
           "@ Observable"
         ]
       }
+    },
+    "CompanionDispatcherPresentationOwner": {
+      "policy": "main_actor_task",
+      "reason": "Retained native child-host owner for #805. UI-affine storage is the anchor UIView, optional UIHostingController<AnyView>, erased SwiftUI content and optional UIViewPropertyAnimator. Empty/isolated teardown is forbidden: nonisolated deinit copies every strong UI owner into a real MainActor Task, cancels native animation, balances appearance, removes child containment, clears hosting content and releases the graph there. Explicit dismantle/host-membership replacement uses the same task transfer before clearing fields. The scheduled admission task captures self weakly and drops its task handle before reconciliation; animator animation/completion closures capture owner weakly. transitionSource is a weak UIView; remaining fields are Bool/CGFloat/CGRect/String values. No factory or callback retaining a Store/owner cycle is stored. Ordinary close hides the retained child and disables its hit/AX scope; sign-out, host removal and scene/root teardown dismantle and retire it. Exact surface and deinit body are gated.",
+      "source": "Annex/Annex/Companion/Views/CompanionDispatcherPresentation.swift",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ anchor , hosting , content , animator , appearanceInFlight ] in CompanionDispatcherPresentationOwner . retire ( hosting , animator : animator , finishAppearance : appearanceInFlight ) withExtendedLifetime ( ( anchor , hosting , content , animator ) ) { } } }",
+      "surface": {
+        "bases": [
+          "NSObject"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "anchor": "UIView",
+          "animator": "UIViewPropertyAnimator ?",
+          "appearanceInFlight": "Bool",
+          "content": "AnyView",
+          "dismissalProgress": "CGFloat",
+          "disposed": "Bool",
+          "hosting": "UIHostingController < AnyView > ?",
+          "lastProgress": "CGFloat",
+          "presented": "Bool",
+          "reduceMotion": "Bool",
+          "scheduled": "Task < Void , Never > ?",
+          "shown": "Bool",
+          "sourceRect": "CGRect",
+          "transitionKind": "String",
+          "transitionSource": "weak UIView ?",
+          "working": "Bool"
+        },
+        "storageMacros": []
+      }
     }
   },
   "captureSites": {
@@ -1430,7 +1461,7 @@
     "Annex/Annex/Companion/Views/CompanionPreviewRoot.swift": {
       "constructor:CompanionStore": [
         {
-          "expression": "CompanionStore ( service : CompanionPreviewService ( streamsUpdates : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-stream \" ) , showsHelperRequests : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-helper-requests \" ) , showsTerminalAgent : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-terminal-agent \" ) , showsLongBlocks : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-long-blocks \" ) , showsLongReply : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-long-reply \" ) , showsDispatcher : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-dispatcher \" ) , showsMultipleDispatchers : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-multiple-dispatchers \" ) , showsHelperIdentity : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-helper-identity \" ) , showsHelperTree : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-helper-tree \" ) , showsQuestions : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-questions \" ) , showsContextWindow : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-context-window \" ) , showsReadingScenario : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-reading \" ) , showsEmptyConversation : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-empty-chat \" ) , showsKeyboardInteractions : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-keyboard-interactions \" ) , showsHelperPresets : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-helper-presets \" ) , showsAutoQuota : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-auto-quota \" ) ) )",
+          "expression": "CompanionStore ( service : CompanionPreviewService ( streamsUpdates : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-stream \" ) , showsHelperRequests : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-helper-requests \" ) , showsTerminalAgent : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-terminal-agent \" ) , showsLongBlocks : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-long-blocks \" ) , showsLongReply : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-long-reply \" ) , showsDispatcher : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-dispatcher \" ) , showsMultipleDispatchers : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-multiple-dispatchers \" ) , showsHelperIdentity : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-helper-identity \" ) , showsHelperTree : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-helper-tree \" ) , showsQuestions : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-questions \" ) , showsContextWindow : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-context-window \" ) , showsReadingScenario : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-reading \" ) , showsEmptyConversation : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-empty-chat \" ) , showsKeyboardInteractions : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-keyboard-interactions \" ) , showsHelperPresets : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-helper-presets \" ) , showsAutoQuota : ProcessInfo . processInfo . arguments . contains ( \" --companion-preview-auto-quota \" ) ) , draftPersistence : Self . previewDrafts ( ) )",
           "producers": {}
         }
       ]

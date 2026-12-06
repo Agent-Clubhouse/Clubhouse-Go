@@ -18,6 +18,24 @@ Lazy queue ownership removes repeated allocation/discard on SwiftUI root initial
 
 ## Field affinity decisions
 
+#805's `CompanionDispatcherPresentationOwner` uses **main_actor_task**, never isolated deinit.
+Its strong main-affine fields are one anchor UIView, a retained `UIHostingController<AnyView>`,
+its erased SwiftUI content and a native UIViewPropertyAnimator. The scheduled task captures the
+owner weakly and clears its handle before reconciliation; animation and completion callbacks also
+capture it weakly. The transition source is a weak UIView. Other fields are Bool, CGFloat, CGRect
+or a fixed diagnostic String. No callback factory or strong reference back to the owner is stored.
+The nonisolated deinit transfers every strong UI field and the appearance flag into a real
+MainActor task. Retirement stops animation, balances appearance, removes child containment,
+clears the hosting root and releases the content there. Explicit dismantle uses the same transfer
+before clearing storage. Closing merely hides the retained graph and disables its hit/AX scope;
+known Dispatcher membership changes, sign-out and scene/root teardown dismantle the owner.
+The exact storage surface and deinit body are registered; no ARC-only waiver is added.
+
+The DEBUG-only cold-launch proof optionally constructs `CompanionLocalDrafts` using a fixed
+synthetic preview defaults suite. It changes only the reviewed Store constructor capture in
+`CompanionPreviewRoot`; the persistence implementation and its ARC-only ownership are unchanged.
+No live pairing, diagnostic enrollment, screenshot or command gate is changed.
+
 Draft-save debounce (#832) adds a Sendable task handle, UInt64 generation and Bool dirty flag
 to Store, plus an optional value target identifying the native edit. Each edit immediately
 writes one recoverable per-target record; only whole-dictionary compaction is debounced.
@@ -154,6 +172,7 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionNativeScrollTopObserver.FrameTarget` | main_actor | UIKit display-link target references the anchor weakly, preventing an ownership cycle. The anchor invalidates on completion, new intent and disconnect; a tick after anchor release invalidates itself. Retains isolated teardown. |
 | `ReadingOpeningTouch` | main_actor | UIKit recognizer with a weak anchor; retains isolated teardown. |
 | `CompanionTimelineProjection` | arc_only | UUID, counters/index dictionaries and Sendable timeline rows; reachable image wrappers own immutable Data with reviewed ARC-only teardown. No UI or callbacks. |
+| `CompanionDispatcherPresentationOwner` | main_actor_task | Retained child hosting controller, anchor UIView, AnyView content and native animator transfer to a real MainActor task. Retirement cancels animation, balances appearance, removes containment and clears content. Weak admission/animation callbacks and a weak source view add no ownership cycle. Exact fields/body are gated. |
 | `CompanionRuntime` | main_actor_task | Nonisolated deinit transfers feedback and whole Store/service/lifecycle subtrees into a MainActor task. First quiesce Presenter, clear Store's isolated provider flows and stop listeners/telemetry without awaiting. Then settle queued transitions, shut down/disconnect and relinquish transports, and release owners inside the task. Fields and exact deinit body are gated (#349). |
 | `CompanionHomeRenderSession` | `main_actor_task` | Lazy SwiftUI StateObject owns display snapshot and existing Root execution handles. StateObject teardown reproduced the isolated-deinit runtime invalid-free abort. Empty/nonisolated ARC alone cannot waive captured UI affinity: deinit copies actions/snapshot into a real MainActor Task and extends their lifetime there; exact fields and body are gated. No task handle is retained. |
 | `CompanionStateLifetime` | arc_only | Reviewed constructors produce Queue, Runtime, a synthetic PreviewService Store, or the DEBUG feedback-fixture tuple. The DEBUG prefix-trim fixture adds a capture-free factory producing a synthetic reading PreviewService Store, with the same UI-free ownership graph. Factories capture Store, a Bool, or nothing; the #609 renewal factory additionally captures only the specifically reviewed synthetic model and UserDefaults graph described above. Runtime separately defers UI teardown onto MainActor. New constructor/capture sites require review. |

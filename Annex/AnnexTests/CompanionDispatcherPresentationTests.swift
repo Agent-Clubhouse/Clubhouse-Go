@@ -13,6 +13,7 @@ import SwiftUI
         let root = UIViewController()
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds
         root.view.addSubview(owner.anchor)
         defer { window.isHidden = true; window.rootViewController = nil }
         var store: CompanionStore? = CompanionStore(service: CompanionPreviewService())
@@ -43,6 +44,7 @@ import SwiftUI
         let root = UIViewController()
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds
         root.view.addSubview(owner.anchor)
         defer { window.isHidden = true; window.rootViewController = nil }
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
@@ -66,6 +68,7 @@ import SwiftUI
         let root = UIViewController()
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds
         root.view.addSubview(owner.anchor)
         let source = UIButton(type: .system)
         source.accessibilityIdentifier = "companion-dispatcher-launch"
@@ -83,5 +86,14 @@ import SwiftUI
         await owner.settled()
         XCTAssertNil(owner.hosting)
         XCTAssertFalse(root.children.contains { $0 === presented })
+    }
+}
+
+// Completion waiting is test support, not a polling helper shipped in the app target.
+@MainActor private extension CompanionDispatcherPresentationOwner {
+    func settled() async {
+        await scheduled?.value
+        guard let animator, animator.state == .active else { return }
+        await withCheckedContinuation { continuation in animator.addCompletion { _ in continuation.resume() } }
     }
 }
