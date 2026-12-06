@@ -610,7 +610,29 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
     var role: Role
     var subagentID: String?
     var isUserFacingAssistant: Bool { role == .assistant && subagentID == nil }
-    var text: String { didSet { updateDisplay() } }
+    var text: String { didSet {
+        if !appendingStreamText { streamRevision = .init(text: text) }
+        updateDisplay()
+    } }
+    private(set) var streamRevision: CompanionStreamRevision
+    private var appendingStreamText = false
+
+    mutating func appendStreamingText(_ delta: String) {
+        appendingStreamText = true
+        defer { appendingStreamText = false }
+        text += delta
+        streamRevision.append(delta)
+    }
+
+    // The witness is cache provenance, not message content. Preserve semantic equality for
+    // independently decoded copies; render requests compare the witness explicitly.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.role == rhs.role && lhs.subagentID == rhs.subagentID
+            && lhs.text == rhs.text && lhs.timestamp == rhs.timestamp && lhs.isStreaming == rhs.isStreaming
+            && lhs.delivery == rhs.delivery && lhs.clientCommandID == rhs.clientCommandID
+            && lhs.queueState == rhs.queueState && lhs.source == rhs.source && lhs.isSteered == rhs.isSteered
+            && lhs.routed == rhs.routed && lhs.display == rhs.display && lhs.images == rhs.images
+    }
     var timestamp: Date?
     var isStreaming = false
     var delivery: Delivery = .confirmed
@@ -639,6 +661,7 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
          delivery: Delivery = .confirmed, clientCommandID: String? = nil, queueState: QueueState? = nil,
          source: String? = nil, isSteered: Bool = false, routed: [CompanionRoutedMessagePart] = [], images: [CompanionMessageImage] = [], subagentID: String? = nil) {
         self.id = id; self.role = role; self.subagentID = subagentID; self.text = text; self.timestamp = timestamp; self.isStreaming = isStreaming
+        self.streamRevision = .init(text: text)
         self.delivery = delivery; self.clientCommandID = clientCommandID; self.queueState = queueState
         self.source = source; self.isSteered = isSteered; self.routed = routed; self.images = images
         updateDisplay()
@@ -864,7 +887,7 @@ struct CompanionConversation: Equatable, Sendable {
         if let index = messageIndices[messageID]?.first, case .message(var message) = items[index] {
             CompanionStreamWork.record?(.messageIDComparison)
             precondition(message.id == messageID)
-            message.text += text; message.isStreaming = true
+            message.appendStreamingText(text); message.isStreaming = true
             items[index] = .message(message)
         } else {
             let index = items.count

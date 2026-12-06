@@ -17,26 +17,6 @@ import Testing
         return result
     }
 
-    /// An independent byte signature supplements Equatable, whose Strings allow canonical equivalence.
-    private func bytes(_ blocks: [CompanionMarkdownBlock]) throws -> Data {
-        func runs(_ value: AttributedString) -> [[Any]] {
-            value.runs.map { [String(value[$0.range].characters), $0.inlinePresentationIntent?.rawValue ?? 0, $0.link?.absoluteString ?? ""] }
-        }
-        func block(_ value: CompanionMarkdownBlock) -> [Any] {
-            switch value {
-            case .paragraph(let text): ["p", runs(text)]
-            case .heading(let level, let text): ["h", level, runs(text)]
-            case .plain(let source): ["raw", source]
-            case .rule: ["hr"]
-            case .code(let language, let code): ["code", language ?? "", code]
-            case .quote(let children): ["quote", children.map(block)]
-            case .list(let list): ["list", list.start ?? -1, list.items.map { [$0.checkbox.map { $0 == .checked ? "checked" : "unchecked" } ?? "", $0.blocks.map(block)] as [Any] }]
-            case .table(let table): ["table", table.markdown, table.alignments.map { String(describing: $0) }, table.header.map(runs), table.rows.map { $0.map(runs) }]
-            }
-        }
-        return try JSONSerialization.data(withJSONObject: blocks.map(block), options: [.sortedKeys])
-    }
-
     private func check(_ source: String, id: String, streaming: Bool, counter: StreamWorkCounter? = nil) throws {
         let record: (@Sendable (CompanionStreamWork.Event) -> Void)? = counter.map { count in
             { @Sendable event in count.record(event) }
@@ -51,7 +31,7 @@ import Testing
                                   continuesBlock: group.continuesBlock, blocks: group.blocks)
         }
         #expect(actual == expected)
-        #expect(try bytes(actual.flatMap(\.blocks)) == bytes(expected.flatMap(\.blocks)))
+        #expect(try streamingBlockBytes(actual.flatMap(\.blocks)) == bytes(expected.flatMap(\.blocks)))
     }
 
     @Test func boundedStructuredStreamsParseAtMostThreeTimesTheirFinalBytes() throws {
@@ -199,7 +179,7 @@ import Testing
             let actual = CompanionStreamWork.$record.withValue({ counter.record($0) }) {
                 cache.document(messageID: "live", text: prefix, streaming: true)
             }
-            #expect(try bytes(actual.blocks) == bytes(CompanionMarkdown.parse(prefix, streaming: true).blocks))
+            #expect(try streamingBlockBytes(actual.blocks) == bytes(CompanionMarkdown.parse(prefix, streaming: true).blocks))
             #expect(cache.storage.entries <= 2)
         }
         #expect(counter.snapshot.parsed <= 3 * source.utf8.count)
@@ -257,8 +237,29 @@ private final class StreamWorkCounter: @unchecked Sendable {
     private var counts = Counts()
     func record(_ event: CompanionStreamWork.Event) {
         lock.withLock {
-            switch event { case .parsedBytes(let n): counts.parsed += n; case .messageIDComparison: counts.comparisons += 1; case .fallback: counts.fallbacks += 1 }
+            switch event { case .parsedBytes(let n): counts.parsed += n; case .scannedBytes: break
+            case .messageIDComparison: counts.comparisons += 1; case .fallback: counts.fallbacks += 1 }
         }
     }
     var snapshot: Counts { lock.withLock { counts } }
+}
+
+/// An independent byte signature supplements Equatable, whose Strings allow canonical equivalence.
+func streamingBlockBytes(_ blocks: [CompanionMarkdownBlock]) throws -> Data {
+    func runs(_ value: AttributedString) -> [[Any]] {
+        value.runs.map { [String(value[$0.range].characters), $0.inlinePresentationIntent?.rawValue ?? 0, $0.link?.absoluteString ?? ""] }
+    }
+    func block(_ value: CompanionMarkdownBlock) -> [Any] {
+        switch value {
+        case .paragraph(let text): ["p", runs(text)]
+        case .heading(let level, let text): ["h", level, runs(text)]
+        case .plain(let source): ["raw", source]
+        case .rule: ["hr"]
+        case .code(let language, let code): ["code", language ?? "", code]
+        case .quote(let children): ["quote", children.map(block)]
+        case .list(let list): ["list", list.start ?? -1, list.items.map { [$0.checkbox.map { $0 == .checked ? "checked" : "unchecked" } ?? "", $0.blocks.map(block)] as [Any] }]
+        case .table(let table): ["table", table.markdown, table.alignments.map { String(describing: $0) }, table.header.map(runs), table.rows.map { $0.map(runs) }]
+        }
+    }
+    return try JSONSerialization.data(withJSONObject: blocks.map(block), options: [.sortedKeys])
 }
