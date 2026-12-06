@@ -53,8 +53,7 @@ import Testing
     }
 
     static func fixture(_ name: String) throws -> AnnexJSON {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/IconRefs")
-        return try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: root.appendingPathComponent(name)))
+        try ContractFixtures.json(name)
     }
     @Test func pinnedSnapshotCasesDistinguishUnknownReplacementAndRemoval() throws {
         let f = try Self.fixture("icon-refs-cases.json")

@@ -86,16 +86,17 @@ import Testing
         }
         #expect(hashes.count == 6)
         for (file, hash) in hashes {
-            let pinned = try Data(contentsOf: root.appendingPathComponent(file))
             let synced = try AnnexContract.data(file)
-            #expect(SHA256.hash(data: pinned).map { String(format: "%02x", $0) }.joined() == hash.string)
             if file == "capabilities.json" {
+                let pinned = try Data(contentsOf: root.appendingPathComponent(file))
+                #expect(SHA256.hash(data: pinned).map { String(format: "%02x", $0) }.joined() == hash.string)
                 let old = try JSONDecoder().decode(AnnexJSON.self, from: pinned)
                 let current = try JSONDecoder().decode(AnnexJSON.self, from: synced)
                 let icons = try #require(old["response"]?["body"]?["iconRefs"])
                 #expect(current["response"]?["body"]?["iconRefs"] == icons)
             } else {
-                #expect(synced == pinned, "\(file) changed from the pinned icon contract")
+                #expect(SHA256.hash(data: synced).map { String(format: "%02x", $0) }.joined() == hash.string,
+                        "\(file) must retain the independently pinned bytes without a second copy")
             }
         }
     }

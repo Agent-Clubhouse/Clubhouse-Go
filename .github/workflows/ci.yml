@@ -142,6 +142,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Audit loaded fixtures, test targets and opt-in callers
+        run: python3 scripts/audit-test-artifacts.py
+
       # Seconds, so first: Vendor/Framebriar must be framebriar's adapters/swift, unchanged.
       - name: Verify vendored Framebriar against SOURCE.json
         run: scripts/verify-framebriar-vendor.sh
