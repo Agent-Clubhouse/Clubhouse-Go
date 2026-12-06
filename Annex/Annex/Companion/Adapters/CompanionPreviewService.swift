@@ -170,6 +170,15 @@ import ClubhouseTransport
                 let hostID = hosts[1].id
                 hosts[1].dispatcher?.agent?.id.hostID = hostID
                 #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
+                    hosts[0].dispatcherSettings?.models.byHand = true
+                    hosts[0].dispatcherSettings?.behavior.setsModels = false
+                    hosts[0].dispatcherSettings?.behavior.note = "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in."
+                    hosts[0].dispatcherSettings?.behavior.choices = [
+                        .init(id: "light", label: "Light", description: "Doesn’t check in on its own. Keeps usage low."),
+                        .init(id: "standard", label: "Standard", description: "Checks in on your agents occasionally."),
+                        .init(id: "thorough", label: "Thorough", description: "Checks in on your agents frequently.")]
+                }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-named-dispatchers") {
                     hosts[0].dispatcher?.agent?.name = "Navi"
                     hosts[1].dispatcher?.agent?.name = "Echo"
@@ -1706,15 +1715,27 @@ extension CompanionPreviewService {
         }
     }
     func dispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
+        #if DEBUG && canImport(UIKit)
+        try CompanionComposerInputFixture.read()
+        #endif
         guard let settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
         return settings
     }
     func updateDispatcher(_ update: AnnexDispatcherUpdate, hostID: String, clientCommandID: String) async throws -> CompanionDispatcherSettings {
         #if DEBUG && canImport(UIKit)
         if CompanionUnicodeFocusFixture.enabled, let name = update.name { throw CompanionUnicodeFocusFixture.requestError(name) }
+        try CompanionComposerInputFixture.record(update, commandID: clientCommandID)
         #endif
         guard var settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
-        if let behavior = update.behavior { settings.behavior.value = behavior }
+        if let behavior = update.behavior {
+            settings.behavior.value = behavior
+            #if DEBUG && canImport(UIKit)
+            if CompanionComposerInputFixture.enabled,
+               ProcessInfo.processInfo.arguments.contains("--companion-input-behavior-receipt-light") {
+                settings.behavior.value = "light"
+            }
+            #endif
+        }
         if let name = update.name { settings.identity.name = name }
         if let color = update.color { settings.identity.color = color }
         switch update.emoji { case .set(let emoji)?: settings.identity.emoji = emoji; case .clear?: settings.identity.emoji = nil; case nil: break }
