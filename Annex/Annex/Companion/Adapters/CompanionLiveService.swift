@@ -1702,6 +1702,7 @@ import ClubhouseTransport
         guard let transport = transports[hostID], let generation = eventGenerations[hostID], !isSuspended else { return }
         let readToken = historyReadTokens[hostID]
         let hostToken = projectionOrder[hostID]?.token
+        var refreshToken = hostToken
         let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
         do {
             let rawCaps = try? await transport.read(.capabilities)
@@ -1821,12 +1822,12 @@ import ClubhouseTransport
                 hosts[hostID]?.historyReadable = true
                 emitHosts()
             }
-            let catalogToken = projectionOrder[hostID]?.token
+            refreshToken = projectionOrder[hostID]?.token
             let rawProjects = try await transport.read(.projects)
             let projects = rawProjects["projects"] ?? rawProjects
             let agents = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-            guard projectionOrder[hostID]?.token == catalogToken else { refreshAgain.insert(hostID); return }
+            guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
             if projectionOrder[hostID]?.snapshotRevision == snapshotRevision {
                 applyCatalog(.object(["projects": projects, "agents": .object(agents), "quickAgents": quickCatalog[hostID] ?? .object([:])]), hostID: hostID)
             }
@@ -1840,8 +1841,14 @@ import ClubhouseTransport
             refreshHelperRoutingLabels(hostID: hostID)
         } catch {
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-            hosts[hostID]?.connection = .failed(Self.readableError(error))
-            hosts[hostID]?.catalogRefreshFailed = true
+            guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
+            if projectionOrder[hostID]?.snapshotRevision == snapshotRevision {
+                hosts[hostID]?.connection = .failed(Self.readableError(error))
+                hosts[hostID]?.catalogRefreshFailed = true
+            } else {
+                // A failed obsolete catalog read cannot replace a newer snapshot with an error.
+                hosts[hostID]?.connection = .connected
+            }
         }
         emitHosts()
     }
@@ -1975,7 +1982,10 @@ import ClubhouseTransport
             states[id] = .init(status: value["status"]?.string, sessionState: value["sessionState"]?.string,
                                pendingPermission: value["pendingPermission"].boolValue == true, pendingQuestion: value["pendingQuestion"].boolValue == true)
         }
-        guard projectionOrder[hostID]?.token == token, projectionOrder[hostID]?.snapshotRevision == revision else { throw CancellationError() }
+        guard projectionOrder[hostID]?.token == token, projectionOrder[hostID]?.snapshotRevision == revision else {
+            refreshAgain.insert(hostID)
+            throw CancellationError()
+        }
         var changed = false
         for target in cached {
             guard let state = states[target.agentID], var projection = projections[target],
