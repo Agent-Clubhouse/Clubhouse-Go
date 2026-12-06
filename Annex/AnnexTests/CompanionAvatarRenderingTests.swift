@@ -24,10 +24,16 @@ import ClubhouseTransport
         let originalKeyWindow = scene.windows.first(where: \.isKeyWindow)
         let store = CompanionStore(service: CompanionPreviewService())
         var host = CompanionPreviewService.hosts(now: Date(), dispatcher: true)[0]
-        let icon = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).pngData { context in
+        // Icon metadata counts encoded pixels, independent of the phone's display scale.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let icon = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16), format: format).pngData { context in
             UIColor.cyan.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
         }
+        let pixels = try XCTUnwrap(UIImage(data: icon)?.cgImage)
+        XCTAssertEqual(pixels.width, 16, "The encoded fixture must match the icon reference's pixel width")
+        XCTAssertEqual(pixels.height, 16, "The encoded fixture must match the icon reference's pixel height")
         let agentID = try XCTUnwrap(host.dispatcher?.liveAgent?.id.agentID)
         let version = CompanionIconReference.digest(icon)
         let metadata: AnnexJSON = .object(["version": .string(version), "type": .string("image/png"),

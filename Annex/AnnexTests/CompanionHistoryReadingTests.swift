@@ -522,6 +522,13 @@ import UIKit
         let service = HistoryReadingService()
         service.releaseHistory = true
         let store = CompanionStore(service: service), target = CompanionPreviewService.target
+        let previousFrameProbe = CompanionConversationBuildProbe.recordTimelineFrame
+        var formattedSource: CompanionStreamRevision?
+        CompanionConversationBuildProbe.recordTimelineFrame = { owner, observed, _, receipts in
+            guard owner == ObjectIdentifier(store), observed == target else { return }
+            formattedSource = receipts.first { $0.id == "message:reading-helper" }?.source
+        }
+        defer { CompanionConversationBuildProbe.recordTimelineFrame = previousFrameProbe }
         let hosts = CompanionPreviewService.hosts(now: .now)
         store.apply(.hosts(hosts))
         await store.load(target)
@@ -558,7 +565,15 @@ import UIKit
         store.apply(.upsert(target, .message(.init(id: "reading-helper", role: .assistant,
             text: String(repeating: "The next chunk must leave the top alone. ", count: 120),
             isStreaming: true, subagentID: "preview-helper")), sequence: nil))
-        try await Task.sleep(for: .milliseconds(300))
+        let finalSource = try XCTUnwrap(store.conversation(for: target).items.compactMap { item -> CompanionStreamRevision? in
+            if case .message(let message) = item, message.id == "reading-helper" { return message.streamRevision }; return nil
+        }.first)
+        // #959 formats asynchronously. Do not compute a bottom target from a pending placeholder's height.
+        try await waitUntil(in: window, observedScroll: scroll, bookmark: bookmark) { formattedSource == finalSource }
+        try await nextDisplayFrame(in: window)
+        try await waitUntil(in: window, observedScroll: scroll, bookmark: bookmark) {
+            abs((bookmark.viewport.frameContentHeight ?? -.infinity) - Double(scroll.contentSize.height)) < 1
+        }
         XCTAssertEqual(scroll.contentOffset.y + scroll.adjustedContentInset.top, 0, accuracy: 1)
         XCTAssertFalse(bookmark.position.followsLatest)
         XCTAssertFalse(bookmark.viewport.isScrollingToTop)

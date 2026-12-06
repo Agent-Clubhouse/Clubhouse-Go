@@ -5,6 +5,60 @@ import WebKit
 @testable import ClubhouseGo
 
 @MainActor final class CompanionHTMLThumbnailLifecycleTests: XCTestCase {
+    func testCancelledHeldReadDoesNotOwnTheReplacementLease() async {
+        var state = CompanionHTMLThumbnailState()
+        state.activate("fixture")
+        let binding = Binding(get: { state }, set: { state = $0 })
+        let held = expectation(description: "Cancelled read remains held")
+        var release: CheckedContinuation<Void, Never>?
+        let first = Task {
+            await CompanionHTMLThumbnailRequestPipeline.load(reference: .file("held.html"), dark: false,
+                scope: "fixture", revision: state.revision, state: binding, isCurrent: { true }, read: {
+                    held.fulfill()
+                    await withCheckedContinuation { release = $0 }
+                    return CompanionContent(kind: "text", name: "held.html", mimeType: "text/html", text: "old")
+                }, render: { _, _, _ in XCTFail("Cancelled work must not render"); return nil })
+        }
+        await fulfillment(of: [held], timeout: 5)
+        first.cancel()
+        let replacement = await CompanionHTMLThumbnailRequestPipeline.load(reference: .file("held.html"), dark: false,
+            scope: "fixture", revision: state.revision, state: binding, isCurrent: { true }, read: {
+                CompanionContent(kind: "text", name: "held.html", mimeType: "text/html", text: "new")
+            }, render: { _, _, _ in Data([7]) })
+        XCTAssertEqual(replacement, Data([7]), "Cancellation must release ownership before a visible replacement begins")
+        release?.resume()
+        let old = await first.value
+        XCTAssertNil(old)
+        XCTAssertEqual(state.cached(CompanionContentReference.file("held.html").id + ":false")?.snapshot, Data([7]),
+                       "Late cancelled work must not abandon or overwrite its replacement")
+    }
+    func testStaleTaskCannotAcquireAfterScopeActivationOrCompletion() async {
+        for activating in [true, false] {
+            var state = CompanionHTMLThumbnailState()
+            if !activating { state.activate("fixture") }
+            let staleRevision = state.revision
+            if activating { state.activate("fixture") }
+            else { state.invalidate(["unrelated.html:false"]) }
+            let binding = Binding(get: { state }, set: { state = $0 })
+            var reads = 0
+            var renders = 0
+            func request(_ revision: Int) async -> Data? {
+                await CompanionHTMLThumbnailRequestPipeline.load(reference: .file("visible.html"), dark: false,
+                    scope: "fixture", revision: revision, state: binding, isCurrent: { true }, read: {
+                        reads += 1
+                        return CompanionContent(kind: "text", name: "visible.html", mimeType: "text/html", text: "<p>Visible</p>")
+                    }, render: { _, _, _ in renders += 1; return Data([7]) })
+            }
+            let stale = await request(staleRevision)
+            XCTAssertNil(stale, "A task captured before the revision changed must not acquire current ownership")
+            XCTAssertEqual(reads, 0, "A stale task must not read before its replacement starts")
+            XCTAssertEqual(renders, 0, "A stale task must not render before its replacement starts")
+            let current = await request(state.revision)
+            XCTAssertEqual(current, Data([7]), "The current visible task must acquire and publish without a manual restart")
+            XCTAssertEqual(reads, 1)
+            XCTAssertEqual(renders, 1)
+        }
+    }
     func testUnrelatedCompletionDoesNotStrandHeldReadOnVisibleCard() async throws {
         try await twoCards(holdRender: false)
     }
@@ -35,7 +89,7 @@ import WebKit
         try await Task.sleep(for: .milliseconds(150))
         model.release()
         let recovered = await eventually { model.published[model.b.id] != nil }
-        XCTAssertTrue(recovered, "Initial scope activation must not cancel and strand its first request")
+        XCTAssertTrue(recovered, "Initial scope activation must not cancel and strand its first request; \(model.events)")
     }
     func testQueueWaitHasAnIndependentBound() async throws {
         let held = expectation(description: "Renderer held")
@@ -78,7 +132,7 @@ import WebKit
             var reads = 0
             for _ in 0..<2 {
                 let result = await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: false,
-                    scope: "fixture", state: binding, isCurrent: { true }, read: {
+                    scope: "fixture", revision: state.revision, state: binding, isCurrent: { true }, read: {
                         reads += 1
                         return content
                     }, render: { _, _, _ in XCTFail("Refused content must never render"); return nil })
@@ -97,7 +151,7 @@ import WebKit
         var renders = 0
         func request() async -> Data? {
             await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: false,
-                scope: "fixture", state: binding, isCurrent: { true }, read: {
+                scope: "fixture", revision: state.revision, state: binding, isCurrent: { true }, read: {
                     reads += 1
                     return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
                 }, render: { _, _, _ in
@@ -209,6 +263,7 @@ import WebKit
     let holdRender: Bool
     var state = CompanionHTMLThumbnailState()
     var published: [String: Data] = [:]
+    var events: [String] = []
     var onHeld: () -> Void = {}
     private var held: CheckedContinuation<Void, Never>?
     private var didHold = false
@@ -224,18 +279,21 @@ import WebKit
         await withCheckedContinuation { held = $0 }
     }
     var presenter: CompanionContentPresenter {
-        .init(richContentAvailable: true, open: { _ in }, loadHTMLThumbnail: { reference, dark in
+        let revision = state.revision
+        return .init(richContentAvailable: true, open: { _ in }, loadHTMLThumbnail: { reference, dark in
+            self.events.append("start \(reference.id) revision=\(revision) current=\(self.state.revision) dark=\(dark)")
             let result = await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
-                scope: "fixture", state: self.binding, isCurrent: { true }, read: {
+                scope: "fixture", revision: revision, state: self.binding, isCurrent: { true }, read: {
                     await self.hold(reference, duringRender: false)
                     return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
                 }, render: { _, _, _ in
                     await self.hold(reference, duringRender: true)
                     return Data([7])
                 })
+            self.events.append("end \(reference.id) revision=\(revision) current=\(self.state.revision) cancelled=\(Task.isCancelled) result=\(result != nil)")
             if !Task.isCancelled, let result { self.published[reference.id] = result }
             return result
-        }, htmlReady: state.ready, htmlRevision: state.revision)
+        }, htmlReady: state.ready, htmlRevision: revision)
     }
 }
 

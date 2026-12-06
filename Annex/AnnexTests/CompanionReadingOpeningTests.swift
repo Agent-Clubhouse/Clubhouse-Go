@@ -152,9 +152,12 @@ import UIKit
         let target = f.agents[0].id
         var seedCounts: [CompanionTarget: Int] = [:]
         var parentBodies = 0
+        var timelineBodies = 0
         CompanionReadingOpeningProbe.didComputeSeed = { seedCounts[$0, default: 0] += 1 }
         CompanionConversationBuildProbe.record = { kind, observed in
-            if observed == target, case .body = kind { parentBodies += 1 }
+            guard observed == target else { return }
+            if case .body = kind { parentBodies += 1 }
+            if case .timeline = kind { timelineBodies += 1 }
         }
         var samples: [CompanionReadingOpeningProbe.Sample] = []
         CompanionReadingOpeningProbe.record = { samples.append($0) }
@@ -164,14 +167,16 @@ import UIKit
         let first = try #require(samples.first { $0.phase == .body })
         let saved = bookmark.position
         #expect(seedCounts[target] == 1)
-        for _ in 0..<5 { f.navigation.revision += 1; try await f.settle() }
-        let beforeChunks = seedCounts[target, default: 0]
         let parentBefore = parentBodies
+        for _ in 0..<5 { f.navigation.revision += 1; try await f.settle() }
+        #expect(parentBodies > parentBefore, "This must observe real parent re-evaluation while paused")
+        let beforeChunks = seedCounts[target, default: 0]
+        let timelineBefore = timelineBodies
         for _ in 0..<20 {
             f.store.apply(.textDelta(target, messageID: "reading-helper", text: " streamed", sequence: nil))
             try await f.settle()
         }
-        #expect(parentBodies > parentBefore, "This must observe real parent re-evaluation while paused")
+        #expect(timelineBodies > timelineBefore, "The paused reader must process the streamed helper through the actual transcript")
         #expect(seedCounts[target] == beforeChunks && beforeChunks == 1,
                 "No opening seed or its candidate slicing may run per chunk or discarded initializer")
         print("READING_OPENING_SEED chunks=20 before=\(beforeChunks) after=\(seedCounts[target, default: 0]) parentBodyDelta=\(parentBodies - parentBefore)")
@@ -451,7 +456,7 @@ import UIKit
         #expect(abs((viewport.metrics?.normalizedOffset ?? -.infinity) - offset) <= 1)
         #expect(samples.filter { $0.phase == .phaseChanged }.count == phaseCount)
         #expect(samples.filter { $0.phase == .saved }.count == 1,
-                "Only the original arrival save is allowed; the marker handoff adds none")
+                "Only the original arrival save is allowed; the marker handoff adds none: \(samples.filter { $0.phase == .saved }.map { [$0.offset ?? -.infinity, $0.savedDistanceFromEntry] })")
         #expect(viewport.restoration?.attempts == 0)
     }
 
@@ -588,7 +593,7 @@ import UIKit
         try await f.settle()
         #expect(samples.filter { $0.phase == .handoff }.isEmpty)
         #expect(samples.filter { $0.phase == .saved }.count == saves,
-                "A light-touch idle is not a gesture and cannot add a save")
+                "A light-touch idle is not a gesture and cannot add a save: \(samples.filter { $0.phase == .saved }.map { [$0.offset ?? -.infinity, $0.savedDistanceFromEntry] })")
         #expect(abs(scroll.contentOffset.y - before) <= 1)
         drivePhase = nil
     }

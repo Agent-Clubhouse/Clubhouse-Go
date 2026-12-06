@@ -711,6 +711,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     #endif
     /// How many of the newest timeline entries are laid out; Show earlier messages adds a page.
     @State private var shownEntries = CompanionTimelineWindow.pageSize
+    @State private var lastSavedReadingPosition: CompanionReadingPosition?
     @State private var renderedSnapshots = CompanionDeferredMarkdown.ScopedPresentation()
     @State private var renderIntent = CompanionStreamRenderIntent()
 
@@ -778,6 +779,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         let stops = CompanionAssistantNavigation.targets(in: entries)
         #if DEBUG
         let _ = traceOpening(.body, firstEntryID: entries.first?.id)
+        let _ = CompanionConversationBuildProbe.recordTimelineFrame?(ObjectIdentifier(store), target, conversation.itemsRevision,
+            renderPresentation.snapshots.values.map(\.key).sorted { $0.id < $1.id })
         #endif
         let horizontalPadding: CGFloat = dynamicTypeSize.isAccessibilitySize ? 14 : 22
         return ScrollViewReader { proxy in
@@ -1111,16 +1114,22 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             if readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
             atLatest = metrics.isAtTrueBottom
             if metrics.isAtTrueBottom { setFollowing(true, reason: .bottom) }
-            saveReadingPosition(metrics)
+            saveReadingPosition(metrics, userIntent: true)
         }
     }
 
-    private func saveReadingPosition(_ metrics: CompanionScrollMetrics) {
+    private func saveReadingPosition(_ metrics: CompanionScrollMetrics, userIntent: Bool = false) {
         guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction,
               !readingViewport.isScrollingToTop,
               readingViewport.restoration == nil || readingViewport.restoration?.outcome != nil else { return }
-        readingBookmark.position.followsLatest = followLatest
-        readingBookmark.position.capture(offset: metrics.normalizedOffset, frames: readingViewport.frames)
+        var next = readingBookmark.position
+        next.followsLatest = followLatest
+        next.capture(offset: metrics.normalizedOffset, frames: readingViewport.frames)
+        // A deferred paint can deliver identical geometry again after arrival or a light touch.
+        // Keep the first save, but do not turn a repeated observation into new reading intent.
+        guard userIntent || next != lastSavedReadingPosition else { return }
+        readingBookmark.position = next
+        lastSavedReadingPosition = next
         #if DEBUG
         traceOpening(.saved, firstEntryID: nil)
         #endif
