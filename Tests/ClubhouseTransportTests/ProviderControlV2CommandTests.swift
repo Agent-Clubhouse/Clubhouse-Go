@@ -3,10 +3,7 @@ import Testing
 @testable import ClubhouseTransport
 
 @Suite struct ProviderControlV2CommandTests {
-    private func fixture() throws -> AnnexJSON {
-        let url = try #require(Bundle.module.url(forResource: "provider-control-v2", withExtension: "json", subdirectory: "Fixtures/ProviderControlV2"))
-        return try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: url))
-    }
+    private func fixture() throws -> AnnexJSON { try AnnexContract.json("provider-control-v2.json") }
     private func check(_ request: AnnexJSON, kind: AnnexCommand.Kind) throws {
         let command = AnnexCommand(commandID: try #require(request["commandId"]?.string), epoch: try #require(request["epoch"]?.string), kind: kind)
         #expect(try JSONDecoder().decode(AnnexJSON.self, from: command.encoded()) == request)

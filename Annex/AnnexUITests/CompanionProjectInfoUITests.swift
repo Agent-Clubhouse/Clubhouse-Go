@@ -27,7 +27,7 @@ import XCTest
         XCTAssertEqual(app.textFields.count, 0)
         XCTAssertEqual(app.switches.count, 0)
         XCTAssertFalse(app.buttons["Save"].exists)
-        XCTAssertTrue(scrollUntilExists(app.staticTexts["Change these project settings on your desktop."], in: app))
+        XCTAssertTrue(scrollUntilExists(app.staticTexts["Change these project settings on your computer."], in: app))
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "Single project info — read only"
         attachment.lifetime = .keepAlways

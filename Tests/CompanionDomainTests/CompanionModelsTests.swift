@@ -101,7 +101,7 @@ import Testing
         typealias Delivery = CompanionMessage.Delivery
         #expect(Delivery.confirmed.label == nil)
         #expect(Delivery.sending.label == "Sending…")
-        #expect(Delivery.accepted.label == "Accepted by desktop")
+        #expect(Delivery.accepted.label == "Accepted by computer")
         #expect(Delivery.failed("x").label == "Not sent")
         #expect(Delivery.uncertain("x").label == "Delivery unknown")
         #expect(Delivery.uploading(completed: 0, total: 1).label == "Uploading image…")

@@ -57,7 +57,7 @@ enum CompanionTerminalAvailability: Equatable, Sendable {
     case unavailable(String)
     case available
 
-    static let updateDesktop = "Update Clubhouse on your desktop to open terminals from your phone."
+    static let updateDesktop = "Update Clubhouse on your computer to open terminals from your device."
     var isShown: Bool { self != .hidden }
     var isAvailable: Bool { self == .available }
 
@@ -65,7 +65,7 @@ enum CompanionTerminalAvailability: Equatable, Sendable {
     static func of(_ scope: CompanionTerminalScope, host: CompanionHost?) -> Self {
         guard let host else { return .hidden }
         if case .agentPTY(let target) = scope, let agent = host.agent(for: target), agent.usesReadOnlyAgentBuffer {
-            guard agent.isRunning else { return .unavailable("\(agent.name) isn't running. Start it on your desktop to see its terminal.") }
+            guard agent.isRunning else { return .unavailable("\(agent.name) isn't running. Start it on your computer to see its terminal.") }
             return host.connection.canOperate ? .available : .unavailable("Reconnect to \(host.name) to read the terminal snapshot.")
         }
         guard let support = host.terminal, support.allows(scope) else { return .hidden }
@@ -78,7 +78,7 @@ enum CompanionTerminalAvailability: Equatable, Sendable {
             if case .agentPTY = scope {
                 // Chat and headless agents have no PTY to attach to.
                 guard agent.executionMode == "pty" else { return .hidden }
-                if !agent.isRunning { return .unavailable("\(agent.name) isn't running. Start it on your desktop to see its terminal.") }
+                if !agent.isRunning { return .unavailable("\(agent.name) isn't running. Start it on your computer to see its terminal.") }
             }
         }
         return host.connection.canOperate ? .available : .unavailable("Reconnect to \(host.name) to open a terminal.")
@@ -251,12 +251,12 @@ enum CompanionTerminalChannelEvent: Equatable, Sendable {
         var isLive: Bool { self == .running }
     }
 
-    static let inputRefusedMessage = "Paste stopped because the desktop refused terminal input. Some text may already have been sent."
+    static let inputRefusedMessage = "Paste stopped because the computer refused terminal input. Some text may already have been sent."
     /// Printed when the person starts a new shell (after an exit or a failure), so it never replaces one silently.
     static let restartedShellNotice = "New shell started. The previous one has ended."
     /// Printed into a shell that was started again after the connection dropped. The desktop ends a phone's shells
     /// when its connection goes, so nothing that ran in the old one is still running.
-    static let newShellNotice = "Reconnected. The desktop ended the previous shell and its programs when the connection dropped. This is a new shell."
+    static let newShellNotice = "Reconnected. The computer ended the previous shell and its programs when the connection dropped. This is a new shell."
 
     let scope: CompanionTerminalScope
     let title: String

@@ -118,7 +118,7 @@ import UIKit
         appearanceData = appearanceCache.storedData
         cachedAppearances = appearanceCache.read()
         self.systemDeviceName = systemDeviceName ?? Self.currentDeviceName()
-        lastTab = (defaults.string(forKey: Key.lastTab).flatMap(CompanionTab.init(rawValue:)) ?? .home).destination
+        lastTab = CompanionTab.restored(defaults.string(forKey: Key.lastTab))
         recentAgents = Array((defaults.data(forKey: Key.recentAgents).flatMap { try? JSONDecoder().decode([CompanionTarget].self, from: $0) } ?? []).prefix(3))
         savedDispatcherDesktops = defaults.data(forKey: Key.dispatcherDesktops).flatMap { try? JSONDecoder().decode([CompanionDispatcherDesktop].self, from: $0) }
         deviceName = defaults.string(forKey: Key.deviceName) ?? self.systemDeviceName
@@ -141,7 +141,7 @@ import UIKit
     var pairingAlias: String {
         let typed = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallback = systemDeviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return String((typed.isEmpty ? (fallback.isEmpty ? "iPhone" : fallback) : typed).prefix(128))
+        return String((typed.isEmpty ? (fallback.isEmpty ? "Device" : fallback) : typed).prefix(128))
     }
 
     /// Keeps the name that was used to pair, so a desktop and this phone agree on it.

@@ -33,7 +33,7 @@ import XCTest
             waitAndTap(app.buttons["companion-decision-answer"], until: close)
             let notice = app.scrollViews["companion-approval-review-scroll"].staticTexts["desktop-answer-\(id)"]
             XCTAssertTrue(notice.exists)
-            XCTAssertEqual(notice.label, "Answer this question on the desktop. This phone can't show all of its prompts.")
+            XCTAssertEqual(notice.label, "Answer this question on the computer. This device can't show all of its prompts.")
             XCTAssertFalse(app.buttons["send-answers-\(id)"].isEnabled)
             close.tap()
             XCTAssertTrue(close.waitForNonExistence(timeout: 5))

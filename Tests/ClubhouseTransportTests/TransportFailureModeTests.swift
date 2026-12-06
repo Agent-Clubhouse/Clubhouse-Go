@@ -1,3 +1,4 @@
+import AnnexTestSupport
 import Foundation
 import Testing
 @testable import ClubhouseTransport
@@ -550,7 +551,7 @@ private final class StateChanges: @unchecked Sendable {
 }
 
 /// `AnnexManualClock`'s semantics plus a `StateChanges` signal after every sleeper registration, wake and cancel.
-/// `AnnexManualClock`'s stored surface is pinned by the reviewed deinit policy, and wrapping its `AnnexClock`
+/// `AnnexManualClock` is the shared test-only clock; wrapping its `AnnexClock`
 /// cannot observe the moment a sleep registers (the call hops executors first), so these waits use this
 /// test-local equivalent: deadlines in registration order, sleepers woken in deadline order, cancellation throws.
 private final class SignallingClock: @unchecked Sendable {

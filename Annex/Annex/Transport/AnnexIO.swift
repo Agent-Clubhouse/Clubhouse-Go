@@ -156,6 +156,9 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
     public func perform(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         try await performBounded(request, limit: min(maximumResponseBytes, max(1, maximumBytes)))
     }
+    public func performContent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
+        try await performBounded(request, limit: min(maximumResponseBytes, max(1, maximumBytes)))
+    }
     public func performFullEvent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         try await performBounded(request, limit: min(AnnexFullEvent.maximumBytes, max(1, maximumBytes)), fullEvent: true)
     }

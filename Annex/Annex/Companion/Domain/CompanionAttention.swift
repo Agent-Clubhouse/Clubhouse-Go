@@ -39,7 +39,7 @@ struct CompanionAttentionAvailability {
         var title: String
         var isConnecting: Bool
         var retryHostID: String? { isConnecting ? nil : id }
-        static let detail = "Pending items are unknown until this desktop is ready."
+        static let detail = "Pending items are unknown until this computer is ready."
     }
 
     var unavailableHosts: [UnavailableHost]
@@ -57,16 +57,16 @@ struct CompanionAttentionAvailability {
             return .init(id: host.id, name: host.name, title: host.connection.sentence(hostName: host.name), isConnecting: isConnecting)
         }
         if hosts.isEmpty {
-            emptyTitle = "No desktops paired"
-            emptyDetail = "Pair a desktop to see what needs you."
+            emptyTitle = "No computers paired"
+            emptyDetail = "Pair a computer to see what needs you."
             emptySystemImage = "desktopcomputer"
         } else if !unavailableHosts.isEmpty {
             emptyTitle = "No requests to show"
-            emptyDetail = "Pending items may be missing while a desktop is unavailable."
+            emptyDetail = "Pending items may be missing while a computer is unavailable."
             emptySystemImage = "wifi.slash"
         } else if hosts.contains(where: { !$0.hasLoadedCatalog }) {
             emptyTitle = "No requests to show"
-            emptyDetail = "Desktop information is still loading. Pending items may be missing."
+            emptyDetail = "Computer information is still loading. Pending items may be missing."
             emptySystemImage = "arrow.triangle.2.circlepath"
         } else {
             emptyTitle = "All caught up"

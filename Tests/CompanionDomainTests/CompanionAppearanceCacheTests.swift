@@ -93,7 +93,7 @@ import Testing
         defer { h.stop() }
         store.start()
         await service.suspend()
-        await service.register(.init(host: try LiveServiceHarness.trustedHost(), alias: "Sample desktop", transport: transport))
+        await service.register(.init(host: try LiveServiceHarness.trustedHost(), alias: "Sample computer", transport: transport))
         try await h.waitUntil { h.host?.connection == .offline }
         #expect(h.host?.theme?.id == "sample-last-theme")
         #expect(h.host?.projects.isEmpty == true, "Appearance cache must never fabricate an agent/catalog")
@@ -147,7 +147,7 @@ import Testing
         let harness = LiveServiceHarness(transport: transport, service: service, store: store)
         defer { harness.stop() }
         store.start(); await service.suspend()
-        let registration = AnnexTransportRegistry.Registration(host: try LiveServiceHarness.trustedHost(), alias: "Sample desktop", transport: transport)
+        let registration = AnnexTransportRegistry.Registration(host: try LiveServiceHarness.trustedHost(), alias: "Sample computer", transport: transport)
         await service.register(registration)
         try await harness.waitUntil { harness.host?.connection == .offline }
         #expect(harness.host?.theme?.id == "discarded-theme")
@@ -199,7 +199,7 @@ import Testing
         let h = LiveServiceHarness(transport: transport, service: service, store: store)
         defer { h.stop() }
         store.start()
-        let registration = AnnexTransportRegistry.Registration(host: try LiveServiceHarness.trustedHost(), alias: "Sample desktop", transport: transport)
+        let registration = AnnexTransportRegistry.Registration(host: try LiveServiceHarness.trustedHost(), alias: "Sample computer", transport: transport)
         await service.register(registration)
         try await h.waitUntil { h.host?.connection == .connected }
         let dispatcher: AnnexJSON = .object(["enabled": .bool(true), "flagOn": .bool(true), "projectId": .string("__dispatcher__"), "agent": .object(["id": .string("sample-dispatcher"), "name": .string("Sample Dispatcher"), "status": .string("idle"), "color": .string("cyan"), "emoji": .string("🌱")])])

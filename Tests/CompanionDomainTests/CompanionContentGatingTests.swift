@@ -6,15 +6,21 @@ import Testing
 @MainActor private final class ContentService: CompanionService {
     var fetched: [CompanionContentReference] = []
     var resolved: [String] = []
+    var resolvedSize: Int?
+    var boundedLimits: [Int] = []
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory { .init(items: []) }
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
         fetched.append(reference)
         return .init(kind: "text", name: "a.swift", text: "let a = 1")
     }
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent {
+        boundedLimits.append(maximumBytes)
+        return try await content(reference, target: target)
+    }
     func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
         resolved.append(href)
-        return .file(path: "a.swift", name: "a.swift", kind: "text", size: nil)
+        return .file(path: "a.swift", name: "a.swift", kind: "text", size: resolvedSize)
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { .init(clientCommandID: request.clientCommandID) }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
@@ -98,6 +104,31 @@ private let mediaRef = String(repeating: "b", count: 64) + ".png"
     }
     private func message(_ body: () async throws -> Void) async -> String? {
         do { try await body(); return nil } catch { return error.localizedDescription }
+    }
+
+    @Test func thumbnailMetadataRefusalDoesNotFetchButAnOrdinaryTapStillDoes() async throws {
+        let (store, service) = store(rich: true, canResolveLinks: true)
+        service.resolvedSize = 768 * 1024
+        let thumbnail = try await store.content(.file("large.html"), target: target, maximumFileBytes: 512 * 1024)
+        #expect(thumbnail.tooLarge && thumbnail.text == nil)
+        #expect(service.fetched.isEmpty && service.boundedLimits.isEmpty)
+        _ = try await store.content(.file("large.html"), target: target)
+        #expect(service.fetched == [.file("a.swift")] && service.boundedLimits.isEmpty)
+    }
+    @Test func unknownSizeThumbnailUsesBoundedServiceAndUnsupportedResolverNeverFetches() async throws {
+        for resolves in [false, true] {
+            let (store, service) = store(rich: true, canResolveLinks: resolves)
+            if resolves {
+                _ = try await store.content(.file("small.html"), target: target, maximumFileBytes: 512 * 1024)
+                #expect(service.boundedLimits == [512 * 1024])
+                #expect(service.fetched.count == 1)
+            } else {
+                await #expect(throws: CompanionServiceError.self) {
+                    try await store.content(.file("small.html"), target: target, maximumFileBytes: 512 * 1024)
+                }
+                #expect(service.boundedLimits.isEmpty && service.fetched.isEmpty && service.resolved.isEmpty)
+            }
+        }
     }
 
     @Test func storeReportsWhetherLinksCanBeOffered() {

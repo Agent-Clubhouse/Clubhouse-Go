@@ -183,6 +183,13 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         return .object(caps)
     }
 
+    private(set) var contentReadLimits: [Int] = []
+    func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON {
+        contentReadLimits.append(maximumBytes)
+        let value = try await read(route)
+        guard try JSONEncoder().encode(value).count <= maximumBytes else { throw AnnexTransportError.responseTooLarge }
+        return value
+    }
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON {
         readRoutes.append(.init(route))
         if case .chat(let agent) = route { chatReads.append(agent) }

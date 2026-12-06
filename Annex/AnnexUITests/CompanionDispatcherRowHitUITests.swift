@@ -126,7 +126,7 @@ import Vision
 
     private func assertChat(_ dispatcher: Dispatcher, in app: XCUIApplication) {
         XCTAssertTrue(app.navigationBars[dispatcher.name].waitForExistence(timeout: 10), "The actual tap must open the requested Dispatcher")
-        XCTAssertTrue(waitFor(app.tabBars.buttons["Dispatch"], NSPredicate(format: "selected == true"), timeout: 5),
+        XCTAssertTrue(app.buttons["companion-dispatcher-close"].waitForExistence(timeout: 5),
                       "A pinned Dispatcher row selects its actual Dispatch tab")
         let identity = app.buttons["companion-chat-header"]
         XCTAssertTrue(identity.waitForExistence(timeout: 5))
@@ -137,8 +137,9 @@ import Vision
     }
 
     private func returnHome(_ app: XCUIApplication) {
-        // Pinned Dispatchers select a tab, not a pushed Home route. The Dispatch
-        // navigation bar's leading action is Settings, so it is not a Back control.
+        // Pinned Dispatchers present independently of Home's navigation stack.
+        // Close returns to the source root and must not accidentally invoke Settings.
+        closeCompanionDispatcherIfPresented(in: app)
         let home = app.tabBars.buttons["Home"]
         XCTAssertTrue(home.exists && home.isEnabled && home.isHittable)
         home.tap()

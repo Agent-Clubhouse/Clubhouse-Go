@@ -122,8 +122,8 @@ struct CompanionConversationComposer: View {
                         get: { store.wakeMessageChoices[target] }, set: { store.wakeMessageChoices[target] = $0 }))
                         .disabled(store.pendingCommands.contains(target))
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { CompanionWakeButtons(store: store, target: target, onGlass: true) }
-                        VStack(alignment: .leading, spacing: 8) { CompanionWakeButtons(store: store, target: target, onGlass: true) }
+                        HStack(spacing: 8) { CompanionWakeButtons(store: store, target: target) }
+                        VStack(alignment: .leading, spacing: 8) { CompanionWakeButtons(store: store, target: target) }
                     }
                 }
                 .padding(12)
@@ -161,7 +161,7 @@ struct CompanionConversationComposer: View {
                             .frame(minHeight: composerRowHeight - actionInsetFromEditor)
                             .focused($composerFocused)
                             .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Steering message" : "Queued message") : "Message")
-                            .accessibilityHint("Runs on your desktop. With a hardware keyboard, Return sends, Shift Return inserts a new line, and Command Return also sends.")
+                            .accessibilityHint("Runs on your computer. With a hardware keyboard, Return sends, Shift Return inserts a new line, and Command Return also sends.")
                             .accessibilityIdentifier("companion-composer")
                             // Pasted or dropped images join the attachments; text pastes as usual. Added after the
                             // accessibility modifiers so the hook doesn't appear as a second composer element.
@@ -758,7 +758,7 @@ struct CompanionConversationComposer: View {
         }
         if conversation.isLoading { return nil }
         if !store.canSend(target) && connection.canOperate && !store.pendingCommands.contains(target) && !conversation.requiresResync {
-            return "This desktop does not support chat control for this agent yet."
+            return "This computer does not support chat control for this agent yet."
         }
         return defaultCaption
     }

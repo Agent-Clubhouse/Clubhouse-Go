@@ -169,7 +169,6 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         var navigation = CompanionNavigation(lastTab: .dispatcher, cached: [restored])
         navigation.update(hosts: [host])
         #expect(navigation.dispatcherTitle(hosts: [host]) == "Dispatcher controller")
-        #expect(CompanionDispatcherSwitcherRow.rows(desktops: [desktop], hosts: []).first?.label == "Dispatcher controller on Studio")
     }
 
     @Test func policyDecodesConnectToDispatcherAndCrossProjectHelpers() throws {
@@ -229,8 +228,6 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         #expect(host.agent(for: dispatcherTarget)?.isDispatcher == true)
         #expect(host.isDispatcher(dispatcherTarget) && !host.isDispatcher(.init(hostID: host.id, projectID: "project", agentID: "agent")))
         #expect(!host.isDispatcher(.init(hostID: "other", projectID: dispatcherProject, agentID: dispatcherID)))
-        #expect(host.placeName(for: dispatcherTarget) == "Dispatcher")
-        #expect(host.placeName(for: .init(hostID: host.id, projectID: "project", agentID: "agent")) == "Project")
         var off = host
         off.dispatcher?.enabled = false
         #expect(off.allAgents.count == 1 && off.agent(for: dispatcherTarget) == nil, "Turned off, its agent is gone everywhere")

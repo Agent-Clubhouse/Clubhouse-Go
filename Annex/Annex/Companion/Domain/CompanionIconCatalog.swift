@@ -12,4 +12,5 @@ nonisolated extension CompanionIconCatalog {
         await store.setReferences(result.references, for: host)
         return result
     }
+
 }

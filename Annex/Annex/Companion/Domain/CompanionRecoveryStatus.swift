@@ -13,7 +13,7 @@ struct CompanionConnectionNotice: Equatable, Sendable {
         let idle = unavailable.filter { !Self.isRecovering($0.connection) }
         isInProgress = !recovering.isEmpty
         retryHostIDs = idle.map(\.id)
-        retryLabel = idle.count == 1 ? "Retry \(idle[0].name)" : "Retry disconnected desktops"
+        retryLabel = idle.count == 1 ? "Retry \(idle[0].name)" : "Retry disconnected computers"
 
         let offline: String
         if idle.count == 1 {
@@ -123,13 +123,13 @@ struct CompanionRecoveryStatus: Equatable, Sendable {
     }
     var explanation: String {
         let summary: String = switch phase {
-        case .hidden: "Your desktop connection and conversation are up to date."
-        case .connecting: "Connecting securely to your desktop. Conversation actions are unavailable while the connection recovers."
-        case .reconnecting: "Trying to reconnect to your desktop. Conversation actions are unavailable while the connection recovers."
-        case .synchronizing: "Synchronizing updates from your desktop. Conversation actions are unavailable while the connection recovers."
-        case .refreshing: "Loading the latest conversation from your desktop. Conversation actions are unavailable while the refresh is in progress."
-        case .offline: "Not connected to your desktop. Retry the connection to continue."
-        case .connectionFailed: "The desktop connection has a problem. Retry the connection to continue."
+        case .hidden: "Your computer connection and conversation are up to date."
+        case .connecting: "Connecting securely to your computer. Conversation actions are unavailable while the connection recovers."
+        case .reconnecting: "Trying to reconnect to your computer. Conversation actions are unavailable while the connection recovers."
+        case .synchronizing: "Synchronizing updates from your computer. Conversation actions are unavailable while the connection recovers."
+        case .refreshing: "Loading the latest conversation from your computer. Conversation actions are unavailable while the refresh is in progress."
+        case .offline: "Not connected to your computer. Retry the connection to continue."
+        case .connectionFailed: "The computer connection has a problem. Retry the connection to continue."
         case .refreshFailed: "The conversation could not be loaded. Refresh to load the latest conversation."
         case .refreshRequired: "The conversation may be out of date. Refresh it before sending messages or taking conversation actions."
         }

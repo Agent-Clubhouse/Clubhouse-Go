@@ -1,0 +1,369 @@
+import SwiftUI
+import UIKit
+
+/// Native child containment leaves the app's existing sheet/alert presenter in charge.
+/// Known removals and store identity changes dismantle this owner; additions keep existing editors.
+struct CompanionDispatcherPresentation: UIViewRepresentable {
+    let content: AnyView
+    let presented: Bool
+    let reduceMotion: Bool
+    let ready: Bool
+    let active: Bool
+    let canDismiss: Bool
+    let interactionID: String?
+    let close: @MainActor () -> Bool
+
+    func makeCoordinator() -> CompanionDispatcherPresentationOwner { CompanionDispatcherPresentationOwner() }
+    func makeUIView(context: Context) -> UIView { context.coordinator.anchor }
+    func updateUIView(_ view: UIView, context: Context) {
+        guard ready else { return }
+        context.coordinator.update(content: content, presented: presented, reduceMotion: reduceMotion, active: active, canDismiss: canDismiss, interactionID: interactionID, close: close)
+    }
+    static func dismantleUIView(_ view: UIView, coordinator: CompanionDispatcherPresentationOwner) { coordinator.stop() }
+}
+
+@MainActor final class CompanionDispatcherPresentationOwner: NSObject {
+    let anchor: UIView = {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false; view.accessibilityElementsHidden = true
+        return view
+    }()
+    private let clock: AnnexClock
+    private(set) var hosting: UIHostingController<AnyView>?
+    private(set) var transitionKind = "crossFade"
+    private var content = AnyView(EmptyView())
+    private var presented = false
+    private var shown = false
+    private var reduceMotion = false
+    private var working = false
+    private var disposed = false
+    private var dismissalProgress: CGFloat = 0
+    private var canDismiss = true
+    private var interactionID: String?
+    private var closeRequested: @MainActor () -> Bool = { false }
+    private var pan: UIPanGestureRecognizer?
+    private var gestureTarget: CompanionDispatcherPanTarget?
+    private var suspendingGesture = false
+    private var lastProgress: CGFloat = 0
+    private var sourceRect: CGRect = .zero
+    private var appearanceInFlight = false
+    private var animationGeneration: UInt64 = 0
+    private(set) var animator: UIViewPropertyAnimator?
+    private(set) var scheduled: Task<Void, Never>?
+    private weak var transitionSource: UIView?
+
+    init(clock: AnnexClock = .live) { self.clock = clock; super.init() }
+
+    nonisolated deinit {
+        // Keep UIKit/SwiftUI owners alive until a real MainActor task (#349), never isolated deinit.
+        Task { @MainActor [anchor, hosting, content, animator, appearanceInFlight, pan, gestureTarget, closeRequested, scheduled] in
+            scheduled?.cancel()
+            await CompanionDispatcherPresentationOwner.retire(hosting, animator: animator, finishAppearance: appearanceInFlight, anchor: anchor, pan: pan, target: gestureTarget)
+            withExtendedLifetime((anchor, hosting, content, animator, pan, gestureTarget, closeRequested, scheduled)) {}
+        }
+    }
+
+    func update(content: AnyView, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }) {
+        guard !disposed else { return }
+        self.content = content; self.presented = presented; self.reduceMotion = reduceMotion
+        self.canDismiss = canDismiss; self.closeRequested = close
+        if self.interactionID != interactionID || !canDismiss || !active {
+            suspendingGesture = true; pan?.isEnabled = false; suspendingGesture = false
+            self.dismissalProgress = 0; cancelAnimation(); lastProgress = 0
+            snapToVisibility(shown)
+        }
+        self.interactionID = interactionID
+        installPanIfNeeded()
+        pan?.isEnabled = active && presented && canDismiss
+        // Keep the currently visible graph through zoom-out; install the hidden snapshot after completion.
+        if presented || (!shown && !working) { hosting?.rootView = content }
+        if !active {
+            scheduled?.cancel(); scheduled = nil
+            cancelAnimation(); lastProgress = 0
+            snapToVisibility(presented)
+            return
+        }
+        guard scheduled == nil else { return }
+        scheduled = Task { @MainActor [weak self, clock] in
+            await Task.yield()
+            // SwiftUI can publish the first desktop before its native anchor enters the hierarchy.
+            // Retain no owner across this cancellable wait; a later update is not required.
+            for _ in 0..<120 {
+                guard !Task.isCancelled, self?.awaitsContainer == true else { break }
+                do { try await clock.sleep(.milliseconds(16)) } catch { return }
+            }
+            guard !Task.isCancelled, self?.disposed == false else { return }
+            self?.scheduled = nil
+            // A detached scene must not keep waking MainActor. A later update gets a fresh attempt.
+            guard self?.awaitsContainer == false else { return }
+            self?.reconcile()
+        }
+    }
+
+    private var awaitsContainer: Bool {
+        !disposed && (presented || shown) && parentController() == nil && hosting?.parent == nil
+    }
+
+    private func installPanIfNeeded() {
+        guard pan == nil else { return }
+        let target = CompanionDispatcherPanTarget(owner: self)
+        let pan = UIPanGestureRecognizer(target: target, action: #selector(CompanionDispatcherPanTarget.panned(_:)))
+        pan.maximumNumberOfTouches = 1; pan.delegate = target
+        anchor.addGestureRecognizer(pan)
+        self.pan = pan; gestureTarget = target
+    }
+
+    func setDismissalProgress(_ progress: CGFloat) {
+        guard !disposed else { return }
+        dismissalProgress = min(0.95, max(0, progress)); reconcile()
+    }
+    fileprivate func shouldBegin(_ pan: UIPanGestureRecognizer) -> Bool {
+        guard presented, shown, canDismiss, !disposed, !suspendingGesture else { return false }
+        let location = pan.location(in: anchor), delta = pan.translation(in: anchor), velocity = pan.velocity(in: anchor)
+        return CompanionDispatcherDismissal.drag(start: CGPoint(x: location.x - delta.x, y: location.y - delta.y),
+            translation: CGSize(width: velocity.x, height: velocity.y), predicted: .zero, size: anchor.bounds.size) != nil
+    }
+    fileprivate func panned(_ pan: UIPanGestureRecognizer) {
+        guard !disposed, !suspendingGesture else { return }
+        let delta = pan.translation(in: anchor), location = pan.location(in: anchor), velocity = pan.velocity(in: anchor)
+        let drag = CompanionDispatcherDismissal.drag(start: CGPoint(x: location.x - delta.x, y: location.y - delta.y),
+            translation: CGSize(width: delta.x, height: delta.y),
+            predicted: CGSize(width: delta.x + velocity.x * 0.2, height: delta.y + velocity.y * 0.2), size: anchor.bounds.size)
+        switch pan.state {
+        case .began, .changed: setDismissalProgress(drag?.progress ?? 0)
+        case .ended:
+            dismissalProgress = 0
+            if drag?.shouldClose == true && closeRequested() { presented = false }
+            reconcile()
+        case .cancelled, .failed: setDismissalProgress(0)
+        default: break
+        }
+    }
+
+    private func reconcile() {
+        guard !disposed else { return }
+        guard let parent = parentController() ?? hosting?.parent else { return }
+        if !presented && !shown {
+            hosting?.rootView = content
+            cacheSource(in: anchor)
+            return
+        }
+        if presented && dismissalProgress > 0 {
+            cancelAnimation()
+            applyProgress(dismissalProgress, in: anchor)
+            lastProgress = dismissalProgress
+            return
+        }
+        if !presented, shown, let controller = hosting, controller.presentedViewController != nil {
+            guard scheduled == nil else { return }
+            scheduled = Task { @MainActor [weak self, controller] in
+                await CompanionDispatcherPresentationOwner.dismissSheet(from: controller)
+                guard !Task.isCancelled, self?.disposed == false, self?.hosting === controller else { return }
+                self?.scheduled = nil
+                self?.reconcile()
+            }
+            return
+        }
+        guard !working else { return }
+        if presented == shown && lastProgress == 0 {
+            if shown, let view = hosting?.view { anchor.bringSubviewToFront(view) }
+            return
+        }
+        if hosting == nil { hosting = UIHostingController(rootView: content) }
+        guard let hosting else { return }
+        let appearing = presented
+        if appearing && !shown {
+            cacheSource(in: anchor)
+            let attaching = hosting.parent == nil
+            if attaching { parent.addChild(hosting) }
+            hosting.view.transform = .identity
+            hosting.view.frame = anchor.bounds
+            hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            hosting.view.backgroundColor = .clear
+            if hosting.view.superview !== anchor { anchor.addSubview(hosting.view) }
+            else { anchor.bringSubviewToFront(hosting.view) }
+            if attaching { hosting.didMove(toParent: parent) }
+            hosting.view.isHidden = false
+            anchor.window?.endEditing(true)
+            anchor.isUserInteractionEnabled = true; anchor.accessibilityElementsHidden = false
+            hosting.beginAppearanceTransition(true, animated: true)
+            appearanceInFlight = true
+            applyProgress(1, in: anchor)
+        } else if !appearing {
+            cacheSource(in: anchor) // Rotation/sidebar adaptation may have moved the return slot.
+            hosting.view.endEditing(true)
+            hosting.beginAppearanceTransition(false, animated: true)
+            appearanceInFlight = true
+        }
+        anchor.accessibilityViewIsModal = appearing
+        hosting.view.isUserInteractionEnabled = false // The anchor shields the source until the native transition completes.
+        hosting.view.accessibilityViewIsModal = appearing
+        hosting.view.accessibilityElementsHidden = !appearing
+        transitionKind = reduceMotion ? "crossFade" : "zoom"
+        shown = appearing; working = true; lastProgress = 0
+        let animation = UIViewPropertyAnimator(duration: reduceMotion ? 0.2 : 0.36, curve: .easeInOut)
+        animator = animation
+        animationGeneration &+= 1
+        let generation = animationGeneration
+        animation.addAnimations { [weak self] in
+            guard let self else { return }
+            self.applyProgress(appearing ? 0 : 1, in: self.anchor)
+        }
+        animation.addCompletion { [weak self, weak parent] _ in
+            guard let self, !self.disposed, self.animationGeneration == generation else { return }
+            self.animator = nil; self.working = false
+            self.finishAppearance()
+            self.hosting?.view.isUserInteractionEnabled = self.shown
+            if !self.shown {
+                self.hosting?.view.isHidden = true
+                self.hosting?.view.transform = .identity; self.hosting?.view.alpha = 1
+                self.anchor.isUserInteractionEnabled = false; self.anchor.accessibilityElementsHidden = true
+            }
+            parent?.setNeedsStatusBarAppearanceUpdate()
+            UIAccessibility.post(notification: .screenChanged, argument: self.shown ? self.hosting?.view : self.sourceView())
+            self.reconcile()
+        }
+        animation.startAnimation()
+    }
+
+    private func applyProgress(_ progress: CGFloat, in container: UIView) {
+        guard let view = hosting?.view else { return }
+        let bounds = container.bounds
+        let source = sourceRect.isEmpty ? CGRect(x: bounds.maxX - 66, y: bounds.maxY - 88, width: 44, height: 44) : sourceRect
+        if reduceMotion {
+            view.transform = .identity
+        } else {
+            let x = source.midX - bounds.midX, y = source.midY - bounds.midY
+            let sx = source.width / max(1, bounds.width), sy = source.height / max(1, bounds.height)
+            view.transform = CGAffineTransform(translationX: x * progress, y: y * progress)
+                .scaledBy(x: 1 + (sx - 1) * progress, y: 1 + (sy - 1) * progress)
+        }
+        view.alpha = 1 - progress
+    }
+    private func cancelAnimation() {
+        animationGeneration &+= 1
+        if let animator, animator.state == .active { animator.stopAnimation(true) }
+        animator = nil; working = false
+        hosting?.view.isUserInteractionEnabled = shown
+        finishAppearance()
+    }
+    private func snapToVisibility(_ visible: Bool) {
+        guard let hosting, hosting.parent != nil else { return }
+        if shown != visible {
+            hosting.beginAppearanceTransition(visible, animated: false)
+            hosting.endAppearanceTransition()
+        }
+        shown = visible
+        applyProgress(visible ? 0 : 1, in: anchor)
+        hosting.view.isHidden = !visible; hosting.view.isUserInteractionEnabled = visible
+        anchor.isUserInteractionEnabled = visible; anchor.accessibilityElementsHidden = !visible
+        anchor.accessibilityViewIsModal = visible; hosting.view.accessibilityViewIsModal = visible
+        hosting.view.accessibilityElementsHidden = !visible
+        if !visible {
+            hosting.view.transform = .identity; hosting.view.alpha = 1
+            hosting.rootView = content
+        }
+        hosting.parent?.setNeedsStatusBarAppearanceUpdate()
+    }
+    private func finishAppearance() {
+        guard appearanceInFlight else { return }
+        hosting?.endAppearanceTransition(); appearanceInFlight = false
+    }
+    private func parentController() -> UIViewController? {
+        var responder: UIResponder? = anchor
+        while let current = responder {
+            if var controller = current as? UIViewController {
+                // Reach the containment root (including iPad's sidebar), but stay inside a presented demo scene.
+                while let parent = controller.parent { controller = parent }
+                return controller
+            }
+            responder = current.next
+        }
+        return nil
+    }
+    private func cacheSource(in container: UIView) {
+        guard let source = sourceView(), source.bounds.width > 0, source.bounds.height > 0 else { return }
+        transitionSource = source
+        sourceRect = source.convert(source.bounds, to: container)
+    }
+    func sourceView() -> UIView? {
+        func descendants(_ view: UIView) -> [UIView] {
+            guard view !== anchor else { return [] } // A pushed helper's own header is never the return source.
+            return [view] + view.subviews.flatMap(descendants)
+        }
+        if let root = parentController()?.viewIfLoaded ?? anchor.window?.rootViewController?.viewIfLoaded {
+            let views = descendants(root)
+            for identifier in ["companion-dispatcher-launch"] {
+                if let source = views.first(where: { $0.accessibilityIdentifier == identifier && !$0.isHidden && $0.alpha > 0 }) { return source }
+            }
+            if let bar = views.compactMap({ $0 as? UITabBar }).first {
+                return descendants(bar).compactMap { $0 as? UIControl }
+                    .filter { !$0.isHidden && $0.alpha > 0 && $0.bounds.width >= 44 }
+                    .max { $0.convert($0.bounds, to: bar).midX < $1.convert($1.bounds, to: bar).midX } ?? transitionSource
+            }
+        }
+        return transitionSource
+    }
+
+    @discardableResult func stop() -> Task<Void, Never> {
+        disposed = true; animationGeneration &+= 1
+        let retiredAdmission = scheduled
+        scheduled = nil
+        let retired = hosting, retiredAnimator = animator, retainedContent = content
+        let retiredPan = pan, retiredTarget = gestureTarget, retainedClose = closeRequested, retainedAnchor = anchor
+        pan = nil; gestureTarget = nil; closeRequested = { false }
+        let retiringAppearance = appearanceInFlight
+        appearanceInFlight = false
+        anchor.isUserInteractionEnabled = false; anchor.accessibilityElementsHidden = true; anchor.accessibilityViewIsModal = false
+        hosting = nil; animator = nil; content = AnyView(EmptyView()); transitionSource = nil
+        return Task { @MainActor in
+            retiredAdmission?.cancel()
+            await CompanionDispatcherPresentationOwner.retire(retired, animator: retiredAnimator, finishAppearance: retiringAppearance, anchor: retainedAnchor, pan: retiredPan, target: retiredTarget)
+            withExtendedLifetime((retainedAnchor, retired, retiredAnimator, retainedContent, retiredPan, retiredTarget, retainedClose, retiredAdmission)) {}
+        }
+    }
+    private static func retire(_ controller: UIHostingController<AnyView>?, animator: UIViewPropertyAnimator?, finishAppearance: Bool, anchor: UIView, pan: UIPanGestureRecognizer?, target: CompanionDispatcherPanTarget?) async {
+        if let pan {
+            pan.isEnabled = false; pan.delegate = nil
+            pan.removeTarget(target, action: nil); anchor.removeGestureRecognizer(pan)
+        }
+        if let animator, animator.state == .active { animator.stopAnimation(true) }
+        guard let controller else { return }
+        if finishAppearance { controller.endAppearanceTransition() }
+        await dismissSheet(from: controller)
+        controller.viewIfLoaded?.endEditing(true)
+        controller.willMove(toParent: nil)
+        controller.viewIfLoaded?.removeFromSuperview()
+        let parent = controller.parent
+        controller.removeFromParent()
+        controller.rootView = AnyView(EmptyView())
+        parent?.setNeedsStatusBarAppearanceUpdate()
+    }
+    private static func dismissSheet(from controller: UIHostingController<AnyView>) async {
+        // Await the actual sheet transition before dismissing it; removal cannot strand a child-owned presenter.
+        if let sheet = controller.presentedViewController {
+            if (sheet.isBeingPresented || sheet.isBeingDismissed), let transition = sheet.transitionCoordinator {
+                await withCheckedContinuation { continuation in
+                    _ = transition.animate(alongsideTransition: nil) { _ in continuation.resume() }
+                }
+            }
+            if controller.presentedViewController != nil {
+                await withCheckedContinuation { continuation in controller.dismiss(animated: false) { continuation.resume() } }
+            }
+        }
+    }
+
+}
+
+/// The native recognizer's target/delegate owns no UIKit resource or closure; its only pointer is weak.
+private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestureRecognizerDelegate, @unchecked Sendable {
+    private weak var owner: CompanionDispatcherPresentationOwner?
+    @MainActor init(owner: CompanionDispatcherPresentationOwner) { self.owner = owner; super.init() }
+    nonisolated deinit {}
+    @MainActor @objc func panned(_ pan: UIPanGestureRecognizer) { owner?.panned(pan) }
+    @MainActor func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+        return owner?.shouldBegin(pan) ?? false
+    }
+    @MainActor func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+}

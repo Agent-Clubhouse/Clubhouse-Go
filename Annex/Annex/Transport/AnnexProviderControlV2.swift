@@ -1,6 +1,6 @@
 import Foundation
 
-/// Opt-in desktop contract c4cdbacc. These values do not change providerControl v1.
+/// Checked provider Apply and Start contract from the current desktop.
 nonisolated public struct AnnexManagedProviderPlatform: Decodable, Sendable, Equatable {
     public let current: String
     public let supported: Bool

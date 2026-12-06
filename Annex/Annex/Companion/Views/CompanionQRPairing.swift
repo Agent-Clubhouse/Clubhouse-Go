@@ -46,7 +46,7 @@ struct CompanionQRScannerView: View {
                     }
                     Spacer()
                     VStack(spacing: 6) {
-                        Text("Point at the code on your Mac").font(.title3.bold())
+                        Text("Point at the code on your computer").font(.title3.bold())
                         Text(message ?? "In Clubhouse, open Settings → Annex.").font(.subheadline)
                     }
                     .foregroundStyle(Color(palette.label)).multilineTextAlignment(.center)
@@ -121,20 +121,20 @@ struct CompanionInvitationView: View {
                 Image(systemName: "laptopcomputer").font(.system(size: 38)).foregroundStyle(Color(palette.tint))
                     .frame(width: 76, height: 76).background(Color(palette.tintSoft), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 VStack(spacing: 4) {
-                    Text(link.name ?? "Your desktop").font(.title2.bold()).multilineTextAlignment(.center)
+                    Text(link.name ?? "Your computer").font(.title2.bold()).multilineTextAlignment(.center)
                     Text("\(link.hosts[0]) · port \(String(link.port))").font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
                 }
                 Label("Identity checked from the code you scanned.", systemImage: "lock.fill")
                     .font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16).background(Color(palette.card), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("This phone").font(.caption).foregroundStyle(Color(palette.secondaryLabel))
+                    Text("This device").font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     CompanionDeviceNameField(preferences: runtime.preferences).font(.body)
                     Text(CompanionDeviceNameField.footer).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                 }
                 .padding(16).background(Color(palette.card), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 VStack(alignment: .leading, spacing: 6) {
-                    Toggle("Remember this desktop", isOn: Binding(get: { remember }, set: {
+                    Toggle("Remember this computer", isOn: Binding(get: { remember }, set: {
                         guard $0 != remember else { return }
                         CompanionUIActions.record(.toggleRememberDesktop, on: .pairing)
                         remember = $0
@@ -143,7 +143,7 @@ struct CompanionInvitationView: View {
                         .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                 }
                 .padding(16).background(Color(palette.card), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                Text("Pairing lets this phone control Clubhouse agents on this desktop.")
+                Text("Pairing lets this device control Clubhouse agents on this computer.")
                     .font(.caption).foregroundStyle(Color(palette.secondaryLabel)).frame(maxWidth: .infinity, alignment: .leading)
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(Color(palette.error))

@@ -55,7 +55,7 @@ private func presenceJSON(_ state: String = "working", machine: String = "remote
         remote.state = "offline"
         remote.lastSeen = "not-a-date"
         #expect(remote.stateText(now: now) == "Offline")
-        for (state, word) in [("active", String?.none), ("paused", "Can't reach from this phone"), ("unavailable", "Can't reach from this phone")] {
+        for (state, word) in [("active", String?.none), ("paused", "Can't reach from this device"), ("unavailable", "Can't reach from this device")] {
             remote.link = .init(state: state, reason: "network_paused")
             #expect(remote.link.text == word)
         }
@@ -69,76 +69,6 @@ private func presenceJSON(_ state: String = "working", machine: String = "remote
         #expect(other.link.reason == "network_paused")
     }
 
-    private func host(_ id: String, state: String, received: Date) throws -> CompanionHost {
-        var host = CompanionHost(id: id, name: "Paired Mac", endpoint: "", connection: .connected, projects: [])
-        host.dispatcherPresence = try presenceJSON(state).decode(CompanionDispatcherPresence.self)
-        host.dispatcherPresenceReceivedAt = received
-        return host
-    }
-
-    @Test func mergesPairedRowsAndDeduplicatesByReceiptNotOfflineLastSeen() throws {
-        let old = try host("source-a", state: "working", received: .init(timeIntervalSince1970: 1))
-        var fresh = try host("source-b", state: "offline", received: .init(timeIntervalSince1970: 2))
-        fresh.dispatcherPresence?.remotes[0].lastSeen = "2000-01-01T00:00:00Z"
-        var paired = CompanionHost(id: "remote", name: "Office Mac", endpoint: "", connection: .connected, projects: [],
-                                   dispatcher: .init(enabled: true))
-        paired.dispatcher?.agent = .init(id: .init(hostID: paired.id, projectID: "__dispatcher__", agentID: "dispatcher"),
-                                        name: "Navi", subtitle: "", status: .idle)
-        let desktop = try #require(CompanionDispatcherDesktop(host: paired))
-        for sources in [[old, fresh], [fresh, old]] {
-            let rows = CompanionDispatcherSwitcherRow.rows(desktops: [desktop], hosts: sources)
-            #expect(rows.count == 1)
-            #expect(rows.first?.desktop?.target == desktop.target, "Pairing retains selection authority")
-            #expect(rows.first?.presence?.state == "offline")
-            #expect(rows.first?.label == "Navi on Office Mac")
-            #expect(rows.first?.accessibilityLabel.contains("last seen") == true)
-            #expect(rows.first?.accessibilityLabel.contains("Link active") == false)
-            #expect(rows.first?.accessibilityLabel.contains("dispatcher@office") == false)
-        }
-        let rows = CompanionDispatcherSwitcherRow.rows(desktops: [], hosts: [old, fresh])
-        #expect(rows.count == 1 && rows.first?.desktop == nil, "An unpaired remote is informational")
-        #expect(CompanionDispatcherSwitcherRow.rows(desktops: [], hosts: []).isEmpty, "Removing sources removes their observations")
-    }
-
-    @Test func equalReceiptTimesHaveStableSourceTieBreakAndEmptyReportsReplaceOnlyTheirSource() throws {
-        let now = Date()
-        let a = try host("a", state: "asleep", received: now)
-        var b = try host("b", state: "off", received: now)
-        for sources in [[a, b], [b, a]] {
-            #expect(CompanionDispatcherSwitcherRow.rows(desktops: [], hosts: sources).first?.presence?.state == "asleep")
-        }
-        b.dispatcherPresence = .init(remotes: [])
-        b.dispatcherPresenceReceivedAt = now.addingTimeInterval(1)
-        #expect(CompanionDispatcherSwitcherRow.rows(desktops: [], hosts: [a, b]).first?.presence?.state == "asleep")
-    }
-
-    @Test(arguments: ["Navi", "Dispatcher controller"])
-    func legacyControllerPresenceCannotRenameAPairedChatOrAnInformationalRow(chatName: String) throws {
-        var source = try host("source", state: "working", received: Date())
-        source.dispatcherPresence?.remotes[0].dispatcherName = "Dispatcher controller"
-        source.dispatcherPresence?.remotes[0].label = "Dispatcher controller on Office Mac"
-        let remote = try #require(source.dispatcherPresence?.remotes.first)
-        var chat = CompanionAgent(id: .init(hostID: "remote", projectID: "__dispatcher__", agentID: "chat"),
-                                  name: chatName, subtitle: "", status: .idle)
-        chat.isDispatcher = true
-        let paired = CompanionHost(id: "remote", name: "Office Mac", endpoint: "", connection: .connected, projects: [],
-                                   dispatcher: .init(enabled: true, agent: chat))
-        let desktop = try #require(CompanionDispatcherDesktop(host: paired))
-        let merged = try #require(CompanionDispatcherSwitcherRow.rows(desktops: [desktop], hosts: [source]).first)
-        #expect(merged.label == "\(chatName) on Office Mac", "Beta.4 presence cannot override the paired chat's chosen name")
-        #expect(merged.presence?.state == remote.state && merged.desktop?.target == chat.id)
-        let informational = try #require(CompanionDispatcherSwitcherRow.rows(desktops: [], hosts: [source]).first)
-        #expect(informational.label == "Dispatcher on Office Mac", "No chosen remote chat name was supplied")
-        #expect(informational.accessibilityLabel == "Dispatcher on Office Mac, Working")
-
-        source.dispatcherPresence?.remotes[0].dispatcherName = "Echo"
-        source.dispatcherPresence?.remotes[0].label = "Echo on Office Mac"
-        #expect(CompanionDispatcherSwitcherRow.rows(desktops: [], hosts: [source]).first?.label == "Echo on Office Mac")
-        source.dispatcherPresence?.remotes[0].label = ""
-        #expect(CompanionDispatcherSwitcherRow.rows(desktops: [], hosts: [source]).first?.label == "Echo on Office Mac")
-        source.dispatcherPresence?.remotes[0].dispatcherName = nil
-        #expect(CompanionDispatcherSwitcherRow.rows(desktops: [], hosts: [source]).first?.label == "Dispatcher on Office Mac")
-    }
 }
 
 @MainActor @Suite(.serialized) struct CompanionDispatcherPresenceLiveTests {

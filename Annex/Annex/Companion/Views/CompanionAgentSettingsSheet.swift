@@ -11,7 +11,7 @@ struct CompanionSleepAction: View {
 
     var body: some View {
         if store.sleepRequests.contains(target) {
-            Label("Sleep requested. Waiting for the desktop to confirm.", systemImage: "moon")
+            Label("Sleep requested. Waiting for the computer to confirm.", systemImage: "moon")
                 .accessibilityIdentifier("agent-sleep-pending")
             Button("Check sleep status", systemImage: "arrow.clockwise") {
                 CompanionUIActions.record(.refreshSleepState, on: screen)
@@ -42,7 +42,7 @@ struct CompanionSleepConfirmation: ViewModifier {
             }
             Button("Cancel", role: .cancel) { CompanionUIActions.record(.cancel, on: screen) }
         } message: {
-            Text("This stops the agent's session on \(store.host(for: target)?.name ?? "the desktop"). Wait for Sleeping before changing its provider. Starting again is a separate action.")
+            Text("This stops the agent's session on \(store.host(for: target)?.name ?? "the computer"). Wait for Sleeping before changing its provider. Starting again is a separate action.")
         }
     }
 }
@@ -160,7 +160,6 @@ struct CompanionAgentContextMenu: View {
 struct CompanionWakeButtons: View {
     @Bindable var store: CompanionStore
     let target: CompanionTarget
-    var onGlass = false
     @Environment(\.companionTelemetryScreen) private var screen
     var body: some View {
         let choices = store.wakeChoices(for: target)
@@ -172,8 +171,7 @@ struct CompanionWakeButtons: View {
                 .disabled(!store.canWake(target))
                 .accessibilityIdentifier(index == 0 ? "companion-wake" : "companion-wake-\(choice.rawValue)")
             if index == 0 {
-                if onGlass { button.buttonStyle(.borderedProminent).companionProminentLabel().buttonBorderShape(.capsule) }
-                else { button.buttonStyle(.glassProminent).companionProminentLabel() }
+                button.buttonStyle(.borderedProminent).companionProminentLabel().buttonBorderShape(.capsule)
             } else { button.buttonStyle(.bordered).buttonBorderShape(.capsule) }
         }
     }
@@ -390,15 +388,15 @@ struct CompanionAgentSettingsForm: View {
                           "These policies apply at next start."].compactMap { $0 }.joined(separator: "\n"))
                 }
             }
-            .confirmationDialog("Finished checking the desktop?", isPresented: $confirmPolicyAcknowledgement, titleVisibility: .visible) {
-                Button("I've checked the desktop") {
+            .confirmationDialog("Finished checking the computer?", isPresented: $confirmPolicyAcknowledgement, titleVisibility: .visible) {
+                Button("I've checked the computer") {
                     store.acknowledgeExecutionPolicyOutcome(target)
                     policyDrafts = .init(); saveError = nil
                     Task { await load() }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("The earlier policy change may have applied. Continue only after checking the agent's current settings on the desktop.")
+                Text("The earlier policy change may have applied. Continue only after checking the agent's current settings on the computer.")
             }
         }
     }
@@ -525,9 +523,9 @@ struct CompanionAgentSettingsForm: View {
         }
 
         Section {
-            if store.host(for: target)?.canControlProvider == true || store.host(for: target)?.providerV2Advertised == true || store.hasPendingProviderAction(target) {
+            if store.host(for: target)?.providerV2Advertised == true || store.hasPendingProviderAction(target) {
                 NavigationLink {
-                    CompanionGuidedProviderScreen(store: store, target: target, settings: settings)
+                    CompanionProviderV2Screen(store: store, target: target, settings: settings).id(target).navigationTitle("Provider")
                 } label: {
                     LabeledContent(store.hasPendingProviderAction(target) ? "Check provider action" : "Runs on", value: settings.orchestratorName)
                 }
@@ -537,7 +535,7 @@ struct CompanionAgentSettingsForm: View {
                 LabeledContent("Runs on (last reported)", value: settings.orchestratorName)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("agent-settings-orchestrator")
-                Text("Provider changes are unavailable on this desktop. Update the desktop for checked Provider Apply; choosing a provider through generic settings cannot safely switch it.")
+                Text("Update Clubhouse on your computer to change this provider.")
                     .accessibilityIdentifier("agent-settings-provider-unsupported")
             }
             let models = settings.options.models(for: settings.orchestrator.value ?? settings.resolvedOrchestrator, keeping: settings.model.value)
@@ -654,7 +652,7 @@ struct CompanionAgentSettingsForm: View {
                     .accessibilityIdentifier("agent-settings-access")
                 }
             } else {
-                LabeledContent("Access", value: settings.access?.selectedLabel ?? "Desktop default")
+                LabeledContent("Access", value: settings.access?.selectedLabel ?? "Computer default")
                     .accessibilityIdentifier("agent-settings-access")
             }
         }
@@ -671,7 +669,7 @@ struct CompanionAgentSettingsForm: View {
                         if access.value != access.startsAt { Text("Starts at \(access.startsAt.label) on this CLI.") }
                         if let live = agent?.liveAccess { Text(access.applicationSummary(live: live)) }
                     }
-                } else { Text("Access follows the desktop default. Change it on the desktop.") }
+                } else { Text("Access follows the computer default. Change it on the computer.") }
             }
         }
     }
@@ -706,7 +704,7 @@ struct CompanionAgentSettingsForm: View {
                     .accessibilityIdentifier("agent-settings-context-window-reason")
             }
             if store.host(for: target)?.canSetContextWindow != true {
-                Text("This desktop doesn't offer context setting changes from the phone.").font(.footnote).foregroundStyle(Color(palette.secondaryLabel))
+                Text("This computer doesn't offer context setting changes from the device.").font(.footnote).foregroundStyle(Color(palette.secondaryLabel))
             }
             if let tokens = context.defaultTokens {
                 Text("Default: \(tokens.formatted()) tokens").font(.footnote).foregroundStyle(Color(palette.secondaryLabel))
@@ -794,7 +792,7 @@ struct CompanionAgentSettingsForm: View {
         guard policy.orchestrate else { return CompanionOrchestration.offHelp(agentName: name) }
         var notes = [CompanionOrchestration.accessNote(agentName: name)]
         if let help = CompanionOrchestration.controlHelp(policy.control, agentName: name) { notes.append(help) }
-        notes.append("Up to \(policy.maxHelpersCap) at once, your app-wide limit. Change it in Settings → Helpers on the desktop.")
+        notes.append("Up to \(policy.maxHelpersCap) at once, your app-wide limit. Change it in Settings → Helpers on the computer.")
         if !running { notes.append(CompanionOrchestration.nextStartNote(agentName: name)) }
         return notes.joined(separator: " ")
     }
@@ -856,12 +854,12 @@ struct CompanionAgentSettingsForm: View {
             .disabled(saving || !policy.approvalPolicy.canEdit(sleeping: settings.sleeping))
             .accessibilityIdentifier("agent-settings-approval-policy")
             if !policyDrafts.isEmpty, saveError != nil {
-                Text("Desktop currently: Sandbox \(policy.sandbox.value?.label ?? "Default"); Approval policy \(policy.approvalPolicy.value?.label ?? "Default").")
+                Text("Computer currently: Sandbox \(policy.sandbox.value?.label ?? "Default"); Approval policy \(policy.approvalPolicy.value?.label ?? "Default").")
                     .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     .accessibilityIdentifier("agent-settings-policy-current")
                 Button("Save pending policy") { proposePolicy(policyDrafts, using: policy) }.disabled(saving)
                     .accessibilityIdentifier("agent-settings-policy-save-pending")
-                Button("Use desktop values") { policyDrafts = .init(); saveError = nil }.disabled(saving)
+                Button("Use computer values") { policyDrafts = .init(); saveError = nil }.disabled(saving)
             }
             Text("Access, Sandbox and Approval policy are separate settings. Changes apply at the next start.")
                 .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
@@ -885,7 +883,7 @@ struct CompanionAgentSettingsForm: View {
                 }
             }
             .disabled(saving).accessibilityIdentifier("agent-settings-policy-check")
-            Button("I've checked the desktop") { confirmPolicyAcknowledgement = true }
+            Button("I've checked the computer") { confirmPolicyAcknowledgement = true }
                 .disabled(saving)
         }
         .accessibilityIdentifier("agent-settings-policy-pending")
@@ -1052,10 +1050,10 @@ struct CompanionCreatedAgentNotice: View {
             switch agent.status {
             case .starting:
                 ProgressView()
-                text("Setting up \(agent.name)", "Making its worktree and branch on your desktop.")
+                text("Setting up \(agent.name)", "Making its worktree and branch on your computer.")
             case .failed:
                 Image(systemName: "exclamationmark.circle").foregroundStyle(Color(palette.error))
-                text("\(agent.name) couldn't be set up", "Open Clubhouse on your desktop to see why.")
+                text("\(agent.name) couldn't be set up", "Open Clubhouse on your computer to see why.")
             default:
                 Image(systemName: "checkmark.circle").foregroundStyle(Color(palette.success))
                 VStack(alignment: .leading, spacing: 8) {

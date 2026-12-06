@@ -302,9 +302,7 @@ public actor AnnexTransportRegistry {
         try await credentials.remove(for: hostID)
         await sessionCredentials.remove(for: hostID)
     }
-    public func disconnectAll() async {
-        for registration in registrations.values { await registration.transport.disconnect() }
-    }
+
 }
 
 extension AnnexTransportRegistry {

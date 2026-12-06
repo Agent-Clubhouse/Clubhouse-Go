@@ -21,8 +21,6 @@ struct ClubhouseGoApp: App {
                 // Hosted fixtures mount their own Root/AppRoot. A second live Root would
                 // compete for the process inbox; keep only SwiftUI's window ownership here.
                 Color.clear
-            } else if ProcessInfo.processInfo.arguments.contains("--deinit-probe") {
-                CompanionDeinitProbe()
             } else if ProcessInfo.processInfo.arguments.contains("--reading-opening-ui-testing") {
                 CompanionReadingOpeningFixture()
             } else if ProcessInfo.processInfo.arguments.contains("--reading-restore-ui-testing") {
@@ -82,7 +80,6 @@ struct ClubhouseGoApp: App {
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-external-dispatch-shortcut") {
             CompanionDispatcherLaunchInbox.shared.handleQuickAction(CompanionDispatcherLaunchInbox.quickActionType)
         }
-        CompanionShakeDiagnostics.install()
         #endif
         _ = AnnexDiagnosticSettings.shared
         AnnexTelemetry.shared.record(.appLaunch)

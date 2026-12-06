@@ -10,8 +10,8 @@ nonisolated enum CompanionAppUpdateText {
     }
 
     static let restart = "Restart now interrupts the listed working agents, then stops any that do not become idle. Stopped agents will not resume. Restart when idle waits up to 30 minutes and never interrupts agents. Agent conversations resume, not interrupted turns."
-    static let platform = "On Windows, the package downloads during installation; ready does not mean it is already on disk. A newer Clubhouse release published during installation may replace the reviewed version. On Linux, a local installer or elevation prompt may need an answer on the desktop."
-    static let pairing = "Remembered desktops reconnect with the same secure pairing after restart. Session-only pairings may need pairing again. A disconnect does not confirm installation."
+    static let platform = "On Windows, the package downloads during installation; ready does not mean it is already on disk. A newer Clubhouse release published during installation may replace the reviewed version. On Linux, a local installer or elevation prompt may need an answer on the computer."
+    static let pairing = "Remembered computers reconnect with the same secure pairing after restart. Session-only pairings may need pairing again. A disconnect does not confirm installation."
     static func indicator(_ update: AnnexAppUpdate, desktop: String) -> String {
         let status = switch update.state {
         case .ready: "Restart to update on \(desktop)"

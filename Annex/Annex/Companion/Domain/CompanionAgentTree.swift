@@ -33,8 +33,6 @@ struct CompanionAgentTree: Sendable, Equatable {
     var finishedQuick: [CompanionAgentTreeRow]
     var all: [CompanionAgentTreeRow] { active + sleeping + finishedQuick }
 
-    func isInSleepingFold(_ id: CompanionTarget) -> Bool { sleeping.contains { $0.id == id } }
-
     func visible(_ rows: [CompanionAgentTreeRow], collapsed: Set<CompanionTarget>) -> [CompanionAgentTreeRow] {
         var hiddenBelow: Int?
         return rows.filter { row in
