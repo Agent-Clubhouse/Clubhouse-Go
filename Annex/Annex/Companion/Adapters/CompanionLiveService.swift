@@ -249,8 +249,9 @@ import ClubhouseTransport
                 }
                 // A REST page must cover the state already observed when it began;
                 // later buffered deltas cannot repair a missing earlier prefix.
-                if projection.sessionID == previousSessionID, projection.lastSequence < previousSequence {
-                    throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
+                if projection.sessionID == previousSessionID, projection.lastSequence < previousSequence,
+                   let current = projections[target] {
+                    projection = current
                 }
                 // Live events received while HTTP was in flight are applied after its snapshot.
                 let buffered = buffers.removeValue(forKey: target) ?? []
@@ -1576,7 +1577,11 @@ import ClubhouseTransport
             if state != .connected {
                 streamDiagnostics.disconnect(hostID: hostID)
                 clearFullReviews(hostID: hostID)
-                if state != .connecting { invalidateProjectionReads(hostID: hostID) }
+                // The subscription's initial disconnected report may drain after
+                // connect has begun. It does not retire a read of this first session.
+                if state != .connecting, hosts[hostID]?.connection != .connecting {
+                    invalidateProjectionReads(hostID: hostID)
+                }
             }
             switch state {
             case .connected:
