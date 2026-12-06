@@ -645,6 +645,7 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
         guard ProcessInfo.processInfo.arguments.contains("--dispatcher-warmup-readiness") else { return }
         var row: [String: Any] = flags
         row["stage"] = stage
+        row["uptimeMS"] = CACurrentMediaTime() * 1_000
         guard var data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else { return }
         data.append(10)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("DispatcherWarmupReadiness.jsonl")

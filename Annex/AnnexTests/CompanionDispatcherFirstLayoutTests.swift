@@ -120,6 +120,29 @@ import SwiftUI
         XCTAssertNil(store.selection)
     }
 
+    func testLiveIdleWarmupFinishesWithoutAwaitingOrEscalatingTheWarmupTask() async throws {
+        let root = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = root; window.makeKeyAndVisible()
+        let owner = CompanionDispatcherPresentationOwner()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        let prepared = expectation(description: "Idle full-size layout completed before the first open")
+        let recorder = DispatcherInitialLayoutRecorder()
+        recorder.didLayout = { [weak recorder] in
+            recorder?.didLayout = nil
+            prepared.fulfill()
+        }
+        defer { recorder.didLayout = nil; window.isHidden = true; window.rootViewController = nil }
+        let content = AnyView(DispatcherInitialLayoutMarker(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea())
+        owner.update(content: AnyView(Color.clear), presented: false, reduceMotion: false,
+                     warmupContent: content, warmupKey: "cached-live-clock")
+        // Awaiting owner.warmup.value would boost its priority and conceal the actual idle scheduling path.
+        await fulfillment(of: [prepared], timeout: 3)
+        XCTAssertTrue(owner.hosting?.view.isHidden == true)
+        XCTAssertTrue(owner.anchor.accessibilityElementsHidden)
+        await owner.stop().value
+    }
+
     private func assertFirstLayout(reduceMotion: Bool) async throws {
         let root = UIViewController()
         root.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
@@ -150,6 +173,7 @@ import SwiftUI
 
 @MainActor private final class DispatcherInitialLayoutRecorder {
     var sizes: [CGSize] = []
+    var didLayout: (@MainActor () -> Void)?
     nonisolated deinit {}
 }
 
@@ -174,6 +198,7 @@ import SwiftUI
     override func layoutSubviews() {
         super.layoutSubviews()
         recorder.sizes.append(bounds.size)
+        recorder.didLayout?()
     }
     nonisolated deinit {}
 }
