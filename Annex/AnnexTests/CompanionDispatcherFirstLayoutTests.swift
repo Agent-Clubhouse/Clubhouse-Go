@@ -29,7 +29,7 @@ import SwiftUI
                      warmupContent: content, warmupKey: "cached-history")
         for _ in 0..<100 where clock.sleeperCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(clock.sleeperCount, 1)
-        clock.advance(by: .seconds(1))
+        clock.advance(by: .seconds(2))
         await owner.warmup?.value
         XCTAssertTrue(window.isKeyWindow, "The fixture must remain eligible when the idle deadline fires")
         let hosting = try XCTUnwrap(owner.hosting)
@@ -54,14 +54,79 @@ import SwiftUI
         await owner.stop().value
     }
 
+    func testCompletedWarmupSurvivesSuspendAndResumeWithoutAnotherAttempt() async throws {
+        let clock = ClubhouseGo.AnnexManualClock()
+        let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
+        let root = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+        let recorder = DispatcherInitialLayoutRecorder()
+        let cached = AnyView(DispatcherInitialLayoutMarker(recorder: recorder))
+        owner.update(content: AnyView(Color.clear), presented: false, reduceMotion: false,
+                     warmupContent: cached, warmupKey: "structure")
+        for _ in 0..<100 where clock.sleeperCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        clock.advance(by: .seconds(2)); await owner.warmup?.value
+        let hosting = try XCTUnwrap(owner.hosting)
+        let count = recorder.sizes.count
+        XCTAssertGreaterThan(count, 0)
+        owner.update(content: AnyView(Text("Unrelated inactive report")), presented: false, reduceMotion: false, active: false,
+                     warmupContent: cached, warmupKey: "structure")
+        owner.update(content: AnyView(Text("Unrelated active report")), presented: false, reduceMotion: false, active: true,
+                     warmupContent: cached, warmupKey: "structure")
+        await Task.yield()
+        XCTAssertNil(owner.warmup, "Foregrounding cannot repeat synchronous preparation")
+        XCTAssertEqual(clock.sleeperCount, 0)
+        XCTAssertTrue(owner.hosting === hosting)
+        XCTAssertEqual(recorder.sizes.count, count)
+        XCTAssertTrue(hosting.view.isHidden)
+        owner.update(content: cached, presented: true, reduceMotion: false)
+        owner.reconcile()
+        XCTAssertTrue(owner.hosting === hosting)
+        XCTAssertFalse(hosting.view.isHidden)
+        await owner.stop().value
+    }
+
+    func testVisibleDeceleratingScrollAbortsTheOneShotWarmup() async throws {
+        let clock = ClubhouseGo.AnnexManualClock()
+        let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
+        let root = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        let scrolling = DispatcherWarmupScrollView(frame: root.view.bounds)
+        root.view.addSubview(scrolling)
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+        let content = AnyView(Text("Cached"))
+        owner.update(content: content, presented: false, reduceMotion: false, warmupContent: content, warmupKey: "structure")
+        let task = owner.warmup
+        clock.advance(by: .seconds(2))
+        await task?.value
+        XCTAssertNil(owner.hosting, "Idle work must yield to visible scrolling")
+        scrolling.simulatingDeceleration = false
+        owner.update(content: content, presented: false, reduceMotion: false, warmupContent: content, warmupKey: "structure")
+        XCTAssertNil(owner.warmup, "Reports cannot repeatedly retry an aborted one-shot")
+        await owner.stop().value
+    }
+
     func testOpeningBeforeIdleWarmupCancelsItAndUsesTheLayoutFallback() async throws {
         let clock = ClubhouseGo.AnnexManualClock()
         let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
         let root = UIViewController()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         window.rootViewController = root; window.makeKeyAndVisible()
         owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible() }
         let content = AnyView(Text("Cached conversation"))
         owner.update(content: content, presented: false, reduceMotion: false,
                      warmupContent: content, warmupKey: "cached-history")
@@ -110,9 +175,12 @@ import SwiftUI
             CompanionConversationView(store: store, agent: agent, isVisible: false,
                 isPrewarming: true, readingBookmarkOverride: copy)
         })
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         window.rootViewController = controller; window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible() }
         controller.view.layoutIfNeeded()
         // Let the real mounted graph's tasks and reading layout run, not just its View initializer.
         try await Task.sleep(for: .milliseconds(300))
@@ -173,9 +241,12 @@ import SwiftUI
     private func assertFirstLayout(reduceMotion: Bool) async throws {
         let root = UIViewController()
         root.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let window = UIWindow(frame: root.view.bounds)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = root.view.bounds
         window.rootViewController = root; window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible() }
         let owner = CompanionDispatcherPresentationOwner()
         owner.anchor.frame = root.view.bounds
         root.view.addSubview(owner.anchor)
@@ -248,4 +319,10 @@ import SwiftUI
     func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws { XCTFail("No answer during warmup") }
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt { XCTFail("No spawn during warmup"); return .init(clientCommandID: request.clientCommandID) }
     func reconnect(hostID: String) async {}
+}
+
+@MainActor private final class DispatcherWarmupScrollView: UIScrollView {
+    var simulatingDeceleration = true
+    override var isDecelerating: Bool { simulatingDeceleration }
+    nonisolated deinit {}
 }
