@@ -31,7 +31,7 @@ import Testing
                                   continuesBlock: group.continuesBlock, blocks: group.blocks)
         }
         #expect(actual == expected)
-        #expect(try streamingBlockBytes(actual.flatMap(\.blocks)) == bytes(expected.flatMap(\.blocks)))
+        #expect(try streamingBlockBytes(actual.flatMap(\.blocks)) == streamingBlockBytes(expected.flatMap(\.blocks)))
     }
 
     @Test func boundedStructuredStreamsParseAtMostThreeTimesTheirFinalBytes() throws {
@@ -179,7 +179,7 @@ import Testing
             let actual = CompanionStreamWork.$record.withValue({ counter.record($0) }) {
                 cache.document(messageID: "live", text: prefix, streaming: true)
             }
-            #expect(try streamingBlockBytes(actual.blocks) == bytes(CompanionMarkdown.parse(prefix, streaming: true).blocks))
+            #expect(try streamingBlockBytes(actual.blocks) == streamingBlockBytes(CompanionMarkdown.parse(prefix, streaming: true).blocks))
             #expect(cache.storage.entries <= 2)
         }
         #expect(counter.snapshot.parsed <= 3 * source.utf8.count)

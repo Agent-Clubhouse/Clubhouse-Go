@@ -57,14 +57,16 @@ import Testing
         var message = CompanionMessage(id: "same", role: .assistant, text: "é", isStreaming: true)
         let old = CompanionDeferredMarkdown.Input(id: "same", message: message)
         queue.submit([old], sequence: 1)
-        let first = try #require(queue.renderNext(at: .zero))
+        let firstRender = queue.renderNext(at: .zero)
+        let first = try #require(firstRender)
         message.text = "e\u{301}"
         let next = CompanionDeferredMarkdown.Input(id: "same", message: message)
         #expect(old.key.source.generation != next.key.source.generation)
         queue.submit([next], sequence: 3)
         #expect(queue.snapshots.isEmpty)
         queue.submit([old], sequence: 2)
-        let second = try #require(queue.renderNext(at: .seconds(1)))
+        let secondRender = queue.renderNext(at: .seconds(1))
+        let second = try #require(secondRender)
         #expect(second.key == next.key)
         #expect(second.text.utf8.elementsEqual(message.text.utf8))
         try check(first); try check(second)
@@ -78,23 +80,27 @@ import Testing
         var queue = CompanionDeferredMarkdown.Queue(budget: budget)
         var message = CompanionMessage(id: "debt", role: .assistant, text: "```\n" + String(repeating: "code\n", count: 150), isStreaming: true)
         queue.submit([.init(id: message.id, message: message)], sequence: 1)
-        let first = try #require(queue.renderNext(at: .zero))
+        let firstRender = queue.renderNext(at: .zero)
+        let first = try #require(firstRender)
         try check(first)
         for sequence in 2...100 {
             message.appendStreamingText(" more")
             queue.submit([.init(id: message.id, message: message)], sequence: UInt64(sequence))
-            #expect(queue.renderNext(at: .zero) == nil)
+            let deferred = queue.renderNext(at: .zero)
+            #expect(deferred == nil)
         }
         let delay = try #require(queue.delay(at: .zero))
         #expect(delay >= .milliseconds(50))
-        let latest = try #require(queue.renderNext(at: delay))
+        let latestRender = queue.renderNext(at: delay)
+        let latest = try #require(latestRender)
         #expect(latest.key.source == message.streamRevision)
         #expect(latest.text.utf8.elementsEqual(message.text.utf8))
         try check(latest)
         #expect(queue.delay(at: delay) == nil)
         // Repeating a view submission performs no parse and consumes no new time/budget.
         queue.submit([.init(id: message.id, message: message)], sequence: 101)
-        #expect(queue.renderNext(at: delay) == nil)
+        let repeated = queue.renderNext(at: delay)
+        #expect(repeated == nil)
     }
 
     @Test func timelineUsesOnlyMatchingSnapshotsAndKeepsRespondingUntilTheFinalParse() throws {
@@ -106,14 +112,16 @@ import Testing
         #expect(placeholder.id == id && placeholder.blocks.isEmpty)
         var queue = CompanionDeferredMarkdown.Queue()
         queue.submit([.init(id: id, message: message)], sequence: 1)
-        _ = try #require(queue.renderNext(at: .zero))
+        let initialRender = queue.renderNext(at: .zero)
+        _ = try #require(initialRender)
         message.appendStreamingText(" two"); message.isStreaming = false
         let finalRows: [CompanionTimelineRow] = [.item(.message(message))]
         let waiting = CompanionTimelineWindow(rows: finalRows, limit: 10, deferred: queue.presentation)
         guard case .slice(_, let oldSlice) = waiting.entries.last else { Issue.record("Missing previous prefix"); return }
         #expect(oldSlice.awaitingUpdate)
         queue.submit([.init(id: id, message: message)], sequence: 2)
-        _ = try #require(queue.renderNext(at: .seconds(1)))
+        let finalRender = queue.renderNext(at: .seconds(1))
+        _ = try #require(finalRender)
         let finished = CompanionTimelineWindow(rows: finalRows, limit: 10, deferred: queue.presentation)
         guard case .slice(_, let finalSlice) = finished.entries.last else { Issue.record("Missing final row"); return }
         #expect(!finalSlice.awaitingUpdate)
@@ -130,7 +138,8 @@ import Testing
         let finalReplacement = CompanionTimelineWindow(rows: [.item(.message(message))], limit: 10, deferred: queue.presentation)
         guard case .slice(_, let replacementPending) = finalReplacement.entries.first else { Issue.record("Missing final pending row"); return }
         #expect(replacementPending.blocks.isEmpty && replacementPending.awaitingUpdate)
-        _ = try #require(queue.renderNext(at: .seconds(2)))
+        let replacementRender = queue.renderNext(at: .seconds(2))
+        _ = try #require(replacementRender)
         let done = CompanionTimelineWindow(rows: [.item(.message(message))], limit: 10, deferred: queue.presentation)
         guard case .slice(_, let replacedFinal) = done.entries.last else { Issue.record("Missing replaced final"); return }
         #expect(!replacedFinal.awaitingUpdate)
@@ -193,7 +202,8 @@ import Testing
         }
         session.submit([finalInput], sequence: 103)
         var closed = await session.updates().makeAsyncIterator()
-        #expect(await closed.next() == nil)
+        let closedResult = await closed.next()
+        #expect(closedResult == nil)
     }
 
     private func check(_ snapshot: CompanionDeferredMarkdown.Snapshot) throws {
