@@ -16,10 +16,12 @@ nonisolated final class CompanionStreamRenderIntent: @unchecked Sendable {
 
     // The UI serializes complete begin/reserve/end frames. This is non-observable
     // cache storage: registering intent during row preparation publishes no view state.
-    func beginFrame(scope: Scope) {
+    @discardableResult
+    func beginFrame(scope: Scope, receipt: CompanionDeferredMarkdown.ScopedPresentation = .init()) -> CompanionDeferredMarkdown.Presentation {
         lock.withLock {
             if self.scope != scope { registered = []; self.scope = scope }
             inputs = [:]; order = []
+            return receipt.forScope(scope)
         }
     }
 

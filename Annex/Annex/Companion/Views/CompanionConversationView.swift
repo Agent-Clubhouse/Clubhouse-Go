@@ -711,7 +711,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     #endif
     /// How many of the newest timeline entries are laid out; Show earlier messages adds a page.
     @State private var shownEntries = CompanionTimelineWindow.pageSize
-    @State private var renderedSnapshots = CompanionDeferredMarkdown.Presentation()
+    @State private var renderedSnapshots = CompanionDeferredMarkdown.ScopedPresentation()
     @State private var renderIntent = CompanionStreamRenderIntent()
 
     init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, isVisibilityManaged: Bool,
@@ -770,9 +770,9 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         let rows = store.timelineRows(for: target)
         let viewport = readingViewport
         let renderScope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)
-        let _ = renderIntent.beginFrame(scope: renderScope)
-        let window = openingWindowStartID.flatMap { CompanionTimelineWindow(rows: rows, startingAt: $0, deferred: renderedSnapshots, intent: renderIntent) }
-            ?? CompanionTimelineWindow(rows: rows, limit: shownEntries, retaining: followLatest ? nil : readingBookmark.position.entryID, deferred: renderedSnapshots, intent: renderIntent)
+        let renderPresentation = renderIntent.beginFrame(scope: renderScope, receipt: renderedSnapshots)
+        let window = openingWindowStartID.flatMap { CompanionTimelineWindow(rows: rows, startingAt: $0, deferred: renderPresentation, intent: renderIntent) }
+            ?? CompanionTimelineWindow(rows: rows, limit: shownEntries, retaining: followLatest ? nil : readingBookmark.position.entryID, deferred: renderPresentation, intent: renderIntent)
         let renderInputs = renderIntent.endFrame()
         let entries = window.entries
         let stops = CompanionAssistantNavigation.targets(in: entries)

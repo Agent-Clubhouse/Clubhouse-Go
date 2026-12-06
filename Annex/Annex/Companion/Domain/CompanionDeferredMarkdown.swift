@@ -31,6 +31,15 @@ nonisolated enum CompanionDeferredMarkdown {
         var requestedIDs: Set<String> = []
     }
 
+    /// UI receipts carry the scope of the worker that produced them. An empty new
+    /// worker need not publish anything to retire a previous session's receipt.
+    struct ScopedPresentation: Sendable, Equatable {
+        var scope: CompanionStreamRenderIntent.Scope?
+        var value: Presentation = .init()
+
+        func forScope(_ scope: CompanionStreamRenderIntent.Scope) -> Presentation { value }
+    }
+
     /// Single-owner queue, shared by deterministic work tests and the asynchronous UI driver.
     /// The synchronous cache remains available for archives and exact parser-oracle tests.
     struct Queue {

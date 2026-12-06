@@ -350,6 +350,46 @@ import ClubhouseTransport
         _ = intent.endFrame()
     }
 
+    @Test @MainActor func newSessionFinalSettlesWithOnlyThePreviousSessionsRequestedPresentation() throws {
+        let id = "message:session-reuse"
+        let target = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let s1 = CompanionStreamRenderIntent.Scope(target: target, sessionID: "S1")
+        let s2 = CompanionStreamRenderIntent.Scope(target: target, sessionID: "S2")
+        let intent = CompanionStreamRenderIntent()
+        let first = CompanionMessage(id: "session-reuse", role: .assistant, text: "S1 partial", isStreaming: true)
+        let final = CompanionMessage(id: "session-reuse", role: .assistant, text: "S2 **complete** reply.", isStreaming: false)
+        #expect(first.streamRevision.generation != final.streamRevision.generation)
+        intent.beginFrame(scope: s1)
+        _ = CompanionTimelineWindow(rows: [.item(.message(first))], limit: 10, deferred: .init(), intent: intent)
+        let firstRequests = intent.endFrame()
+        var oldWorker = CompanionDeferredMarkdown.Queue()
+        oldWorker.submit(firstRequests, sequence: 1)
+        #expect(oldWorker.presentation.requestedIDs.contains(id))
+        // Carry the REAL requested presentation into S2. No S2 input is streaming,
+        // and its empty worker never publishes an update. The binding remains S1.
+        let unchangedBinding = CompanionDeferredMarkdown.ScopedPresentation(scope: s1, value: oldWorker.presentation)
+        for _ in 0..<2 {
+            let consumed = intent.beginFrame(scope: s2, receipt: unchangedBinding)
+            let window = CompanionTimelineWindow(rows: [.item(.message(final))], limit: 10, deferred: consumed, intent: intent)
+            let requests = intent.endFrame()
+            #expect(consumed.requestedIDs.isEmpty && consumed.snapshots.isEmpty)
+            #expect(requests.isEmpty)
+            guard case .slice(_, let settled) = window.entries.last else { Issue.record("Missing S2 final row"); return }
+            #expect(!settled.awaitingUpdate)
+            #expect(settled.blocks == CompanionMarkdown.parse(final.text).blocks)
+            #expect(try streamingBlockBytes(settled.blocks) == streamingBlockBytes(CompanionMarkdown.parse(final.text).blocks))
+        }
+        // A late S1 publication is also fenced even if it contains a parsed snapshot.
+        let oldRender = oldWorker.renderNext(at: .zero)
+        _ = try #require(oldRender)
+        let late = CompanionDeferredMarkdown.ScopedPresentation(scope: s1, value: oldWorker.presentation)
+        let consumed = intent.beginFrame(scope: s2, receipt: late)
+        let window = CompanionTimelineWindow(rows: [.item(.message(final))], limit: 10, deferred: consumed, intent: intent)
+        #expect(intent.endFrame().isEmpty)
+        guard case .slice(_, let settled) = window.entries.last else { Issue.record("Missing S2 after late S1"); return }
+        #expect(!settled.awaitingUpdate && settled.blocks == CompanionMarkdown.parse(final.text).blocks)
+    }
+
     private func check(_ snapshot: CompanionDeferredMarkdown.Snapshot) throws {
         let full = CompanionMarkdown.parse(snapshot.text, streaming: snapshot.key.streaming)
         let groups = CompanionMessageSlices.split(full.blocks, budget: CompanionMessageSlices.defaultBudget)

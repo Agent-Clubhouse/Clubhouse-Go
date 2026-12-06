@@ -6,7 +6,7 @@ import SwiftUI
 struct CompanionStreamingTimelineRender: ViewModifier {
     let scope: CompanionStreamRenderIntent.Scope
     let inputs: [CompanionDeferredMarkdown.Input]
-    @Binding var snapshots: CompanionDeferredMarkdown.Presentation
+    @Binding var snapshots: CompanionDeferredMarkdown.ScopedPresentation
     @State private var session: CompanionStreamRenderSession?
     @State private var latestInputs: [CompanionDeferredMarkdown.Input]?
     @State private var latestScope: CompanionStreamRenderIntent.Scope?
@@ -32,7 +32,7 @@ struct CompanionStreamingTimelineRender: ViewModifier {
                 local.submit(latestScope == scope ? latestInputs ?? inputs : inputs, sequence: sequence)
                 for await update in updates {
                     guard !Task.isCancelled else { break }
-                    snapshots = update
+                    snapshots = .init(scope: scope, value: update)
                 }
                 await local.close()
                 if session === local { session = nil }
