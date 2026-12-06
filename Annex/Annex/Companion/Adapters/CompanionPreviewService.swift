@@ -164,15 +164,6 @@ import ClubhouseTransport
                 let hostID = hosts[1].id
                 hosts[1].dispatcher?.agent?.id.hostID = hostID
                 #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
-                    hosts[0].dispatcherSettings?.models.byHand = true
-                    hosts[0].dispatcherSettings?.behavior.setsModels = false
-                    hosts[0].dispatcherSettings?.behavior.note = "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in."
-                    hosts[0].dispatcherSettings?.behavior.choices = [
-                        .init(id: "light", label: "Light", description: "Doesn’t check in on its own. Keeps usage low."),
-                        .init(id: "standard", label: "Standard", description: "Checks in on your agents occasionally."),
-                        .init(id: "thorough", label: "Thorough", description: "Checks in on your agents frequently.")]
-                }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-named-dispatchers") {
                     hosts[0].dispatcher?.agent?.name = "Navi"
                     hosts[1].dispatcher?.agent?.name = "Echo"
@@ -186,6 +177,15 @@ import ClubhouseTransport
                 #endif
             }
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
+                hosts[0].dispatcherSettings?.models.byHand = true
+                hosts[0].dispatcherSettings?.behavior.setsModels = false
+                hosts[0].dispatcherSettings?.behavior.note = "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in."
+                hosts[0].dispatcherSettings?.behavior.choices = [
+                    .init(id: "light", label: "Light", description: "Doesn’t check in on its own. Keeps usage low."),
+                    .init(id: "standard", label: "Standard", description: "Checks in on your agents occasionally."),
+                    .init(id: "thorough", label: "Thorough", description: "Checks in on your agents frequently.")]
+            }
             // Exercise the real cross-agent banner when the other desktop has no Dispatcher.
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-laptop-needs-you") {
                 for project in hosts[0].projects.indices {

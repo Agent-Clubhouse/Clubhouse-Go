@@ -159,8 +159,12 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
                     .accessibilityValue(replies.isEmpty ? "" : "New replies")
                     .accessibilityIdentifier("dispatcher-desktop-switcher")
                 } else {
-                    // Home's own Settings control.
-                    settingsButton.companionToolbarSecondary()
+                    // Home's own Settings control, matching the collapsed switcher's 44pt toolbar footprint.
+                    settingsButton
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .companionToolbarSecondary()
                 }
             }
         }

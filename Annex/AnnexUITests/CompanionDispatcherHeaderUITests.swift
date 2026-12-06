@@ -42,7 +42,8 @@ import XCTest
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", draft), timeout: 5))
         let button = requireHeaderButton(app)
         capture(app, "Agent header before opening Dispatcher")
-        waitAndTap(button, until: app.buttons["dispatcher-desktop-preview-studio"])
+        waitAndTap(button, until: app.buttons["companion-dispatcher-close"])
+        XCTAssertTrue(app.navigationBars["Dispatcher"].waitForExistence(timeout: 5))
         XCTAssertTrue(composer.isHittable, "The Dispatcher composer is reachable after one tap")
         XCTAssertNotEqual(composer.value as? String, draft, "The agent draft must not become a Dispatcher draft")
         XCTAssertFalse(app.buttons["companion-chat-dispatcher"].exists, "The Dispatcher does not link to itself")
@@ -56,7 +57,7 @@ import XCTest
         let app = openAgent(["--companion-preview-dispatcher", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         let button = requireHeaderButton(app)
         capture(app, "Agent header Dispatcher target at AX XXXL")
-        waitAndTap(button, until: app.buttons["dispatcher-desktop-preview-studio"])
+        waitAndTap(button, until: app.buttons["companion-dispatcher-close"])
         XCTAssertTrue(element(app, "companion-composer").isHittable)
     }
 
@@ -70,21 +71,24 @@ import XCTest
         let laptopAgent = element(app, "agent-preview-laptop-river")
         XCTAssertTrue(scrollUntilExists(laptopAgent, in: app) && scrollTo(laptopAgent, in: app))
         waitAndTap(laptopAgent, until: app.buttons["companion-chat-dispatcher"])
-        waitAndTap(requireHeaderButton(app), until: app.buttons["dispatcher-desktop-preview-laptop"])
-        XCTAssertTrue(app.buttons["dispatcher-desktop-preview-laptop"].isSelected)
+        waitAndTap(requireHeaderButton(app), until: app.buttons["companion-dispatcher-close"])
+        let laptop = app.buttons["dispatcher-desktop-preview-laptop"]
+        XCTAssertTrue(laptop.waitForExistence(timeout: 5))
+        XCTAssertTrue(laptop.wait(for: \.isSelected, toEqual: true, timeout: 5))
         XCTAssertTrue(app.navigationBars["Echo"].exists)
         capture(app, "Laptop agent opens Laptop Dispatcher")
     }
 
     private func pushedAgentReturnsToDispatcher(_ extra: [String], context: String) {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch"] + extra, attempts: 1)
-        XCTAssertTrue(app.buttons["dispatcher-desktop-preview-studio"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["companion-dispatcher-close"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Dispatcher"].waitForExistence(timeout: 5))
         // The real cross-agent needs-you banner pushes its chat on the Dispatcher's navigation stack.
         waitAndTap(app.buttons["View River"], until: app.buttons["companion-chat-dispatcher"])
         XCTAssertTrue(app.buttons["companion-chat-header"].label.contains(context))
-        waitAndTap(requireHeaderButton(app), until: app.buttons["dispatcher-desktop-preview-studio"])
+        waitAndTap(requireHeaderButton(app), until: app.navigationBars["Dispatcher"])
         XCTAssertFalse(app.buttons["companion-chat-dispatcher"].exists, "The stale pushed chat must be removed")
-        XCTAssertTrue(app.buttons["dispatcher-desktop-preview-studio"].isSelected)
+        XCTAssertTrue(app.buttons["companion-dispatcher-close"].isHittable)
         XCTAssertTrue(element(app, "companion-composer").isHittable)
         capture(app, "Header returns from pushed " + context + " chat")
     }

@@ -17,7 +17,8 @@ import XCTest
                      "--companion-chat-controls-se-width", "--companion-sample-images", "--companion-preview-input-controls"]
         if largest { flags += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         if dispatcher {
-            flags += ["--companion-preview-dispatcher", "--companion-preview-dispatcher-settings", "--companion-preview-start-dispatch"]
+            flags += ["--companion-preview-dispatcher", "--companion-preview-dispatcher-chrome",
+                      "--companion-preview-dispatcher-settings", "--companion-preview-start-dispatch"]
             if byHand { flags += ["--companion-preview-dispatcher-models-by-hand"] }
         } else { flags += ["--companion-preview-working-composer", "--companion-preview-assistive-keyboard"] }
         let app = launchApp(flags + arguments, attempts: 1)

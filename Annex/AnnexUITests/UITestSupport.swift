@@ -20,11 +20,29 @@ class ReliableUITestCase: XCTestCase {
         if close.exists { waitAndTap(close, untilGone: close) }
     }
 
+    /// Native `Tab(..., role: .search)` can drop `.accessibilityIdentifier` when inserted dynamically on iOS 26.
+    func companionDispatcherLauncher(in app: XCUIApplication) -> XCUIElement {
+        let scope = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.buttons : app.buttons
+        return scope.matching(NSPredicate(
+            format: "identifier == %@ OR (identifier != %@ AND (label == %@ OR label BEGINSWITH %@))",
+            "companion-dispatcher-launch", "companion-chat-dispatcher", "Dispatcher", "Dispatcher, "
+        )).firstMatch
+    }
+
+    /// Expanding a minimized iOS 26 tab bar reveals ordinary tabs (such as Search) after scrolling.
+    func expandCollapsedTabBarIfNeeded(in app: XCUIApplication) {
+        guard app.tabBars.firstMatch.exists else { return }
+        if let collapsed = app.tabBars.buttons.allElementsBoundByIndex.first(where: { ($0.value as? String) == "Collapsed" && $0.isHittable }) {
+            collapsed.tap()
+        }
+    }
+
     func selectCompanionRootTab(_ title: String, in app: XCUIApplication) {
         let dispatcher = title == "Dispatch" || title == "Dispatcher"
         if dispatcher && app.buttons["companion-dispatcher-close"].exists { return }
         closeCompanionDispatcherIfPresented(in: app)
-        let button = dispatcher ? app.buttons["companion-dispatcher-launch"]
+        if !dispatcher { expandCollapsedTabBarIfNeeded(in: app) }
+        let button = dispatcher ? companionDispatcherLauncher(in: app)
             : app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 10))
         XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 5))
