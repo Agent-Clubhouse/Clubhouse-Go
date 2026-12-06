@@ -3,6 +3,7 @@ import SwiftUI
 /// Shared by the chat presenter and hosted lifecycle proofs; reads retain no source after completion.
 @MainActor enum CompanionHTMLThumbnailRequestPipeline {
     static func load(reference: CompanionContentReference, dark: Bool, scope: AnyHashable?,
+                     revision: Int? = nil,
                      state: Binding<CompanionHTMLThumbnailState>,
                      isCurrent: @MainActor () -> Bool,
                      read: @MainActor () async -> CompanionContent?,

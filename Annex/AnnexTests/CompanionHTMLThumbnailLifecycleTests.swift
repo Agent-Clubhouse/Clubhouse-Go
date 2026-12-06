@@ -5,6 +5,33 @@ import WebKit
 @testable import ClubhouseGo
 
 @MainActor final class CompanionHTMLThumbnailLifecycleTests: XCTestCase {
+    func testStaleTaskCannotAcquireAfterScopeActivationOrCompletion() async {
+        for activating in [true, false] {
+            var state = CompanionHTMLThumbnailState()
+            if !activating { state.activate("fixture") }
+            let staleRevision = state.revision
+            if activating { state.activate("fixture") }
+            else { state.invalidate(["unrelated.html:false"]) }
+            let binding = Binding(get: { state }, set: { state = $0 })
+            var reads = 0
+            var renders = 0
+            func request(_ revision: Int) async -> Data? {
+                await CompanionHTMLThumbnailRequestPipeline.load(reference: .file("visible.html"), dark: false,
+                    scope: "fixture", revision: revision, state: binding, isCurrent: { true }, read: {
+                        reads += 1
+                        return CompanionContent(kind: "text", name: "visible.html", mimeType: "text/html", text: "<p>Visible</p>")
+                    }, render: { _, _, _ in renders += 1; return Data([7]) })
+            }
+            let stale = await request(staleRevision)
+            XCTAssertNil(stale, "A task captured before the revision changed must not acquire current ownership")
+            XCTAssertEqual(reads, 0, "A stale task must not read before its replacement starts")
+            XCTAssertEqual(renders, 0, "A stale task must not render before its replacement starts")
+            let current = await request(state.revision)
+            XCTAssertEqual(current, Data([7]), "The current visible task must acquire and publish without a manual restart")
+            XCTAssertEqual(reads, 1)
+            XCTAssertEqual(renders, 1)
+        }
+    }
     func testUnrelatedCompletionDoesNotStrandHeldReadOnVisibleCard() async throws {
         try await twoCards(holdRender: false)
     }
