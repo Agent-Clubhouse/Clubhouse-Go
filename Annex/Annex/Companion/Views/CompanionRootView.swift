@@ -161,15 +161,21 @@ struct CompanionRootView: View {
             mirrorSelection()
         }
         .onChange(of: store.hosts) { previous, hosts in
-            navigation.update(hosts: hosts)
-            let removedHost = !Set(previous.map(\.id)).isSubset(of: Set(hosts.map(\.id)))
-            if removedHost || hosts.contains(where: { $0.dispatcher != nil || $0.connection.canOperate }) {
-                preferences.dispatcherDesktops = navigation.dispatcherDesktops
-                if !hosts.isEmpty, preferences.lastDispatcherHostID != navigation.dispatcherHostID { preferences.lastDispatcherHostID = navigation.dispatcherHostID }
-            }
-            mirrorSelection()
-            handleDispatcherLaunch()
+            updateNavigation(previous: previous, hosts: hosts)
         }
+    }
+
+    private func updateNavigation(previous: [CompanionHost], hosts: [CompanionHost]) {
+        navigation.update(hosts: hosts)
+        let previousIDs = Set(previous.map(\.id))
+        let currentIDs = Set(hosts.map(\.id))
+        let removedHost = !previousIDs.isSubset(of: currentIDs)
+        if removedHost || hosts.contains(where: { $0.dispatcher != nil || $0.connection.canOperate }) {
+            preferences.dispatcherDesktops = navigation.dispatcherDesktops
+            if !hosts.isEmpty, preferences.lastDispatcherHostID != navigation.dispatcherHostID { preferences.lastDispatcherHostID = navigation.dispatcherHostID }
+        }
+        mirrorSelection()
+        handleDispatcherLaunch()
     }
 
     /// Home's root, built apart from the tab view's `body` so that expression stays cheap to type-check.
