@@ -197,7 +197,7 @@ struct CompanionChatControlsBar: View, Equatable {
                     if let notice = context.notice { Text(notice) }
                 }
             } else if contextLoading { Text("Loading saved context…") }
-            else if contextError == nil { Text("No saved context setting reported by this desktop.") }
+            else if contextError == nil { Text("No saved context setting reported by this computer.") }
             if let context = controls.context {
                 Section(sleeping ? "Last reported session" : "Current session") {
                     if let tokens = context.effectiveTokens { Text("Effective context: \(tokens.formatted()) tokens") }
@@ -349,7 +349,7 @@ struct CompanionChatControlsBar: View, Equatable {
                     }
                 }
             } else if behaviorLoading { Text("Loading Dispatcher behavior…") }
-            else if behaviorError == nil { Text("Dispatcher behavior is not reported by this desktop.") }
+            else if behaviorError == nil { Text("Dispatcher behavior is not reported by this computer.") }
             if let behaviorError {
                 Section {
                     Text(behaviorError)

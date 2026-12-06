@@ -763,7 +763,7 @@ struct CompanionApprovalActions: View {
         } message: { option in
             Text(option.kind == .allowSession
                  ? "The agent won't ask again for \(option.scope ?? "this") until the session ends."
-                 : "The agent won't ask again for \(option.scope ?? "this"). You can change this on your desktop.")
+                 : "The agent won't ask again for \(option.scope ?? "this"). You can change this on your computer.")
         }
     }
     private var primaryOptions: [CompanionApprovalOption] {
@@ -786,7 +786,7 @@ struct CompanionApprovalActions: View {
             }
         }
         if approval.options.isEmpty {
-            Text("Review this request on desktop.").font(.caption).foregroundStyle(.secondary)
+            Text("Review this request on computer.").font(.caption).foregroundStyle(.secondary)
         }
         let additional = approval.options.filter { !primaryOptions.contains($0) }
         if compact, !additional.isEmpty {
@@ -795,7 +795,7 @@ struct CompanionApprovalActions: View {
                     if option.isAnswerable(persistentApprovals: persistentApprovals) {
                         Button(option.label) { choose(option) }.disabled(option.allows && !canAllow)
                     } else {
-                        Text("\(option.label) — choose on desktop")
+                        Text("\(option.label) — choose on computer")
                     }
                 }
             }
@@ -839,9 +839,9 @@ struct CompanionApprovalActions: View {
                     }
                     .foregroundStyle(.secondary)
                     .accessibilityElement(children: .combine)
-                    .accessibilityHint("Choose this on your desktop")
+                    .accessibilityHint("Choose this on your computer")
                 }
-                Text("Choose this on your desktop").font(.caption).foregroundStyle(.secondary)
+                Text("Choose this on your computer").font(.caption).foregroundStyle(.secondary)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("companion-approval-persistent")

@@ -18,7 +18,7 @@ enum CompanionImageProcessor {
             switch self {
             case .unreadable: "That image couldn't be read."
             case .tooLarge: "That image is too large to send, even after shrinking it."
-            case .unsupported: "The desktop can't take images in this format."
+            case .unsupported: "The computer can't take images in this format."
             }
         }
     }

@@ -71,7 +71,7 @@ struct CompanionChangesView: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text(parts.joined(separator: " · ")).font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
             if changes.hasConflicts {
-                Label("Merge conflicts. Resolve them on your desktop.", systemImage: "exclamationmark.triangle.fill")
+                Label("Merge conflicts. Resolve them on your computer.", systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline).foregroundStyle(Color(palette.warning))
             }
         }

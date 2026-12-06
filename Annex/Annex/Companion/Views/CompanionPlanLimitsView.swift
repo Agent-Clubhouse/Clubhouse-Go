@@ -29,7 +29,7 @@ struct CompanionPlanLimitsView: View {
     var body: some View {
         List {
             if groups.isEmpty {
-                Text("No desktops paired.").foregroundStyle(.secondary)
+                Text("No computers paired.").foregroundStyle(.secondary)
             }
             ForEach(groups) { group in
                 Section {
@@ -78,7 +78,7 @@ private struct CompanionPlanLimitsMachine: View {
                 Text(error).foregroundStyle(.red).accessibilityIdentifier("plan-limits-error-\(group.id)")
             }
             if let page = reading?.settings {
-                if providerIDs(in: page).isEmpty { Text("No connected providers reported by this desktop.").foregroundStyle(.secondary) }
+                if providerIDs(in: page).isEmpty { Text("No connected providers reported by this computer.").foregroundStyle(.secondary) }
                 ForEach(providerIDs(in: page), id: \.self) { id in
                     VStack(alignment: .leading, spacing: 8) {
                         // The desktop catalog supplies displayName/shortName; routing-only IDs have no label in v1.
@@ -126,7 +126,7 @@ struct CompanionAgentPlanLimitsSection: View {
                     if let unavailable = group.unavailableText { Text(unavailable).foregroundStyle(.secondary) }
                 }
             } else {
-                Text("Desktop unavailable. Reported values may be out of date.").foregroundStyle(.secondary)
+                Text("Computer unavailable. Reported values may be out of date.").foregroundStyle(.secondary)
                     .accessibilityIdentifier("companion-context-desktop-unavailable")
             }
         } header: {

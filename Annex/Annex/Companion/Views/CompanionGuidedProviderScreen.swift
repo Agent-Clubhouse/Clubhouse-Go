@@ -37,7 +37,7 @@ private struct CompanionGuidedProviderForm: View {
         Form {
             Section {
                 LabeledContent("Agent", value: store.agent(for: target)?.name ?? settings.name.value)
-                LabeledContent("Desktop", value: store.host(for: target)?.name ?? "Desktop")
+                LabeledContent("Computer", value: store.host(for: target)?.name ?? "Computer")
                 LabeledContent("Last reported agent state", value: reportedState)
                     .accessibilityIdentifier("provider-reported-state")
                 LabeledContent("Requested runtime (last reported)", value: settings.runtime.value == "default" ? "Provider default" : settings.runtime.value.capitalized)
@@ -47,10 +47,10 @@ private struct CompanionGuidedProviderForm: View {
                 LabeledContent("Last loaded saved model", value: savedModelSummary)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("provider-saved-model")
-                LabeledContent("Saved effort", value: "Not reported by this host")
+                LabeledContent("Saved effort", value: "Not reported by this computer")
                 LabeledContent("Last reported session model", value: reportedSessionModel)
                 LabeledContent("Last reported session effort", value: reportedSessionEffort)
-                Text("Choosing checks a proposal. Apply saves it on the desktop. Starting a session is separate.")
+                Text("Choosing checks a proposal. Apply saves it on the computer. Starting a session is separate.")
                 if store.agent(for: target)?.isSleepingOnDesktop != true || store.sleepRequests.contains(target) {
                     Text("Sleep the agent before choosing and applying a provider.")
                     CompanionSleepControl(store: store, target: target)
@@ -65,10 +65,10 @@ private struct CompanionGuidedProviderForm: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("provider-proposed-value")
                 if let saved = flow.savedProvider {
-                    Text("Last Apply receipt: \(name(saved)) saved on the desktop. No session was started by Apply.")
+                    Text("Last Apply receipt: \(name(saved)) saved on the computer. No session was started by Apply.")
                         .accessibilityIdentifier("provider-saved")
                     if let reported = flow.preview?.outcome.savedProvider, reported != saved {
-                        Text("The desktop now reports \(name(reported)) saved. Choose a provider again to review a new change.")
+                        Text("The computer now reports \(name(reported)) saved. Choose a provider again to review a new change.")
                             .accessibilityIdentifier("provider-saved-changed")
                     }
                     Button("Start new session") {
@@ -78,7 +78,7 @@ private struct CompanionGuidedProviderForm: View {
                     }
                     .disabled(!flow.canStart || !preservesRequestedRuntime)
                     .accessibilityIdentifier("provider-start-new")
-                    Text("Start requires a fresh matching desktop check and a separate confirmation.")
+                    Text("Start requires a fresh matching computer check and a separate confirmation.")
                 }
             }
             .id("provider-review")
@@ -95,7 +95,7 @@ private struct CompanionGuidedProviderForm: View {
                                 if flow.selectedProvider == provider.id { Image(systemName: "checkmark") }
                             }
                             if !provider.available {
-                                Text(provider.unavailableReason ?? "Unavailable on this desktop").font(.caption)
+                                Text(provider.unavailableReason ?? "Unavailable on this computer").font(.caption)
                             }
                         }
                     }
@@ -104,7 +104,7 @@ private struct CompanionGuidedProviderForm: View {
                     .accessibilityAddTraits(flow.selectedProvider == provider.id ? .isSelected : [])
                 }
             }
-            if flow.busy { Section { ProgressView("Checking with desktop…") } }
+            if flow.busy { Section { ProgressView("Checking with computer…") } }
             if let error = flow.error {
                 Section { Text(error).foregroundStyle(.red).accessibilityIdentifier("provider-flow-error") }
             }
@@ -136,7 +136,7 @@ private struct CompanionGuidedProviderForm: View {
             }
             Section {
                 Text("Resume is unavailable in this flow, including when keeping the same provider. Starting new creates a fresh native session.")
-                Text("CLI availability only checks this desktop's local installation. Sign-in, configuration and remaining quota are not verified.")
+                Text("CLI availability only checks this computer's local installation. Sign-in, configuration and remaining quota are not verified.")
             }
         }
         .accessibilityIdentifier("provider-flow")
@@ -151,7 +151,7 @@ private struct CompanionGuidedProviderForm: View {
             }
             Button("Cancel", role: .cancel) { CompanionUIActions.record(.cancel, on: .providerSettings) }
         } message: {
-            Text("Start \(store.agent(for: target)?.name ?? "this agent") with \(name(flow.savedProvider ?? "")) on \(store.host(for: target)?.name ?? "the desktop")? This can use provider quota. Previous native context is not transferred.")
+            Text("Start \(store.agent(for: target)?.name ?? "this agent") with \(name(flow.savedProvider ?? "")) on \(store.host(for: target)?.name ?? "the computer")? This can use provider quota. Previous native context is not transferred.")
         }
     }
 
@@ -205,20 +205,20 @@ private struct CompanionGuidedProviderForm: View {
 
     private var applyReason: String {
         guard store.host(for: target)?.connection.canOperate == true else {
-            return "Reconnect to the desktop, then refresh the proposal. Saved values and agent state above are last reported."
+            return "Reconnect to the computer, then refresh the proposal. Saved values and agent state above are last reported."
         }
-        guard store.host(for: target)?.canControlProvider == true else { return "This desktop does not offer provider Apply for this agent." }
+        guard store.host(for: target)?.canControlProvider == true else { return "This computer does not offer provider Apply for this agent." }
         guard store.agent(for: target)?.isSleepingOnDesktop == true, !store.sleepRequests.contains(target) else {
-            return "Wait for the desktop to confirm the agent is asleep before applying a provider."
+            return "Wait for the computer to confirm the agent is asleep before applying a provider."
         }
         if flow.blocksMutations { return "The previous action is not confirmed. Check its result before applying another change." }
-        if flow.busy { return "Checking with desktop…" }
+        if flow.busy { return "Checking with computer…" }
         if flow.startRequested { return "Start was requested separately. Check the agent for its reported session." }
-        if flow.savedProvider != nil { return "Apply was confirmed by the desktop. Starting remains a separate action; choose again to propose another change." }
+        if flow.savedProvider != nil { return "Apply was confirmed by the computer. Starting remains a separate action; choose again to propose another change." }
         guard flow.selectedProvider != nil else { return "Choose a provider below. Nothing is saved or started by choosing." }
         guard let outcome = flow.preview?.outcome else { return "Refresh the proposal before applying. No change is confirmed by a preview." }
         guard preservesRequestedRuntime else {
-            return "This proposal does not preserve the requested runtime. This transition is unsupported; review it on the desktop. Apply will not change the runtime for you."
+            return "This proposal does not preserve the requested runtime. This transition is unsupported; review it on the computer. Apply will not change the runtime for you."
         }
         guard outcome.permitsSave else { return CompanionProviderReason.message(outcome.blocked) }
         guard flow.canSave else { return "Another agent action must finish before Apply is available." }
@@ -235,12 +235,12 @@ private struct CompanionGuidedProviderForm: View {
             LabeledContent("Proposed provider", value: name(value.provider))
             LabeledContent("Previewed agent state", value: value.state.rawValue.capitalized)
             LabeledContent("Next-start runtime", value: value.targetRuntime == .chat ? "Chat" : "Terminal")
-            Text(value.available ? "CLI found on this desktop." : "CLI unavailable on this desktop.")
+            Text(value.available ? "CLI found on this desktop." : "CLI unavailable on this computer.")
             Text(instructionSummary(value.instructions))
             Text("Only native primary instruction files were compared. This preview does not prepare or load skills or MCP setup; their delivery and nested instructions are not verified.")
                 .font(.caption)
             if value.historyRetained { Text("Recorded history is retained. Native conversation context is not transferred.") }
-            else { Text("The desktop has not confirmed history retention.") }
+            else { Text("The computer has not confirmed history retention.") }
             if !value.settingsReset.isEmpty {
                 Text("Applying resets: \(value.settingsReset.map(resetName).joined(separator: ", ")).")
             }

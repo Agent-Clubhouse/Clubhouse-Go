@@ -53,7 +53,7 @@ struct CompanionDesktopChips: View {
             if available.count >= 2 {
                 ScrollView(.horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        chip("All", symbol: nil, value: .all, label: "All desktops", id: "desktop-chip-all")
+                        chip("All", symbol: nil, value: .all, label: "All computers", id: "desktop-chip-all")
                         ForEach(available) { host in
                             let state = host.connection.presentation()
                             chip(host.name, symbol: state.symbol, value: .host(host.id), label: "\(host.name), \(state.label)", id: "desktop-chip-host-\(host.id)")
@@ -95,7 +95,7 @@ struct CompanionDesktopChips: View {
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
-        .accessibilityHint(value == .all ? "Shows every desktop" : "Shows this desktop")
+        .accessibilityHint(value == .all ? "Shows every desktop" : "Shows this computer")
         .accessibilityIdentifier(id)
     }
 }

@@ -479,7 +479,7 @@ struct CompanionConversationView: View, Equatable {
     }
 
     private var contextName: String {
-        guard let host = store.host(for: target) else { return "Desktop unavailable" }
+        guard let host = store.host(for: target) else { return "Computer unavailable" }
         // The Dispatcher has no project; its own name stands in.
         return "\(host.name) / \(store.projectName(for: target) ?? "Project")"
     }
@@ -638,7 +638,7 @@ struct CompanionConversationView: View, Equatable {
 
     /// Messages only reach chat-runtime agents (the desktop answers `not_chat` otherwise).
     private var terminalNotice: some View {
-        Label("\(agent.name) runs in a terminal on your desktop. Open it there to work with it.", systemImage: "terminal")
+        Label("\(agent.name) runs in a terminal on your computer. Open it there to work with it.", systemImage: "terminal")
             .font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)

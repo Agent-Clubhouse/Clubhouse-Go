@@ -35,7 +35,7 @@ struct CompanionProjectPage: View {
             if let entry { content(entry) }
             else {
                 ContentUnavailableView("Project unavailable", systemImage: "folder",
-                                       description: Text("This project is no longer in the desktop catalog."))
+                                       description: Text("This project is no longer in the computer catalog."))
             }
         }
         .navigationTitle(entry?.project.name ?? "Project")
@@ -435,7 +435,7 @@ struct CompanionProjectMachineChooser: View {
                 }
             }
             .companionListStyle()
-            .navigationTitle("Choose a desktop")
+            .navigationTitle("Choose a computer")
             .navigationBarTitleDisplayMode(.inline)
             .companionSheetChrome(kind: .readOnly, size: .compact, onDismiss: {
                 AnnexTelemetry.shared.recordAction(screen: screen, control: .cancel)

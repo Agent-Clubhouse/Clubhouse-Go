@@ -253,7 +253,7 @@ struct CompanionTerminalPane: View {
             }
         case .closed: EmptyView()
         case .connecting: banner("Connecting…", systemImage: nil, progress: true)
-        case .reconnecting: banner("Reconnecting to your desktop…", systemImage: nil, progress: true)
+        case .reconnecting: banner("Reconnecting to your computer…", systemImage: nil, progress: true)
         case .exited(let code):
             banner(code.map { "Exited with code \($0)." } ?? "Exited.", systemImage: "stop.circle",
                    action: (session.scope.resizesPTY ? "New shell" : "Reattach", .restartTerminal, session.restart))

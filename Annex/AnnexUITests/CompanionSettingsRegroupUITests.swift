@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 @MainActor final class CompanionSettingsRegroupUITests: ReliableUITestCase {
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
@@ -49,6 +50,17 @@ import XCTest
         XCTAssertTrue(shortcut.isEnabled)
         if name == "accessibility XXXL" { capture(app, "451 Feedback shortcuts - \(name)") }
     }
+    func testSettingsNamesTheActualDeviceWithoutRenamingPairedComputers() {
+        let app = open()
+        let expected = UIDevice.current.userInterfaceIdiom == .pad ? "This iPad" : "This iPhone"
+        let title = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", expected)).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "This phone")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["settings-desktop-preview-studio"].label.contains("Studio Mac"),
+                      "A computer's custom name is data, not interface vocabulary")
+        capture(app, "Settings device name follows the actual idiom")
+    }
+
     func testDesktopVersionUnknown() {
         let app = open()
         waitAndTap(app.buttons["settings-desktop-preview-studio"], until: app.navigationBars["Studio Mac"])

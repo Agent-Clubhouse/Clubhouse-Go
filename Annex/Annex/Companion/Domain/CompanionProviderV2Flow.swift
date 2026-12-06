@@ -109,7 +109,7 @@ enum CompanionProviderV2StartOutcome: Sendable {
                 error = reason; blocksMutations = false; self.preview = nil; startEligibleApply = nil
             case .conflict(let evidence):
                 conflict = evidence; reportedSaved = evidence.saved; startEligibleApply = nil; self.preview = nil
-                error = "The desktop acknowledged a write that differs from this proposal. No session was started. Review the saved settings on the desktop before another change."
+                error = "The computer acknowledged a write that differs from this proposal. No session was started. Review the saved settings on the computer before another change."
             }
         } catch {
             // No retry, new ID or equal fresh read can turn missing evidence into a receipt.
@@ -136,14 +136,14 @@ enum CompanionProviderV2StartOutcome: Sendable {
             // Start uses the Apply-issued token, NEVER the original proposal token or a new token.
             guard matchesStartWitness(witness, applied: applied), service.providerV2WitnessIsCurrent(witness, starting: true) else {
                 startEligibleApply = nil; startWitness = nil; preview = nil
-                error = "The current desktop state no longer matches the Apply receipt. Review a fresh proposal; no Start was sent."
+                error = "The current computer state no longer matches the Apply receipt. Review a fresh proposal; no Start was sent."
                 return
             }
             blocksMutations = true; startWitness = nil
             switch try await service.startProviderV2(target, applied: applied, witness: witness, clientCommandID: UUID().uuidString) {
             case .evidence(let value, let completed):
                 lastStart = value; startEligibleApply = nil; preview = nil; blocksMutations = !completed
-                error = completed ? nil : "The Start command did not complete successfully. Its historical creation evidence is shown below. Check the desktop before another Start."
+                error = completed ? nil : "The Start command did not complete successfully. Its historical creation evidence is shown below. Check the computer before another Start."
             case .refused(let reason):
                 error = reason; blocksMutations = false; startEligibleApply = nil; preview = nil
             }
@@ -164,6 +164,6 @@ enum CompanionProviderV2StartOutcome: Sendable {
     }
     /// Reviewing held evidence is entirely local; never calls execute or dispatches a command.
     func reviewHeldResult() {
-        error = "Only already-held receipts are shown. An unconfirmed action stays unknown after reopen, reconnect or an equal settings read. Check the desktop; this app will not send it again."
+        error = "Only already-held receipts are shown. An unconfirmed action stays unknown after reopen, reconnect or an equal settings read. Check the computer; this app will not send it again."
     }
 }

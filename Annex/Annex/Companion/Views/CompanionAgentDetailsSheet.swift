@@ -29,7 +29,7 @@ struct CompanionAgentDetailsSheet: View {
                     list(CompanionAgentDetails(agent: agent, providers: store.host(for: target)?.providers ?? [], settings: settings))
                 } else {
                     ContentUnavailableView("Agent unavailable", systemImage: "sparkle",
-                                           description: Text("This agent is no longer on its desktop, or the desktop is offline."))
+                                           description: Text("This agent is no longer on its computer, or the computer is offline."))
                 }
             }
             .navigationTitle(agent?.name ?? "Agent details")
@@ -170,9 +170,9 @@ struct CompanionAgentDetailsSheet: View {
     }
 
     private func changesUnavailable(_ details: CompanionAgentDetails) -> String {
-        if details.hasWorkspace { return details.status == .starting ? "Changes show once the agent is set up." : "The desktop couldn't read this agent's changes." }
+        if details.hasWorkspace { return details.status == .starting ? "Changes show once the agent is set up." : "The computer couldn't read this agent's changes." }
         if loading { return "Loading…" }
-        return canLoadSettings ? "Update Clubhouse on your desktop to see this agent's changes." : "Changes aren't available from this desktop."
+        return canLoadSettings ? "Update Clubhouse on your desktop to see this agent's changes." : "Changes aren't available from this computer."
     }
 
     private func mcpTint(_ status: CompanionMCPServer.Status) -> Color {

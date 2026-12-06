@@ -44,6 +44,18 @@ class CopyLintTests(unittest.TestCase):
     def test_fixed_labels_cannot_use_wire_key_exemptions(self):
         self.assertEqual([x[2] for x in COPY.violations('Text("Desktop"); Text("host")')], ['Desktop', 'host'])
 
+    def test_wire_role_values_keep_their_protocol_spelling(self):
+        source = 'let role = AnnexJSON.string("phone"); guard kind == "desktop" else { return }'
+        self.assertEqual(COPY.violations(source), [])
+        self.assertEqual(COPY.migrate(source), source)
+
+    def test_current_product_copy_uses_the_current_vocabulary(self):
+        root = PATH.parents[2]
+        remaining = [(str(path.relative_to(root)), word)
+                     for path in COPY.sources(root)
+                     for _, _, word in COPY.violations(path.read_text())]
+        self.assertEqual(remaining, [])
+
     def test_replacements_preserve_interpolation_wire_keys_and_identifiers(self):
         source = r'Text("Pair desktop \(host.name)").accessibilityIdentifier("desktop-picker"); let v = x["machine"]'
         self.assertEqual(COPY.migrate(source), r'Text("Pair computer \(host.name)").accessibilityIdentifier("desktop-picker"); let v = x["machine"]')

@@ -317,7 +317,7 @@ import Observation
     func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer {
         guard !isShutDown, host(for: target)?.connection.canOperate == true,
               agent(for: target)?.executionMode == "pty" else {
-            throw CompanionServiceError.unavailable("Reconnect to the agent's terminal on your desktop.")
+            throw CompanionServiceError.unavailable("Reconnect to the agent's terminal on your computer.")
         }
         return try await service.agentBuffer(for: target)
     }
@@ -618,11 +618,11 @@ import Observation
         if case .localImage(let id) = reference {
             // The phone's own copy of an image it sent: no desktop setting or connection needed.
             guard let image = messageImage(id: id, target: target), let local = image.local else {
-                throw CompanionServiceError.unavailable("This image is no longer on your phone.")
+                throw CompanionServiceError.unavailable("This image is no longer on your device.")
             }
             return .init(kind: "image", name: image.name ?? "Image", mimeType: image.mimeType, bytes: local.data)
         }
-        guard let host = host(for: target), host.connection.canOperate else { throw CompanionServiceError.unavailable("Reconnect to your desktop to view this content.") }
+        guard let host = host(for: target), host.connection.canOperate else { throw CompanionServiceError.unavailable("Reconnect to your computer to view this content.") }
         guard host.richContentAvailable == true else {
             throw CompanionServiceError.unavailable(richContentUnavailableMessage(for: target))
         }
@@ -642,7 +642,7 @@ import Observation
     /// A chat link, a code-span path, or an entry of a folder the desktop listed, resolved on the desktop first (`chatLinks` v1).
     /// Entries skip the conversation's path hints: the desktop listed them and still authorizes every read.
     func linkContent(_ href: String, target: CompanionTarget, maximumFileBytes: Int? = nil) async throws -> CompanionContent {
-        guard let host = host(for: target), host.connection.canOperate else { throw CompanionServiceError.unavailable("Reconnect to your desktop to view this content.") }
+        guard let host = host(for: target), host.connection.canOperate else { throw CompanionServiceError.unavailable("Reconnect to your computer to view this content.") }
         guard host.richContentAvailable == true else {
             throw CompanionServiceError.unavailable(richContentUnavailableMessage(for: target))
         }
@@ -656,7 +656,7 @@ import Observation
     func richContentAvailable(for target: CompanionTarget) -> Bool { host(for: target)?.richContentAvailable == true }
     func richContentUnavailableMessage(for target: CompanionTarget) -> String {
         let host = host(for: target)
-        return CompanionContentReference.richContentUnavailableMessage(hostName: host?.name ?? "your desktop", enabled: host?.richContentAvailable)
+        return CompanionContentReference.richContentUnavailableMessage(hostName: host?.name ?? "your computer", enabled: host?.richContentAvailable)
     }
     func contentRoots(for target: CompanionTarget) -> CompanionContentRoots {
         fileStatContexts[target]?.roots ?? .init()
@@ -941,7 +941,7 @@ import Observation
             updateDelivery(commandID, target: target, delivery: .uploading(completed: index, total: images.count))
             if let id = uploadedAttachmentIDs[image.id] { ids.append(id); continue }
             guard let bytes = image.local, let mimeType = image.mimeType else {
-                throw CompanionServiceError.rejected("This image is no longer on your phone. Pick it again.")
+                throw CompanionServiceError.rejected("This image is no longer on your device. Pick it again.")
             }
             let attachment = CompanionImageAttachment(id: image.id, bytes: bytes, mimeType: mimeType, width: image.width ?? 0, height: image.height ?? 0)
             var waits = 0
@@ -1063,7 +1063,7 @@ import Observation
         } catch {
             fullReviews[target]?[approval.id] = nil
             if option.allows, case CompanionServiceError.incompleteRepresentation = error {
-                fullReviewFailures[target, default: [:]][approval.id] = "Review the full request before allowing it, or review it on the desktop."
+                fullReviewFailures[target, default: [:]][approval.id] = "Review the full request before allowing it, or review it on the computer."
             }
             guard approvalIsSubmitting(approval.id, target: target) else { return }
             if case CompanionServiceError.rejected = error {
@@ -1101,12 +1101,12 @@ import Observation
         return fullReviewFailures[target]?[approval.id] ?? fullFetchFailures[target]?[approval.id] ?? "Incomplete request. Review the full request before allowing it, or deny it here."
     }
     func fetchFullEvent(_ reference: CompanionEventReference, target: CompanionTarget) async throws -> AnnexFullEvent {
-        guard canOperate(target) else { throw CompanionServiceError.rejected("Reconnect to the desktop, then review this event again.") }
+        guard canOperate(target) else { throw CompanionServiceError.rejected("Reconnect to the computer, then review this event again.") }
         let id = reference.event["type"]?.string == "permission_request" ? reference.event["data"]?["requestId"]?.string : nil
         if let id { fullReviews[target]?[id] = nil; fetchedReviews[target]?[id] = nil }
         do {
             let full = try await service.fullEvent(reference, target: target)
-            guard canOperate(target) else { throw CompanionServiceError.rejected("Reconnect to the desktop, then review this event again.") }
+            guard canOperate(target) else { throw CompanionServiceError.rejected("Reconnect to the computer, then review this event again.") }
             if let id { fetchedReviews[target, default: [:]][id] = .init(reference: reference, digest: full.digest) }
             return full
         } catch {
@@ -1262,11 +1262,11 @@ import Observation
     func checkAppUpdate(hostID: String) async {
         guard !isShutDown else { return }
         guard let host = hosts.first(where: { $0.id == hostID }), host.canCheckAppUpdate else {
-            appUpdateCheckErrors[hostID] = "This desktop cannot check for updates from your phone."
+            appUpdateCheckErrors[hostID] = "This computer cannot check for updates from your device."
             return
         }
         guard host.connection.canOperate else {
-            appUpdateCheckErrors[hostID] = "Checking was blocked while reconnecting. Check again after the desktop reconnects."
+            appUpdateCheckErrors[hostID] = "Checking was blocked while reconnecting. Check again after the computer reconnects."
             return
         }
         guard !appUpdateChecksInFlight.contains(hostID), !isAlreadyCheckingAppUpdate(hostID: hostID) else {
@@ -1349,7 +1349,7 @@ import Observation
     }
     private func recordUpdateDecisionNotice(_ action: CompanionDecisionNotice.Action, hostID: String, detail: String,
                                             cause: CompanionDecisionNotice.Cause = .precondition) {
-        let hostName = hosts.first { $0.id == hostID }?.name ?? "desktop"
+        let hostName = hosts.first { $0.id == hostID }?.name ?? "computer"
         let label = action == .requestUpdate ? "Request update on \(hostName)" : "Cancel update request on \(hostName)"
         recordDecisionNotice(action, hostID: hostID, label: label, detail: detail, cause: cause)
     }
@@ -1360,7 +1360,7 @@ import Observation
             return nil
         }
         guard let host = hosts.first(where: { $0.id == hostID }), host.canUpdateApp else {
-            recordUpdateDecisionNotice(action, hostID: hostID, detail: "is unavailable because this desktop cannot apply updates from your phone.")
+            recordUpdateDecisionNotice(action, hostID: hostID, detail: "is unavailable because this computer cannot apply updates from your device.")
             return nil
         }
         guard !appUpdateInFlight.contains(hostID) else {
@@ -1585,7 +1585,7 @@ import Observation
         settingsMutationOwners[target] != nil || hasPendingExecutionPolicyUpdate(target) || dispatcherRecoveryUnknown.contains(target) || dispatcherRecoveryPreparing.contains(target)
             || (isDispatcher(target) && (pendingCommands.contains(target) || dispatcherResetting.contains(target.hostID)))
     }
-    private static let mutationPending = "The previous action is still pending or its outcome is unknown. Review it on the desktop before making another change."
+    private static let mutationPending = "The previous action is still pending or its outcome is unknown. Review it on the computer before making another change."
     func providerFlow(for target: CompanionTarget) -> CompanionProviderFlow {
         if let flow = providerFlows[target] { return flow }
         let flow = CompanionProviderFlow(target: target, service: service) { [weak self] in
@@ -1618,17 +1618,17 @@ import Observation
         providerFlows[target]?.blocksMutations == true || providerV2Flows[target]?.blocksMutations == true
     }
     func helperRouting(hostID: String, projectID: String? = nil, agentID: String? = nil) async throws -> CompanionHelperRouting {
-        guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else { throw CompanionServiceError.unavailable("Connect to the desktop to read helper presets.") }
+        guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else { throw CompanionServiceError.unavailable("Connect to the computer to read helper presets.") }
         return try await service.helperRouting(hostID: hostID, projectID: projectID, agentID: agentID)
     }
     func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String) async throws -> CompanionHelperRouting {
         guard let host = hosts.first(where: { $0.id == hostID }), host.connection.canOperate, host.canEditHelperPresets else {
-            throw CompanionServiceError.unavailable("Connect to a desktop that offers helper preset changes.")
+            throw CompanionServiceError.unavailable("Connect to a computer that offers helper preset changes.")
         }
         return try await service.updateHelperRouting(update, hostID: hostID, clientCommandID: UUID().uuidString)
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
-        guard canEditSettings(target) else { throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to change agent settings from your phone.") }
+        guard canEditSettings(target) else { throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.") }
         let generation = accessDefaultReadGeneration(hostID: target.hostID)
         let settings = try await service.settings(for: target)
         if let host = accessDefaultHost(hostID: target.hostID, generation: generation), host.agent(for: target) != nil {
@@ -1641,7 +1641,7 @@ import Observation
     /// the target before reading its current catalog and sleep state.
     func setChatContextWindow(_ selection: String?, target: CompanionTarget) async throws -> CompanionAgentSettings {
         guard host(for: target)?.canSetContextWindow == true else {
-            throw CompanionServiceError.unavailable("This desktop does not offer context setting changes from the phone.")
+            throw CompanionServiceError.unavailable("This computer does not offer context setting changes from the device.")
         }
         return try await updateSettings(.init(contextWindow: selection.map(CompanionSettingsChange.Clearable.set) ?? .clear),
                                         target: target, contextFromChat: true)
@@ -1657,10 +1657,10 @@ import Observation
                                 contextFromChat: Bool) async throws -> CompanionAgentSettings {
         guard !hasRecoveryOrSettingsMutation(target), !pendingCommands.contains(target) else { throw CompanionServiceError.rejected(Self.mutationPending) }
         guard !sleepRequests.contains(target), !hasPendingProviderAction(target) else {
-            throw CompanionServiceError.rejected("Wait for the desktop to confirm that the agent is asleep.")
+            throw CompanionServiceError.rejected("Wait for the computer to confirm that the agent is asleep.")
         }
         guard canEditSettings(target), host(for: target)?.connection.canOperate == true else {
-            throw CompanionServiceError.unavailable("Reconnect to your desktop to change this agent's settings.")
+            throw CompanionServiceError.unavailable("Reconnect to your computer to change this agent's settings.")
         }
         // The service may read current settings before sending a same-provider edit.
         // Reserve this target across that suspension; a rejected writer never owns/removes it.
@@ -1669,7 +1669,7 @@ import Observation
         let generation = accessDefaultReadGeneration(hostID: target.hostID)
         if change.sandbox != nil || change.approvalPolicy != nil {
             guard let epoch = change.executionPolicyEpoch, host(for: target)?.controlEpoch == epoch else {
-                throw CompanionServiceError.rejected("Read the original desktop settings before changing execution policy.")
+                throw CompanionServiceError.rejected("Read the original computer settings before changing execution policy.")
             }
             let id = UUID().uuidString
             pendingPolicyUpdates[target] = PendingPolicyUpdate(commandID: id, epoch: epoch)
@@ -1691,7 +1691,7 @@ import Observation
                 throw CompanionServiceError.rejected(Self.mutationPending)
             }
             guard host(for: target)?.connection.canOperate == true, agent(for: target) != nil else {
-                throw CompanionServiceError.unavailable("Reconnect to the desktop to change context.")
+                throw CompanionServiceError.unavailable("Reconnect to the computer to change context.")
             }
             let selection: String?
             switch change.contextWindow {
@@ -1700,7 +1700,7 @@ import Observation
             case .none: throw CompanionServiceError.rejected("No context choice was supplied.")
             }
             guard let context = current.contextWindow else {
-                throw CompanionServiceError.rejected("This desktop does not report a saved context setting.")
+                throw CompanionServiceError.rejected("This computer does not report a saved context setting.")
             }
             // The desktop owns editability per target. Dispatcher advertises always;
             // regular agents advertise sleeping. Recheck the live catalog as well as
@@ -1753,15 +1753,15 @@ import Observation
     func isRemoteWorkflowBusy(_ scope: CompanionRemoteWorkflow) -> Bool { remoteWorkflowOwners[scope] != nil }
 
     func handoffs(for target: CompanionTarget, cursor: String? = nil) async throws -> CompanionHandoffListRead {
-        guard !isShutDown else { throw CompanionServiceError.unavailable("This phone session has ended.") }
+        guard !isShutDown else { throw CompanionServiceError.unavailable("This device session has ended.") }
         return try await service.handoffs(for: target, cursor: cursor)
     }
     func handoffTargets(for target: CompanionTarget, responseID: String? = nil) async throws -> CompanionHandoffChoicesRead {
-        guard !isShutDown else { throw CompanionServiceError.unavailable("This phone session has ended.") }
+        guard !isShutDown else { throw CompanionServiceError.unavailable("This device session has ended.") }
         return try await service.handoffTargets(for: target, responseID: responseID)
     }
     func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead {
-        guard !isShutDown else { throw CompanionServiceError.unavailable("This phone session has ended.") }
+        guard !isShutDown else { throw CompanionServiceError.unavailable("This device session has ended.") }
         return try await service.groupRoles(for: target)
     }
     func performHandoff(_ intent: AnnexHandoffIntent, target: CompanionTarget, list: CompanionHandoffListRead?, choices: CompanionHandoffChoicesRead?) async throws -> CompanionHandoffToolResult {
@@ -1801,7 +1801,7 @@ import Observation
             throw CompanionServiceError.uncertain("Check the original request before saving another one.")
         }
         guard !isShutDown, let host = hosts.first(where: { $0.id == scope.hostID }), host.connection.canOperate,
-              let epoch = host.controlEpoch else { throw CompanionServiceError.unavailable("Reconnect to the paired desktop before saving.") }
+              let epoch = host.controlEpoch else { throw CompanionServiceError.unavailable("Reconnect to the paired computer before saving.") }
         let pending = PendingRemoteWorkflow(commandID: UUID().uuidString.lowercased(), epoch: epoch)
         pendingRemoteWorkflows[scope] = pending
         return try await runRemoteWorkflow(scope, pending: pending, settled: settled, operation: operation)
@@ -1812,7 +1812,7 @@ import Observation
         guard !isShutDown, remoteWorkflowOwners[scope] == nil, let pending = pendingRemoteWorkflows[scope],
               let host = hosts.first(where: { $0.id == scope.hostID }), host.connection.canOperate,
               host.controlEpoch == pending.epoch else {
-            throw CompanionServiceError.uncertain("Reconnect to the original desktop to check this request. If it restarted, review the result there.")
+            throw CompanionServiceError.uncertain("Reconnect to the original computer to check this request. If it restarted, review the result there.")
         }
         return try await runRemoteWorkflow(scope, pending: pending, settled: settled, operation: operation)
     }
@@ -1826,7 +1826,7 @@ import Observation
             let result = try await operation(pending.commandID)
             guard !isShutDown, pendingRemoteWorkflows[scope]?.commandID == pending.commandID,
                   hosts.first(where: { $0.id == scope.hostID })?.controlEpoch == pending.epoch else {
-                throw CompanionServiceError.uncertain("The original desktop changed while checking this request. Review its result there.")
+                throw CompanionServiceError.uncertain("The original computer changed while checking this request. Review its result there.")
             }
             if settled(result) { pendingRemoteWorkflows[scope] = nil }
             return result
@@ -1842,10 +1842,10 @@ import Observation
     func checkExecutionPolicyUpdate(_ target: CompanionTarget) async throws -> CompanionAgentSettings {
         guard let pending = pendingPolicyUpdates[target], canEditSettings(target),
               host(for: target)?.connection.canOperate == true else {
-            throw CompanionServiceError.uncertain("Reconnect to the original desktop to check this policy request.")
+            throw CompanionServiceError.uncertain("Reconnect to the original computer to check this policy request.")
         }
         guard host(for: target)?.controlEpoch == pending.epoch else {
-            throw CompanionServiceError.rejected("The original desktop restarted. Check its policy there before making a fresh edit.")
+            throw CompanionServiceError.rejected("The original computer restarted. Check its policy there before making a fresh edit.")
         }
         let reservation = try reserveSettingsMutation(target)
         defer { releaseSettingsMutation(reservation) }
@@ -1919,7 +1919,7 @@ import Observation
     /// Turns a desktop's Dispatcher on or off. Its row appears or goes when the desktop's snapshot follows.
     func setDispatcher(enabled: Bool, hostID: String) async {
         guard let host = hosts.first(where: { $0.id == hostID }), let dispatcher = host.dispatcher, !dispatcherSwitching.contains(hostID) else { return }
-        guard host.connection.canOperate else { dispatcherErrors[hostID] = "Reconnect to your desktop to change the Dispatcher."; return }
+        guard host.connection.canOperate else { dispatcherErrors[hostID] = "Reconnect to your computer to change the Dispatcher."; return }
         if enabled, let blocker = dispatcher.turnOnBlocker { dispatcherErrors[hostID] = blocker; return }
         dispatcherSwitching.insert(hostID)
         dispatcherErrors[hostID] = nil
@@ -2094,7 +2094,7 @@ import Observation
             }
         }
         guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else {
-            throw CompanionServiceError.unavailable("Reconnect to your desktop to change the Dispatcher.")
+            throw CompanionServiceError.unavailable("Reconnect to your computer to change the Dispatcher.")
         }
     }
     private func reserveDispatcherSettingsMutation(_ hostID: String) throws -> SettingsMutationReservation? {
@@ -2124,7 +2124,7 @@ import Observation
             // A provider/recovery action may have taken ownership during this read.
             try requireDispatcherConnection(hostID)
             guard let prompt = CompanionDispatcherResetPrompt(reset, settings: settings, hostID: hostID) else {
-                dispatcherResetNotices[hostID] = "This desktop didn't offer a confirmation for \(reset.action). Try again."
+                dispatcherResetNotices[hostID] = "This computer didn't offer a confirmation for \(reset.action). Try again."
                 return
             }
             dispatcherResetPrompt = prompt
@@ -2185,7 +2185,7 @@ import Observation
                                 send: (String) async throws -> [CompanionFinishedRun], local: (inout CompanionFinishedRuns) -> Void) async {
         guard sharesFinished(project) else { local(&finishedRuns); return }
         guard hosts.first(where: { $0.id == project.hostID })?.connection.canOperate == true else {
-            finishedError = "Reconnect to your desktop to change its finished list."
+            finishedError = "Reconnect to your computer to change its finished list."
             return
         }
         finishedError = nil
@@ -2219,18 +2219,18 @@ import Observation
         selection = target
         await load(target)
         if canSend(target) { await sendDraft(to: target, wakeChoice: choice ?? firstMessageChoice(for: target)) }
-        else if operationErrors[target] == nil { operationErrors[target] = "\(agent(for: target)?.name ?? "This agent") can't be woken from your phone. Your message is in its composer." }
+        else if operationErrors[target] == nil { operationErrors[target] = "\(agent(for: target)?.name ?? "This agent") can't be woken from your device. Your message is in its composer." }
     }
 
     func changes(for project: CompanionProjectTarget) async throws -> CompanionChanges {
         guard hosts.first(where: { $0.id == project.hostID })?.connection.canOperate == true else {
-            throw CompanionServiceError.unavailable("Reconnect to your desktop to see its changes.")
+            throw CompanionServiceError.unavailable("Reconnect to your computer to see its changes.")
         }
         return try await service.changes(for: project)
     }
     func diff(of file: CompanionChangedFile, in project: CompanionProjectTarget) async throws -> CompanionFileDiff {
         guard hosts.first(where: { $0.id == project.hostID })?.connection.canOperate == true else {
-            throw CompanionServiceError.unavailable("Reconnect to your desktop to see this file's changes.")
+            throw CompanionServiceError.unavailable("Reconnect to your computer to see this file's changes.")
         }
         return try await service.diff(of: file, in: project)
     }
@@ -2345,7 +2345,7 @@ import Observation
                                     send: (String) async throws -> CompanionProjectState) async {
         guard let current = sharedProjectState(project) else { return }
         guard host(for: .init(hostID: project.hostID, projectID: project.projectID, agentID: ""))?.connection.canOperate == true else {
-            projectStateError = "Reconnect to your desktop to change this project."
+            projectStateError = "Reconnect to your computer to change this project."
             return
         }
         projectStateError = nil
@@ -2380,7 +2380,7 @@ import Observation
                 }
                 conversations[target, default: .init()].items = items
             } else {
-                operationErrors[target] = "This message has already left the desktop queue. Refreshing its status."
+                operationErrors[target] = "This message has already left the computer queue. Refreshing its status."
                 await load(target, force: true)
             }
         } catch {
@@ -2546,7 +2546,7 @@ import Observation
                 } else if sleeping == false, host.controlEpoch?.isEmpty == false,
                           retiredSleepConfirmations.remove(target) != nil {
                     sleepRequests.remove(target)
-                    operationErrors[target] = "Sleep didn't complete; check the desktop."
+                    operationErrors[target] = "Sleep didn't complete; check the computer."
                 }
             }
             var runs = finishedRuns

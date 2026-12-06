@@ -496,7 +496,7 @@ struct CompanionRootView: View {
             CompanionDispatcherUnavailableView(store: store, hostID: target.hostID)
         } else {
             ContentUnavailableView("Agent unavailable", systemImage: "sparkle",
-                                   description: Text("This agent is no longer on its desktop."))
+                                   description: Text("This agent is no longer on its computer."))
         }
     }
 }
@@ -504,9 +504,9 @@ struct CompanionRootView: View {
 struct CompanionPreviewLabel: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var body: some View {
-        Text(dynamicTypeSize.isAccessibilitySize ? "Preview" : "UI PREVIEW · NO DESKTOP CONNECTED")
+        Text(dynamicTypeSize.isAccessibilitySize ? "Preview" : "UI PREVIEW · NO COMPUTER CONNECTED")
             .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-            .accessibilityLabel("UI preview. No desktop connected. Actions are disabled.")
+            .accessibilityLabel("UI preview. No computer connected. Actions are disabled.")
     }
 }
 
@@ -748,11 +748,11 @@ struct CompanionHomeView: View {
             if isPreview { CompanionPreviewLabel().listRowBackground(Color.clear) }
             if renderHosts.isEmpty {
                 ContentUnavailableView {
-                    Label("Pair a desktop", systemImage: "laptopcomputer")
+                    Label("Pair a computer", systemImage: "laptopcomputer")
                 } description: {
-                    Text("Open Clubhouse on your Mac, then go to Settings → Annex to pair this phone.")
+                    Text("Open Clubhouse on your computer, then go to Settings → Annex to pair this device.")
                 } actions: {
-                    Button("Pair a desktop", action: onPair).buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large)
+                    Button("Pair a computer", action: onPair).buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large)
                 }
                 .listRowBackground(Color.clear)
             } else {
@@ -941,7 +941,7 @@ struct CompanionHomeView: View {
     private func presentationHost(_ host: CompanionHost) -> CompanionHost {
         guard renderHosts.count == 1 else { return host }
         var display = host
-        display.name = "This desktop"
+        display.name = "This computer"
         return display
     }
 
@@ -1122,7 +1122,7 @@ struct CompanionHomeView: View {
             } else if entry.host.connection.canOperate {
                 projectRows(tree: group.tree, projectID: projectID, target: entry.id, parentLines: parentLines)
             } else {
-                Text("Agents appear when this desktop reconnects.")
+                Text("Agents appear when this computer reconnects.")
                     .foregroundStyle(Color(palette.secondaryLabel))
                     .fixedSize(horizontal: false, vertical: true)
                     .listRowBackground(CompanionCardBackground())
@@ -1195,7 +1195,7 @@ struct CompanionHomeView: View {
                     .font(.caption2.weight(.semibold)).foregroundStyle(Color(palette.secondaryLabel))
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Color(palette.fill), in: RoundedRectangle(cornerRadius: 6))
-                    .accessibilityLabel("\(count) desktop\(count == 1 ? "" : "s")")
+                    .accessibilityLabel("\(count) computer\(count == 1 ? "" : "s")")
             }
             if multipleHosts && !entry.isLinked { CompanionHostTag(name: entry.host.name) }
             Spacer(minLength: 0)
@@ -1256,7 +1256,7 @@ struct CompanionHomeView: View {
                     .environment(\.companionTerminal, nil)
                     .disabled(true).allowsHitTesting(false)
                     .opacity(0.5)
-                    .accessibilityLabel("\(agent.name), cached on \(machineLabel(entry, member)), desktop not connected")
+                    .accessibilityLabel("\(agent.name), cached on \(machineLabel(entry, member)), computer not connected")
                     .accessibilityIdentifier("cached-agent-\(agent.id.hostID)-\(agent.id.projectID)-\(agent.id.agentID)")
 
                     .listRowBackground(CompanionCardBackground())
@@ -1630,7 +1630,7 @@ struct CompanionDispatcherUnavailableView: View {
             ContentUnavailableView {
                 Label("Dispatcher unavailable", systemImage: "point.3.connected.trianglepath.dotted")
             } description: {
-                Text("The desktop is offline. The Dispatcher shows again when it reconnects.")
+                Text("The computer is offline. The Dispatcher shows again when it reconnects.")
             } actions: {
                 Button("Retry") { Task { await store.reconnect(hostID: hostID) } }
             }
@@ -1754,7 +1754,7 @@ struct CompanionNeedsYouView: View {
             let host = unavailable[0]
             return "\(host.name) \(host.connection.presentation().label.lowercased())"
         }
-        return unavailable.isEmpty ? nil : "\(unavailable.count) desktops not connected"
+        return unavailable.isEmpty ? nil : "\(unavailable.count) computers not connected"
     }
 
     private func subtitle(requestCount: Int) -> Text {

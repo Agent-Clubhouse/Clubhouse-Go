@@ -57,7 +57,7 @@ nonisolated enum CompanionMediaPreview {
         guard !content.tooLarge, !content.truncated, let bytes = content.bytes, !bytes.isEmpty,
               bytes.count <= CompanionContent.maximumPreviewBytes,
               content.size.map({ $0 == bytes.count }) ?? true else {
-            throw CompanionContentError.unavailable("Playback needs a complete file within the 8 MiB preview limit. Open it on your desktop.")
+            throw CompanionContentError.unavailable("Playback needs a complete file within the 8 MiB preview limit. Open it on your computer.")
         }
         let ext = (content.kind == "audio" ? audio : content.kind == "video" ? video : [:])[content.mimeType ?? ""]
         guard let ext else { throw CompanionContentError.unavailable("This media type is not supported on this iPhone.") }
