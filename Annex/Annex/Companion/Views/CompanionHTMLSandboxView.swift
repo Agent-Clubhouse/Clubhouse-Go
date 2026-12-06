@@ -122,9 +122,10 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
             }
             current = source; self.remote = permitsRemote
             generation = UUID(); let generation = generation
-            watchdog?.cancel(); watchdog = nil
+            // The old document still executes until the replacement commits. Preserve its
+            // pending probe and original deadline across any number of setup generations.
             heartbeat?.cancel(); heartbeat = nil
-            pendingProbe = nil; currentNavigation = nil
+            currentNavigation = nil
             document.url = nil; document.data = nil; document.served = false
             awaitingCommit = true
             armSetupWatchdog()
@@ -164,24 +165,24 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         }
         func armWatchdog(probe: UUID) {
             watchdog?.cancel()
-            let generation = generation
             let deadline = ContinuousClock.now.advanced(by: .seconds(CompanionHTMLPreviewPolicy.watchdogSeconds))
             watchdog = Task { [weak self] in
                 do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-                guard let self, !Task.isCancelled, !self.retired, self.generation == generation, self.pendingProbe == probe else { return }
+                guard let self, !Task.isCancelled, !self.retired, self.pendingProbe == probe else { return }
                 self.stop("Page stopped: the HTML preview did not respond within 5 seconds. Source remains available.")
             }
         }
         func ping() {
             guard !retired, hasCommitted, pendingProbe == nil, let webView else { return }
-            let generation = generation
             let probe = UUID(); pendingProbe = probe
             heartbeat?.cancel(); heartbeat = nil
             // Only an actual outstanding probe has a response deadline. A delayed idle
             // poll is not evidence that the WebContent process failed to respond.
             armWatchdog(probe: probe)
+            // Probe identity belongs to the executing document, not the requested source.
+            // Commit/retire invalidate it before any late response can affect a new document.
             webView.evaluateJavaScript("globalThis.__clubhousePreviewRealtimeDisabled === true") { [weak self] result, error in
-                guard let self, !self.retired, self.generation == generation, self.pendingProbe == probe else { return }
+                guard let self, !self.retired, self.pendingProbe == probe else { return }
                 guard error == nil, result as? Bool == true else { self.stop("HTML isolation checks failed. Source remains available."); return }
                 self.pendingProbe = nil
                 self.watchdog?.cancel(); self.watchdog = nil
