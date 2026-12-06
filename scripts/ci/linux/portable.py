@@ -84,7 +84,7 @@ def prepare(root, output, scope, template):
             if relative not in selected:
                 deferred.append({'path': relative, 'test_declarations': declarations(path.read_text(errors='replace'))
                                  if folder.startswith('Tests/') else [],
-                                 'reason': 'Outside initial portable slice; existing full Mac lane retained'})
+                                 'reason': 'Darwin service/trust/image or deferred test dependency; existing full Mac lane retained'})
     return {'selected': rows, 'expected_declarations': expected, 'deferred_files': deferred}
 
 

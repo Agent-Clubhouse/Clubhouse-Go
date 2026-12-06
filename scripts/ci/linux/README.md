@@ -1,21 +1,29 @@
-# Required Linux leaf tests and the Mac remainder
+# Required Linux package tests and the Mac remainder
 
-CI builds byte-identical whole files from `scope.json`: 14 Domain files, six
-Transport files and three Adapters files. Two adapter fixtures are UIKit-gated
-and provide no Linux runtime coverage. Seven complete existing test files contain
-58 declarations; the receipt records discovery and the actual executed count.
-This is a dependency-closed leaf slice, not a claim that the Darwin root package
-builds on Linux. Larger portability seams are separate work.
+CI builds byte-identical whole files listed in `scope.json`: 75 Domain files,
+31 Transport files and 21 Adapter files. UIKit-gated fixtures and Darwin-only
+localized presentation methods provide no Linux runtime coverage. The selected
+65 Domain and 20 Transport test/helper files contain 718 test declarations;
+the receipt records actual discovery and execution, including parameterized cases.
+The closure includes the real Store, projector, markdown, decoding and value logic.
+It does not claim that the Darwin root package builds on Linux.
+
+Data declarations are separated from image ingestion and pinned transport. The
+client-info cache uses the same OSAllocatedUnfairLock on Darwin and an NSLock on
+Linux; both serialize the same computation. No SDK hash or image implementation
+is substituted. Existing Markdown and OpenTelemetry dependency versions match
+the root manifest; there is no new dependency.
 
 `portable.py` copies the original production/tests without rewriting assertions,
 checks every copied hash before and after execution, requires every declaration
-to execute successfully, and retains complete build/discovery/test logs. Supporting Info.plist
-and release-script text are copied unchanged for the existing BuildInfo oracle.
+to execute successfully, and retains complete build/discovery/test logs. Supporting fixtures, Info.plist
+and release-script text are copied unchanged for the existing oracles. Independent
+discovery and terminal-result counts also cover duplicate bare test names.
 There are no platform substitutes or stubs.
 
 The reusable `ci-linux.yml` job is required by `CI result`. The Mac package job
 waits for Linux to pass before starting, preventing avoidable Mac package work
-when these portable tests fail. All seven test files also keep running on Mac.
+when these portable tests fail. All selected test files also keep running on Mac.
 The native Mac coverage ratchet and its denominator are entirely unchanged.
 Cross-platform coverage union and exclusion of duplicate Mac tests are deferred:
 LLVM LCOV omits some explicit line records that its JSON summary includes. The
@@ -55,5 +63,6 @@ Current successful-run Mac test-runtime savings: **0 minutes**, because native
 coverage still requires the duplicate tests. The package timeout cap saves up to
 eight minutes on a timed-out PR package job; this is not a steady-state runtime
 claim. The required Linux preflight can avoid starting the Mac package job on a
-portable regression. Broader offload and measured successful Mac savings follow
-in the authorized portability/coverage work.
+portable regression. The broader portable closure is proven independently before duplicate Mac tests
+can be removed with a validated coverage union. No successful-run Mac speedup is
+claimed merely because Linux now executes more tests.
