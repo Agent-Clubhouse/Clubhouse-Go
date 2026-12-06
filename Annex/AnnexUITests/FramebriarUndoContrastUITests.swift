@@ -4,7 +4,7 @@ import Vision
 
 /// Go's real SDK editor, synthetic image, no live service. Sample only OCR-identified Undo text.
 @MainActor final class FramebriarUndoContrastUITests: ReliableUITestCase {
-    private var previousAppearance = XCUIDeviceAppearance.unspecified
+    private var previousAppearance = XCUIDevice.Appearance.unspecified
     override func setUp() { super.setUp(); previousAppearance = XCUIDevice.shared.appearance }
     override func tearDown() { XCUIDevice.shared.appearance = previousAppearance; super.tearDown() }
     func testUndoIsLegibleInLightAppearance() throws { try check(dark: false) }
