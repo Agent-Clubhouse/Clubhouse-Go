@@ -108,6 +108,41 @@ import Testing
         store.shutdown()
     }
 
+    @Test func liveToolProgressDoesNotRetireHeldStatsOrStarveConfirmedFiles() async throws {
+        let (store, service, target) = await fixture()
+        var projector = CompanionChatProjector()
+        let path = "progress.md"
+        func event(_ type: String, _ seq: Int64, _ data: [String: AnnexJSON]) -> AnnexJSON {
+            .object(["sessionId": .string(service.sessionID), "seq": .integer(seq), "type": .string(type), "data": .object(data)])
+        }
+        projector.apply(event("tool_call", 1, ["toolCallId": .string("working"), "name": .string("Write"), "status": .string("running")]))
+        store.apply(projector.liveUpdate(for: event("tool_call", 1, [:]), target: target, previousSessionID: service.sessionID))
+        let scope = try #require(store.fileStatScope(for: target))
+        service.suspended = true
+        let mounted = Task { await store.requestFileStats([path], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        #expect(store.confirmedFilePaths(in: scope).isEmpty)
+        for wave in 0..<3 {
+            for update in 0..<3 {
+                let seq = Int64(2 + wave * 3 + update)
+                let progress = event("tool_call_update", seq, ["toolCallId": .string("working"), "status": .string("running"), "title": .string("Progress \(seq)")])
+                projector.apply(progress)
+                let timeline = projector.liveUpdate(for: progress, target: target, previousSessionID: service.sessionID)
+                if case .timeline = timeline {} else { Issue.record("This must exercise the real rich-event timeline path") }
+                store.apply(timeline)
+            }
+            service.reply?.resume(returning: [path]); service.reply = nil
+            while service.reply == nil && !store.confirmedFilePaths(in: scope).contains(path) { await Task.yield() }
+            if store.confirmedFilePaths(in: scope).contains(path) { break }
+        }
+        service.suspended = false
+        service.reply?.resume(returning: [path]); service.reply = nil
+        await mounted.value
+        #expect(store.confirmedFilePaths(in: scope).contains(path), "Live progress cannot starve good news")
+        #expect(service.requests.count == 1, "Progress timelines must not cause one stat per round trip")
+        store.shutdown()
+    }
+
     @Test(arguments: [false, true])
     func toolCompletionDoesNotAbandonAnotherVisibleRowsHeldStat(_ cachedMissing: Bool) async throws {
         let (store, service, target) = await fixture()
