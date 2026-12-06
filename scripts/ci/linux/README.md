@@ -77,8 +77,9 @@ New Domain/Transport files referenced by Linux-scoped files must be added to
 scope.json. Check the dependency closure when extracting types into a new file;
 a successful Mac build does not prove the Linux projection builds.
 
-Plan checks newly added files for uniquely named, unconditional top-level type
-references from scoped sources. Comments, strings, nested declarations,
+Plan checks changed scoped callers against existing unscoped files and newly
+added files against all scoped callers, across Domain, Transport and Adapters.
+It flags uniquely named, unconditional top-level type references. Comments, strings, nested declarations,
 conditional blocks and ambiguous names are excluded to avoid demanding Darwin
 implementations on Linux. This is a bounded early check, not Swift type checking:
 the required Linux build remains the definitive proof.

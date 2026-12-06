@@ -22,7 +22,8 @@ class LinuxScopeDependencyTests(unittest.TestCase):
             scope = root / "scripts/ci/linux/scope.json"
             scope.parent.mkdir(parents=True)
             scope.write_text(json.dumps({family: [caller_root + "Caller.swift"] + ([type_root + "New.swift"] if include else [])}))
-            return CHECK.violations(root, [] if changed_caller else [type_root + "New.swift"],\n                                    [caller_root + "Caller.swift"] if changed_caller else [type_root + "New.swift"])
+            return CHECK.violations(root, [] if changed_caller else [type_root + "New.swift"],
+                                    [caller_root + "Caller.swift"] if changed_caller else [type_root + "New.swift"])
 
     def test_new_dependency_names_both_files_and_line(self):
         self.assertEqual(self.scan("import Foundation\nlet work: CompanionStreamWork?", "struct CompanionStreamWork {}"),

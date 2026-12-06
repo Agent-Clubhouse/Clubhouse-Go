@@ -106,9 +106,9 @@ def violations(root, added, changed=None):
             for symbol in sorted(types.get(path, set())):
                 if len(owners[symbol]) != 1:
                     continue
-                match = re.search(r"\\b" + re.escape(symbol) + r"\\b", text)
+                match = re.search(r"\b" + re.escape(symbol) + r"\b", text)
                 if match:
-                    findings.append((caller, text.count("\\n", 0, match.start()) + 1, symbol, path))
+                    findings.append((caller, text.count("\n", 0, match.start()) + 1, symbol, path))
     return findings
 
 
@@ -120,7 +120,10 @@ def main():
     added = subprocess.check_output(
         ["git", "diff", "--name-only", "--diff-filter=A", "-z", args.base, "HEAD"],
         cwd=args.root).decode().split("\0")
-    changed = subprocess.check_output(\n        ["git", "diff", "--name-only", "-z", args.base, "HEAD"],\n        cwd=args.root).decode().split("\\0")\n    findings = violations(args.root, added, changed)
+    changed = subprocess.check_output(
+        ["git", "diff", "--name-only", "-z", args.base, "HEAD"],
+        cwd=args.root).decode().split("\0")
+    findings = violations(args.root, added, changed)
     for caller, line, symbol, owner in findings:
         print(f"::error file={caller},line={line}::{symbol} is declared in unscoped file {owner}. "
               "Add its portable file to scripts/ci/linux/scope.json, or keep Darwin-only use conditional.")
