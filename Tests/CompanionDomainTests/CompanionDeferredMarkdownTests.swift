@@ -381,13 +381,24 @@ import ClubhouseTransport
         }
         // A late S1 publication is also fenced even if it contains a parsed snapshot.
         let oldRender = oldWorker.renderNext(at: .zero)
-        _ = try #require(oldRender)
+        let oldSnapshot = try #require(oldRender)
         let late = CompanionDeferredMarkdown.ScopedPresentation(scope: s1, value: oldWorker.presentation)
         let consumed = intent.beginFrame(scope: s2, receipt: late)
         let window = CompanionTimelineWindow(rows: [.item(.message(final))], limit: 10, deferred: consumed, intent: intent)
         #expect(intent.endFrame().isEmpty)
         guard case .slice(_, let settled) = window.entries.last else { Issue.record("Missing S2 after late S1"); return }
         #expect(!settled.awaitingUpdate && settled.blocks == CompanionMarkdown.parse(final.text).blocks)
+        // The fence must also keep a matching receipt: dropping all presentations would
+        // otherwise pass the cross-session checks while stalling every live stream.
+        let matching = intent.beginFrame(scope: s1, receipt: late)
+        let uiWork = DeferredWorkCounter()
+        let matchingWindow = uiWork.measure {
+            CompanionTimelineWindow(rows: [.item(.message(first))], limit: 10, deferred: matching, intent: intent)
+        }
+        _ = intent.endFrame()
+        guard case .slice(_, let visible) = matchingWindow.entries.last else { Issue.record("Missing matching receipt"); return }
+        #expect(uiWork.parsed == 0)
+        #expect(!visible.awaitingUpdate && visible.blocks == oldSnapshot.slices.last?.blocks)
     }
 
     private func check(_ snapshot: CompanionDeferredMarkdown.Snapshot) throws {
