@@ -14,13 +14,13 @@ import Testing
     @Test func aConnectRefusedOnRegisterOrReconnectMarksTheHostFailed() async throws {
         let harness = try await Harness.start(waitForConnection: false) { await $0.failNextConnect(.unauthorized) }
         defer { harness.stop() }
-        try await harness.waitUntil { harness.host?.connection == .failed("Pair this desktop again to restore access.") }
+        try await harness.waitUntil { harness.host?.connection == .failed("Pair this computer again to restore access.") }
 
         await harness.service.reconnect(hostID: Harness.hostID)
         try await harness.waitUntil { harness.host?.connection == .connected }
         await harness.transport.failNextConnect(.forbidden)
         await harness.service.reconnect(hostID: Harness.hostID)
-        try await harness.waitUntil { harness.host?.connection == .failed("This desktop has not granted mobile control. Pair again using the secure invitation.") }
+        try await harness.waitUntil { harness.host?.connection == .failed("This computer has not granted mobile control. Pair again using the secure invitation.") }
         #expect(await harness.transport.connectCount == 3)
     }
 
@@ -38,7 +38,7 @@ import Testing
         await harness.transport.emit(.connection(.reconnecting(attempt: 1, delaySeconds: 0.5)))
         try await harness.waitUntil { harness.host?.connection == .reconnecting }
         await harness.transport.emit(.connection(.failed(.disconnected)))
-        try await harness.waitUntil { harness.host?.connection == .failed("The desktop is offline. Reconnect to continue.") }
+        try await harness.waitUntil { harness.host?.connection == .failed("The computer is offline. Reconnect to continue.") }
         #expect(calls.hosts == [Harness.hostID, Harness.hostID])
 
         // An ordinary disconnect is not a reason to look for the desktop elsewhere.
@@ -80,7 +80,7 @@ import Testing
         defer { harness.stop() }
         await harness.transport.failProjects(.rejected(status: 500, code: nil))
         await harness.transport.emit(.resyncRequired(.serverRestart))
-        try await harness.waitUntil { harness.host?.connection == .failed("Desktop request failed (500).") }
+        try await harness.waitUntil { harness.host?.connection == .failed("Computer request failed (500).") }
         await harness.transport.failProjects(nil)
         try await harness.refreshCatalog()
     }
@@ -287,9 +287,9 @@ import Testing
 
         // Failures reach the archive as phone wording, never as a raw transport error.
         let failures: [(AnnexTransportError, String)] = [
-            (.disconnected, "The desktop is offline. Reconnect to continue."),
-            (.rejected(status: 404, code: "agent_not_found"), "This agent is no longer on the desktop."),
-            (.rejected(status: 500, code: "chat_sessions_failed"), "The desktop couldn't read this agent's past conversations. Try again later."),
+            (.disconnected, "The computer is offline. Reconnect to continue."),
+            (.rejected(status: 404, code: "agent_not_found"), "This agent is no longer on the computer."),
+            (.rejected(status: 500, code: "chat_sessions_failed"), "The computer couldn't read this agent's past conversations. Try again later."),
         ]
         for (failure, text) in failures {
             await harness.transport.failRead("chatSessions", failure)

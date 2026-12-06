@@ -63,6 +63,19 @@ jobs:
       - name: Test CI scripts
         run: python3 -m unittest discover -s scripts/ci/tests
 
+      - name: Report potentially unused Swift declarations (advisory)
+        continue-on-error: true
+        run: python3 scripts/report-unused-swift.py | tee unused-swift-symbols.json
+
+      - name: Upload advisory Swift reference inventory
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: unused-swift-symbols
+          path: unused-swift-symbols.json
+          retention-days: 7
+
       # The shard packer costs UI tests by this table; .github/workflows/ui-timings.yml refreshes it weekly.
       - name: Check the UI timing table's age
         run: |
@@ -141,6 +154,9 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+
+      - name: Audit loaded fixtures, test targets and opt-in callers
+        run: python3 scripts/audit-test-artifacts.py
 
       # Seconds, so first: Vendor/Framebriar must be framebriar's adapters/swift, unchanged.
       - name: Verify vendored Framebriar against SOURCE.json

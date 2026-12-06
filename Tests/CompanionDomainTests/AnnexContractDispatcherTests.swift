@@ -136,8 +136,8 @@ import Testing
         let message = "This Dispatcher action isn't available on this desktop."
         #expect(CompanionLiveService.rejectionMessage(.init(code: code, message: message)) == message)
         #expect(CompanionLiveService.rejectionMessage(nil) == "The computer rejected this command.")
-        #expect(CompanionLiveService.rejectionMessage(.init(code: code, message: "")) == "The desktop rejected this command (future_dispatcher_refusal).")
-        #expect(CompanionLiveService.rejectionMessage(.init(code: code, message: code)) == "The desktop rejected this command (future_dispatcher_refusal).")
+        #expect(CompanionLiveService.rejectionMessage(.init(code: code, message: "")) == "The computer rejected this command (future_dispatcher_refusal).")
+        #expect(CompanionLiveService.rejectionMessage(.init(code: code, message: code)) == "The computer rejected this command (future_dispatcher_refusal).")
     }
 
     @Test func dispatcherSettingsOfferOnlyWhatTheDesktopAllows() throws {

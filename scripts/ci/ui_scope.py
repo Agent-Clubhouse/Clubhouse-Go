@@ -88,8 +88,8 @@ JOURNEYS = {
                  ["CompanionUnicodeFocusUITests/testUserTapAndSendPreserveUnicodeBytes",
                   "CompanionCompactComposerUITests/testIdleControlsStayCollapsedBeforeAndAfterTyping",
                   "CompanionCompactComposerUITests/testWorkingInterruptIsBesideSendAndOnlyRequestsConfirmation",
-                  "CompanionCompactComposerUITests/testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays"], False,
-                 "CompanionCompactComposerUITests/testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays"),
+                  "CompanionCompactComposerUITests/testForcedTrayStatesAreCaughtAndFitMetricsMatchRenderedGeometry"], False,
+                 None), # The data journey already covers native composer byte integrity in BROAD.
     "reading": (["Reading", "Conversation", "Timeline", "Transcript", "Latest", "Scroll", "Message"],
                 ["CompanionReadingUITests/testStreamingKeepsFollowingWhenNobodyScrolls",
                  "CompanionReadingUITests/testUserPositionedReplyStaysWhileStreaming"], False,
@@ -127,7 +127,7 @@ JOURNEYS = {
                   "CompanionSearchUITests/testOpenedAgentsAppearInRecentAndSurviveProcessRelaunch"], False, None),
     "archive": (["Archive", "Session"], ["CompanionReadingUITests/testHistoryPrependStreamingKeyboardAndReturnKeepTheReadingEntry"], False, None),
     "links": (["Link"], ["CompanionMarkdownBlockUITests/testTableAndCodeOpenFullScreenWithCopyAndShare"], False, None),
-    "provider": (["Provider"], ["CompanionPreviewSmokeTests/testProviderApplyKeepsSavedProposalAndStartSeparate"], False, None),
+    "provider": (["Provider"], ["CompanionProviderV2UITests/testProviderV2ApplyAndStartStaySeparate"], False, None),
 }
 # Hubs render or feed most screens: a change there gets the BROAD tier.
 HUBS = ("CompanionStore.swift", "CompanionModels.swift", "CompanionPreviewService.swift", "CompanionPreviewRoot.swift",
@@ -186,7 +186,10 @@ class Inventory:
                 self.methods.setdefault(classes[0], set()).update(methods)
                 self.files[str(path.relative_to(root))] = (classes[0], len(TOP_LEVEL_TYPE.findall(text)) == 1 and len(classes) == 1)
         timings = root / "scripts/ci/ui_timings.json"
-        self.timings = json.loads(timings.read_text())["methods"] if timings.exists() else {}
+        shared = json.loads(timings.read_text())["methods"] if timings.exists() else {}
+        # The advisory lane also retains single samples. Required UI planning keeps its original n>=2 table.
+        self.timings = {cls: {method: row for method, row in methods.items() if row[1] >= 2}
+                        for cls, methods in shared.items()}
 
     def exists(self, selector):
         cls, _, method = selector.partition("/")

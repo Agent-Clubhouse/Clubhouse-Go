@@ -1,3 +1,4 @@
+import AnnexTestSupport
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -262,7 +263,7 @@ private var cameraMetadata: [CFString: Any] { [
 
     @Test func uploadFailuresShowOnTheBubbleWithoutSending() async {
         let (store, service) = store()
-        service.uploadOutcomes = [.reject(CompanionServiceError.rejected("This image is too large for the desktop."))]
+        service.uploadOutcomes = [.reject(CompanionServiceError.rejected("This image is too large for the computer."))]
         store.addAttachments([image()], to: target)
         store.drafts[target] = "caption"
         await store.sendDraft(to: target)

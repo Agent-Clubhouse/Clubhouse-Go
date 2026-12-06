@@ -41,7 +41,7 @@ import XCTest
         XCTAssertTrue(revealNoticeElement(retry, in: app))
         XCTAssertEqual(retry.label, "Retry disconnected computers")
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-you-retry-'")).count, 1)
-        assertMinimumTarget(retry, "Retry disconnected desktops")
+        assertMinimumTarget(retry, "Retry disconnected computers")
         XCTAssertFalse(app.staticTexts["Cached offline request"].exists)
         XCTAssertFalse(app.staticTexts["All caught up"].exists)
         attach(app, "Needs you combined unavailable desktops — AccessibilityL")

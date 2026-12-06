@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+        AA8180000000000000000001 /* AnnexTestSupport in Frameworks */ = {isa = PBXBuildFile; productRef = AA8180000000000000000002 /* AnnexTestSupport */; };
         202610230000000000000001 /* ClubhouseTransport in Frameworks */ = {isa = PBXBuildFile; productRef = 202610230000000000000002 /* ClubhouseTransport */; };
         FB2026102300000000000001 /* FramebriarUI in Frameworks */ = {isa = PBXBuildFile; productRef = FB2026102300000000000002 /* FramebriarUI */; };
         FB2026102300000000000004 /* Framebriar in Frameworks */ = {isa = PBXBuildFile; productRef = FB2026102300000000000005 /* Framebriar */; };
@@ -117,6 +118,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+                AA8180000000000000000001 /* AnnexTestSupport in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -197,6 +199,7 @@
 			);
 			name = ClubhouseGoTests;
 			packageProductDependencies = (
+                AA8180000000000000000002 /* AnnexTestSupport */,
 			);
 			productName = AnnexTests;
 			productReference = ACF46E2F2F4A5C73007272FE /* ClubhouseGoTests.xctest */;
@@ -354,6 +357,7 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+        AA8180000000000000000002 /* AnnexTestSupport */ = {isa = XCSwiftPackageProductDependency; productName = AnnexTestSupport; };
         202610230000000000000002 /* ClubhouseTransport */ = {
             isa = XCSwiftPackageProductDependency;
             productName = ClubhouseTransport;

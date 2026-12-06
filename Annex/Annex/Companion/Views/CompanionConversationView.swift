@@ -262,10 +262,6 @@ struct CompanionConversationView: View, Equatable {
                             if let agentSettings { CompanionAgentMenuItems(target: target, actions: agentSettings) }
                             CompanionSleepAction(store: store, target: target) { confirmSleep = true }
                             CompanionTerminalMenuItem(scope: .agentShell(target))
-                            Section("Conversation details") {
-                                Text(contextName)
-                                if let model = agent.model { Text(model) }
-                            }
                             if agent.capabilities.contains(.wake) {
                                 ForEach(store.wakeChoices(for: target)) { choice in
                                     Button(choice.label, systemImage: choice.systemImage) { Task { await store.wake(target, choice) } }

@@ -62,7 +62,7 @@ import Testing
         await harness.store.load(harness.target, force: true)
         let conversation = harness.store.conversation(for: harness.target)
         let expected = withMessage ? "Review the pending requests on your desktop, then refresh this conversation."
-            : "There are too many pending requests to show on your phone. Review them on the desktop, then refresh this conversation."
+            : "There are too many pending requests to show on your device. Review them on the computer, then refresh this conversation."
         #expect(conversation.error == expected)
         #expect(conversation.items == before)
         #expect(conversation.isLoaded == cached)
@@ -110,6 +110,6 @@ import Testing
         await harness.transport.failRead("chat", .responseTooLarge)
         await harness.store.load(harness.target)
         #expect(harness.store.conversation(for: harness.target).error == "The computer sent more data than your device can accept.")
-        #expect(CompanionLiveService.readableError(AnnexTransportError.rejected(status: 503, code: "unknown")) == "Desktop request failed (503): unknown.")
+        #expect(CompanionLiveService.readableError(AnnexTransportError.rejected(status: 503, code: "unknown")) == "Computer request failed (503): unknown.")
     }
 }

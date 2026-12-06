@@ -51,13 +51,13 @@ import Testing
             _ = try await preview.sessions(for: CompanionPreviewService.target)
             Issue.record("Ordinary preview must not invent Antigravity archive records")
         } catch CompanionServiceError.unavailable(let message) {
-            #expect(message == "This computer does not support conversation archives yet.")
+            #expect(message == "This desktop does not support conversation archives yet.")
         } catch { Issue.record("Unexpected sessions error: \(error)") }
         do {
             _ = try preview.archive(for: CompanionPreviewService.target, sessionID: "sample-chat-record")
             Issue.record("Ordinary preview must not open the fictional archive")
         } catch CompanionServiceError.unavailable(let message) {
-            #expect(message == "This computer does not support conversation archives yet.")
+            #expect(message == "This desktop does not support conversation archives yet.")
         } catch { Issue.record("Unexpected archive error: \(error)") }
         do {
             _ = try await preview.agentBuffer(for: CompanionPreviewService.target)

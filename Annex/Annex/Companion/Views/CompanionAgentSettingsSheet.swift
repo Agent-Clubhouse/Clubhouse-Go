@@ -525,9 +525,9 @@ struct CompanionAgentSettingsForm: View {
         }
 
         Section {
-            if store.host(for: target)?.canControlProvider == true || store.host(for: target)?.providerV2Advertised == true || store.hasPendingProviderAction(target) {
+            if store.host(for: target)?.providerV2Advertised == true || store.hasPendingProviderAction(target) {
                 NavigationLink {
-                    CompanionGuidedProviderScreen(store: store, target: target, settings: settings)
+                    CompanionProviderV2Screen(store: store, target: target, settings: settings).id(target).navigationTitle("Provider")
                 } label: {
                     LabeledContent(store.hasPendingProviderAction(target) ? "Check provider action" : "Runs on", value: settings.orchestratorName)
                 }
@@ -537,7 +537,7 @@ struct CompanionAgentSettingsForm: View {
                 LabeledContent("Runs on (last reported)", value: settings.orchestratorName)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("agent-settings-orchestrator")
-                Text("Provider changes are unavailable on this computer. Update the computer for checked Provider Apply; choosing a provider through generic settings cannot safely switch it.")
+                Text("Update Clubhouse on your computer to change this provider.")
                     .accessibilityIdentifier("agent-settings-provider-unsupported")
             }
             let models = settings.options.models(for: settings.orchestrator.value ?? settings.resolvedOrchestrator, keeping: settings.model.value)

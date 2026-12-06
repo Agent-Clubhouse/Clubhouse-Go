@@ -79,6 +79,39 @@ import XCTest
         XCTAssertFalse(element(app, "agent-preview-studio-cedar").exists)
     }
 
+    func testProjectSearchOpensTheFullProjectPageAndReturnsToItsQuery() {
+        let app = openSearch()
+        let field = app.searchFields.firstMatch
+        field.tap()
+        field.typeText("Website")
+        let project = app.staticTexts["Website"].firstMatch
+        waitAndTap(project, until: app.buttons["project-page-options"], attempts: 1)
+        XCTAssertTrue(app.navigationBars["Website"].exists)
+        let create = app.buttons["project-new-agent"]
+        XCTAssertTrue(create.exists && create.isHittable)
+        XCTAssertGreaterThanOrEqual(create.frame.height, 44)
+        XCTAssertTrue(app.buttons["project-terminal"].exists)
+        screenshot(app, "Search project uses the full project page")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.searchFields.firstMatch.value as? String, "Website")
+        XCTAssertTrue(app.staticTexts["Website"].exists)
+    }
+
+    func testLinkedProjectSearchKeepsTheSharedProjectDesktopScope() {
+        let app = openSearch(["--companion-preview-linked-projects"])
+        let field = app.searchFields.firstMatch
+        field.tap()
+        field.typeText("Clubhouse")
+        waitAndTap(app.staticTexts["Clubhouse"].firstMatch, until: app.buttons["project-page-options"], attempts: 1)
+        XCTAssertTrue(element(app, "desktop-chip-all").exists)
+        XCTAssertTrue(element(app, "desktop-chip-host-preview-studio").exists)
+        XCTAssertTrue(element(app, "desktop-chip-host-preview-laptop").exists)
+        XCTAssertTrue(app.buttons["project-new-agent"].exists)
+        XCTAssertTrue(element(app, "agent-preview-studio-river").exists)
+        screenshot(app, "Search linked project includes both desktop scopes")
+    }
+
     func testSearchAppearanceMatrix() {
         let variants: [(String, [String])] = [
             ("light", ["--companion-preview-light"]),

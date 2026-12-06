@@ -792,17 +792,17 @@ private func isResize(_ frame: AnnexTerminalFrame) -> Bool { if case .resize = f
 }
 
 @MainActor @Test(arguments: [
-    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"session_expired"}"#, CompanionTerminalSession.State.failed("The desktop ended this shell after it was away too long.")),
-    (#"{"op":"pty:reattach-shell","sessionId":"s1","message":"session_expired"}"#, .failed("The desktop ended this shell after it was away too long.")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"session_expired"}"#, CompanionTerminalSession.State.failed("The computer ended this shell after it was away too long.")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","message":"session_expired"}"#, .failed("The computer ended this shell after it was away too long.")),
     (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"session_exited","exitCode":3}"#, .exited(code: 3)),
-    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"terminal_unavailable"}"#, .failed("The desktop couldn't reach this shell right now. Try again.")),
-    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"busy","message":"busy"}"#, .failed("The desktop is busy. Try again in a moment.")),
-    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"session_not_found"}"#, .failed("The desktop lost track of this terminal. Open it again.")),
-    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"invalid_session_id"}"#, .failed("The desktop lost track of this terminal. Open it again.")),
-    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"session_in_use"}"#, .failed("The desktop lost track of this terminal. Open it again.")),
-    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"authorization_revoked"}"#, .failed("This phone's access to the desktop was revoked. Pair it again to open terminals.")),
-    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"too_many_shells"}"#, .failed("Too many terminals are open from this phone. Close one and try again.")),
-    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"internal_error"}"#, .failed("The desktop couldn't open this terminal. Try again.")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"terminal_unavailable"}"#, .failed("The computer couldn't reach this shell right now. Try again.")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"busy","message":"busy"}"#, .failed("The computer is busy. Try again in a moment.")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"session_not_found"}"#, .failed("The computer lost track of this terminal. Open it again.")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"invalid_session_id"}"#, .failed("The computer lost track of this terminal. Open it again.")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"session_in_use"}"#, .failed("The computer lost track of this terminal. Open it again.")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"authorization_revoked"}"#, .failed("This device's access to the computer was revoked. Pair it again to open terminals.")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"too_many_shells"}"#, .failed("Too many terminals are open from this device. Close one and try again.")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"internal_error"}"#, .failed("The computer couldn't open this terminal. Try again.")),
     (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"synthetic_unknown"}"#, .failed("The desktop couldn't reattach this shell: synthetic_unknown")),
     (#"{"op":"pty:reattach-shell","sessionId":"s1","message":"synthetic_unknown"}"#, .failed("The desktop couldn't reattach this shell: synthetic_unknown")),
 ])
@@ -996,7 +996,7 @@ func anotherRefusalOfAnUnackedSpawnsReattachDoesNotSpawn(code: String) async {
 
 // MARK: Capability unknown
 
-private let unreachable = CompanionTerminalSession.State.failed("The desktop couldn't reach this shell right now. Try again.")
+private let unreachable = CompanionTerminalSession.State.failed("The computer couldn't reach this shell right now. Try again.")
 
 @MainActor @Test func anUnknownCapabilityWhileConnectedFailsRetriablyAndTryAgainReattaches() async {
     // The socket stays connected but the capabilities read failed: no connection edge will ever come, so the shell
@@ -1141,7 +1141,7 @@ func aRefusedInputIsRecognizedByCodeOrMessage(payload: String, isInputRefusal: B
     await dropAndRestore(session, transport)
     await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }
     await transport.push("error", .object(["message": .string("busy"), "code": .string("busy"), "op": .string("pty:reattach-shell"), "sessionId": .string("s1")]))
-    await waitUntil("the retriable failure") { session.state == .failed("The desktop is busy. Try again in a moment.") }
+    await waitUntil("the retriable failure") { session.state == .failed("The computer is busy. Try again in a moment.") }
     try? await Task.sleep(for: .milliseconds(60))
     #expect(await transport.sent.filter(isSpawn).count == 1, "A busy refusal never spawns")
     // Try again re-sends the reattach under the SAME id (a new id would abandon a shell that is still detached).
@@ -1162,7 +1162,7 @@ func aRefusedInputIsRecognizedByCodeOrMessage(payload: String, isInputRefusal: B
     let (session, transport) = await unackedSpawn(reattach: true)
     await waitUntil("the reattach") { await transport.sent.contains(where: isReattach) }
     await transport.push("error", .object(["message": .string("busy"), "code": .string("busy"), "op": .string("pty:reattach-shell"), "sessionId": .string("s1")]))
-    await waitUntil("the retriable failure") { session.state == .failed("The desktop is busy. Try again in a moment.") }
+    await waitUntil("the retriable failure") { session.state == .failed("The computer is busy. Try again in a moment.") }
     session.restart()
     await waitUntil("the second reattach") { await transport.sent.filter(isReattach).count == 2 }
     try? await Task.sleep(for: .milliseconds(60))

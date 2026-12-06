@@ -3,18 +3,11 @@ import Testing
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
-/// Original c4cdbacc fixtures stay frozen. These scenario replies echo ONLY dynamic
+/// Synced desktop fixtures stay unchanged on disk. These scenario replies echo ONLY dynamic
 /// request IDs/epoch, and Start's already-reviewed expected state; no real network.
-private func providerV2Fixtures() throws -> AnnexJSON {
-    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("ClubhouseTransportTests/Fixtures/ProviderControlV2/provider-control-v2.json")
-    return try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: path))
-}
+private func providerV2Fixtures() throws -> AnnexJSON { try ContractFixtures.json("provider-control-v2.json") }
 private func providerV2Caps(_ epoch: String = "00000000-0000-4000-8000-000000000001") throws -> AnnexJSON {
-    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("ClubhouseTransportTests/Fixtures/ProviderControlV2/capabilities.json")
-    let original = try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: path))
-    let body = try #require(original["response"]?["body"])
+    let body = try ContractFixtures.body("capabilities.json")
     let keys = ["version", "controlAuth", "controlAvailable", "commands", "idempotency", "providerControl", "providerControlV2", "providerStartV2", "agentSettings"]
     var fields = Dictionary(uniqueKeysWithValues: keys.compactMap { key in body[key].map { (key, $0) } })
     fields["epoch"] = .string(epoch)
@@ -291,18 +284,19 @@ private actor ProviderV2Transport: AnnexTransporting {
         #expect(await io.mutations().count == 1)
     }
 
-    @Test func advertisedMalformedV2CannotDowngradeToV1OrGenericSettings() async throws {
+    @Test(arguments: [false, true]) func advertisedMalformedV2CannotDowngradeToV1OrGenericSettings(missing: Bool) async throws {
         let (store, service, io, transport, catalog, target) = try await setup(lost: nil)
         defer { store.stop(); service.remove(hostID: target.hostID) }
-        let malformed = try changed(providerV2Caps(), "providerControlV2", .string("unrecognized"))
+        guard case .object(var fields) = try providerV2Caps() else { throw AnnexTransportError.malformedResponse }
+        fields["providerControlV2"] = missing ? nil : .string("unrecognized")
+        let malformed = AnnexJSON.object(fields)
         await catalog.setRead("capabilities", malformed); await io.setCapabilities(malformed)
         try await reconnect(service, store: store, transport: transport, target: target) {
             store.host(for: target)?.connection == .connected && store.host(for: target)?.providerApplyV2 == nil
         }
-        #expect(store.host(for: target)?.providerV2Advertised == true)
+        #expect(store.host(for: target)?.providerV2Advertised == !missing)
         let flow = store.providerV2Flow(for: target, requestedRuntime: "terminal")
         await flow.select("codex-cli"); await flow.apply(); await flow.startNew()
-        do { _ = try await service.providerPreview(target, provider: "codex-cli"); Issue.record("No V1 downgrade") } catch {}
         #expect(await io.posts.isEmpty && !flow.canApply && !flow.canStart)
     }
 

@@ -37,7 +37,7 @@ struct CompanionMachineStateTests {
         let failed = CompanionConnection.failed("TLS recovery detail")
             .presentation(lastSeen: now.addingTimeInterval(-300), linkBlocked: true, now: now)
         #expect(failed.label.hasPrefix("Offline · last seen "))
-        #expect(failed.detail == "\(failed.label)\nCan't reach from this phone")
+        #expect(failed.detail == "\(failed.label)\nCan't reach from this device")
     }
 
     @Test func onlyOfflineShowsLastSeenAndFutureTimesNeverClaimAVisitFromTheFuture() {
@@ -53,11 +53,10 @@ struct CompanionMachineStateTests {
     @Test func menuDetailUsesACompleteShortWarningWithoutChangingItsAccessibilityWording() {
         let remote = CompanionDispatcherPresence.Remote(machineId: "remote", machineName: "Mac", label: "Chat on Mac",
                                                          state: "offline", link: .init(state: "paused"))
-        let row = CompanionDispatcherSwitcherRow(id: remote.id, presence: remote)
-        #expect(row.detail == "Offline\nCan't reach")
-        #expect(row.accessibilityLabel == "Chat on Mac, Offline\nCan't reach from this phone")
-        #expect(remote.presentation(now: now).detail == "Offline\nCan't reach from this phone")
-        #expect(row.detail?.contains("…") == false && row.detail?.contains("...") == false)
+        let presentation = remote.presentation(now: now)
+        #expect(presentation.menuDetail == "Offline\nCan't reach")
+        #expect(presentation.detail == "Offline\nCan't reach from this device")
+        #expect(presentation.menuDetail.contains("…") == false && presentation.menuDetail.contains("...") == false)
         #expect(CompanionMachineState.connected.presentation(now: now).menuDetail == "Connected")
     }
 
@@ -87,7 +86,7 @@ struct CompanionMachineStateTests {
         for linkState in ["paused", "unavailable"] {
             remote.link = .init(state: linkState, reason: "Do not display raw reasons")
             #expect(remote.link.text == "Can't reach from this device")
-            #expect(remote.detailText(now: now) == "Offline\nCan't reach from this phone")
+            #expect(remote.detailText(now: now) == "Offline\nCan't reach from this device")
         }
     }
 }

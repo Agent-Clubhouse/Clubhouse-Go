@@ -387,7 +387,7 @@ import Testing
         #expect(off?["status"]?.integer == 404 && off?["body"]?["error"]?.string == "dispatcher_off")
         await harness.transport.failRead("dispatcherSettings", .rejected(status: 404, code: "dispatcher_off"))
         await #expect { _ = try await harness.store.loadDispatcherSettings(hostID: LiveServiceHarness.hostID) } throws: {
-            $0.localizedDescription == "The Dispatcher is turned off on the desktop. Turn it on first."
+            $0.localizedDescription == "The Dispatcher is turned off on the computer. Turn it on first."
         }
         #expect(harness.store.dispatcherSettings(hostID: LiveServiceHarness.hostID) == nil)
     }

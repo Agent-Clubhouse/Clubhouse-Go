@@ -74,7 +74,6 @@ import Observation
     private(set) var sleepRefreshes: Set<CompanionTarget> = []
     private var confirmedSleepCommands: [CompanionTarget: String] = [:]
     private var retiredSleepConfirmations: Set<CompanionTarget> = []
-    private var providerFlows: [CompanionTarget: CompanionProviderFlow] = [:]
     private var providerV2Flows: [CompanionTarget: CompanionProviderV2Flow] = [:]
     private(set) var settingsRevisions: [CompanionTarget: UUID] = [:]
     /// Learned only from reads the user already requested; listing agents never fetches settings.
@@ -286,7 +285,6 @@ import Observation
         accessDefaultGenerations.removeAll()
         pendingLinkedProjectStates.removeAll()
         linkedProjectStateSources.removeAll()
-        providerFlows.removeAll()
         providerV2Flows.removeAll()
         appUpdateAttempts.removeAll()
         appUpdateInFlight.removeAll()
@@ -982,7 +980,7 @@ import Observation
         pendingCommands.insert(target); operationErrors[target] = nil
         defer { pendingCommands.remove(target) }
         do {
-            if host(for: target)?.canControlProvider == true {
+            if host(for: target)?.providerApplyV2?.isSupported == true {
                 let id = UUID().uuidString
                 confirmedSleepCommands[target] = id
                 try await service.sleepAndWait(target, clientCommandID: id)
@@ -1586,19 +1584,6 @@ import Observation
             || (isDispatcher(target) && (pendingCommands.contains(target) || dispatcherResetting.contains(target.hostID)))
     }
     private static let mutationPending = "The previous action is still pending or its outcome is unknown. Review it on the computer before making another change."
-    func providerFlow(for target: CompanionTarget) -> CompanionProviderFlow {
-        if let flow = providerFlows[target] { return flow }
-        let flow = CompanionProviderFlow(target: target, service: service) { [weak self] in
-            guard let self else { return false }
-            return self.canEditSettings(target) && self.host(for: target)?.canControlProvider == true
-                && !self.hasRecoveryOrSettingsMutation(target)
-                && self.host(for: target)?.providerV2Advertised != true && self.providerV2Flows[target]?.blocksMutations != true
-                && self.host(for: target)?.connection.canOperate == true && !self.sleepRequests.contains(target)
-                && !self.pendingCommands.contains(target) && self.agent(for: target)?.isSleepingOnDesktop == true
-        }
-        providerFlows[target] = flow
-        return flow
-    }
     func providerV2Flow(for target: CompanionTarget, requestedRuntime: String) -> CompanionProviderV2Flow {
         if let flow = providerV2Flows[target] { flow.updateRequestedRuntime(requestedRuntime); return flow }
         let flow = CompanionProviderV2Flow(target: target, service: service, requestedRuntime: requestedRuntime, canRequest: { [weak self] in
@@ -1607,15 +1592,13 @@ import Observation
                 && !self.hasRecoveryOrSettingsMutation(target)
                 && self.host(for: target)?.connection.canOperate == true && !self.sleepRequests.contains(target)
                 && !self.pendingCommands.contains(target) && self.agent(for: target)?.isSleepingOnDesktop == true
-                && self.providerFlows[target]?.blocksMutations != true
         }, startAdvertised: { [weak self] in self?.host(for: target)?.providerStartV2?.isSupported == true })
         providerV2Flows[target] = flow
         return flow
     }
     func hasPendingProviderV2Action(_ target: CompanionTarget) -> Bool { providerV2Flows[target]?.blocksMutations == true }
-    func hasPendingLegacyProviderAction(_ target: CompanionTarget) -> Bool { providerFlows[target]?.blocksMutations == true }
     func hasPendingProviderAction(_ target: CompanionTarget) -> Bool {
-        providerFlows[target]?.blocksMutations == true || providerV2Flows[target]?.blocksMutations == true
+        providerV2Flows[target]?.blocksMutations == true
     }
     func helperRouting(hostID: String, projectID: String? = nil, agentID: String? = nil) async throws -> CompanionHelperRouting {
         guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else { throw CompanionServiceError.unavailable("Connect to the computer to read helper presets.") }
@@ -2700,7 +2683,6 @@ import Observation
             sleepRequests.remove(target); sleepRefreshes.remove(target)
             confirmedSleepCommands[target] = nil
             retiredSleepConfirmations.remove(target)
-            providerFlows[target] = nil
             // A reconnect/catalog omission cannot erase an unresolved v2 action.
             if providerV2Flows[target]?.blocksMutations != true { providerV2Flows[target] = nil }
             settingsRevisions[target] = nil

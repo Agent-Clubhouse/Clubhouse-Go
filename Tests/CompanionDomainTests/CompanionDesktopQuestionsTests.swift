@@ -26,7 +26,7 @@ import Testing
         #expect(firstTarget == laterTarget)
         guard case .row(.desktopQuestions(let group)) = laterTarget else { Issue.record("Jump must land on a visible summary"); return }
         #expect(group.questions == [first, later])
-        #expect(group.title == "2 questions this phone can't answer")
+        #expect(group.title == "2 questions this device can't answer")
         #expect(group.message(hostName: "Studio Mac") == "Answer them in Clubhouse on Studio Mac.")
         #expect(all.map(\.id) == ["question:first", "notice:between", "question:complete"])
         #expect(store.conversation(for: target).items == items, "Presentation never removes authoritative source requests")
@@ -44,7 +44,7 @@ import Testing
         let remaining = try #require(CompanionTimelineEntry.jumpTarget(for: "question:later", in: all))
         guard case .row(.desktopQuestions(let group)) = remaining else { Issue.record("The pending member stays visible"); return }
         #expect(group.questions == [later])
-        #expect(group.title == "1 question this phone can't answer")
+        #expect(group.title == "1 question this device can't answer")
         #expect(group.message(hostName: "Work Mac") == "Answer it in Clubhouse on Work Mac.")
         var withdrawn = later; withdrawn.resolution = .cancelled
         store.apply(.upsert(target, .question(withdrawn), sequence: 3))

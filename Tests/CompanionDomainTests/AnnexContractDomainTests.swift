@@ -485,9 +485,9 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
         ("model_switch_not_supported", "This agent can't change model mid-session."),
         ("level_not_live", "This agent can't switch to that permission level mid-session."),
         ("project_pinned", "Unpin this project before marking it inactive."),
-        ("epoch_mismatch", "The desktop restarted. Refresh and try again."),
-        ("client_certificate_required", "Pair this desktop again to control it from your phone."),
-        ("command_capacity", "The desktop is busy. Try again in a moment."),
+        ("epoch_mismatch", "The computer restarted. Refresh and try again."),
+        ("client_certificate_required", "Pair this computer again to control it from your device."),
+        ("command_capacity", "The computer is busy. Try again in a moment."),
     ]) func refusalMessages(_ code: String, _ expected: String) throws {
         var found = false
         for file in try ContractFixtures.files() where file.hasPrefix("commands/") && file != "commands/_fields.json" {

@@ -111,7 +111,7 @@ import UIKit
         capture(app, "444 Saved Dispatcher restored after Home selection")
         // A connected report with no Dispatchers is authoritative and clears the saved choice.
         app.terminate()
-        // This existing fixture makes both desktops connected, so neither has an unknown offline catalog.
+        // This existing fixture makes both computers connected, so neither has an unknown offline catalog.
         app.launchArguments = ["--companion-preview", "--companion-preview-needs-you-multiple-desktops",
             "--companion-preview-keep-preferences", "--ui-testing-fast"]
         app.launch()
