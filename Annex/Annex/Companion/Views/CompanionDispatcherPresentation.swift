@@ -237,6 +237,9 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             UIAccessibility.post(notification: .screenChanged, argument: self.shown ? self.hosting?.view : self.sourceView())
             self.reconcile()
         }
+        #if DEBUG
+        CompanionDispatcherMotionTrace.startFrames(self, appearing: appearing)
+        #endif
         animation.startAnimation()
     }
 
@@ -395,13 +398,6 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
     static let log = OSLog(subsystem: "com.Agent-Clubhouse.Go", category: "DispatcherMotion")
     static func begin(_ owner: AnyObject, appearing: Bool) {
         let id = OSSignpostID(log: log, object: owner)
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--dispatcher-motion-probe") {
-            let key = ObjectIdentifier(owner)
-            probes.removeValue(forKey: key)?.finish(expired: true)
-            probes[key] = CompanionDispatcherFrameProbe(dispatcherMotionKind: appearing ? "open" : "close", ownerID: key)
-        }
-        #endif
         if appearing { os_signpost(.animationBegin, log: log, name: "DispatcherOpen", signpostID: id) }
         else { os_signpost(.animationBegin, log: log, name: "DispatcherClose", signpostID: id) }
     }
@@ -421,6 +417,12 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
     }
     #if DEBUG
     private static var probes: [ObjectIdentifier: CompanionDispatcherFrameProbe] = [:]
+    static func startFrames(_ owner: AnyObject, appearing: Bool) {
+        guard ProcessInfo.processInfo.arguments.contains("--dispatcher-motion-probe") else { return }
+        let key = ObjectIdentifier(owner)
+        probes.removeValue(forKey: key)?.finish(expired: true)
+        probes[key] = CompanionDispatcherFrameProbe(dispatcherMotionKind: appearing ? "open" : "close", ownerID: key)
+    }
     static func expire(_ probe: CompanionDispatcherFrameProbe, key: ObjectIdentifier) {
         guard probes[key] === probe else { return }
         probes.removeValue(forKey: key)?.finish(expired: true)
