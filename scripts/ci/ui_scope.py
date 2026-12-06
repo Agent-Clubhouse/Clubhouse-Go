@@ -41,10 +41,11 @@ UI_TARGET, UNIT_TARGET = "ClubhouseGoUITests", "ClubhouseGoTests"
 # 2-5 merges an hour), so PR shards are sized for throughput first and wall-clock second.
 PR_SHARD_TARGET_MINUTES = 20.0     # pull requests and pushes
 FULL_SHARD_TARGET_MINUTES = 30.0   # scheduled, ci:full and manual runs (fewer setups on the shared runners)
-SHARD_TEST_MINUTES = 37.0          # plan-time guard: no shard may plan more (the test step's deadline less the reserve)
+SHARD_TEST_MINUTES = 35.0          # plan-time guard: no shard may plan more (the test step's deadline less the reserve)
 # The hosted bundle runs in its own job (the "Hosted unit tests" job), never inside a UI shard. Measured in 71 jobs
 # (Nov 22-30): 227 XCTest cases p90 15.3 minutes plus about 1.6 of Swift Testing.
 HOSTED_MINUTES = 17.0
+HOSTED_RESERVE_MINUTES = 5.0  # recent hosted p95 18.43m; 22m step deadline
 # Measured per test job: runner and Xcode setup, artifact unpack, simulator boot and the time to the first test.
 JOB_SETUP_MINUTES = 7.0
 # What a test step's planned minutes must leave below its deadline, for retries and variance.
