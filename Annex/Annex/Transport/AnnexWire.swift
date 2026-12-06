@@ -166,7 +166,7 @@ nonisolated public protocol AnnexTransporting: Sendable {
 }
 
 nonisolated public extension AnnexTransporting {
-    func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON { try await read(route) }
+    func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON { throw AnnexTransportError.unsupportedCapability("bounded-content-read") }
     func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws {
         throw AnnexTransportError.unsupportedCapability("groupRoles")
     }

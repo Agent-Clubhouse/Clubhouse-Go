@@ -962,6 +962,13 @@ import ClubhouseTransport
         return Set(paths)
     }
 
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent {
+        var result = try await content(reference, target: target)
+        if (result.size ?? 0) > maximumBytes || (result.text?.utf8.count ?? 0) > maximumBytes || (result.bytes?.count ?? 0) > maximumBytes {
+            result.tooLarge = true; result.text = nil; result.bytes = nil
+        }
+        return result
+    }
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
         recordPreviewRead("content")
         guard case .file(let path) = reference else { throw previewError }

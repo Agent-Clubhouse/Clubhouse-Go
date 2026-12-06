@@ -395,18 +395,27 @@ import ClubhouseTransport
     }
 
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
+        try await contentRead(reference, target: target, maximumBytes: nil)
+    }
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent {
+        try await contentRead(reference, target: target, maximumBytes: maximumBytes)
+    }
+    private func contentRead(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int?) async throws -> CompanionContent {
         return try await AnnexTelemetry.shared.measure(.media) {
             let hostName = hosts[target.hostID]?.name ?? "your desktop"
             guard hosts[target.hostID]?.richContentAvailable == true else {
                 throw CompanionServiceError.unavailable(CompanionContentReference.richContentUnavailableMessage(
                     hostName: hostName, enabled: hosts[target.hostID]?.richContentAvailable))
             }
-            do { return try await fetchContent(reference, target: target) }
+            do { return try await fetchContent(reference, target: target, maximumBytes: maximumBytes) }
             catch let error as CompanionContentError { throw error }
             // A link's own answers (missing, not shared, or a route refusal) are already worded.
             catch let error as CompanionLinkError { throw error }
             catch let error as CompanionServiceError { throw error }
             catch let error as AnnexTransportError {
+                if maximumBytes != nil, case .responseTooLarge = error {
+                    return .init(kind: "text", name: reference.label, tooLarge: true)
+                }
                 if case .rejected(404, "not_found", _) = error, case .file = reference { throw CompanionLinkError.missing(hostName: hostName) }
                 let message = Self.contentErrorMessage(error, reference: reference, hostName: hostName)
                 if case .rejected(404, "content_unavailable", _) = error { throw CompanionContentError.unavailable(message) }
@@ -449,7 +458,7 @@ import ClubhouseTransport
         }
     }
 
-    private func fetchContent(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
+    private func fetchContent(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int?) async throws -> CompanionContent {
         let route: AnnexReadRoute
         switch reference {
         case .image(let ref):
@@ -459,12 +468,14 @@ import ClubhouseTransport
             guard CompanionContentReference.isValidFilePath(path, windows: windowsHosts.contains(target.hostID)) else { throw AnnexTransportError.invalidEndpoint }
             route = .chatContent(agentID: target.agentID, mediaRef: nil, filePath: path)
         case .link(let href):
-            return try await CompanionContentReference.open(link: href, hostName: hosts[target.hostID]?.name ?? "your desktop",
+            return try await CompanionContentReference.open(link: href, hostName: hosts[target.hostID]?.name ?? "your desktop", maximumFileBytes: maximumBytes,
                                                             resolve: { try await self.resolveLink($0, target: target) },
-                                                            load: { try await self.content($0, target: target) })
+                                                            load: { try await self.contentRead($0, target: target, maximumBytes: maximumBytes) })
         case .localImage: throw AnnexTransportError.invalidEndpoint
             }
-            let value = try await transport(for: target.hostID).read(route)
+            let value: AnnexJSON
+            if let maximumBytes { value = try await transport(for: target.hostID).read(route, maximumBytes: maximumBytes) }
+            else { value = try await transport(for: target.hostID).read(route) }
             guard let kind = value["kind"]?.string,
                   let name = value["name"]?.string else { throw AnnexTransportError.malformedResponse }
             guard (value["text"]?.string?.utf8.count ?? 0) <= CompanionContent.maximumTextPreviewBytes else { throw AnnexTransportError.responseTooLarge }
