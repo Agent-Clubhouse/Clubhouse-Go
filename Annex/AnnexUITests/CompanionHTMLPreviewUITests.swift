@@ -23,7 +23,7 @@ import CryptoKit
                       ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
             let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-html-chat", "--companion-preview-html-sandbox"] + extra, attempts: 1)
             let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
-            XCTAssertTrue(river.waitForExistence(timeout: 15)); XCTAssertTrue(scrollTo(river, in: app))
+            XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app))
             waitAndTap(river, until: app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch)
             let card = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label CONTAINS %@", "c-inline-report.html")).firstMatch
             XCTAssertTrue(card.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(card, in: app))
@@ -41,7 +41,7 @@ import CryptoKit
         for extra in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
             let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-html-chat", "--companion-preview-html-sandbox"] + extra, attempts: 1)
             let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
-            XCTAssertTrue(river.waitForExistence(timeout: 15)); XCTAssertTrue(scrollTo(river, in: app))
+            XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app))
             waitAndTap(river, until: app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch)
             let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label CONTAINS %@", "c-inline-report.html")).firstMatch
             XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(chip, in: app))

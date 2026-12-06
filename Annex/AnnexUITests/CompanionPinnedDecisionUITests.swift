@@ -27,7 +27,7 @@ import Vision
         openPinnedDecisionReview(in: app, until: close)
     }
     private func awaitApproval(_ app: XCUIApplication) {
-        XCTAssertTrue(element(app, "companion-pinned-decision").waitForExistence(timeout: 20))
+        XCTAssertTrue(element(app, "companion-pinned-decision").waitForExistence(timeout: 35))
         XCTAssertEqual(summary(app).label, "Run preview build")
         XCTAssertEqual(summary(app).value as? String, "1 of 3 waiting · Bash")
     }

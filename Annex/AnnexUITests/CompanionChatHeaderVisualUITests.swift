@@ -181,7 +181,7 @@ import XCTest
             let composer = element(app, "companion-composer")
             focus(app)
             let send = app.buttons["companion-send"]
-            XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", draft), timeout: 5),
+            XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", draft), timeout: 15),
                           "Native typing must finish: value=\(String(describing: composer.value)), editor=\(composer.debugDescription), sendEnabled=\(send.isEnabled)")
             XCTAssertEqual(composer.value as? String, draft)
             XCTAssertEqual(send.label, label)

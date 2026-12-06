@@ -194,7 +194,7 @@ import XCTest
 
     // MARK: Menus and confirmation
 
-    private let chatControlIDs = ["companion-permissions-menu", "companion-model-menu", "companion-effort-menu"]
+    private let chatControlIDs = ["companion-permissions-menu", "companion-model-menu", "companion-effort-menu", "companion-dispatcher-behavior-menu"]
         + ["full_access", "auto", "auto_edit", "ask", "plan"].map { "companion-level-\($0)" }
 
     /// Closes the chat-controls menu with one tap outside it, inside `preferred` when that has room (the draft, so
@@ -364,7 +364,7 @@ import XCTest
         try assertRow(app, working: false, state: "idle empty unfocused")
         waitAndTap(app.buttons["companion-level-menu"], until: app.buttons["companion-permissions-menu"], attempts: 1)
         XCTAssertTrue(app.buttons["companion-model-menu"].exists)
-        XCTAssertTrue(app.buttons["companion-effort-menu"].exists)
+        XCTAssertTrue(app.buttons["companion-dispatcher-behavior-menu"].exists)
         try dismissChatControls(app)
         focus(composer, in: app)
         composer.typeText("Keep this draft")

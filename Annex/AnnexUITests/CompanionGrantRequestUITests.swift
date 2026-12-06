@@ -27,7 +27,10 @@ import XCTest
 
     private func revealChatAnswer(_ answer: XCUIElement, in app: XCUIApplication) {
         openReviewIfNeeded(in: app)
-        let viewport = app.scrollViews.containing(.button, identifier: "grant-request-allow").firstMatch
+        let reviewScroll = app.scrollViews["companion-grant-review-scroll"]
+        let viewport = reviewScroll.exists
+            ? reviewScroll
+            : app.scrollViews.containing(.button, identifier: answer.identifier).firstMatch
         func visibleBounds() -> CGRect {
             var bounds = viewport.frame.intersection(app.frame)
             let inReview = app.buttons["companion-grant-review-close"].exists
