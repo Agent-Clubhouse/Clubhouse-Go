@@ -131,8 +131,8 @@ struct CompanionMachineStateTests {
         #expect(rows.map(\.id) == ["a", "b", "z"])
         #expect(rows.allSatisfy { $0.desktop == nil })
         #expect(rows.last?.label == "Sample on Beta")
-        #expect(rows.last?.detail == "Offline\\nCan't reach")
-        #expect(rows.last?.accessibilityLabel == "Sample on Beta, Offline\\nCan't reach from this device")
+        #expect(rows.last?.detail == "Offline\nCan't reach")
+        #expect(rows.last?.accessibilityLabel == "Sample on Beta, Offline\nCan't reach from this device")
     }
 
 }
