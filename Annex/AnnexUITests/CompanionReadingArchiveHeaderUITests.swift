@@ -51,7 +51,7 @@ final class CompanionReadingArchiveHeaderUITests: ReliableUITestCase {
         XCTAssertTrue(navigation.waitForExistence(timeout: 5))
         let pixels = XCTAttachment(screenshot: app.screenshot())
         pixels.name = "Actual paused transcript header opened parent archive sheet"; pixels.lifetime = .keepAlways; add(pixels)
-        navigation.buttons["Done"].tap()
+        navigation.buttons["Close"].tap()
         XCTAssertTrue(transcript.waitForExistence(timeout: 5))
         XCTAssertFalse(navigation.exists)
         XCTAssertTrue(state(app).label.contains("follow=0"), "Opening the archive must not make the chat follow latest")

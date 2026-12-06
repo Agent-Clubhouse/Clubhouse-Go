@@ -79,7 +79,7 @@ struct CompanionDispatcherRecoveryView: View {
             }
             .navigationTitle("Dispatcher recovery")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .companionSheetChrome(kind: .readOnly)
             .alert(chatPrompt?.title ?? "", isPresented: Binding(get: { chatPrompt != nil }, set: { if !$0 { store.dispatcherChatPrompt = nil } }), presenting: chatPrompt) { prompt in
                 Button(prompt.button, role: .destructive) {
                     if let claim = store.claimDispatcherChatAction(prompt) {

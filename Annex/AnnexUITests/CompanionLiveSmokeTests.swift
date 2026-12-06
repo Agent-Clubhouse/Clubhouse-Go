@@ -101,7 +101,7 @@ final class CompanionLiveSmokeTests: XCTestCase {
         archiveScreenshot.lifetime = .keepAlways
         add(archiveScreenshot)
         app.navigationBars["hello"].buttons.element(boundBy: 0).tap()
-        app.buttons["Done"].tap()
+        app.buttons["Close"].tap()
 
         if !app.buttons["Settings"].isHittable {
             app.navigationBars.buttons.element(boundBy: 0).tap()

@@ -69,14 +69,10 @@ struct CompanionSpawnSheet: View {
             .tint(Color(palette.tint))
             .navigationTitle(supportsDurable ? "New agent" : "New quick agent")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", systemImage: "xmark") { dismiss() }.companionToolbarClose().disabled(store.spawnInProgress || store.createInProgress)
-                }
-                if effectiveKind == .durable {
-                    ToolbarItem(placement: .confirmationAction) { createButton }
-                }
-            }
+            .companionSheetChrome(kind: .editing, dismissDisabled: store.spawnInProgress || store.createInProgress,
+                                  confirm: effectiveKind == .durable ? .init(title: "Create", enabled: !createDisabled,
+                                      busy: store.createInProgress, busyLabel: "Creating agent", identifier: "new-agent-create", hint: createAccessibilityHint, commandReturn: true,
+                                      action: createDurableAgent) : nil)
             .interactiveDismissDisabled(store.spawnInProgress || store.createInProgress || !prompt.isEmpty)
             .confirmationDialog("Finish reviewing the previous request?", isPresented: $confirmReviewedSpawn, titleVisibility: .visible) {
                 Button("Continue with a new task") {
@@ -116,7 +112,6 @@ struct CompanionSpawnSheet: View {
         .task(id: OptionsReadID(project: durableProject, retry: optionsRetry)) { [project = durableProject] in
             await loadOptions(for: project)
         }
-        .presentationDetents([.large])
         .onChange(of: store.projectEntries) { reconcileSelection($1) }
         .onChange(of: project) { _, _ in
             quickAccess = nil; quickParentID = nil; pendingQuickAccess = nil; confirmQuickAccess = false
@@ -310,7 +305,7 @@ struct CompanionSpawnSheet: View {
     }
 
     private var startButton: some View {
-        Button {
+        Button(role: .confirm) {
             guard let project else { return }
             Task { if await store.spawn(project: project, prompt: prompt, provider: nonempty(provider), model: nonempty(model),
                 contractVersion: supportsQuickSpawnV2 ? 2 : nil, access: supportsQuickSpawnV2 ? quickAccess : nil,
@@ -833,19 +828,6 @@ struct CompanionSpawnSheet: View {
             contextWindowChoice: durable.contextOptions?.choices.first { $0.id == durable.contextValue },
             clientCommandID: UUID().uuidString)
         Task { if await store.create(request) { dismiss() } }
-    }
-
-    private var createButton: some View {
-        Button(action: createDurableAgent) {
-            if store.createInProgress { ProgressView().accessibilityLabel("Creating agent") }
-            else { Text("Create") }
-        }
-        .buttonStyle(.glassProminent).companionProminentLabel()
-        .disabled(createDisabled)
-        .opacity(managedUnavailable || (isManaged && durable.managedSelection == nil) ? 0.45 : 1)
-        .keyboardShortcut(.return, modifiers: .command)
-        .accessibilityHint(createAccessibilityHint)
-        .accessibilityIdentifier("new-agent-create")
     }
 
     private var uncertainCreate: some View {
