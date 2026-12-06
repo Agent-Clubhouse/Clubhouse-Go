@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Value-only ownership fences. An old completion cannot remove or publish over its replacement.
 struct CompanionHTMLThumbnailState {
@@ -8,10 +9,12 @@ struct CompanionHTMLThumbnailState {
         var hash: String?
         var snapshot: Data?
     }
-    struct Operation: Equatable {
+    nonisolated struct Operation: Equatable, Sendable {
         let key: String
         let generation: UUID
         let id = UUID()
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     }
     private var scope: AnyHashable?
     private var generation = UUID()
@@ -34,7 +37,8 @@ struct CompanionHTMLThumbnailState {
         return result
     }
     mutating func begin(_ key: String) -> Operation? {
-        guard pending[key] == nil else { return nil }
+        // SwiftUI can replace a cancelled task before its held await unwinds.
+        if let previous = pending[key], !previous.cancelled.withLock({ $0 }) { return nil }
         let operation = Operation(key: key, generation: generation)
         pending[key] = operation
         return operation
