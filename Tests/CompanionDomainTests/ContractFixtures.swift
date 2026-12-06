@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import ClubhouseTransport
+@testable import CompanionDomain
 
 /// The desktop's canonical fixtures (`Tests/Fixtures/AnnexContract/`, see scripts/sync-annex-fixtures.sh), through
 /// the phone's real decoders, live service and store: what the user would see from the desktop's actual messages.
