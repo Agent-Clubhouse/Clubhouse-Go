@@ -315,6 +315,7 @@ public actor AnnexTransport: AnnexTransporting {
             let response: AnnexHTTPResponse
             if let maximumBytes { response = try await io.perform(request, maximumBytes: maximumBytes) }
             else { response = try await io.perform(request) }
+            if let maximumBytes, response.data.count > maximumBytes { throw AnnexTransportError.responseTooLarge }
             guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
             if let epoch = route.workflowEpoch, capabilities?.epoch != epoch { throw AnnexTransportError.disconnected }
             if let limit = route.workflowResponseLimit {
