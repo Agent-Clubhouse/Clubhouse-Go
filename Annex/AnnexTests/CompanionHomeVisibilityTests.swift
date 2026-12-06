@@ -16,15 +16,15 @@ import ClubhouseTransport
         try await fixture.wait { !fixture.homeVisible && fixture.store.selection == fixture.dispatcher && fixture.chatBodies > 0 }
         let hidden = fixture.expensiveCounts
         for batch in 0..<10 {
-            let rendered = fixture.chatBodies
+            let rendered = fixture.messageRows
             for chunk in 0..<10 {
-                fixture.store.apply(.textDelta(fixture.dispatcher, messageID: "perf-stream", text: " x", sequence: batch * 10 + chunk + 1))
+                fixture.store.apply(.textDelta(fixture.dispatcher, messageID: fixture.streamMessageID, text: " x", sequence: batch * 10 + chunk + 1))
             }
-            try await fixture.wait { fixture.chatBodies > rendered }
+            try await fixture.wait { fixture.messageRows > rendered }
             XCTAssertEqual(fixture.expensiveCounts, hidden, "Rendered batch \(batch) must not build offscreen Home")
         }
         XCTAssertEqual(fixture.store.conversation(for: fixture.dispatcher).items.compactMap { item -> String? in
-            if case .message(let message) = item, message.id == "perf-stream" { return message.text }; return nil
+            if case .message(let message) = item, message.id == fixture.streamMessageID { return message.text }; return nil
         }.first, "start" + String(repeating: " x", count: 100))
         XCTAssertEqual(fixture.store.conversation(for: fixture.dispatcher).lastSequence, 100)
         fixture.hosts[0].projects[0].agents[1].name = "Fresh title"
@@ -74,16 +74,16 @@ import ClubhouseTransport
         let before = fixture.expensiveCounts
         let ownerBefore = fixture.counts[.owner, default: 0]
         for batch in 0..<10 {
-            let rendered = fixture.chatBodies
+            let rendered = fixture.messageRows
             for chunk in 0..<10 {
-                fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " route", sequence: batch * 10 + chunk + 1))
+                fixture.store.apply(.textDelta(target, messageID: fixture.streamMessageID, text: " route", sequence: batch * 10 + chunk + 1))
             }
-            try await fixture.wait { fixture.chatBodies > rendered }
+            try await fixture.wait { fixture.messageRows > rendered }
             XCTAssertEqual(fixture.expensiveCounts, before, "Every row/menu counter must stay fixed for rendered pushed batch \(batch)")
         }
         XCTAssertEqual(fixture.store.conversation(for: target).lastSequence, 100)
         XCTAssertEqual(fixture.store.conversation(for: target).items.compactMap { item -> String? in
-            if case .message(let message) = item, message.id == "perf-stream" { return message.text }; return nil
+            if case .message(let message) = item, message.id == fixture.streamMessageID { return message.text }; return nil
         }.first, "start" + String(repeating: " route", count: 100))
         fixture.attachStreamingCounters("100 pushed chunks", before: before, ownerBefore: ownerBefore)
         // Status/connection changes while pushed must not redraw the backdrop, or wait one extra frame on pop.
@@ -116,9 +116,9 @@ import ClubhouseTransport
         XCTAssertGreaterThan(fixture.counts[.linkedRows, default: 0], 0)
         let linked = fixture.expensiveCounts
         let linkedOwnerBefore = fixture.counts[.owner, default: 0]
-        let rendered = fixture.chatBodies
-        fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " linked", sequence: 101))
-        try await fixture.wait { fixture.chatBodies > rendered }
+        let rendered = fixture.messageRows
+        fixture.store.apply(.textDelta(target, messageID: fixture.streamMessageID, text: " linked", sequence: 101))
+        try await fixture.wait { fixture.messageRows > rendered }
         XCTAssertEqual(fixture.expensiveCounts, linked, "The All-scope linked-row body is frozen too")
         fixture.attachStreamingCounters("Linked pushed chunk", before: linked, ownerBefore: linkedOwnerBefore)
         fixture.hosts[1].connection = .offline
@@ -165,16 +165,16 @@ import ClubhouseTransport
         let constructionKinds: Set<CompanionHomeBuildProbe.Kind> = [.content, .layout, .header, .quiet, .snapshot]
         let construction = before.filter { constructionKinds.contains($0.key) }
         for batch in 0..<10 {
-            let rendered = fixture.chatBodies
+            let rendered = fixture.messageRows
             for chunk in 0..<10 {
-                fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " route", sequence: batch * 10 + chunk + 1))
+                fixture.store.apply(.textDelta(target, messageID: fixture.streamMessageID, text: " route", sequence: batch * 10 + chunk + 1))
             }
-            try await fixture.wait { fixture.chatBodies > rendered }
+            try await fixture.wait { fixture.messageRows > rendered }
             XCTAssertEqual(fixture.expensiveCounts.filter { constructionKinds.contains($0.key) }, construction, "Layout/content construction stays fixed for rendered pushed batch \(batch)")
         }
         XCTAssertEqual(fixture.store.conversation(for: target).lastSequence, 100)
         XCTAssertEqual(fixture.store.conversation(for: target).items.compactMap { item -> String? in
-            if case .message(let message) = item, message.id == "perf-stream" { return message.text }; return nil
+            if case .message(let message) = item, message.id == fixture.streamMessageID { return message.text }; return nil
         }.first, "start" + String(repeating: " route", count: 100))
         // The stricter no-host-event-rebuild contract remains intact in #557.
         // This test requires fresh status and connection presentation on pop.
@@ -203,9 +203,9 @@ import ClubhouseTransport
         fixture.assertPushCost()
         XCTAssertGreaterThan(fixture.counts[.linkedRows, default: 0], 0)
         let linkedLayout = fixture.counts[.layout, default: 0]
-        let rendered = fixture.chatBodies
-        fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " linked", sequence: 101))
-        try await fixture.wait { fixture.chatBodies > rendered }
+        let rendered = fixture.messageRows
+        fixture.store.apply(.textDelta(target, messageID: fixture.streamMessageID, text: " linked", sequence: 101))
+        try await fixture.wait { fixture.messageRows > rendered }
         XCTAssertEqual(fixture.counts[.layout, default: 0], linkedLayout, "The linked snapshot reuses its computed layout")
         XCTAssertEqual(fixture.store.conversation(for: target).lastSequence, 101)
         fixture.hosts[1].connection = .offline
@@ -384,7 +384,7 @@ import ClubhouseTransport
         var afterFirstMutation = before
         for batch in 0..<10 {
             for chunk in 0..<10 {
-                fixture.store.apply(.textDelta(fixture.dispatcher, messageID: "perf-stream", text: " visible", sequence: batch * 10 + chunk + 1))
+                fixture.store.apply(.textDelta(fixture.dispatcher, messageID: fixture.streamMessageID, text: " visible", sequence: batch * 10 + chunk + 1))
             }
             try await fixture.waitForVisibleWorkToSettle()
             XCTAssertTrue(fixture.homeVisible)
@@ -407,7 +407,7 @@ import ClubhouseTransport
         }
         XCTAssertEqual(fixture.store.conversation(for: fixture.dispatcher).lastSequence, 100)
         XCTAssertEqual(fixture.store.conversation(for: fixture.dispatcher).items.compactMap { item -> String? in
-            if case .message(let value) = item, value.id == "perf-stream" { return value.text }; return nil
+            if case .message(let value) = item, value.id == fixture.streamMessageID { return value.text }; return nil
         }.first, "start" + String(repeating: " visible", count: 100))
 
         approval.toolName = "Shell"
@@ -542,7 +542,9 @@ import ClubhouseTransport
         var projection: CompanionHomeLayout?
         var counts: [CompanionHomeBuildProbe.Kind: Int] = [:]
         var chatBodies = 0
+        var messageRows = 0
         var streamTarget: CompanionTarget?
+        var streamMessageID: String { service.streamMessageID(for: streamTarget ?? dispatcher) }
         var isFrozen = false
         var frames: [(Bool, String)] = []
         var capturesMenuInputs = false
@@ -617,6 +619,11 @@ import ClubhouseTransport
             CompanionConversationBuildProbe.record = { [weak self] kind, target in
                 guard case .body = kind, target == (self?.streamTarget ?? self?.dispatcher) else { return }
                 self?.chatBodies += 1
+            }
+            // Text-only updates render the selected message row without rebuilding chat chrome.
+            CompanionConversationBuildProbe.recordMessage = { [weak self] id in
+                guard let self, id == streamMessageID else { return }
+                messageRows += 1
             }
             let root = CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {})
             if let dynamicTypeSize {
@@ -801,6 +808,7 @@ import ClubhouseTransport
             CompanionHomeBuildProbe.frozenRowInputs = nil; frozenMenuInputs = nil
             CompanionHomeBuildProbe.navigation = nil; CompanionHomeBuildProbe.state = nil
             CompanionConversationBuildProbe.record = nil
+            CompanionConversationBuildProbe.recordMessage = nil
             navigation = nil; scope = nil; projection = nil
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
             store.shutdown(); defaults.removePersistentDomain(forName: suite)
@@ -915,11 +923,15 @@ import ClubhouseTransport
 @MainActor private final class HomeVisibilityService: CompanionService {
     var historyReads = 0
     var histories: [CompanionTarget: CompanionHistory] = [:]
+    func streamMessageID(for target: CompanionTarget) -> String {
+        // Distinguish retained chats and other mounted fixtures when observing the global row probe.
+        "perf-stream:\(ObjectIdentifier(self)):\(target.hostID):\(target.projectID):\(target.agentID)"
+    }
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
         historyReads += 1
         if let history = histories[target] { return history }
-        return .init(items: [.message(.init(id: "perf-stream", role: .assistant, text: "start", timestamp: Date(timeIntervalSince1970: 1_800_000_000), isStreaming: true))],
+        return .init(items: [.message(.init(id: streamMessageID(for: target), role: .assistant, text: "start", timestamp: Date(timeIntervalSince1970: 1_800_000_000), isStreaming: true))],
               lastSequence: 0, sessionID: "synthetic-session")
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt { XCTFail("No sends in performance tests"); return .init(clientCommandID: request.clientCommandID) }
