@@ -170,7 +170,7 @@ struct CompanionConversationView: View, Equatable {
             }
             if showsAgentTerminal { CompanionAgentTerminalPane(store: store, target: target) }
             else {
-                timeline.companionContentPreviews(store: store, target: target)
+                timeline.companionContentPreviews(store: store, target: target, renderOnly: isPrewarming)
                     .environment(\.companionSenderResolver, CompanionSenderResolver(host: store.host(for: target), hosts: store.hosts))
             }
         }

@@ -412,7 +412,7 @@ struct CompanionRootView: View {
     /// The store’s per-target reading bookmark restores the visible transcript after tab or desktop switches.
     private var dispatcherWarmupKey: String? {
         guard !navigation.isDispatcherPresented, (navigation.paths[.dispatcher] ?? []).isEmpty,
-              let target = navigation.dispatcherTarget else { return nil }
+              let target = navigation.dispatcherTarget, store.agent(for: target)?.runsInTerminal == false else { return nil }
         let chrome = store.conversationChrome(for: target)
         guard chrome.isLoaded, !chrome.isLoading, !chrome.requiresResync, !chrome.hasStreamingAssistant else { return nil }
         return "\(target.hostID)/\(target.projectID)/\(target.agentID)/\(chrome.sessionID ?? "")/\(chrome.itemCount)/\(chrome.latestAssistantID ?? "")"
