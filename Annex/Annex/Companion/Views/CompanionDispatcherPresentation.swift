@@ -141,7 +141,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         }
     }
 
-    private func reconcile() {
+    func reconcile() {
         guard !disposed else { return }
         guard let parent = parentController() ?? hosting?.parent else { return }
         if !presented && !shown {

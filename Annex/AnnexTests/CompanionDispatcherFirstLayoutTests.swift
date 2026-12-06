@@ -14,19 +14,25 @@ import SwiftUI
     private func assertFirstLayout(reduceMotion: Bool) async throws {
         let root = UIViewController()
         root.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let window = UIWindow(frame: root.view.bounds)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
         let owner = CompanionDispatcherPresentationOwner()
         owner.anchor.frame = root.view.bounds
         root.view.addSubview(owner.anchor)
         let recorder = DispatcherInitialLayoutRecorder()
-        // A windowless containment root cannot receive an automatic display commit. The owner
-        // must prepare its real, full-size hosted graph before asking Core Animation to move it.
+        // Admit synchronously on the real window before yielding to a display commit. This
+        // observes native layout readiness, without racing the run loop's automatic layout.
         owner.update(content: AnyView(DispatcherInitialLayoutMarker(recorder: recorder)
             .frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea()),
             presented: true, reduceMotion: reduceMotion)
-        await owner.scheduled?.value
+        owner.reconcile()
         let controller = try XCTUnwrap(owner.hosting)
         XCTAssertTrue(controller.parent === root)
-        XCTAssertTrue(recorder.sizes.contains(CGSize(width: 390, height: 844)),
+        let viewport = owner.anchor.bounds.size
+        XCTAssertGreaterThan(viewport.width, 0)
+        XCTAssertGreaterThan(viewport.height, 0)
+        XCTAssertTrue(recorder.sizes.contains(viewport),
                       "The first animation must start with laid-out content, without depending on its first display callback")
         XCTAssertEqual(owner.transitionKind, reduceMotion ? "crossFade" : "zoom")
         await owner.stop().value
@@ -44,6 +50,9 @@ import SwiftUI
         DispatcherInitialLayoutMarkerView(recorder: recorder)
     }
     func updateUIView(_ view: DispatcherInitialLayoutMarkerView, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: DispatcherInitialLayoutMarkerView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
 }
 
 @MainActor private final class DispatcherInitialLayoutMarkerView: UIView {
