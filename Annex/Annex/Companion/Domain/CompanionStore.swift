@@ -630,9 +630,8 @@ import Observation
         let reference = reference.markdownLineTarget?.reference ?? reference
         switch reference {
         case .link(let href): return try await linkContent(href, target: target)
-        // A code-span path resolves like a link, so a folder lists and a missing file says so. A desktop
-        // without the route still reads files through `/content`, as before.
-        case .file(let path) where host.canResolveLinks: return try await linkContent(path, target: target)
+        // A code-span path resolves first, so a folder lists and a missing file says so.
+        case .file(let path): return try await linkContent(path, target: target)
         default: return try await service.content(reference, target: target)
         }
     }

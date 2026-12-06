@@ -267,7 +267,6 @@ struct CompanionConversationDetailsCard: View {
                 CompanionStatusText(status: agent.status).font(.caption.weight(.semibold))
                     .accessibilityIdentifier("companion-chat-details-status")
                 if let level = agent.displayedChatAccess { CompanionLevelBadge(level: level) }
-                else if agent.freeAgentMode { CompanionElevatedAccessBadge(label: CompanionFreeAgentMode.title) }
             }
             if let model = agent.model {
                 Text(model).font(.caption).foregroundStyle(Color(palette.secondaryLabel))

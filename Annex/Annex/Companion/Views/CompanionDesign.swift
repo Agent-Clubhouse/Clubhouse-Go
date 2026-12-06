@@ -238,24 +238,6 @@ private struct CompanionProjectIdentityFace: View {
     private var initials: String { String(name.filter(\.isLetter).prefix(2)).uppercased() }
 }
 
-/// Elevated Access, with the exact live level when available and the boolean's range otherwise.
-struct CompanionElevatedAccessBadge: View {
-    let label: String
-    @Environment(\.companionPalette) private var palette
-    var body: some View {
-        Text(label)
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(Color(palette.error))
-            .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(Color(palette.error).opacity(0.14), in: Capsule())
-            .fixedSize()
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Access: \(label)")
-            .accessibilityIdentifier("elevated-access-badge")
-    }
-}
-
-/// Status always carries a word as well as a color, so it reads with Increase Contrast and for color-blind people.
 struct CompanionStatusText: View {
     let status: CompanionAgentStatus
     @Environment(\.companionPalette) private var palette
@@ -279,11 +261,6 @@ struct CompanionAgentListRow: View {
     #endif
     private var accessBadge: CompanionPermissionLevel? { context.accessBadge(for: agent) }
 
-    private var elevatedBadge: String? {
-        guard agent.access == nil else { return nil }
-        return CompanionFreeAgentMode.elevatedLabel(freeAgentMode: agent.freeAgentMode, level: agent.liveAccess)
-    }
-
     var body: some View {
         #if DEBUG
         let _ = CompanionHomeBuildProbe.count(.row, when: countsHomeBuilds)
@@ -300,7 +277,7 @@ struct CompanionAgentListRow: View {
                 )
                 .font(.subheadline)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                if accessBadge != nil || elevatedBadge != nil || shownHost != nil || helperRollup != nil {
+                if accessBadge != nil || shownHost != nil || helperRollup != nil {
                     ViewThatFits(in: .horizontal) {
                         metadata(host: shownHost)
                         metadata(host: shownHost, vertical: true)
@@ -327,8 +304,6 @@ struct CompanionAgentListRow: View {
         return layout {
             if let access = accessBadge {
                 CompanionLevelBadge(level: access)
-            } else if let label = elevatedBadge {
-                CompanionElevatedAccessBadge(label: label)
             }
             if let host { CompanionHostTag(name: host) }
             if let helperRollup {

@@ -151,6 +151,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         case .capabilities: "capabilities"
         case .projects: "projects"
         case .agents: "agents"
+        case .agentState: "agentState"
         case .chat: "chat"
         case .chatSessions: "chatSessions"
         case .chatContent: "chatContent"

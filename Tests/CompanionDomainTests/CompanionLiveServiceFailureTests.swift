@@ -288,10 +288,6 @@ import Testing
         #expect(await serviceErrorText { _ = try await service.createOptions(for: project) }
                 == "The desktop sent new agent options this phone can't read. Updating the desktop may help.")
 
-        // Free Agent Mode isn't offered by this desktop: refused before anything is sent.
-        var change = CompanionSettingsChange(); change.freeAgentMode = true
-        #expect(await serviceErrorText { _ = try await service.updateSettings(change, target: target, clientCommandID: "u1") }
-                == "Free Agent Mode can only be changed on the desktop.")
         #expect(await serviceErrorText { _ = try await service.updateSettings(.init(), target: target, clientCommandID: "u0") } == "Nothing to change.")
 
         // A reply without the saved settings is followed by a fresh read.
