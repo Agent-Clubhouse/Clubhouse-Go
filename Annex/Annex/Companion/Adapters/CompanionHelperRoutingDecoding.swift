@@ -35,7 +35,7 @@ extension CompanionHelperRouting {
         }
         auto = CompanionHelperAuto(json: json["auto"])
         copilotAuto = json["copilotAuto"]?.boolOrNil
-        serverTime = json["serverTime"].flatMap(CompanionLiveService.date(from:))
+        serverTime = json["serverTime"].flatMap(CompanionTimestamp.date(from:))
         if let usable = json["agent"]?["usable"]?.boolOrNil { agent = .init(usable: usable, reason: json["agent"]?["reason"]?.string) }
     }
 }
@@ -59,7 +59,7 @@ extension CompanionHelperRoutingDecision {
         self.init(mode: mode, selection: selection, reason: reason, fallback: json["fallback"]?.string,
                   summary: json["display"]?["summary"]?.string, displayReason: json["display"]?["reason"]?.string,
                   displayFallback: json["display"]?["fallback"]?.string,
-                  decidedAt: json["decidedAt"].flatMap(CompanionLiveService.date(from:)), balanced: json["balanced"].boolValue,
+                  decidedAt: json["decidedAt"].flatMap(CompanionTimestamp.date(from:)), balanced: json["balanced"].boolValue,
                   warning: CompanionHelperStartWarning(json: json["warning"]), displayWarning: json["display"]?["warning"]?.string)
         if case .object(let load)? = json["load"] { self.load = load.compactMapValues(\.int) }
         if case .object(let quota)? = json["quota"] { self.quota = quota.compactMapValues { CompanionHelperQuota(json: $0) } }

@@ -91,7 +91,7 @@ struct CompanionProjectState: Sendable, Equatable {
         linked = json?["linked"].boolValue == true
         inactive = json?["inactive"].boolValue == true
         idle = json?["idle"].boolValue == true
-        lastActivity = json?["lastActivityAt"].flatMap(CompanionLiveService.date(from:))
+        lastActivity = json?["lastActivityAt"].flatMap(CompanionTimestamp.date(from:))
     }
     init(pinned: Bool = false, inactive: Bool = false, idle: Bool = false, lastActivity: Date? = nil, linked: Bool = false) {
         self.pinned = pinned; self.inactive = inactive; self.idle = idle; self.lastActivity = lastActivity; self.linked = linked
