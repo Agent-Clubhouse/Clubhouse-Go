@@ -56,7 +56,7 @@ import XCTest
         XCTAssertTrue(studio.isEnabled)
         XCTAssertFalse(laptop.isEnabled, "A desktop with no sleeping agent cannot receive Wake")
         capture(app, "Home All Wake chooses an explicit available machine")
-        app.buttons["Cancel"].tap()
+        app.buttons["sheet-dismiss"].tap()
         XCTAssertTrue(app.navigationBars["Choose a computer"].waitForNonExistence(timeout: 5))
         let chip = app.buttons["desktop-chip-host-preview-studio"]
         reveal(chip, in: app)
@@ -110,7 +110,14 @@ import XCTest
         XCTAssertFalse(cached.isEnabled)
         XCTAssertFalse(app.buttons.matching(identifier: "agent-preview-laptop-river").firstMatch.exists)
         capture(app, "Linked Home cached Laptop rows are dimmed and non-actionable")
-        app.tabBars.buttons["Search"].tap()
+        let searchTab = app.tabBars.buttons["Search"]
+        if !searchTab.exists || !searchTab.isHittable {
+            // Scrolling collapses the iOS 26 tab bar to the selected Home button once Search is an ordinary tab (#937).
+            let collapsedHome = app.tabBars.buttons["Home"]
+            if collapsedHome.exists && collapsedHome.isHittable { collapsedHome.tap() }
+        }
+        XCTAssertTrue(searchTab.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        searchTab.tap()
         app.tabBars.buttons["Home"].tap()
         XCTAssertTrue(cached.exists, "Expansion survives tab changes for this session")
         app.terminate()

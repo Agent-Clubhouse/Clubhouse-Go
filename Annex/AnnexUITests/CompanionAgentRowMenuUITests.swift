@@ -21,7 +21,7 @@ import XCTest
             XCTAssertTrue(home.waitForExistence(timeout: 15))
             let quiet = element(app, "fold-quiet-preview-studio-clubhouse")
             let sleeping = element(app, "agent-preview-studio-juniper")
-            XCTAssertTrue(scrollUntilExists(quiet, in: app) && scrollTo(quiet, in: app))
+            XCTAssertTrue(scrollUntilExists(quiet, in: app, maxSwipes: accessibility ? 8 : 4) && scrollTo(quiet, in: app, maxSwipes: accessibility ? 8 : 6))
             expandFold(quiet, revealing: sleeping, in: app)
             XCTAssertTrue(scrollTo(sleeping, in: app) && sleeping.isHittable)
             let details = app.buttons["Agent details"]
@@ -33,7 +33,7 @@ import XCTest
             let sheet = element(app, "agent-details-sheet")
             XCTAssertTrue(sheet.waitForExistence(timeout: 10), "The native item invokes Root's inherited Details action")
             XCTAssertTrue(app.navigationBars["Juniper"].exists, "Details belongs to the long-pressed sleeping agent")
-            app.buttons["Done"].tap()
+            sheet.buttons["sheet-dismiss"].tap()
             XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
             XCTAssertTrue(home.exists)
             let running = element(app, "agent-preview-studio-cedar")
@@ -47,7 +47,7 @@ import XCTest
             details.tap()
             XCTAssertTrue(sheet.waitForExistence(timeout: 10))
             XCTAssertTrue(app.navigationBars["Cedar"].exists, "The action keeps the real running agent target")
-            app.buttons["Done"].tap()
+            sheet.buttons["sheet-dismiss"].tap()
             XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
             app.terminate()
         }

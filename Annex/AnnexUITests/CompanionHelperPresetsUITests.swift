@@ -120,7 +120,7 @@ import XCTest
         let request = element(app, "helper-request-routing")
         waitAndTap(tab, until: request)
         XCTAssertTrue(scrollUntilExists(request, in: app) && scrollTo(request, in: app))
-        XCTAssertTrue(request.label == "codex-cli · hard")
+        XCTAssertTrue(request.label == "Codex CLI · hard")
         capture(app, "Held start - requested routing (preview)")
     }
 }

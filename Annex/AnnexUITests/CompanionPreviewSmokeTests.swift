@@ -921,10 +921,10 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             let targetFrame = measured.isEmpty ? nil : measured
             if let targetFrame, visible.contains(targetFrame), target.isHittable { reached = true; break }
             let down = targetFrame.map { $0.minY < visible.minY } ?? !up
-            let distance = min(180, visible.height * 0.35) * (down ? 1 : -1)
+            let distance = min(260, visible.height * 0.45) * (down ? 1 : -1)
             let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: visible.midX, dy: visible.midY))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
-                        withVelocity: XCUIGestureVelocity(rawValue: 250), thenHoldForDuration: 0.1)
+                        withVelocity: .default, thenHoldForDuration: 0.1)
         }
         XCTAssertTrue(reached, "Details row must scroll into view: row=\(target.exists ? target.frame : .zero), list=\(list.frame), sheet=\(sheet.frame)")
     }
@@ -1381,7 +1381,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         func open(_ href: String) {
             let link = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", href)).firstMatch
             XCTAssertTrue(link.waitForExistence(timeout: 10), href)
-            XCTAssertTrue(scrollTo(link, in: app, maxSwipes: 3), href)
+            XCTAssertTrue(scrollIntoClearArea(link, in: app), href)
             link.tap()
         }
         func close(_ gone: XCUIElement) {

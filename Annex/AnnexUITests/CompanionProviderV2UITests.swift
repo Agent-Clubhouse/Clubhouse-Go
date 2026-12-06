@@ -47,8 +47,8 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
         // Saved then proposed: at most 16 pans across both reveals (eight each).
         // Five readable targets allow 40 pans, plus the unchanged four-pan selection cap.
         XCTAssertTrue(captureReadableProviderRow("provider-v2-saved-model", in: app, containing: ["fixture-current-model", "saved agent override"], name: "V2 Large saved override readable before proposed defaults"))
-        XCTAssertTrue(captureReadableProviderRow("provider-v2-proposed-model", in: app, containing: ["Provider default", "host reported"], name: "V2 Large proposed model and source readable BEFORE Apply"))
-        XCTAssertTrue(captureReadableProviderRow("provider-v2-proposed-effort", in: app, containing: ["Provider default", "host reported"], name: "V2 Large proposed effort and source readable BEFORE Apply"))
+        XCTAssertTrue(captureReadableProviderRow("provider-v2-proposed-model", in: app, containing: ["Provider default", "computer reported"], name: "V2 Large proposed model and source readable BEFORE Apply"))
+        XCTAssertTrue(captureReadableProviderRow("provider-v2-proposed-effort", in: app, containing: ["Provider default", "computer reported"], name: "V2 Large proposed effort and source readable BEFORE Apply"))
         XCTAssertTrue(captureReadableProviderRow("provider-reset-impacts", in: app, containing: ["Applying resets:", "model", "effort"], name: "V2 Large explicit reset list readable BEFORE Apply"))
         XCTAssertFalse(app.staticTexts["provider-saved"].exists)
         XCTAssertFalse(app.buttons["provider-start-new"].exists)
@@ -241,7 +241,7 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
         captureProvider(app, "V2 host-reported saved model before Apply")
         if largeText {
             XCTAssertTrue(captureReadableProviderRow("provider-v2-proposed-model", in: app,
-                containing: ["Provider default", "host reported"], name: "V2 Large proposed model fully readable before Apply"))
+                containing: ["Provider default", "computer reported"], name: "V2 Large proposed model fully readable before Apply"))
         } else { XCTAssertTrue(scrollTo(proposed, in: app, maxSwipes: 12)) }
         XCTAssertTrue(proposed.label.contains("Provider default"))
         let resets = app.staticTexts["provider-reset-impacts"]
