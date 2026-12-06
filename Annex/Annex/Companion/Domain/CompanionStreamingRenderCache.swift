@@ -102,7 +102,17 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                 referenceDependent = true
                 return full(text, streaming: nextStreaming)
             }
-            let perChild = children.map { CompanionMarkdown.blocks(from: $0, imagesAsPlaceholders: false) }
+            // Markup.format() is context-sensitive: for example a table emits two
+            // leading newlines when it has a preceding sibling. Parsing the suffix
+            // alone loses that context after a prefix settles. Reparent for conversion
+            // with a non-rendered sibling; keep the original nodes/ranges for boundary
+            // admission, and never change the legacy full-document formatter.
+            let conversionChildren: [Markup]
+            if settledBytes > 0 {
+                let context = Document([Paragraph() as BlockMarkup] + Array(markup.blockChildren))
+                conversionChildren = Array(context.children.dropFirst())
+            } else { conversionChildren = children }
+            let perChild = conversionChildren.map { CompanionMarkdown.blocks(from: $0, imagesAsPlaceholders: false) }
             var blocks = settled + perChild.flatMap { $0 }
             if let tail = split.tail { blocks.append(.plain(tail)) }
             document = .init(blocks: blocks)
@@ -136,8 +146,8 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
             }
         }
 
-        /// Only freeze top-level blocks across a complete blank line. Lists and quotes can
-        /// continue across blanks, so retain them until a distinct next block's first line
+        /// Only freeze top-level blocks across a complete blank line. Lists, quotes, code and HTML
+        /// can continue across blanks, so retain them until a distinct next block's first line
         /// is complete. A partial `1` / `-` must never prematurely settle the preceding list.
         /// Keeping the suffix on this same blank-line boundary also preserves the legacy
         /// splitUnsettledTail behavior (including its deliberately plain table/underline tail).
@@ -156,7 +166,11 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                 guard let end = node.range?.upperBound.line, end > 0 else { continue }
                 let next = index + 1 < children.count ? children[index + 1] : nil
                 let nextLine = next?.range?.lowerBound.line ?? (lines.count + 1)
-                if node is OrderedList || node is UnorderedList || node is BlockQuote {
+                // splitUnsettledTail may leave an open code/HTML node at parsed EOF
+                // while the suffix contains more blank lines and a deliberately plain
+                // tail. Its source range and raw-fence state cannot prove it ended.
+                if node is OrderedList || node is UnorderedList || node is BlockQuote
+                    || node is CodeBlock || node is HTMLBlock {
                     guard next != nil, nextLine < lines.count else { continue }
                 }
                 guard end < nextLine, end < lines.count else { continue }

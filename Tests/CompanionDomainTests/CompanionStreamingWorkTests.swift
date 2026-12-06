@@ -100,6 +100,53 @@ import Testing
         }
     }
 
+    @Test func tableCopyMarkdownKeepsItsFullDocumentSiblingContext() throws {
+        let table = "| a | b |\n|---|---|\n| café | e\u{301} |\n\n"
+        for (index, prefix) in ["", "Intro.\n\n", "## Heading\n\n", "```\ncode\n```\n\n",
+                                "> Quote\n\n", "- one\n- two\n\nNext.\n\n"].enumerated() {
+            for chunk in [1, 7, 127] {
+                let source = prefix + table + "After."
+                let id = "table-context-\(index)-\(chunk)"
+                for text in prefixes(source, chunk: chunk) { try check(text, id: id, streaming: true) }
+                try check(source, id: id, streaming: false)
+                let document = CompanionMarkdown.document(source, messageID: id)
+                let copied = try #require(document.blocks.compactMap { block -> String? in
+                    if case .table(let value) = block { return value.markdown }; return nil
+                }.first)
+                #expect(copied.hasPrefix("\n\n") == !prefix.isEmpty,
+                        "Copy/Share Markdown retains the parser's first/non-first table distinction")
+            }
+        }
+    }
+
+    @Test func rawFenceDisagreementCannotSettleAnOpenParsedCodeBlock() throws {
+        for (index, marker) in ["```", "~~~"].enumerated() {
+            // The first marker is indented code for cmark but opens the legacy raw
+            // fence scan. The second closes that scan while opening real fenced code.
+            let source = "Before.\n\n    \(marker)\n\nParagraph.\n\n\(marker)\n\n| a |\n|---|\n| b |\n\nDone."
+            for chunk in [1, 7, 127] {
+                let id = "open-parsed-code-\(index)-\(chunk)"
+                for text in prefixes(source, chunk: chunk) { try check(text, id: id, streaming: true) }
+                try check(source, id: id, streaming: false)
+                let blocks = CompanionMarkdown.document(source, messageID: id).blocks
+                #expect(!blocks.contains { if case .table = $0 { true } else { false } })
+                #expect(blocks.contains { if case .code(_, let code) = $0 { code.contains("| a |") && code.contains("Done.") } else { false } })
+            }
+        }
+    }
+
+    @Test func openHTMLBlocksCannotSettleAtTheUnparsedTailBoundary() throws {
+        for (index, tags) in [("<pre>", "</pre>"), ("<!--", "-->"), ("<?target", "?>"),
+                              ("<![CDATA[", "]]>"), ("<script>", "</script>")].enumerated() {
+            let source = "Before.\n\n\(tags.0)\n\n| a |\n|---|\n| b |\n\nInside.\n\n\(tags.1)\n\nAfter."
+            for chunk in [1, 7, 127] {
+                let id = "open-html-\(index)-\(chunk)"
+                for text in prefixes(source, chunk: chunk) { try check(text, id: id, streaming: true) }
+                try check(source, id: id, streaming: false)
+            }
+        }
+    }
+
     @Test func replacementShorteningAndCanonicalButByteDifferentSourceDoNotReuseStaleBlocks() throws {
         for source in ["Original.\n\nTail", "Different.\n\nTail", "Short", "é\n\nTail", "e\u{301}\n\nTail", "e\u{301}\n\nTail appended", ""] {
             try check(source, id: "reused-session-id", streaming: true)
