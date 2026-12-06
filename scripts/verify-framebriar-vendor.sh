@@ -2,15 +2,15 @@
 # Check, or refresh, the vendored Framebriar Swift SDK in Vendor/Framebriar.
 #
 #   scripts/verify-framebriar-vendor.sh                          # check every file against SOURCE.json
-#   scripts/verify-framebriar-vendor.sh --refresh <tag>          # re-vendor adapters/swift at a framebriar tag
-#   scripts/verify-framebriar-vendor.sh --refresh <tag> --from <framebriar checkout>
+#   scripts/verify-framebriar-vendor.sh --refresh <tag-or-commit>          # re-vendor adapters/swift at a framebriar tag or full commit SHA
+#   scripts/verify-framebriar-vendor.sh --refresh <tag-or-commit> --from <framebriar checkout>
 #
 # The check fails if a file's SHA-256 differs from SOURCE.json, if a listed file is missing, or if
 # a file is present that SOURCE.json doesn't list. Untracked files count unless git ignores them, so
 # a stray local copy is caught before it is committed. SOURCE.json itself is not listed.
 #
-# Refresh replaces the whole directory with framebriar's adapters/swift at <tag> (never a partial
-# copy), then rewrites SOURCE.json with the tag, its commit and every file's hash. Without --from it
+# Refresh replaces the whole directory with framebriar's adapters/swift at an immutable ref (never a partial
+# copy), then rewrites SOURCE.json with the commit, optional tag and every file's hash. Without --from it
 # clones SOURCE.json's repository; set FRAMEBRIAR_REPO to use another URL. It never pushes or tags.
 set -euo pipefail
 
@@ -22,7 +22,7 @@ REFRESH=""
 FROM=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --refresh) REFRESH="${2:?--refresh needs a tag}"; shift ;;
+    --refresh) REFRESH="${2:?--refresh needs a tag or full commit SHA}"; shift ;;
     --from) FROM="${2:?--from needs a framebriar checkout}"; shift ;;
     -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -40,10 +40,18 @@ if [ -n "$REFRESH" ]; then
     git clone --quiet --filter=blob:none --no-checkout "$REPO" "$WORK/repo"
     SRC="$WORK/repo"
   fi
-  # A tag must name a commit; refuse branches so the pin is immutable.
-  git -C "$SRC" rev-parse --verify --quiet "refs/tags/$REFRESH" >/dev/null \
-    || { echo "No tag $REFRESH in $SRC (run git fetch --tags there)." >&2; exit 1; }
-  COMMIT="$(git -C "$SRC" rev-parse "refs/tags/$REFRESH^{commit}")"
+  # Accept only a tag or a full commit object ID; never a mutable branch/abbreviation.
+  TAG=""
+  if [[ "$REFRESH" =~ ^[0-9a-fA-F]{40}$ ]]; then
+    COMMIT="$(git -C "$SRC" rev-parse --verify "$REFRESH^{commit}")"
+    [ "$COMMIT" = "$(printf '%s' "$REFRESH" | tr 'A-F' 'a-f')" ] \
+      || { echo "$REFRESH is not a commit object ID." >&2; exit 1; }
+  else
+    git -C "$SRC" rev-parse --verify --quiet "refs/tags/$REFRESH" >/dev/null \
+      || { echo "No tag $REFRESH in $SRC; provide a tag or full commit SHA." >&2; exit 1; }
+    COMMIT="$(git -C "$SRC" rev-parse "refs/tags/$REFRESH^{commit}")"
+    TAG="$REFRESH"
+  fi
   REPOSITORY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["repository"])' "$DEST/SOURCE.json")"
   mkdir -p "$WORK/tree"
   git -C "$SRC" archive "$COMMIT" "$SUBDIR" | tar -x -C "$WORK/tree"
@@ -51,7 +59,7 @@ if [ -n "$REFRESH" ]; then
   rm -rf "$DEST"
   mkdir -p "$(dirname "$DEST")"
   mv "$WORK/tree/$SUBDIR" "$DEST"
-  python3 - "$DEST" "$REPOSITORY" "$COMMIT" "$REFRESH" "$SUBDIR" <<'PY'
+  python3 - "$DEST" "$REPOSITORY" "$COMMIT" "$TAG" "$SUBDIR" <<'PY'
 import hashlib, json, os, sys
 
 dest, repository, commit, tag, subdir = sys.argv[1:]
@@ -62,12 +70,14 @@ for root, dirs, names in os.walk(dest):
         rel = os.path.relpath(path, dest)
         if rel != "SOURCE.json":
             files[rel] = hashlib.sha256(open(path, "rb").read()).hexdigest()
-source = {"repository": repository, "tag": tag, "commit": commit, "subdirectory": subdir,
+source = {"repository": repository, "commit": commit, "subdirectory": subdir,
           "files": dict(sorted(files.items()))}
+if tag:
+    source["tag"] = tag
 with open(os.path.join(dest, "SOURCE.json"), "w") as out:
     json.dump(source, out, indent=2)
     out.write("\n")
-print(f"Vendored {len(files)} files from {tag} ({commit[:7]}).")
+print(f"Vendored {len(files)} files from {tag or commit} ({commit[:7]}).")
 PY
 fi
 
@@ -96,7 +106,7 @@ if problems:
     print(f"{dest} does not match SOURCE.json ({label}):", file=sys.stderr)
     for line in problems:
         print(f"  {line}", file=sys.stderr)
-    print("Vendor the upstream directory unchanged: scripts/verify-framebriar-vendor.sh --refresh <tag>", file=sys.stderr)
+    print("Vendor the upstream directory unchanged: scripts/verify-framebriar-vendor.sh --refresh <tag-or-commit>", file=sys.stderr)
     sys.exit(1)
 print(f"{dest}: {len(expected)} files match SOURCE.json ({label}).")
 PY
