@@ -329,20 +329,10 @@ struct CompanionRecoveryStatusDetails: View {
                 .padding()
             }
             .foregroundStyle(Color(palette.label))
-            .background(Color(palette.background))
             .tint(Color(palette.tint))
             .navigationTitle("Connection and recovery")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").accessibilityLabel("Done")
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }.companionToolbarSecondary()
-                }
-            }
+            .companionSheetChrome(kind: .readOnly, size: .compact)
         }
-        .presentationDetents([.medium, .large])
     }
 }

@@ -48,6 +48,9 @@ struct CompanionPreviewRoot: View {
     var body: some View {
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-html-gallery") {
             CompanionHTMLFixtureGallery()
+        } else if ProcessInfo.processInfo.arguments.contains("--companion-preview-sheet-chrome") {
+            CompanionSheetChromeFixture(store: store, preferences: preferences)
+                .preferredColorScheme(Self.forcedColorScheme)
         } else if ProcessInfo.processInfo.arguments.contains("--mobile-links-ui-testing") {
             CompanionLinkTapFixture(store: store)
         } else if CompanionPinnedBarsFixture.isEnabled {
@@ -117,15 +120,10 @@ struct CompanionPreviewRoot: View {
                     }
                     .navigationTitle("Settings")
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close", systemImage: "xmark") {
-                                CompanionUIActions.record(.close, on: .settings)
-                                $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil
-                            }
-                                .companionToolbarClose().accessibilityIdentifier("settings-close")
-                        }
-                    }
+                    .companionSheetChrome(kind: .readOnly, dismissIdentifier: "settings-close", onDismiss: {
+                        CompanionUIActions.record(.close, on: .settings)
+                        $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil
+                    })
                     .companionTelemetryScreen(.settings)
                 }
                 .confirmationDialog("Forget \(desktopToForget?.name ?? "desktop")?",

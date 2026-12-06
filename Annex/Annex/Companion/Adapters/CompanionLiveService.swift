@@ -45,13 +45,17 @@ import ClubhouseTransport
     /// Lightweight references from the last complete snapshot; REST catalog refreshes reuse these.
     private var iconCatalog: [String: CompanionIconCatalog] = [:]
     private let iconStore: CompanionIconStore
+    private let appearanceCache: CompanionAppearanceCache
     private var helperLabelsCache: [String: (revision: String, labels: CompanionHelperRouting.Labels)] = [:]
     private var consumedHelperRequests: Set<String> = []
     /// Grant requests this connection saw resolved or answered, by host. A snapshot read before the answer can't bring
     /// one back; only its `grant_request:opened` (a lasting Allow that couldn't be saved) does. Cleared on reconnect.
     private var resolvedGrantRequests: [String: Set<String>] = [:]
 
-    init(iconStore: CompanionIconStore = .shared) { self.iconStore = iconStore }
+    init(iconStore: CompanionIconStore = .shared, appearanceCache: CompanionAppearanceCache = .init()) {
+        self.iconStore = iconStore
+        self.appearanceCache = appearanceCache
+    }
     /// A command as first sent, for its retries. Keyed by machine too: a command id names one command on one desktop,
     /// and the desktop ties its receipt to the command as sent, agent reference included.
     private var savedCommands: [CompanionCommandKey: AnnexCommand] = [:]
@@ -160,6 +164,12 @@ import ClubhouseTransport
                          version: CompanionIconMetadata.version(etag: response.etag))
         }
         guard !Task.isCancelled, registrationIntents[id] == intent else { return }
+        let appearance = appearanceCache.read()[id]
+        if hosts[id] == nil, let appearance {
+            iconCatalog[id] = appearance.icons
+        }
+        await iconStore.setReferences(iconCatalog[id]?.references ?? [], for: id)
+        guard !Task.isCancelled, registrationIntents[id] == intent else { return }
         invalidateEvents(hostID: id)
         policyReads = policyReads.filter { $0.key.target.hostID != id }
         quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != id }
@@ -168,6 +178,7 @@ import ClubhouseTransport
         registeredTransportIDs[id] = registration.transportID
         let endpoint = registration.host.endpoint
         var host = hosts[id] ?? .init(id: id, name: "", endpoint: "", connection: .connecting, projects: [])
+        if hosts[id] == nil, let appearance { host.theme = appearance.theme }
         host.contentPermissionScope = registration.contentPermissionScope
         host.name = registration.alias.isEmpty ? endpoint.host : registration.alias
         host.endpoint = "\(endpoint.host):\(endpoint.port)"
@@ -1122,6 +1133,45 @@ import ClubhouseTransport
             hosts[hostID]?.connection = .failed(Self.readableError(error)); emitHosts()
         }
     }
+    /// Re-pairing keeps navigation identities but cannot retain the previous pairing's chrome.
+    /// Invalidate the old subscription before an awaited replacement registration can yield.
+    func clearAppearance(hostID: String) {
+        invalidateEvents(hostID: hostID)
+        appearanceCache.remove(hostID: hostID)
+        iconCatalog.removeValue(forKey: hostID)
+        if case .object(var dispatcher)? = dispatcherCatalog[hostID], let agent = dispatcher["agent"] {
+            dispatcher["agent"] = Self.clearingCatalogAppearance(agent)
+            dispatcherCatalog[hostID] = .object(dispatcher)
+        }
+        if case .object(let projects)? = quickCatalog[hostID] {
+            quickCatalog[hostID] = .object(projects.mapValues { value in
+                guard case .array(let agents) = value else { return value }
+                return .array(agents.map(Self.clearingCatalogAppearance))
+            })
+        }
+        guard var host = hosts[hostID] else { return }
+        host.theme = nil
+        for project in host.projects.indices {
+            host.projects[project].icon = nil
+            host.projects[project].color = nil; host.projects[project].emoji = nil
+            for agent in host.projects[project].agents.indices {
+                host.projects[project].agents[agent].icon = nil
+                host.projects[project].agents[agent].color = nil; host.projects[project].agents[agent].emoji = nil
+            }
+        }
+        host.dispatcher?.agent?.icon = nil
+        host.dispatcher?.agent?.color = nil; host.dispatcher?.agent?.emoji = nil
+        hosts[hostID] = host
+        emitHosts()
+    }
+
+    /// Retain source identity/status while retiring the previous pairing's visual identity.
+    nonisolated private static func clearingCatalogAppearance(_ value: AnnexJSON) -> AnnexJSON {
+        guard case .object(var fields) = value else { return value }
+        for key in ["color", "emoji", "icon"] { fields.removeValue(forKey: key) }
+        return .object(fields)
+    }
+
     func remove(hostID: String) {
         registrationIntents.removeValue(forKey: hostID)
         roleOperations = roleOperations.filter { $0.key.hostID != hostID }
@@ -1145,6 +1195,7 @@ import ClubhouseTransport
         historyReadTokens.removeValue(forKey: hostID)
         windowsHosts.remove(hostID)
         iconCatalog.removeValue(forKey: hostID)
+        appearanceCache.remove(hostID: hostID)
         Task { await iconStore.remove(host: hostID) }
         dispatcherCatalog.removeValue(forKey: hostID)
         dispatcherEnabled.removeValue(forKey: hostID)
@@ -1536,6 +1587,9 @@ import ClubhouseTransport
                 hosts[hostID]?.idleDays = Self.idleDays(from: payload["idleDays"])
                 if let theme = Self.theme(from: payload["theme"], terminal: payload["terminalColors"]) { hosts[hostID]?.theme = theme }
                 refreshHelperRoutingLabels(hostID: hostID)
+                if let theme = hosts[hostID]?.theme {
+                    appearanceCache.remember(hostID: hostID, theme: theme, icons: icons)
+                }
                 emitHosts()
                 if dispatcherChanged { await refreshDispatcherSettings(hostID: hostID) }
             case "project-links:changed":
@@ -1549,7 +1603,11 @@ import ClubhouseTransport
                 }
             case "theme:changed":
                 // The payload is the color set itself, with terminal colors alongside.
-                if let theme = Self.theme(from: payload, terminal: payload["terminalColors"]) { hosts[hostID]?.theme = theme; emitHosts() }
+                if let theme = Self.theme(from: payload, terminal: payload["terminalColors"]) {
+                    hosts[hostID]?.theme = theme
+                    appearanceCache.remember(hostID: hostID, theme: theme, icons: iconCatalog[hostID] ?? .init())
+                    emitHosts()
+                }
             case "chat:event":
                 guard let agentID = payload["agentId"]?.string, let event = payload["event"], let target = target(agentID: agentID, hostID: hostID) else { return }
                 if envelope.replayed != true {

@@ -48,6 +48,7 @@ struct CompanionRootView: View {
         var navigation = CompanionNavigation(lastTab: preferences.lastTab, cached: preferences.dispatcherDesktops,
                                              lastHostID: preferences.lastHostID, lastDispatcherHostID: preferences.lastDispatcherHostID)
         navigation.update(hosts: store.hosts)
+        navigation.clearAppearance(on: preferences.clearedAppearanceHostIDs)
         if let target = store.selection { navigation.open(target, hosts: store.hosts) }
         _navigation = State(initialValue: navigation)
         _decisionsLifetime = State(initialValue: CompanionStateLifetime { [store] in
@@ -57,7 +58,7 @@ struct CompanionRootView: View {
         })
     }
 
-    var body: some View {
+    private var presentedTabs: some View {
         TabView(selection: Binding(get: { navigation.tab }, set: {
             if let action = navigation.selectFromTabBar($0) {
                 CompanionUIActions.record(action.control, on: action.screen)
@@ -131,6 +132,10 @@ struct CompanionRootView: View {
             }
             .companionTheme(preferences.sharedTheme(hosts: store.hosts))
         }
+    }
+
+    var body: some View {
+        presentedTabs
         .onChange(of: CompanionDispatcherLaunchInbox.shared.pending, initial: true) { _, _ in handleDispatcherLaunch() }
         .onChange(of: externalLaunchReady) { _, _ in handleDispatcherLaunch() }
         .onChange(of: navigation.dispatcherDesktops) { _, _ in handleDispatcherLaunch() }
@@ -142,8 +147,14 @@ struct CompanionRootView: View {
         .onChange(of: navigation.tab) { _, _ in mirrorSelection() }
         .onChange(of: navigation.visibleAgent) { _, _ in mirrorSelection() }
         .onChange(of: store.hosts, initial: true) { _, hosts in
+            preferences.refreshAppearanceCache()
             preferences.pruneAgentCollapse(hosts: hosts)
             preferences.pruneRecentAgents(hosts: hosts)
+        }
+        .onChange(of: preferences.clearedAppearanceHostIDs, initial: true) { _, ids in
+            // A fresh report also releases the invalidation marker: restore its new identity now.
+            navigation.update(hosts: store.hosts)
+            navigation.clearAppearance(on: ids)
         }
         .onChange(of: store.selection) { _, target in
             AnnexTelemetry.shared.record(.navigation)
@@ -155,12 +166,14 @@ struct CompanionRootView: View {
             guard let ids else { return }
             navigation.retainPairedDesktops(ids)
             preferences.retainRecentAgents(on: ids)
+            preferences.retainAppearance(on: ids)
             handleDispatcherLaunch()
             if preferences.dispatcherDesktops != nil { preferences.dispatcherDesktops = navigation.dispatcherDesktops }
             mirrorSelection()
         }
         .onChange(of: store.hosts) { previous, hosts in
             navigation.update(hosts: hosts)
+            navigation.clearAppearance(on: preferences.clearedAppearanceHostIDs)
             let removedHost = !Set(previous.map(\.id)).isSubset(of: Set(hosts.map(\.id)))
             if removedHost || hosts.contains(where: { $0.dispatcher != nil || $0.connection.canOperate }) {
                 preferences.dispatcherDesktops = navigation.dispatcherDesktops
@@ -276,16 +289,13 @@ struct CompanionRootView: View {
     private var dispatcherRoot: some View {
         let cached = Dictionary(uniqueKeysWithValues: navigation.dispatcherDesktops.compactMap { desktop -> (String, CompanionDispatcherReplyCheckpoint)? in
             guard let target = desktop.target else { return nil }
-            let conversation = store.conversation(for: target)
-            guard conversation.isLoaded else { return nil }
-            return (desktop.id, .init(target: target, conversation: conversation))
+            let chrome = store.conversationChrome(for: target)
+            guard chrome.isLoaded else { return nil }
+            return (desktop.id, .init(target: target, chrome: chrome))
         })
         let followsLatest = navigation.dispatcherTarget.map { store.readingBookmark(for: $0).followsLatest } ?? true
         let isStreaming = navigation.dispatcherTarget.map { target in
-            store.conversation(for: target).items.contains { item in
-                if case .message(let message) = item { return message.role == .assistant && message.isStreaming }
-                return false
-            }
+            store.conversationChrome(for: target).hasStreamingAssistant
         } ?? false
         let visibleHostID = navigation.tab == .dispatcher && (navigation.paths[.dispatcher] ?? []).isEmpty ? navigation.dispatcherHostID : nil
         let conversations = ZStack {
@@ -300,8 +310,16 @@ struct CompanionRootView: View {
                             }))
                             .id(target)
                     } else {
-                        ProgressView("Loading the Dispatcher…")
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        VStack(spacing: 20) {
+                            CompanionIdentityFace(name: desktop.displayName, color: desktop.color,
+                                                  emoji: desktop.emoji, icon: desktop.icon, size: 72, cachedOnly: true)
+                            Text(desktop.displayName).font(.headline)
+                            ProgressView("Loading the Dispatcher…")
+                            Text("Waiting for \(desktop.name)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .companionBackground()
+                        .accessibilityIdentifier("dispatcher-cached-loading")
                     }
                 }
                 .opacity(navigation.dispatcherHostID == desktop.id ? 1 : 0)
@@ -327,6 +345,7 @@ struct CompanionRootView: View {
             conversations
         }
         return switcher
+        .companionTheme(preferences.theme(forHost: navigation.dispatcherHostID, hosts: store.hosts))
         .navigationTitle(navigation.dispatcherTitle(hosts: store.hosts))
         .navigationBarTitleDisplayMode(.inline)
         .companionTelemetryScreen(.dispatcher)
@@ -347,7 +366,7 @@ struct CompanionRootView: View {
     private func conversation(_ agent: CompanionAgent, visible: Bool? = nil) -> some View {
         VStack(spacing: 0) {
             if isPreview { CompanionPreviewLabel().padding(6).frame(maxWidth: .infinity) }
-            CompanionConversationView(store: store, agent: agent, showsActions: visible ?? true, isVisible: visible)
+            CompanionConversationView(store: store, agent: agent, showsActions: visible ?? true, isVisible: visible).equatable()
         }
         .companionTheme(preferences.theme(forHost: agent.id.hostID, hosts: store.hosts))
     }
@@ -1377,13 +1396,9 @@ struct CompanionArrangeProjectsView: View {
             .environment(\.editMode, .constant(.active))
             .navigationTitle("Arrange projects")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { dismiss() }.companionToolbarClose() }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", systemImage: "checkmark") { preferences.setProjectOrder(order.map(\.orderKey)); dismiss() }
-                        .labelStyle(.iconOnly).buttonStyle(.glassProminent).companionProminentLabel()
-                }
-            }
+            .companionSheetChrome(kind: .editing, confirm: .init(title: "Done", action: {
+                preferences.setProjectOrder(order.map(\.orderKey)); dismiss()
+            }))
         }
     }
 }

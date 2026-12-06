@@ -96,7 +96,9 @@ final class FeedbackDiagnosticsWireUITests: ReliableUITestCase {
     @MainActor private func closeSettings(_ app: XCUIApplication) {
         leaveConfirmation(app)
         XCTAssertTrue(app.navigationBars["Fixture settings"].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
+        let close = app.navigationBars["Fixture settings"].buttons["fixture-settings-close"]
+        XCTAssertEqual(close.label, "Close")
+        close.tap()
     }
 
     @MainActor func testTelemetryEnabledOrdinaryButtonShakeAndScreenshotNeverCaptureOrAttachDiagnostics() throws {

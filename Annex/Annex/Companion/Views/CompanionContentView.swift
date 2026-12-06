@@ -112,7 +112,6 @@ private struct CompanionContentPreviews: ViewModifier {
             }
             .sheet(item: $selected) { reference in
                 CompanionContentView(reference: reference, store: store, target: target, archiveRoots: archiveRoots, loaded: { await remember($0, for: reference) }) { selected = nil }
-                    .presentationDetents([.large])
                     .interactiveDismissDisabled(false)
             }
     }
@@ -174,7 +173,7 @@ struct CompanionContentHint: View {
     }
 }
 
-private struct CompanionContentView: View {
+struct CompanionContentView: View {
     let reference: CompanionContentReference
     let store: CompanionStore
     let target: CompanionTarget
@@ -312,7 +311,7 @@ private struct CompanionContentPage: View {
         .privacySensitive()
         .navigationTitle(content?.name ?? "Desktop preview")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done", action: close).accessibilityIdentifier("companion-preview-done") } }
+        .companionSheetChrome(kind: .readOnly, dismissIdentifier: "companion-preview-done", onDismiss: close)
         .task(id: source) { if loadedSource != source { await load() } }
         .fileExporter(isPresented: $saving, document: saveArtifact.map { CompanionArtifactDocument(artifact: $0) },
                       contentType: saveArtifact?.contentType ?? .pdf, defaultFilename: saveArtifact?.filename) { result in
@@ -336,6 +335,7 @@ private struct CompanionContentPage: View {
                 shareArtifact = nil
                 exportError = error
             }
+            .companionSheetChrome(kind: .system, size: .compact)
         }
         .alert("Couldn't export this file", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
             Button("OK", role: .cancel) { exportError = nil }
