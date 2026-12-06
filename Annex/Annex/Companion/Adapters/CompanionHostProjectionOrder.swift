@@ -22,6 +22,11 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
     }
     private var chats: [CompanionTarget: Chat] = [:]
 
+    var observedSequence: Int64? {
+        if let snapshotSequence, let eventSequence { return max(snapshotSequence, eventSequence) }
+        return snapshotSequence ?? eventSequence
+    }
+
     mutating func invalidateReads() { token = UUID() }
 
     mutating func observeControlEpoch(_ epoch: String?) -> Bool {
@@ -104,13 +109,13 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
         return chat.revision == revision || chat.session == session
     }
 
-    mutating func installHistory(_ session: String?, target: CompanionTarget) {
+    mutating func installHistory(_ session: String?, target: CompanionTarget, observedBeforeRead: Int64? = nil) {
         var chat = chats[target] ?? Chat(session: nil)
         if chat.session != session {
             if let old = chat.session { chat.retired.insert(old) }
             chat.session = session; chat.revision = UUID()
         }
-        if let snapshotSequence { chat.hostSequence = max(chat.hostSequence ?? snapshotSequence, snapshotSequence) }
+        if let observedBeforeRead { chat.hostSequence = max(chat.hostSequence ?? observedBeforeRead, observedBeforeRead) }
         chats[target] = chat
     }
 }

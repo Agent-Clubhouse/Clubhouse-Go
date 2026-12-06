@@ -71,6 +71,9 @@ struct CompanionHostProjectionOrderTests {
         #expect(resumed)
         let resumedData = order.admitChat(event("S1", "agent_message_chunk", sequence: 2), target: target, projectedSession: "S1", hostSequence: 41)
         #expect(resumedData)
+        order.installHistory("S3", target: target, observedBeforeRead: 100)
+        let beforeRead = order.admitChat(event("S1"), target: target, projectedSession: "S3", hostSequence: 90)
+        #expect(!beforeRead, "A start older than an authoritative read cannot reclaim its timeline")
     }
 
 }

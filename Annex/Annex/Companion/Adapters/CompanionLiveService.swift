@@ -207,6 +207,7 @@ import ClubhouseTransport
             let hostToken = projectionOrder[target.hostID]?.token
             let chatRevision = projectionOrder[target.hostID]?.chatRevision(target)
             let snapshotRevision = projectionOrder[target.hostID]?.snapshotRevision
+            let observedBeforeRead = projectionOrder[target.hostID]?.observedSequence
             historyGenerations[target] = generation
             if buffers[target] == nil { buffers[target] = [] }
             do {
@@ -278,7 +279,7 @@ import ClubhouseTransport
                     throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
                 }
                 if isReadOnly { readOnly.insert(target) } else { readOnly.remove(target) }
-                projectionOrder[target.hostID, default: .init()].installHistory(projection.sessionID, target: target)
+                projectionOrder[target.hostID, default: .init()].installHistory(projection.sessionID, target: target, observedBeforeRead: observedBeforeRead)
                 projections[target] = projection
                 updateAgent(target, projection: projection)
                 emitHosts()
