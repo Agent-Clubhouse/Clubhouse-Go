@@ -114,6 +114,39 @@ import CryptoKit
         let receipt = XCTAttachment(string: "Safari \(action) requested: \(requestedAt); exact Source retained: \(Date().timeIntervalSince1970)")
         receipt.name = "Release Safari \(action) return native observation window"; receipt.lifetime = .keepAlways; add(receipt)
     }
+    func testReleaseTallReportKeepsScrollPositionInSandboxAndBrowser() {
+        for browserMode in [false, true] {
+            let app = openDemoAgent()
+            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", "e-tall-report.html", "Preview of e-tall-report.html")).firstMatch
+            reveal(chip, app: app, direction: .down); XCTAssertTrue(chip.isHittable); chip.tap()
+            XCTAssertTrue(app.webViews.firstMatch.staticTexts["Tall sample report"].waitForExistence(timeout: 15))
+            if browserMode {
+                app.buttons["companion-html-info"].tap()
+                XCTAssertTrue(app.buttons["companion-html-full-view"].waitForExistence(timeout: 5))
+                app.buttons["companion-html-full-view"].tap()
+                XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 15))
+            }
+            let page = app.webViews.firstMatch
+            XCTAssertTrue(page.staticTexts["Section 1"].waitForExistence(timeout: 15))
+            for _ in 0..<5 {
+                page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).press(forDuration: 0.05,
+                    thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
+            }
+            let visible = page.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Section ")).allElementsBoundByIndex.filter { $0.isHittable && page.frame.intersects($0.frame) }
+            XCTAssertFalse(visible.isEmpty)
+            guard let anchor = visible.first else { return }
+            let section = Int(anchor.label.replacingOccurrences(of: "Section ", with: "")) ?? 0
+            XCTAssertGreaterThanOrEqual(section, 3, "Scroll more than two screens")
+            let before = anchor.frame.minY
+            let idle = XCTNSPredicateExpectation(predicate: NSPredicate(value: false), object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 6), .timedOut)
+            XCTAssertTrue(anchor.isHittable, "The same scrolled section stays visible")
+            XCTAssertEqual(anchor.frame.minY, before, accuracy: 120, "Scrolling must not reload the page or reset its offset")
+            let evidence = XCTAttachment(screenshot: app.screenshot()); evidence.name = browserMode ? "Tall browser after three screens" : "Tall sandbox after three screens"; evidence.lifetime = .keepAlways; add(evidence)
+            print("HTML_SCROLL mode=\(browserMode ? "browser" : "sandbox") section=\(section) beforeY=\(before) afterY=\(anchor.frame.minY)")
+            app.terminate()
+        }
+    }
     private func openDemoAgent() -> XCUIApplication {
         continueAfterFailure = false
         executionTimeAllowance = 240
