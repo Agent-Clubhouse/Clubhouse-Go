@@ -74,7 +74,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     func update(content: AnyView, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
         guard !disposed else { return }
         #if DEBUG
-        CompanionDispatcherWarmupDiagnostics.record(stage: 0, flags: ["active": active, "presented": presented, "content": warmupContent != nil, "key": warmupKey != nil, "opened": hasOpened])
+        CompanionDispatcherWarmupDiagnostics.record(stage: 0, flags: ["active": active, "presented": presented, "content": warmupContent != nil, "key": warmupKey != nil, "opened": hasOpened, "hasTask": warmup != nil, "sameKey": self.warmupKey == warmupKey, "completed": warmedKey != nil, "canDismiss": canDismiss])
         #endif
         self.content = content; self.presented = presented; self.reduceMotion = reduceMotion
         self.canDismiss = canDismiss; self.closeRequested = close
@@ -95,7 +95,18 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             self.warmupContent = warmupContent; self.warmupKey = warmupKey
             warmup = Task(priority: .background) { @MainActor [weak self, clock] in
                 // Let launch/catalog work and the first interaction settle. Never retain the owner across sleep.
-                do { try await clock.sleep(.milliseconds(700)) } catch { return }
+                #if DEBUG
+                CompanionDispatcherWarmupDiagnostics.record(stage: 4, flags: ["owner": self != nil, "cancelled": Task.isCancelled])
+                #endif
+                do { try await clock.sleep(.milliseconds(700)) } catch {
+                    #if DEBUG
+                    CompanionDispatcherWarmupDiagnostics.record(stage: 6, flags: ["owner": self != nil, "cancelled": Task.isCancelled])
+                    #endif
+                    return
+                }
+                #if DEBUG
+                CompanionDispatcherWarmupDiagnostics.record(stage: 5, flags: ["owner": self != nil, "cancelled": Task.isCancelled])
+                #endif
                 guard !Task.isCancelled else { return }
                 self?.prepareCachedContent()
                 self?.warmup = nil
@@ -277,10 +288,9 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
               let warmupContent, let key = warmupKey,
               let parent = parentController(), parent.presentedViewController == nil,
               anchor.window?.isKeyWindow == true, anchor.bounds.width > 0 else { return }
-        // Hosting views can be first responders for keyboard commands without editing text.
-        // Skip a real text editor or an in-progress control interaction, not the responder chain itself.
+        // Do not steal a keyboard or do this work during another interaction.
         func interacting(_ view: UIView) -> Bool {
-            (view is any UITextInput && view.isFirstResponder) || (view as? UIControl)?.isTracking == true || view.subviews.contains(where: interacting)
+            view.isFirstResponder || (view as? UIControl)?.isTracking == true || view.subviews.contains(where: interacting)
         }
         #if DEBUG
         func genericResponder(_ view: UIView) -> Bool { view.isFirstResponder || view.subviews.contains(where: genericResponder) }
@@ -402,6 +412,9 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     }
 
     @discardableResult func stop() -> Task<Void, Never> {
+        #if DEBUG
+        CompanionDispatcherWarmupDiagnostics.record(stage: 7, flags: ["opened": hasOpened, "hasTask": warmup != nil])
+        #endif
         if working { CompanionDispatcherMotionTrace.end(self, appearing: shown) }
         disposed = true; animationGeneration &+= 1
         let retiredAdmission = scheduled, retiredWarmup = warmup, retainedWarmupContent = warmupContent
