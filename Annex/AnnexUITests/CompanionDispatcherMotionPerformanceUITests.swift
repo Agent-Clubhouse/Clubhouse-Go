@@ -20,7 +20,7 @@ import XCTest
         XCTAssertTrue(launch.wait(for: \.isHittable, toEqual: true, timeout: 10))
     }
 
-    private func cycle(_ app: XCUIApplication) {
+    private func cycle(_ app: XCUIApplication, screenshots: Bool = false) {
         let launch = app.buttons["companion-dispatcher-launch"]
         XCTAssertGreaterThanOrEqual(launch.frame.width, 44)
         XCTAssertGreaterThanOrEqual(launch.frame.height, 44)
@@ -31,9 +31,17 @@ import XCTest
         XCTAssertGreaterThanOrEqual(close.frame.width, 44)
         XCTAssertGreaterThanOrEqual(close.frame.height, 44)
         XCTAssertFalse(app.tabBars.firstMatch.isHittable)
+        if screenshots {
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = "Dispatcher fully open"; image.lifetime = .keepAlways; add(image)
+        }
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: 10))
         XCTAssertTrue(launch.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        if screenshots {
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = "Dispatcher returned to Home"; image.lifetime = .keepAlways; add(image)
+        }
     }
 
     private func metrics(_ app: XCUIApplication) -> [any XCTMetric] {
@@ -41,6 +49,12 @@ import XCTest
          XCTOSSignpostMetric(subsystem: "com.Agent-Clubhouse.Go", category: "DispatcherMotion", name: "DispatcherClose"),
          XCTOSSignpostMetric(subsystem: "com.Agent-Clubhouse.Go", category: "DispatcherMotion", name: "DispatcherContentUpdate"),
          XCTHitchMetric(application: app), XCTClockMetric()]
+    }
+
+    func testDispatcherReferenceScreenshots() {
+        let app = XCUIApplication()
+        sample(app)
+        cycle(app, screenshots: true)
     }
 
     func testWarmDispatcherOpenAndCloseMotion() {
