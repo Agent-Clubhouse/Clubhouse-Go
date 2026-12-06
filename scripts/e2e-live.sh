@@ -143,7 +143,7 @@ if [[ "$SHARED_SIMULATOR" == 1 ]]; then
 else
   # A device of our own: on a dev Mac, other builds and agents boot, drive and shut down the usual simulators, which
   # crashed runs and launched the same app mid-test. It is deleted at teardown.
-  UDID="$(xcrun simctl create "Clubhouse Go Live E2E ($SIM_NAME)" "$SIM_TYPE" "$SIM_RUNTIME")"
+  UDID="$(xcrun simctl create "go-ui-feedback-telemetry-live ($SIM_NAME)" "$SIM_TYPE" "$SIM_RUNTIME")"
   CREATED_SIMULATOR="$UDID"
   log "Simulator: a new $SIM_NAME ($UDID, ${SIM_RUNTIME##*.})"
   xcrun simctl boot "$UDID"
@@ -225,6 +225,7 @@ if [[ -n "$IOS_BUILD_PID" ]]; then
   IOS_BUILD_PID=""
 fi
 xcrun simctl bootstatus "$UDID" -b > /dev/null
+xcrun simctl keychain "$UDID" add-root-cert "$E2E_OTLP_CERT"
 # A stale installed runner has run old tests; install both fresh.
 for bundle in com.Agent-Clubhouse.Go com.Agent-Clubhouse.GoUITests.xctrunner; do xcrun simctl uninstall "$UDID" "$bundle" 2>/dev/null || true; done
 
@@ -245,6 +246,7 @@ run_tests() {
   TEST_RUNNER_CLUBHOUSE_E2E_FIXTURE_DIR="$FIXTURE_DIR" \
   TEST_RUNNER_CLUBHOUSE_E2E_ICON_FIXTURE="${E2E_ICON_FIXTURE:-0}" \
   xcodebuild test-without-building \
+    -jobs "$GO_XCODE_JOBS" OTHER_SWIFT_FLAGS="$GO_SWIFT_FLAGS" \
     -project "$ROOT/Annex/Annex.xcodeproj" -scheme ClubhouseGo -destination "$DEST" \
     -derivedDataPath "$DERIVED" "${ONLY[@]}" \
     -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
@@ -264,6 +266,7 @@ if [[ "${E2E_ICON_FIXTURE:-0}" != 1 && "${E2E_NO_RETRIES:-0}" != 1 ]] && grep -q
   xcrun simctl boot "$UDID"
   BOOTED_SIMULATOR="$UDID"
   xcrun simctl bootstatus "$UDID" -b > /dev/null
+xcrun simctl keychain "$UDID" add-root-cert "$E2E_OTLP_CERT"
   run_tests "$OUT/xcodebuild-test-retry.log"
   grep -E "^Test (Case|Suite)|error:|Executed" "$OUT/xcodebuild-test-retry.log" | tail -60 || true
 else

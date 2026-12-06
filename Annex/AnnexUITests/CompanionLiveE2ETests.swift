@@ -1310,4 +1310,62 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         try assertEvidence(audit)
         screenshot(app, "Removed real icons fall back to initials")
     }
+    func test9gTelemetryArrivesAtTheFixtureDesktopCollector() throws {
+        continueAfterFailure = false
+        let app = try launchPaired()
+        let dir = URL(fileURLWithPath: try XCTUnwrap(env["CLUBHOUSE_E2E_FIXTURE_DIR"]))
+        let address = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("otlp-endpoint.json"))) as? [String: String])?["endpoint"])
+        app.buttons["Settings"].tap()
+        let diagnostics = app.buttons["settings-connection-diagnostics"]
+        XCTAssertTrue(scrollUntilExists(diagnostics, in: app, maxSwipes: 8))
+        diagnostics.tap()
+        let capture = element(app, "diagnostics.capture")
+        XCTAssertTrue(capture.waitForExistence(timeout: 10))
+        capture.tap(); app.buttons["This session"].tap()
+        app.buttons["Tracing destination"].tap()
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap(); field.typeText(address)
+        app.buttons["Save destination without enabling"].tap()
+        let enable = app.buttons["Enable reviewed collector export"]
+        XCTAssertTrue(scrollUntilExists(enable, in: app, maxSwipes: 6))
+        enable.tap()
+        app.buttons["I verified this collector — enable export"].tap()
+        XCTAssertTrue(app.buttons["Disable collector export"].waitForExistence(timeout: 10))
+        app.navigationBars["Tracing destination"].buttons["Diagnostics"].tap()
+        app.navigationBars["Diagnostics"].buttons["Settings"].tap()
+        app.navigationBars["Settings"].buttons["settings-close"].tap()
+        openAwakeChat(app, echoID)
+        send(app, "hello")
+        XCTAssertTrue(app.staticTexts["Hello"].waitForExistence(timeout: 30))
+        let dropped = try XCTUnwrap(try dispatcherFixture("dropPhoneSockets") as? [String: Any])
+        XCTAssertGreaterThan(dropped["closed"] as? Int ?? 0, 0)
+        let deadline = Date().addingTimeInterval(95)
+        var evidence: [String: Any] = [:]
+        while Date() < deadline {
+            evidence = try XCTUnwrap(try dispatcherFixture("telemetryEvidence") as? [String: Any])
+            let spans = evidence["spans"] as? [[String: Any]] ?? []
+            let operations = Set(spans.compactMap { $0["operation"] as? String })
+            if operations.isSuperset(of: ["http", "websocket", "uiAction"]) { break }
+            Thread.sleep(forTimeInterval: 2)
+        }
+        let spans = try XCTUnwrap(evidence["spans"] as? [[String: Any]])
+        let requests = try XCTUnwrap(evidence["requests"] as? [[String: Any]])
+        let operations = Set(spans.compactMap { $0["operation"] as? String })
+        XCTAssertTrue(operations.isSuperset(of: ["http", "websocket", "uiAction"]), "\(operations)")
+        XCTAssertTrue(spans.contains { $0["parentID"] as? String != nil }, "Received spans retain parent linkage")
+        for kind in ["http", "websocket"] {
+            XCTAssertTrue(requests.contains { request in
+                request["kind"] as? String == kind && spans.contains { span in
+                    span["traceID"] as? String == request["traceID"] as? String
+                        && span["spanID"] as? String == request["spanID"] as? String
+                }
+            }, "Desktop received \(kind) with the same exported trace/span IDs")
+        }
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys]),
+                                      uniformTypeIdentifier: "public.json")
+        attachment.name = "Fixture desktop received OTLP spans"
+        attachment.lifetime = .keepAlways; add(attachment)
+    }
+
 }

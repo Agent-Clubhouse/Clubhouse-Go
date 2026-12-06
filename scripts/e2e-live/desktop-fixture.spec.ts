@@ -250,6 +250,41 @@ test('Clubhouse Go live E2E desktop fixture', async () => {
   electronApp.process().stdout?.on('data', (d) => fs.appendFileSync(path.join(FIXTURE_DIR, 'desktop-stdout.log'), d));
   electronApp.process().stderr?.on('data', (d) => fs.appendFileSync(path.join(FIXTURE_DIR, 'desktop-stderr.log'), d));
 
+  if (process.env.E2E_OTLP_CERT && process.env.E2E_OTLP_KEY) {
+    const endpoint = await electronApp.evaluate(async (_, material) => {
+      const https = require('node:https');
+      const root = globalThis as any;
+      root.__otlpEvidence = { batches: 0, spans: [], requests: [] };
+      const server = https.createServer({ cert: material.cert, key: material.key }, (req: any, res: any) => {
+        if (req.method !== 'POST' || req.url !== '/v1/traces') { res.writeHead(404).end(); return; }
+        let size = 0; const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > 256 * 1024) req.destroy(); else chunks.push(chunk);
+        });
+        req.on('end', () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            for (const resource of body.resourceSpans ?? []) for (const scope of resource.scopeSpans ?? []) {
+              for (const span of scope.spans ?? []) {
+                if (!/^[0-9a-f]{32}$/.test(span.traceId) || !/^[0-9a-f]{16}$/.test(span.spanId)
+                    || !/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(span.name)) throw new Error('invalid closed span');
+                root.__otlpEvidence.spans.push({ operation: span.name, traceID: span.traceId, spanID: span.spanId,
+                  parentID: span.parentSpanId ?? null, kind: span.kind });
+              }
+            }
+            root.__otlpEvidence.batches++;
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
+          } catch { res.writeHead(400).end(); }
+        });
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      root.__otlpCollector = server;
+      return 'https://127.0.0.1:' + server.address().port + '/v1/traces';
+    }, { cert: fs.readFileSync(process.env.E2E_OTLP_CERT, 'utf8'), key: fs.readFileSync(process.env.E2E_OTLP_KEY, 'utf8') });
+    writeFile(path.join(FIXTURE_DIR, 'otlp-endpoint.json'), JSON.stringify({ endpoint }));
+  }
+
   let observer: Awaited<ReturnType<typeof observeDesktop>> | undefined;
   let icons: Awaited<ReturnType<typeof createIconFixture>> | undefined;
   try {
@@ -272,12 +307,19 @@ test('Clubhouse Go live E2E desktop fixture', async () => {
       const prototype = https.Server.prototype as any, emit = prototype.emit;
       prototype.emit = function (event: string, ...args: any[]) {
         const request = args[0];
+        if (root.__otlpEvidence && (event === 'request' || event === 'upgrade')) {
+          const parent = request?.headers?.traceparent;
+          const parsed = typeof parent === 'string' && /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/.exec(parent);
+          if (parsed) root.__otlpEvidence.requests.push({ kind: event === 'upgrade' ? 'websocket' : 'http',
+            traceID: parsed[1], spanID: parsed[2] });
+        }
         if (event === 'upgrade' && request?.url?.startsWith('/ws')) {
           const socket = args[1];
           const row = { socket: root.__phoneConnectionAudit.length + 1, peer: peerOrdinal(socket),
             mobile: new URL(request.url, 'https://fixture.invalid').searchParams.get('client') === 'mobile',
             upgradedAt: Date.now() / 1000, accepted: false, closedAt: null as number | null };
           root.__phoneConnectionAudit.push(row);
+          if (row.mobile) { root.__phoneSockets ??= []; root.__phoneSockets.push(socket); }
           const write = socket.write;
           socket.write = function (...parts: any[]) {
             const bytes = typeof parts[0] === 'string' ? Buffer.from(parts[0]) : parts[0];
@@ -430,6 +472,18 @@ test('Clubhouse Go live E2E desktop fixture', async () => {
                 { timeout: 60_000 }).toBe('running');
               result = { agentId: helperId }; break;
             }
+            case 'dropPhoneSockets':
+              result = await electronApp.evaluate(() => {
+                const sockets = (globalThis as any).__phoneSockets ?? [];
+                let closed = 0;
+                for (const socket of sockets) if (!socket.destroyed) { socket.destroy(); closed++; }
+                return { closed };
+              }); break;
+            case 'telemetryEvidence':
+              result = await electronApp.evaluate(() => (globalThis as any).__otlpEvidence ?? {});
+              writeFile(path.join(FIXTURE_DIR, 'otlp-evidence.json'), evidence(result));
+              log('OTLP evidence: ' + evidence(result));
+              break;
             case 'checkpoint': result = observer!.lastSequence(); break;
             case 'historyEvidence': {
               const trace = await electronApp.evaluate((_, ids) => {
@@ -531,6 +585,11 @@ test('Clubhouse Go live E2E desktop fixture', async () => {
       }
       writeFile(path.join(FIXTURE_DIR, 'desktop-annex.json'), evidence(records));
     } catch { log('Annex connection diagnostics unavailable'); }
+    if (process.env.E2E_OTLP_CERT) {
+      const received = await electronApp.evaluate(() => (globalThis as any).__otlpEvidence ?? {});
+      writeFile(path.join(FIXTURE_DIR, 'otlp-evidence.json'), evidence(received));
+      log('Final OTLP evidence: ' + evidence(received));
+    }
     observer?.ws.close();
     await electronApp.close().catch(() => {});
   }
