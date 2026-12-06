@@ -18,6 +18,7 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
         var session: String?
         var retired: Set<String> = []
         var revision = UUID()
+        var hostSequence: Int64?
     }
     private var chats: [CompanionTarget: Chat] = [:]
 
@@ -71,17 +72,25 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
         return true
     }
 
-    mutating func admitChat(_ event: AnnexJSON, target: CompanionTarget, projectedSession: String?) -> Bool {
+    mutating func admitChat(_ event: AnnexJSON, target: CompanionTarget, projectedSession: String?, hostSequence: Int64? = nil) -> Bool {
         guard let session = event["sessionId"]?.string, let sequence = event["seq"]?.integer, sequence > 0,
               event["type"]?.string != nil else { return false }
         var chat = chats[target] ?? Chat(session: projectedSession)
-        guard !chat.retired.contains(session) else { return false }
+        if chat.retired.contains(session) {
+            // An explicit, newer journaled start may deliberately resume an older
+            // session. Ordinary late data/end events never acquire that authority.
+            guard event["type"]?.string == "session_started", let hostSequence,
+                  chat.hostSequence.map({ hostSequence > $0 }) ?? true else { return false }
+            chat.retired.remove(session)
+        }
         if chat.session != session {
             // Only an explicit start can replace an already-known live session. A
             // previously unseen old session's end/chunk cannot claim the timeline.
             guard chat.session == nil || event["type"]?.string == "session_started" else { return false }
+            if let hostSequence, let previous = chat.hostSequence, hostSequence <= previous { return false }
             if let old = chat.session { chat.retired.insert(old) }
             chat.session = session; chat.revision = UUID()
+            chat.hostSequence = hostSequence ?? chat.hostSequence
         }
         chats[target] = chat
         return true
@@ -101,6 +110,7 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
             if let old = chat.session { chat.retired.insert(old) }
             chat.session = session; chat.revision = UUID()
         }
+        if let snapshotSequence { chat.hostSequence = max(chat.hostSequence ?? snapshotSequence, snapshotSequence) }
         chats[target] = chat
     }
 }

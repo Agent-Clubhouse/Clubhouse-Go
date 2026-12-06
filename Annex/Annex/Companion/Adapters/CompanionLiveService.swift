@@ -206,11 +206,15 @@ import ClubhouseTransport
             let previousSequence = projections[target]?.lastSequence ?? 0
             let hostToken = projectionOrder[target.hostID]?.token
             let chatRevision = projectionOrder[target.hostID]?.chatRevision(target)
+            let snapshotRevision = projectionOrder[target.hostID]?.snapshotRevision
             historyGenerations[target] = generation
             if buffers[target] == nil { buffers[target] = [] }
             do {
                 let snapshot = try await transport.read(.chat(agentID: target.agentID))
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
+                guard projectionOrder[target.hostID]?.snapshotRevision == snapshotRevision else {
+                    throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
+                }
                 guard projectionOrder[target.hostID]?.canInstallHistory(snapshot["sessionId"]?.string, target: target, since: chatRevision) != false else {
                     emit(.resyncRequired(hostID: target.hostID))
                     throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
@@ -1680,7 +1684,7 @@ import ClubhouseTransport
                 }
             case "chat:event":
                 guard let agentID = payload["agentId"]?.string, let event = payload["event"], let target = target(agentID: agentID, hostID: hostID) else { return }
-                guard projectionOrder[hostID, default: .init()].admitChat(event, target: target, projectedSession: projections[target]?.sessionID) else { return }
+                guard projectionOrder[hostID, default: .init()].admitChat(event, target: target, projectedSession: projections[target]?.sessionID, hostSequence: envelope.seq) else { return }
                 if envelope.replayed != true {
                     let context = envelope.tc?.string.flatMap { AnnexTraceContext(traceparent: $0) }
                     streamDiagnostics.receive(event, target: target, context: context, binding: envelope.diagnosticBinding)

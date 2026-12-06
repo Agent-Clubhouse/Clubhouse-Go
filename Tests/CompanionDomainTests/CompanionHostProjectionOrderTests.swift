@@ -59,4 +59,18 @@ struct CompanionHostProjectionOrderTests {
         let malformed = order.admitChat(event("S3", sequence: 0), target: target, projectedSession: "S2")
         #expect(!malformed && order.chatRevision(target) == revision)
     }
+    @Test func onlyANewerExplicitStartCanResumeARetiredSession() {
+        var order = CompanionHostProjectionOrder()
+        order.installHistory("S1", target: target)
+        _ = order.admitChat(event("S2"), target: target, projectedSession: "S1", hostSequence: 20)
+        let oldStart = order.admitChat(event("S1"), target: target, projectedSession: "S2", hostSequence: 10)
+        #expect(!oldStart)
+        let lateData = order.admitChat(event("S1", "agent_message_chunk", sequence: 999), target: target, projectedSession: "S2", hostSequence: 30)
+        #expect(!lateData)
+        let resumed = order.admitChat(event("S1"), target: target, projectedSession: "S2", hostSequence: 40)
+        #expect(resumed)
+        let resumedData = order.admitChat(event("S1", "agent_message_chunk", sequence: 2), target: target, projectedSession: "S1", hostSequence: 41)
+        #expect(resumedData)
+    }
+
 }
