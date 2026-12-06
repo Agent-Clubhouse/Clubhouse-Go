@@ -338,6 +338,19 @@ import Testing
         }
     }
 
+    @Test func boundedThumbnailReadsKeepOversizeRefusalsPermanentAndOrdinaryReadsUnchanged() async throws {
+        let harness = try await richContentHarness()
+        defer { harness.stop() }
+        await harness.transport.failNextRead("chatContent", .responseTooLarge)
+        let refused = try await harness.service.content(.file("large.html"), target: harness.target, maximumBytes: 512)
+        #expect(refused.tooLarge && refused.text == nil && refused.bytes == nil)
+        await harness.transport.setRead("chatContent", .object(["kind": .string("text"), "name": .string("small.html"), "text": .string("<p>ok</p>")]))
+        let small = try await harness.service.content(.file("small.html"), target: harness.target, maximumBytes: 512)
+        #expect(small.text == "<p>ok</p>" && !small.tooLarge)
+        _ = try await harness.service.content(.file("small.html"), target: harness.target)
+        #expect(await harness.transport.contentReadLimits == [512, 512])
+    }
+
     @Test func imagesAndFilesArePreviewedFromTheirRoutes() async throws {
         let harness = try await richContentHarness()
         defer { harness.stop() }
