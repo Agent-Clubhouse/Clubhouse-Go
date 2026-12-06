@@ -297,3 +297,4 @@ scope lifetime as its cache. It contains no callbacks or UI owners. Mounted cool
 the existing worker's cancellable Sendable clock sleep, not a new task or timer owner.
 AnnexClock adds a Sendable monotonic-time closure: live uptime or the manual clock's
 fixed-origin elapsed time. The manual closure owns only the already reviewed lock/value clock.
+| `AnnexClientInfoLock` | arc_only | Owns an optional String and OSAllocatedUnfairLock on Darwin or NSLock elsewhere. Every read/write is locked; synchronous Sendable callbacks are not stored. No UI, task or callback owner survives a call, and the empty nonisolated deinit has no cleanup or thread affinity. |
