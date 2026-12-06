@@ -275,20 +275,24 @@ struct CompanionRootView: View {
     }
 
     private func rootActions<Content: View>(_ content: Content) -> some View {
-        content
+        let dispatcher: (@MainActor (String) -> Void)? = navigation.dispatcherDesktops.isEmpty ? nil : { hostID in openDispatcherFromHeader(hostID) }
+        let settings = CompanionAgentSettingsAction(canOpen: { [store] in store.canEditSettings($0) },
+            open: { settingsTarget = $0 }, openDetails: { detailsTarget = $0 })
+        let wake = CompanionAgentWakeAction(choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
+            wake: { [store] target, choice in Task { await store.wake(target, choice) } })
+        let terminalAction = CompanionTerminalAction(availability: { [store] in store.terminalAvailability($0) }, open: { terminal = $0 })
+        return content
         .environment(\.scenePhase, scenePhase)
         .environment(\.dynamicTypeSize, dynamicTypeSize)
         .environment(\.layoutDirection, layoutDirection)
         .companionTheme(preferences.sharedTheme(hosts: store.hosts))
         .environment(\.companionHelperLabels, Dictionary(uniqueKeysWithValues: store.hosts.map { ($0.id, $0.helperRoutingLabels) }))
         .environment(\.companionOpenAgent) { target in open(target) }
-        .environment(\.companionOpenDispatcher, navigation.dispatcherDesktops.isEmpty ? nil : openDispatcherFromHeader)
-        .environment(\.companionAgentSettings, .init(canOpen: { [store] in store.canEditSettings($0) }, open: { settingsTarget = $0 },
-                                                      openDetails: { detailsTarget = $0 }))
-        .environment(\.companionAgentWake, .init(choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
-                                                   wake: { [store] target, choice in Task { await store.wake(target, choice) } }))
+        .environment(\.companionOpenDispatcher, dispatcher)
+        .environment(\.companionAgentSettings, settings)
+        .environment(\.companionAgentWake, wake)
         .environment(\.companionOpenReview) { review = $0 }
-        .environment(\.companionTerminal, .init(availability: { [store] in store.terminalAvailability($0) }, open: { terminal = $0 }))
+        .environment(\.companionTerminal, terminalAction)
     }
 
     private var dispatcherReduceMotion: Bool {
