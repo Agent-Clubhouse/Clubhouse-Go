@@ -139,7 +139,7 @@ import Testing
         #expect(harness.store.agent(for: target) == nil && !harness.store.conversation(for: target).isLoaded)
         var navigation = CompanionNavigation(lastTab: .dispatcher)
         navigation.update(hosts: harness.store.hosts)
-        #expect(!navigation.tabs.contains(.dispatcher))
+        #expect(!navigation.hasDispatcher)
         #expect(await harness.transport.executed.isEmpty)
     }
 
@@ -177,7 +177,7 @@ import Testing
             #expect(!harness.store.conversation(for: target).isLoaded)
             var navigation = CompanionNavigation(lastTab: .dispatcher)
             navigation.update(hosts: harness.store.hosts)
-            #expect(!navigation.tabs.contains(.dispatcher))
+            #expect(!navigation.hasDispatcher)
         }
     }
 

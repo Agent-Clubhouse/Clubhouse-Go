@@ -19,6 +19,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
     }
 
     private func openAgentSettings(_ app: XCUIApplication, sleeping: Bool = false) {
+        closeCompanionDispatcherIfPresented(in: app)
         let home = app.tabBars.buttons["Home"]
         if home.waitForExistence(timeout: 5), !home.isSelected { home.tap() }
         let any = app.descendants(matching: .any)
