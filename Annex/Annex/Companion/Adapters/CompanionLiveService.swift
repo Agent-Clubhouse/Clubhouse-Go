@@ -250,7 +250,12 @@ import ClubhouseTransport
                 // A REST page must cover the state already observed when it began;
                 // later buffered deltas cannot repair a missing earlier prefix.
                 if projection.sessionID == previousSessionID, projection.lastSequence < previousSequence,
-                   let current = projections[target] {
+                   var current = projections[target] {
+                    // If we missed this session's start before it entered the catalog,
+                    // the read still supplies its capabilities, not older timeline data.
+                    if current.sessionStartSequence == nil, let caps = snapshot["capabilities"], caps != .null {
+                        current.updateCapabilities(caps)
+                    }
                     projection = current
                 }
                 // Live events received while HTTP was in flight are applied after its snapshot.
