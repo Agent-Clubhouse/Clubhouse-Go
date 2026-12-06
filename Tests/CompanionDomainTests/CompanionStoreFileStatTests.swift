@@ -116,7 +116,8 @@ import Testing
         func event(_ type: String, _ seq: Int64, _ data: [String: AnnexJSON]) -> AnnexJSON {
             .object(["sessionId": .string(service.sessionID), "seq": .integer(seq), "type": .string(type), "data": .object(data)])
         }
-        projector.apply(event("tool_call", 1, ["toolCallId": .string("working"), "toolName": .string("Write"), "status": .string("in_progress"), "locations": .array([.object(["path": .string(path)])])]))
+        projector.apply(event("tool_call", 1, ["toolCallId": .string("working"), "toolName": .string("Write"), "status": .string("in_progress"), "rawOutput": .string("`" + path + "`"), "locations": .array([.object(["path": .string(path)])])]))
+        #expect(projector.items.flatMap { CompanionContentReference.references(in: $0) }.contains(.file(path)), "The projected tool must itself reference the file")
         store.apply(projector.liveUpdate(for: event("tool_call", 1, [:]), target: target, previousSessionID: service.sessionID))
         let scope = try #require(store.fileStatScope(for: target))
         service.suspended = true
