@@ -309,8 +309,6 @@ struct CompanionRootView: View {
                                 if dispatcherComposerFocus?.id == id { dispatcherComposerFocus = nil }
                             }))
                             .id(target)
-                    } else if store.hosts.contains(where: { $0.id == desktop.id && $0.dispatcher?.mcpOff != nil }) {
-                        CompanionDispatcherUnavailableView(store: store, hostID: desktop.id)
                     } else {
                         VStack(spacing: 20) {
                             CompanionIdentityFace(name: desktop.displayName, color: desktop.color,
@@ -368,19 +366,6 @@ struct CompanionRootView: View {
     private func conversation(_ agent: CompanionAgent, visible: Bool? = nil) -> some View {
         VStack(spacing: 0) {
             if isPreview { CompanionPreviewLabel().padding(6).frame(maxWidth: .infinity) }
-            if agent.isDispatcher, let off = store.host(for: agent.id)?.dispatcher?.mcpOff {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(off.note)
-                    if off.running && !off.allows("chat.send") {
-                        Text("New messages are unavailable while MCP is off.").font(.caption)
-                    }
-                    CompanionSleepControl(store: store, target: agent.id, title: "Sleep")
-                }
-                .font(.subheadline)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-                .accessibilityIdentifier("dispatcher-mcp-off-notice")
-            }
             CompanionConversationView(store: store, agent: agent, showsActions: visible ?? true, isVisible: visible).equatable()
         }
         .companionTheme(preferences.theme(forHost: agent.id.hostID, hosts: store.hosts))
@@ -1466,7 +1451,6 @@ private struct CompanionLiveDispatcherRow: View {
 
 private func companionDispatcherDetail(host: CompanionHost, activity: @autoclosure () -> Date?) -> String? {
     guard let agent = host.dispatcherAgent else { return nil }
-    if let note = host.dispatcher?.statusNote { return note }
     if let message = agent.detail?.message, !message.isEmpty { return message }
     return activity()?.formatted(.relative(presentation: .named))
 }
@@ -1846,7 +1830,7 @@ struct CompanionHelperRequestActions: View {
                 }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("helper-request-decline")
-                if request.canApprove && (request.kind != .start || !store.isMCPReportOnly(request.agentTarget)) {
+                if request.canApprove {
                     Button {
                         if request.kind == .dispose { confirmingDispose = true }
                         else { Task { await store.answer(request, approve: true) } }
@@ -1860,9 +1844,6 @@ struct CompanionHelperRequestActions: View {
             }
             .buttonBorderShape(.capsule).controlSize(.large)
             .disabled(!enabled)
-            if request.kind == .start, store.isMCPReportOnly(request.agentTarget) {
-                Text(CompanionOrchestration.reportOnlyHelp).font(.caption)
-            }
             if let error = store.helperRequestErrors[request.slot] {
                 Text(error).font(.caption).foregroundStyle(Color(palette.error)).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("helper-request-error")

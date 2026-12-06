@@ -283,7 +283,7 @@ extension CompanionNetworkTests {
                                    name: name, subtitle: "", status: .idle)
         agent.isDispatcher = true
         return CompanionHost(id: id, name: "Studio", endpoint: "", connection: .connected, projects: [],
-                             dispatcher: .init(enabled: true, flagOn: true, agent: agent))
+                             dispatcher: .init(enabled: true, agent: agent))
     }
 
     private func seed(_ runtime: CompanionRuntime, host: CompanionHost) throws {

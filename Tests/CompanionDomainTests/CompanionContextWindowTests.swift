@@ -370,7 +370,7 @@ private func settingsBody(context: AnnexJSON?, model: String = "model-a", provid
         var agent = CompanionAgent(id: target, name: "Dispatcher", subtitle: "", status: .idle)
         agent.isDispatcher = true
         agent.isSleepingOnDesktop = false
-        host.dispatcher = .init(enabled: true, flagOn: true, agent: agent)
+        host.dispatcher = .init(enabled: true, agent: agent)
         h.store.apply(.hosts([host]))
         #expect(h.store.isDispatcher(target))
         var fields = contextFields(value: .string("large")); fields["editable"] = .string("never")

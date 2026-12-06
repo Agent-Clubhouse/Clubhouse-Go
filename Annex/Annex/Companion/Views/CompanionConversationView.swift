@@ -136,7 +136,7 @@ struct CompanionConversationView: View, Equatable {
                 Text("A provider action is awaiting confirmation. Open Agent settings to check its result.")
                     .font(.subheadline).padding(.horizontal)
             }
-            if store.sleepRequests.contains(target), !(agent.isDispatcher && store.host(for: target)?.dispatcher?.mcpOff != nil) {
+            if store.sleepRequests.contains(target) {
                 HStack {
                     CompanionSleepAction(store: store, target: target)
                 }
