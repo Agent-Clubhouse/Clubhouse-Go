@@ -39,6 +39,7 @@ def prepare(root, output, scope, template):
         ('adapters', 'Annex/Annex/Companion/Adapters', 'Sources/CompanionDomain'),
         ('transport_sources', 'Annex/Annex/Transport', 'Sources/ClubhouseTransport'),
         ('tests', 'Tests/CompanionDomainTests', 'Tests/CompanionDomainTests'),
+        ('transport_tests', 'Tests/ClubhouseTransportTests', 'Tests/ClubhouseTransportTests'),
     ]:
         target = output / destination
         if not target.resolve().is_relative_to(output):
@@ -60,7 +61,7 @@ def prepare(root, output, scope, template):
             shutil.copyfile(path, copied)
             assert path.read_bytes() == copied.read_bytes()
             row = {'path': name, 'copy': str(copied.relative_to(root)), 'sha256': digest(path)}
-            if key == 'tests':
+            if key in ('tests', 'transport_tests'):
                 row['declarations'] = declarations(path.read_text())
                 expected += row['declarations']
             rows.append(row)
@@ -71,9 +72,6 @@ def prepare(root, output, scope, template):
         copied.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, copied)
         rows.append({'path': name, 'copy': str(copied.relative_to(root)), 'sha256': digest(path), 'support': True})
-    duplicate = [n for n, count in Counter(expected).items() if count > 1]
-    if duplicate:
-        raise ValueError(f'Ambiguous bare names need qualified discovery support before expansion: {duplicate}')
     if not expected:
         raise ValueError('No test declarations selected')
     (output / 'Package.swift').write_text(template)
@@ -91,8 +89,14 @@ def prepare(root, output, scope, template):
 
 
 def test_verdict(row, listed, expected, executed):
-    missing = [name for name in expected if not re.search(r'\b' + re.escape(name) + r'\(', listed)]
-    runtime_missing = [name for name in expected if not re.search(r'^✔ Test ' + re.escape(name) + r'\([^\n]*\)(?: with \d+ test cases)? passed(?: after|$)', executed, re.M)]
+    # Swift Testing prints bare names at runtime, but discovery lists qualified IDs.
+    # Count declarations and independent terminal summaries: two equal bare names
+    # require two discovered functions AND two passed summaries, not one reused pass.
+    counts = Counter(expected)
+    missing = [name for name, count in counts.items()
+               if len(re.findall(r'\b' + re.escape(name) + r'\(', listed)) < count]
+    runtime_missing = [name for name, count in counts.items()
+                       if len(re.findall(r'^✔ Test ' + re.escape(name) + r'\([^\n]*\)(?: with \d+ test cases)? passed(?: after|$)', executed, re.M)) < count]
     summaries = row['test_summaries']
     passed = row['exit_code'] == 0 and bool(summaries) and summaries[-1][2] == 'passed' and int(summaries[-1][0]) > 0
     return {'passed': passed and not missing and not runtime_missing, 'missing_declarations': missing,
@@ -108,7 +112,7 @@ def main():
     output = ROOT / args.output
     results = ROOT / args.results
     results.mkdir(parents=True, exist_ok=True)
-    report = {'kind': 'Whole-file portable leaf targets; Darwin remainder stays on Mac',
+    report = {'kind': 'Whole-file portable Store/projector/value targets; Darwin remainder stays on Mac',
               'checkout_sha': checkout_sha(), 'pr_head_sha': os.environ.get('PR_HEAD_SHA'),
               'swift': subprocess.check_output(['swift', '--version'], text=True).strip(), 'commands': []}
 
@@ -145,8 +149,8 @@ def main():
         report['error'] = str(error)
         report['verdict'] = {**report.get('verdict', {}), 'passed': False}
     save()
-    summary = ['## Portable Swift leaf packages', '',
-               '**This is not the root package or Darwin acceptance.** Security/CryptoKit block the unchanged root/vendor packages.',
+    summary = ['## Portable Swift packages', '',
+               '**This is not the root package or Darwin acceptance.** Pinned TLS, Keychain, CryptoKit and image services remain in the full Mac package.',
                'All Mac package tests and their native coverage ratchet remain unchanged.', '',
                f"Verdict: {report['verdict']['passed']}; selected {len(report.get('selected', []))} whole files; "
                f"discovered declarations expected: {len(report.get('expected_declarations', []))}.", '',
