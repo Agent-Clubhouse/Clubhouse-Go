@@ -144,6 +144,7 @@ nonisolated public protocol AnnexTransporting: Sendable {
     func connect() async throws
     func disconnect() async
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON
+    /// Content-only response bound, enforced by production IO while streaming, before JSON decoding.
     func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent
     func icon(kind: String, id: String, version: String, ifNoneMatch: String?) async throws -> AnnexHTTPResponse

@@ -607,6 +607,8 @@ import Observation
             if (confirmedFileStats[scope] ?? []) != next { confirmedFileStats[scope] = next }
         }
     }
+    /// Speculative file reads can preflight desktop size and bound the JSON response. Ordinary
+    /// human-opened previews omit the limit and retain their established per-kind bounds.
     func content(_ reference: CompanionContentReference, target: CompanionTarget, contentRoots archiveRoots: CompanionContentRoots? = nil, maximumFileBytes: Int? = nil) async throws -> CompanionContent {
         if case .localImage(let id) = reference {
             // The phone's own copy of an image it sent: no desktop setting or connection needed.
