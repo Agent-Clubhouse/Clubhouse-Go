@@ -144,15 +144,36 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
     var sent: [CompanionSendRequest] = []
     var historyValue = CompanionHistory(items: [])
     var historyError: Error?
+    var holdHistory = false
+    var holdSend = false
+    var sendError: Error?
+    let historyCalls = AsyncStream<Void>.makeStream()
+    let sendCalls = AsyncStream<Void>.makeStream()
+    var historyReply: CheckedContinuation<CompanionHistory, Error>?
+    var sendReply: CheckedContinuation<Void, Error>?
     var changesValue = CompanionChanges(isRepository: true, branch: "main", files: [])
     var diffs: [String] = []
     func events() -> AsyncStream<CompanionEvent> { AsyncStream { $0.finish() } }
     func history(for target: CompanionTarget) async throws -> CompanionHistory {
+        if holdHistory {
+            return try await withCheckedThrowingContinuation { continuation in
+                historyReply = continuation
+                historyCalls.continuation.yield(())
+            }
+        }
         if let historyError { throw historyError }
         return historyValue
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
-        sent.append(request); return .init(clientCommandID: request.clientCommandID)
+        sent.append(request)
+        if holdSend {
+            try await withCheckedThrowingContinuation { continuation in
+                sendReply = continuation
+                sendCalls.continuation.yield(())
+            }
+        }
+        if let sendError { throw sendError }
+        return .init(clientCommandID: request.clientCommandID)
     }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
     func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {}
@@ -218,18 +239,20 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         await store.wake(sleeper.id, message: "  Draft the release notes  ")
         #expect(store.selection == sleeper.id)
         #expect(service.sent.map(\.text) == ["Draft the release notes"])
-        #expect(store.drafts[sleeper.id] == "")
+        #expect(store.drafts[sleeper.id] == nil, "A separate wake message never stages a composer draft")
     }
 
-    @Test func wakeWithAMessageKeepsTheMessageWhenTheAgentCantTakeIt() async {
+    @Test func wakeWithAMessageRefusesWithoutReplacingTheComposerWhenTheAgentCantTakeIt() async {
         let service = ProjectPageService()
         let store = CompanionStore(service: service)
         let terminal = CompanionAgent(id: .init(hostID: "host", projectID: "project", agentID: "pty"), name: "Pty", subtitle: "", status: .sleeping)
         store.apply(.hosts([host([terminal])]))
+        store.setDraft("Keep this draft", for: terminal.id)
         await store.wake(terminal.id, message: "hello")
         #expect(service.sent.isEmpty)
-        #expect(store.drafts[terminal.id] == "hello")
-        #expect(store.operationErrors[terminal.id]?.contains("can't be woken") == true)
+        #expect(store.drafts[terminal.id] == "Keep this draft")
+        #expect(store.operationErrors[terminal.id]?.contains("Wake message wasn't sent") == true)
+        #expect(store.conversation(for: terminal.id).items.isEmpty)
     }
 
     @Test func wakeWithAMessagePreservesTheExistingDraftAndNamesAHistoryFailure() async {
@@ -246,6 +269,151 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         #expect(service.sent.isEmpty)
         #expect(store.operationErrors[sleeper.id]?.contains("History could not be loaded") == true)
         #expect(store.operationErrors[sleeper.id]?.contains("can't be woken") == false)
+    }
+
+    private func wakeStore(_ service: ProjectPageService) -> (CompanionStore, CompanionTarget) {
+        let store = CompanionStore(service: service)
+        let sleeper = CompanionAgent(id: .init(hostID: "host", projectID: "project", agentID: "juniper"), name: "Juniper", subtitle: "",
+                                     status: .sleeping, capabilities: [.chat, .wake], hasSession: true)
+        store.apply(.hosts([host([sleeper])]))
+        return (store, sleeper.id)
+    }
+
+    @Test func separateWakePreservesTheDraftImagesAndComposerSessionChoice() async {
+        let service = ProjectPageService()
+        let (store, target) = wakeStore(service)
+        let original = "  Keep my typed draft\nexactly  "
+        let image = CompanionImageAttachment(bytes: .init(Data([1, 2, 3])), mimeType: "image/png", width: 1, height: 1)
+        store.setDraft(original, for: target)
+        store.attachmentDrafts[target] = [image]
+        store.wakeMessageChoices[target] = .resume
+        await store.wake(target, message: "  A separate wake message  ", choice: .newSession)
+        #expect(store.drafts[target] == original)
+        #expect(store.attachmentDrafts[target] == [image])
+        #expect(store.firstMessageChoice(for: target) == .resume)
+        #expect(service.sent.count == 1)
+        #expect(service.sent.first?.text == "A separate wake message")
+        #expect(service.sent.first?.attachmentIDs.isEmpty == true)
+        #expect(service.sent.first?.wakeChoice == .newSession)
+        let messages = store.conversation(for: target).items.compactMap { if case .message(let message) = $0 { message } else { nil } }
+        #expect(messages.count == 1)
+        #expect(messages.first?.text == "A separate wake message")
+        #expect(messages.first?.delivery == .accepted)
+        #expect(messages.first?.images.isEmpty == true)
+    }
+
+    @Test func typingWhileWakeReadsHistoryCannotReplaceEitherMessage() async {
+        let service = ProjectPageService()
+        service.holdHistory = true
+        let (store, target) = wakeStore(service)
+        store.setDraft("Original draft", for: target)
+        var calls = service.historyCalls.stream.makeAsyncIterator()
+        let wake = Task { await store.wake(target, message: "Wake text", choice: .newSession) }
+        await calls.next()
+        #expect(store.drafts[target] == "Original draft")
+        #expect(service.sent.isEmpty)
+        store.setDraft("New typing during history", for: target)
+        service.historyReply?.resume(returning: .init(items: []))
+        await wake.value
+        #expect(store.drafts[target] == "New typing during history")
+        #expect(service.sent.map(\.text) == ["Wake text"])
+        #expect(service.sent.first?.wakeChoice == .newSession)
+    }
+
+    @Test func wakeDuringAnExistingHistoryReadRefusesWithoutQueuingOrChangingTheDraft() async {
+        let service = ProjectPageService()
+        service.holdHistory = true
+        let (store, target) = wakeStore(service)
+        store.setDraft("Original draft", for: target)
+        var calls = service.historyCalls.stream.makeAsyncIterator()
+        let load = Task { await store.load(target) }
+        await calls.next()
+        await store.wake(target, message: "Wake text")
+        #expect(store.drafts[target] == "Original draft")
+        #expect(store.operationErrors[target]?.contains("history is still loading") == true)
+        #expect(service.sent.isEmpty)
+        service.historyReply?.resume(returning: .init(items: []))
+        await load.value
+        #expect(service.sent.isEmpty, "Finishing a read never automatically submits a refused wake")
+    }
+
+    @Test func wakeDuringAnotherCommandRefusesWithoutSendingOrChangingTheDraft() async {
+        let service = ProjectPageService()
+        let (store, target) = wakeStore(service)
+        await store.load(target)
+        service.holdSend = true
+        store.setDraft("First command", for: target)
+        var calls = service.sendCalls.stream.makeAsyncIterator()
+        let send = Task { await store.sendDraft(to: target) }
+        await calls.next()
+        store.setDraft("New typing", for: target)
+        await store.wake(target, message: "Separate wake")
+        #expect(store.drafts[target] == "New typing")
+        #expect(store.operationErrors[target]?.contains("Wake message wasn't sent") == true)
+        #expect(service.sent.map(\.text) == ["First command"])
+        service.sendReply?.resume()
+        await send.value
+        #expect(store.drafts[target] == "New typing")
+        #expect(service.sent.count == 1)
+    }
+
+    @Test(arguments: [false, true]) func wakeDeliveryFailureKeepsNewTypingAndNeverAutomaticallyRetries(unknown: Bool) async throws {
+        let service = ProjectPageService()
+        service.holdSend = true
+        service.sendError = unknown ? CompanionServiceError.uncertain("Delivery unknown") : CompanionServiceError.rejected("Wake refused")
+        let (store, target) = wakeStore(service)
+        store.setDraft("Original draft", for: target)
+        var calls = service.sendCalls.stream.makeAsyncIterator()
+        let wake = Task { await store.wake(target, message: "Wake text", choice: .newSession) }
+        await calls.next()
+        #expect(store.drafts[target] == "Original draft")
+        store.setDraft("New typing during send", for: target)
+        service.sendReply?.resume()
+        await wake.value
+        #expect(store.drafts[target] == "New typing during send")
+        #expect(service.sent.map(\.text) == ["Wake text"])
+        let message = try #require(store.conversation(for: target).items.compactMap { if case .message(let message) = $0 { message } else { nil } }.first)
+        if unknown { #expect(message.delivery == .uncertain("Delivery unknown")) }
+        else {
+            #expect(message.delivery == .failed("Wake refused"))
+            #expect(store.operationErrors[target] == "Wake refused")
+        }
+        service.holdSend = false
+        service.sendError = nil
+        await store.retry(messageID: message.id, target: target)
+        #expect(service.sent.count == (unknown ? 1 : 2), "Unknown delivery cannot be re-posted; a definite refusal allows a human retry")
+        if !unknown {
+            #expect(service.sent.last?.wakeChoice == .newSession)
+            #expect(service.sent.last?.clientCommandID != service.sent.first?.clientCommandID)
+        }
+        #expect(store.drafts[target] == "New typing during send")
+    }
+
+    @Test func wakeNamesTheHistoryReadEvenWhenTheUnderlyingErrorOnlyNamesTheConnection() async {
+        let service = ProjectPageService()
+        service.historyError = CompanionServiceError.unavailable("Network interrupted")
+        let (store, target) = wakeStore(service)
+        store.setDraft("Original draft", for: target)
+        await store.wake(target, message: "Wake text")
+        #expect(store.drafts[target] == "Original draft")
+        #expect(store.operationErrors[target]?.contains("history couldn't be loaded") == true)
+        #expect(store.operationErrors[target]?.contains("Network interrupted") == true)
+        #expect(service.sent.isEmpty)
+    }
+
+    @Test(arguments: [false, true]) func aRetiredWakeHistoryReadCannotSendOrTouchTheDraft(cancel: Bool) async {
+        let service = ProjectPageService()
+        service.holdHistory = true
+        let (store, target) = wakeStore(service)
+        store.setDraft("Original draft", for: target)
+        var calls = service.historyCalls.stream.makeAsyncIterator()
+        let wake = Task { await store.wake(target, message: "Wake text") }
+        await calls.next()
+        if cancel { wake.cancel() } else { store.shutdown() }
+        service.historyReply?.resume(returning: .init(items: []))
+        await wake.value
+        #expect(store.drafts[target] == "Original draft")
+        #expect(service.sent.isEmpty)
     }
 
     @Test func changesNeedAConnectedDesktop() async throws {
