@@ -2,7 +2,7 @@ import SwiftUI
 import Combine
 import ClubhouseTransport
 
-struct CompanionConversationView: View {
+struct CompanionConversationView: View, Equatable {
     @Bindable var store: CompanionStore
     let agent: CompanionAgent
     /// Review keeps neighbouring chats alive; only the one on screen puts its menu in the navigation bar.
@@ -38,14 +38,27 @@ struct CompanionConversationView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionOpenAgent) private var openAgent
+    @Environment(\.companionOpenDispatcher) private var openDispatcher
     @Environment(\.companionAgentSettings) private var agentSettings
     @Environment(\.companionSendFeedback) private var sendFeedback
 
+    // Parent switchers can observe another desktop's arrivals. Identical inputs must not
+    // rebuild this chat; its own Observation, State and environment updates still do.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard lhs.store === rhs.store, lhs.agent == rhs.agent, lhs.showsActions == rhs.showsActions,
+              lhs.isVisible == rhs.isVisible, lhs.reviewPosition == rhs.reviewPosition else { return false }
+        #if DEBUG
+        return lhs.initiallyShowsRecoveryDetails == rhs.initiallyShowsRecoveryDetails
+            && lhs.debugReadingJump?.id == rhs.debugReadingJump?.id
+        #else
+        return true
+        #endif
+    }
 
     private var readingBookmark: CompanionReadingBookmark { store.readingBookmark(for: target) }
     private var readingViewport: CompanionReadingViewport { readingBookmark.viewport }
     private var target: CompanionTarget { agent.id }
-    private var conversation: CompanionConversation { store.conversation(for: target) }
+    private var conversation: CompanionConversationChrome { store.conversationChrome(for: target) }
     private var connection: CompanionConnection { store.host(for: target)?.connection ?? .offline }
     private var recoveryStatus: CompanionRecoveryStatus {
         .init(connection: connection, isLoading: conversation.isLoading,
@@ -108,7 +121,7 @@ struct CompanionConversationView: View {
     }
 
     private var content: some View {
-        CompanionChatPerformance.measureBody(target: target, messageCount: conversation.items.count) {
+        CompanionChatPerformance.measureBody(target: target, messageCount: conversation.itemCount) {
         // Build the transcript outside the geometry callback: native editor layout can reevaluate
         // that callback without changing conversation data. Header measurement still uses its live geometry.
         let conversationContent = VStack(spacing: 0) {
@@ -124,7 +137,7 @@ struct CompanionConversationView: View {
                 Text("A provider action is awaiting confirmation. Open Agent settings to check its result.")
                     .font(.subheadline).padding(.horizontal)
             }
-            if store.sleepRequests.contains(target), !(agent.isDispatcher && store.host(for: target)?.dispatcher?.mcpOff != nil) {
+            if store.sleepRequests.contains(target) {
                 HStack {
                     CompanionSleepAction(store: store, target: target)
                 }
@@ -196,10 +209,12 @@ struct CompanionConversationView: View {
             if showsActions {
                 // A semantic reservation avoids the native Back/blank-item AX snapshot stall on iOS 26.
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Header alignment", systemImage: "circle") {}
+                    HStack(spacing: 0) {
+                        headerLeadingControl
+                        Spacer(minLength: 0)
+                    }
                         .frame(width: headerLeadingReservation, height: 44)
-                        .hidden()
-                        // Keep measurement outside the hidden content so UIKit lays out the measuring UIView.
+                        // Keep measurement outside the content, including the hidden alignment fallback.
                         .background {
                             CompanionToolbarIdentityCenter { frame, width in
                                 recordHeaderSide(frame, barWidth: width, leading: true)
@@ -207,7 +222,6 @@ struct CompanionConversationView: View {
                                 observeHeader(.leading, frame, barWidth: width, availableWidth: available.size.width)
                             }
                         }
-                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
                 .sharedBackgroundVisibility(.hidden)
                 // Identity and actions draw their own palette cards, independently of native bar glass.
@@ -316,7 +330,7 @@ struct CompanionConversationView: View {
                 guard !Task.isCancelled, scenePhase == .active else { return }
                 let elapsed = start.duration(to: clock.now).components
                 let ms = Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15
-                AnnexTelemetry.shared.recordMainActorDelay(durationMs: max(0, ms - 250), messageCount: conversation.items.count)
+                AnnexTelemetry.shared.recordMainActorDelay(durationMs: max(0, ms - 250), messageCount: conversation.itemCount)
             }
         }
         // System keyboard visibility is independent of draft/selection observation in the composer.
@@ -354,7 +368,7 @@ struct CompanionConversationView: View {
         if agent.runsInTerminal { if !showsAgentTerminal { terminalNotice } } else {
             CompanionActivityComposerLayout {
                 CompanionFooterActivityVisibility(status: agent.status) {
-                    if agent.status != .approval || CompanionPendingDecision.pending(in: conversation.items).isEmpty {
+                    if agent.status != .approval || CompanionPendingDecision.pending(in: conversation.decisionItems).isEmpty {
                         activityLine
                     }
                 }
@@ -372,6 +386,28 @@ struct CompanionConversationView: View {
         }
     }
 
+    @ViewBuilder private var headerLeadingControl: some View {
+        if let openDispatcher, !agent.isDispatcher, !store.isDispatcher(target) {
+            Button { openDispatcher(target.hostID) } label: {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .companionToolbarSecondary()
+            .companionFloatingSurface(Circle(), interactive: true)
+            .accessibilityLabel("Dispatcher")
+            .accessibilityHint("Opens your Dispatcher conversation")
+            .accessibilityIdentifier("companion-chat-dispatcher")
+        } else {
+            Button("Header alignment", systemImage: "circle") {}
+                .frame(width: 44, height: 44)
+                .hidden()
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+
     /// How far the identity's name pill hangs below the navigation bar, at most.
     private static let headerPillClearance: CGFloat = 8
 
@@ -379,15 +415,14 @@ struct CompanionConversationView: View {
 
     private var headerAccessibilityLabel: String {
         [agent.displayName, contextName, agent.status.label, headerActivityDetails,
-         (agent.displayedChatAccess?.label
-          ?? (agent.freeAgentMode ? CompanionFreeAgentMode.title : nil)).map { "Access: \($0)" }]
+         agent.displayedChatAccess.map { "Access: \($0.label)" }]
             .compactMap { $0 }.joined(separator: ", ")
     }
 
     private var headerActivityDetails: String? {
         guard agent.status == .working,
               let line = CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt,
-                                                    items: conversation.items, friendlyTools: false), line != agent.status.label else { return nil }
+                                                    snapshot: conversation.activity, friendlyTools: false), line != agent.status.label else { return nil }
         return line
     }
 
@@ -413,7 +448,7 @@ struct CompanionConversationView: View {
         let live = connection.canOperate && !conversation.requiresResync && !conversation.isLoading
         let ticking = live && agent.status == .working && agent.turnStartedAt != nil
         return TimelineView(.periodic(from: .now, by: ticking ? 1 : 60)) { context in
-            if let activity = CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt, items: conversation.items, now: context.date) {
+            if let activity = CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt, snapshot: conversation.activity, now: context.date) {
                 HStack(spacing: 4) {
                     Text(agent.displayName).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
                     Text("·")
@@ -432,7 +467,7 @@ struct CompanionConversationView: View {
 
     /// The activity with the tool's full identifier, for VoiceOver; the visible line shows its friendly label.
     private func rawActivity(at date: Date) -> String? {
-        CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt, items: conversation.items,
+        CompanionChatActivity.line(status: agent.status, turnStartedAt: agent.turnStartedAt, snapshot: conversation.activity,
                                    now: date, friendlyTools: false)
     }
 
@@ -514,7 +549,7 @@ struct CompanionConversationView: View {
             Button("Read earlier messages in archive", systemImage: "clock.arrow.circlepath") { showArchive = true }
                 .font(.caption).frame(maxWidth: .infinity)
         }
-        if conversation.items.isEmpty && !recoveryStatus.isVisible {
+        if (conversation.itemCount == 0) && !recoveryStatus.isVisible {
             ContentUnavailableView("No messages yet. Send one to start.", systemImage: "bubble.left.and.text.bubble.right")
                 .accessibilityIdentifier("companion-empty-conversation")
         }

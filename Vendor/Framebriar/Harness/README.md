@@ -12,8 +12,15 @@ xcodebuild test -project FramebriarHarness.xcodeproj -scheme FramebriarHarness \
 - `UnitTests/` run hosted in the app and call `motionEnded` directly, to test the hook and routing with real windows.
 - `ComposerUITests` also runs the report diagnostics modes through the real `FeedbackView`, including the override dropped after an enrollment change.
 - `ScreenshotEditorUITests` runs zoom, the pen, redaction, Undo, Cancel, Done, Send and a shake through the real `FeedbackScreenshotEditor`, and compares the bytes the fake service received with the capture. Synthetic drags and pinches say nothing about how drawing feels on a device.
+- `LargeTextUITests` runs the composer and every editor tool at Accessibility XXXL. Run it on a 375 pt simulator such as iPhone SE (3rd generation) to test the smallest supported width. It also taps the attached image's whole frame, and calls `accessibilityActivate` and the named action through the app's own accessibility tree. That doesn't run VoiceOver or Switch Control. It also covers a short landscape window, and reads what the image's row exposes in each state.
 - `ShakeMultiSceneUITests` needs an iPad simulator, and skips itself when two scenes aren't on screen.
 
 **Simulator-only.** That notification skips the device's sensors and anything iOS does before UIKit delivers the event, so these results say nothing about hardware or the Shake to Undo setting there.
 
 In the shake tests, `count-chain` means the event reached `UIApplication`, past every window, which separates "the hook received it and the chain continued" from "the composer opened" (`count-perform` and the composer's navigation bar).
+
+`ScreenshotEditorUITests/testUndoContrastWithBlackHostTint` opens a generated image directly
+(no shake or capture), checks Undo before/after a pen mark and after Undo, and retains eight
+screenshots in the xcresult: light/dark × standard/increased contrast × enabled/disabled.
+It deliberately injects black host tint; Increase Contrast uses the window's UIKit trait override.
+Run only this test for the appearance regression and inspect the retained rendered pixels.

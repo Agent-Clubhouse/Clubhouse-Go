@@ -245,7 +245,8 @@ import UIKit
             assertMinimumTarget(control, control.identifier)
             XCTAssertLessThanOrEqual(pixelAligned(composer.frame.maxY), pixelAligned(control.frame.minY), "The editor sits above its action row")
         }
-        XCTAssertGreaterThanOrEqual(composer.frame.width, app.frame.width * 0.7, "The draft keeps the full text row with every control visible")
+        XCTAssertGreaterThanOrEqual(composer.frame.width, (app.frame.width - attach.frame.width - 8) * 0.7,
+                                    "The draft keeps the available text row beside the external image control")
         XCTAssertLessThanOrEqual(pixelAligned(interrupt.frame.maxX), pixelAligned(send.frame.minX))
         XCTAssertLessThanOrEqual(pixelAligned(send.frame.minX - interrupt.frame.maxX), 16, "Interrupt sits beside Send")
         XCTAssertLessThanOrEqual(pixelAligned(send.frame.maxX), pixelAligned(dismiss.frame.minX))

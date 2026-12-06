@@ -63,7 +63,12 @@ enum CompanionTerminalAvailability: Equatable, Sendable {
 
     /// Entry points show only when the desktop advertises the capability, and work only while it's connected.
     static func of(_ scope: CompanionTerminalScope, host: CompanionHost?) -> Self {
-        guard let host, let support = host.terminal, support.allows(scope) else { return .hidden }
+        guard let host else { return .hidden }
+        if case .agentPTY(let target) = scope, let agent = host.agent(for: target), agent.usesReadOnlyAgentBuffer {
+            guard agent.isRunning else { return .unavailable("\(agent.name) isn't running. Start it on your desktop to see its terminal.") }
+            return host.connection.canOperate ? .available : .unavailable("Reconnect to \(host.name) to read the terminal snapshot.")
+        }
+        guard let support = host.terminal, support.allows(scope) else { return .hidden }
         // The Dispatcher has no project: only its own terminal, when it runs in one, can open.
         let isDispatcher = scope.agent.map(host.isDispatcher) == true
         if isDispatcher { guard case .agentPTY = scope else { return .hidden } }

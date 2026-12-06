@@ -66,6 +66,5 @@ extension CompanionHost {
     }
     var canRequestAppUpdate: Bool {
         appUpdate?.canRequest == true && dispatcher?.enabled == true && dispatcher?.liveAgent != nil
-            && dispatcher?.mcpOff == nil
     }
 }

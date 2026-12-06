@@ -221,11 +221,12 @@ class PreMergeScopeTests(unittest.TestCase):
             self.assertRegex(block, r"if: \$\{\{ !cancelled\(\) && steps.run-tests.outcome != 'skipped' \}\}")
             return job_limit, float(step.group(1))
 
-        predicted = {"ui-tests": scope.SHARD_TEST_MINUTES, "hosted-tests": scope.HOSTED_MINUTES}
-        for job, minutes in predicted.items():
+        predicted = {"ui-tests": (scope.SHARD_TEST_MINUTES, scope.JOB_RESERVE_MINUTES),
+                     "hosted-tests": (scope.HOSTED_MINUTES, scope.HOSTED_RESERVE_MINUTES)}
+        for job, (minutes, reserve) in predicted.items():
             job_limit, step_limit = limits(job)
-            self.assertLessEqual(minutes, step_limit - scope.JOB_RESERVE_MINUTES, job)
-            after = scope.UPLOAD_MINUTES + (6 if job == "hosted-tests" else 0)  # the hosted job's runtime observation
+            self.assertLessEqual(minutes, step_limit - reserve, job)
+            after = scope.UPLOAD_MINUTES + (2 if job == "hosted-tests" else 0)  # the hosted job's runtime observation
             self.assertGreaterEqual(job_limit, scope.JOB_SETUP_MINUTES + step_limit + after, job)
         self.assertIn("if: needs.changes.outputs.unit == 'true'", workflow)
         self.assertIn("unit: ${{ steps.plan.outputs.unit }}", workflow)

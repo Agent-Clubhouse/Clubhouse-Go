@@ -117,7 +117,7 @@ import XCTest
         XCTAssertTrue(explanation.label.contains("Synthetic connection failure."))
         XCTAssertTrue(explanation.label.contains("Synthetic history failure."), "The conversation error survives the connection failure")
         capture(app, "AX full connection and history Details")
-        waitAndTap(app.navigationBars.buttons["Done"], untilGone: explanation, attempts: 1)
+        waitAndTap(app.navigationBars.buttons["Close"], untilGone: explanation, attempts: 1)
         fixture(app, "progress")
         XCTAssertTrue(app.staticTexts["Reconnecting…"].waitForExistence(timeout: 5))
         XCTAssertFalse(retry.exists, "Automatic recovery offers no retry")

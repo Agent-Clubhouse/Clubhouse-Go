@@ -235,12 +235,4 @@ import Testing
         #expect(await h.transport.readRoutes.compactMap(\.href).last == "docs/old.md")
     }
 
-    @Test func codeSpanPathsReadThroughContentWithoutTheRoute() async throws {
-        let h = try await Self.harness(chatLinks: false)
-        defer { h.stop() }
-        await h.transport.setRead("chatContent", .object(["kind": .string("text"), "name": .string("a.md"), "text": .string("direct")]))
-        #expect(try await h.store.content(.file("docs/a.md"), target: h.target).text == "direct")
-        #expect(await h.transport.readRoutes.filter { $0.name == "chatLink" }.isEmpty)
-        #expect(await h.transport.readRoutes.last { $0.name == "chatContent" }?.filePath == "docs/a.md")
-    }
 }

@@ -63,16 +63,16 @@ private let newFeatures = #","chatControls":{"version":1},"permissions":{"versio
 @Test func currentDesktopAdvertisesChatControlsAndFullPermissionControl() throws {
     let current = try caps(commands: allCommands, extra: newFeatures)
     #expect(current.supportsModelSwitch && current.supportsLevelSwitch)
-    #expect(current.supportsPersistentApprovals && current.supportsFreeAgentMode)
+    #expect(current.supportsPersistentApprovals)
     #expect(current.chatControls == .init(version: 1, path: nil))
-    #expect(current.permissions == .init(version: 1, persistentApprovals: true, freeAgentMode: true))
+    #expect(current.permissions == .init(version: 1, persistentApprovals: true))
 }
 
 @Test func olderDesktopsKeepTheReadOnlyBehaviour() throws {
     let older = try caps(commands: ["chat.send", "chat.permission", "agent.create", "agent.update"])
     #expect(older.chatControls == nil && older.permissions == nil)
     #expect(!older.supportsModelSwitch && !older.supportsLevelSwitch)
-    #expect(!older.supportsPersistentApprovals && !older.supportsFreeAgentMode)
+    #expect(!older.supportsPersistentApprovals)
 
     // The block without the commands, or the commands without the block, offer nothing.
     let blockOnly = try caps(commands: ["chat.send"], extra: #","chatControls":{"version":1}"#)
@@ -80,16 +80,16 @@ private let newFeatures = #","chatControls":{"version":1},"permissions":{"versio
     let commandsOnly = try caps(commands: allCommands)
     #expect(!commandsOnly.supportsModelSwitch && !commandsOnly.supportsLevelSwitch)
     let versionZero = try caps(commands: allCommands, extra: #","chatControls":{"version":0},"permissions":{"version":0,"persistentApprovals":true,"freeAgentMode":true}"#)
-    #expect(!versionZero.supportsModelSwitch && !versionZero.supportsPersistentApprovals && !versionZero.supportsFreeAgentMode)
+    #expect(!versionZero.supportsModelSwitch && !versionZero.supportsPersistentApprovals)
 }
 
 @Test func permissionsGrantOnlyWhatTheyName() throws {
     let approvalsOnly = try caps(commands: allCommands, extra: #","permissions":{"version":1,"persistentApprovals":true,"freeAgentMode":false}"#)
-    #expect(approvalsOnly.supportsPersistentApprovals && !approvalsOnly.supportsFreeAgentMode)
+    #expect(approvalsOnly.supportsPersistentApprovals)
     // Persistent approvals ride on chat.permission.
     let noPermissionCommand = try caps(commands: ["chat.send"], extra: newFeatures)
     #expect(!noPermissionCommand.supportsPersistentApprovals)
     // A malformed block grants nothing and doesn't break the capability document.
     let malformed = try caps(commands: allCommands, extra: #","permissions":{"version":"one","persistentApprovals":"yes"}"#)
-    #expect(!malformed.supportsPersistentApprovals && !malformed.supportsFreeAgentMode)
+    #expect(!malformed.supportsPersistentApprovals)
 }

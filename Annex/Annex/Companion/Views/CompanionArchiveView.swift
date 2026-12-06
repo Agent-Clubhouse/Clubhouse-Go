@@ -15,6 +15,10 @@ struct CompanionArchiveView: View {
                     Text("Browse saved conversations from this desktop. Return to the live conversation to steer the agent.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
+                if let message = store.agent(for: target)?.nativeSessionHistoryMessage {
+                    Section { Text(message).font(.subheadline).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("native-history-unavailable") }
+                }
                 if isLoading { ProgressView("Loading sessions…") }
                 if let error {
                     Section {
@@ -36,13 +40,13 @@ struct CompanionArchiveView: View {
                     }
                 }
                 if !isLoading && sessions.isEmpty && error == nil {
-                    ContentUnavailableView("No saved sessions", systemImage: "clock.arrow.circlepath",
+                    ContentUnavailableView(store.agent(for: target)?.nativeSessionHistoryUnavailable == true ? "No Clubhouse chat records" : "No saved sessions", systemImage: "clock.arrow.circlepath",
                                            description: Text("Saved conversations appear here when the desktop has chat history for this agent."))
                 }
             }
             .navigationTitle("Conversation archive")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done", systemImage: "xmark") { dismiss() }.companionToolbarClose() } }
+            .companionSheetChrome(kind: .readOnly)
             .task { await load() }
         }
     }

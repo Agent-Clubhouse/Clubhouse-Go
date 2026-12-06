@@ -36,7 +36,7 @@ import Testing
             case "agentSettings": #expect(!caps.supportsAgentSettings)
             case "chatControls": #expect(!caps.supportsModelSwitch && !caps.supportsLevelSwitch)
             case "slashCommands": #expect(!caps.supportsSlashCommands)
-            case "permissions": #expect(!caps.supportsPersistentApprovals && !caps.supportsFreeAgentMode)
+            case "permissions": #expect(!caps.supportsPersistentApprovals)
             case "access": #expect(!caps.supportsAccess)
             case "helperRequests": #expect(!caps.supportsHelperRequests)
             case "grantRequests": #expect(!caps.supportsGrantRequests)
@@ -73,7 +73,7 @@ import Testing
         guard case .object(let extra) = Self.withUnknownFields(.object(body)) else { return }
         let more = try decode(extra)
         #expect(more.commands == caps.commands && more.attachments == caps.attachments && more.terminal == caps.terminal)
-        #expect(more.supportsAgentCreate && more.supportsHelperRequests && more.supportsFreeAgentMode && more.supportsTerminal)
+        #expect(more.supportsAgentCreate && more.supportsHelperRequests && more.supportsTerminal)
         #expect(more.supportsGrantRequests && more.grantRequests == caps.grantRequests)
     }
 
@@ -158,7 +158,6 @@ import Testing
                 case ("terminal", "version"): if value.integer == nil { #expect(!caps.supportsTerminal) }
                 case ("terminal", "maxInputLength"):
                     if value.integer == nil { #expect(caps.terminal?.maxInputLength == AnnexCapabilities.Terminal.defaultMaxInputLength) }
-                case ("permissions", "freeAgentMode"): if value != .bool(true) { #expect(!caps.supportsFreeAgentMode) }
                 case ("permissions", "persistentApprovals"): if value != .bool(true) { #expect(!caps.supportsPersistentApprovals) }
                 default: break
                 }

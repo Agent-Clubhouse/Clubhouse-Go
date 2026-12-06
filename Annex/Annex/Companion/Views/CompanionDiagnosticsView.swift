@@ -88,13 +88,11 @@ struct CompanionDiagnosticsView: View {
                         .accessibilityIdentifier("diagnostics-export-json")
                 }
                     .navigationTitle("Review export")
+                    .companionSheetChrome(kind: .readOnly, onDismiss: {
+                        CompanionUIActions.record(.done, on: .diagnosticsExport)
+                        reviewedExport = nil
+                    })
                     .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Done", systemImage: "xmark") {
-                                CompanionUIActions.record(.done, on: .diagnosticsExport)
-                                reviewedExport = nil
-                            }.companionToolbarClose()
-                        }
                         ToolbarItem(placement: .confirmationAction) {
                             if let reviewedExport { ShareLink(item: reviewedExport).companionToolbarSecondary() }
                         }

@@ -4,12 +4,42 @@ import ClubhouseTransport
 @testable import CompanionDomain
 
 @Suite struct CompanionNavigationTests {
-    private func host(_ id: String = "mac", enabled: Bool = true, flagOn: Bool = true,
+    private func host(_ id: String = "mac", enabled: Bool = true,
                       connection: CompanionConnection = .connected, status: CompanionAgentStatus = .idle) -> CompanionHost {
         var agent = CompanionAgent(id: .init(hostID: id, projectID: "__dispatcher__", agentID: "dispatcher"), name: "Dispatcher", subtitle: "", status: status)
         agent.isDispatcher = true
         return .init(id: id, name: id, endpoint: "", connection: connection, projects: [],
-                     dispatcher: .init(enabled: enabled, flagOn: flagOn, agent: agent))
+                     dispatcher: .init(enabled: enabled, agent: agent))
+    }
+
+    @Test func headerDispatcherPrefersTheAgentsHostAndClearsOnlyTheDispatcherPath() throws {
+        let hosts = [host("studio"), host("laptop")]
+        var navigation = CompanionNavigation()
+        navigation.update(hosts: hosts)
+        navigation.chooseDispatcher(hostID: "studio")
+        let worker = CompanionTarget(hostID: "laptop", projectID: "project", agentID: "worker")
+        navigation.paths[.home] = [.agent(worker)]
+        navigation.paths[.dispatcher] = [.agent(worker)]
+        #expect(navigation.prepareDispatcher(fromHostID: worker.hostID) == "laptop")
+        #expect(navigation.dispatcherHostID == "laptop")
+        #expect(navigation.paths[.dispatcher] == [])
+        #expect(navigation.paths[.home] == [.agent(worker)])
+        navigation.select(.dispatcher)
+        #expect(navigation.visibleAgent == hosts[1].dispatcher?.agent?.id)
+    }
+
+    @Test func headerDispatcherFallbackAlsoClearsItsPushedPathAndUnavailableDoesNothing() {
+        var navigation = CompanionNavigation()
+        navigation.update(hosts: [host("studio")])
+        let worker = CompanionTarget(hostID: "other", projectID: "project", agentID: "worker")
+        navigation.select(.dispatcher)
+        navigation.paths[.dispatcher] = [.agent(worker)]
+        #expect(navigation.prepareDispatcher(fromHostID: "other") == "studio")
+        #expect(navigation.paths[.dispatcher] == [] && navigation.visibleAgent == host("studio").dispatcher?.agent?.id)
+        var empty = CompanionNavigation()
+        empty.paths[.home] = [.agent(worker)]
+        #expect(empty.prepareDispatcher(fromHostID: "other") == nil)
+        #expect(empty.tab == .home && empty.paths[.home] == [.agent(worker)])
     }
 
     @Test func tabControlEmitsOneTypedIntentFromTheSourceTab() {
@@ -40,12 +70,11 @@ import ClubhouseTransport
             navigation.update(hosts: [host(connection: connection)])
             #expect(navigation.tabs == [.home, .dispatcher, .needsYou, .search])
         }
-        for flags in [(false, true), (true, false), (false, false)] {
-            var navigation = CompanionNavigation(lastTab: .dispatcher)
-            navigation.update(hosts: [host(enabled: flags.0, flagOn: flags.1)])
-            #expect(navigation.tabs == [.home, .needsYou, .search])
-            #expect(navigation.tab == .home)
-        }
+        var navigation = CompanionNavigation(lastTab: .dispatcher)
+        navigation.update(hosts: [host(enabled: false)])
+        #expect(navigation.tabs == [.home, .needsYou, .search])
+        #expect(navigation.tab == .home)
+
     }
 
     @Test func launchRestoresEveryTabAndOnlyResolvesDispatchBeforeInteraction() {

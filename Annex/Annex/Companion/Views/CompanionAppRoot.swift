@@ -81,7 +81,7 @@ import ClubhouseTransport
         #else
         self.preferences = persistsDrafts ? CompanionPreferences() : CompanionPreferences(defaults: UserDefaults(suiteName: "companion-integration") ?? .standard)
         #endif
-        let service = CompanionLiveService()
+        let service = CompanionLiveService(appearanceCache: self.preferences.appearanceCache)
         self.service = service
         self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
             if active { await service.resume() }
@@ -216,6 +216,8 @@ import ClubhouseTransport
                                                    persistence: remember ? .persistent : .sessionOnly)
         store.invalidateFileStatsForPairing(hostID: host.hostID, inProgress: true)
         defer { store.invalidateFileStatsForPairing(hostID: host.hostID) }
+        service.clearAppearance(hostID: host.hostID)
+        preferences.clearAppearance(hostID: host.hostID)
         preferences.saveDeviceName()
         if remember { sessionHosts.remove(host.hostID) }
         else { sessionHosts.insert(host.hostID) }
@@ -467,15 +469,10 @@ struct CompanionSettingsSheet: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") {
-                        CompanionUIActions.record(.close, on: .settings)
-                        dismiss()
-                    }.companionToolbarClose()
-                        .accessibilityIdentifier("settings-close")
-                }
-            }
+            .companionSheetChrome(kind: .readOnly, dismissIdentifier: "settings-close", onDismiss: {
+                CompanionUIActions.record(.close, on: .settings)
+                dismiss()
+            })
             .companionTelemetryScreen(.settings)
         }
         .confirmationDialog("Forget \(hostToForget?.name ?? "desktop")?", isPresented: Binding(get: { hostToForget != nil }, set: { if !$0 { hostToForget = nil } }), titleVisibility: .visible) {
