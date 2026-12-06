@@ -58,43 +58,7 @@ struct CompanionRootView: View {
     }
 
     var body: some View {
-        TabView(selection: Binding(get: { navigation.tab }, set: {
-            if let action = navigation.selectFromTabBar($0) {
-                CompanionUIActions.record(action.control, on: action.screen)
-            }
-            mirrorSelection()
-        })) {
-            Tab("Home", systemImage: "house", value: CompanionTab.home) {
-                stack(.home) { homeRoot }
-            }
-            if navigation.tabs.contains(.dispatcher) {
-                Tab("Dispatch", systemImage: "point.3.connected.trianglepath.dotted", value: CompanionTab.dispatcher) {
-                    stack(.dispatcher) {
-                        CompanionDispatcherRootBody { AnyView(dispatcherRoot) }
-                    }
-                }
-                .badge(store.dispatcherNeedsYouCount + navigation.dispatcherReplies.unreadHostIDs.count)
-            }
-            Tab("Needs you", systemImage: "tray", value: CompanionTab.needsYou) {
-                stack(.needsYou) { CompanionNeedsYouView(store: store, decisions: decisions) }
-            }
-            .badge(store.needsYouCount)
-            Tab(value: CompanionTab.search, role: .search) {
-                stack(.search) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents, agentSort: preferences.projectSort) }
-            }
-        }
-        .tabViewStyle(.sidebarAdaptable)
-        .tabBarMinimizeBehavior(.onScrollDown)
-        .companionTheme(preferences.sharedTheme(hosts: store.hosts))
-        .environment(\.companionHelperLabels, Dictionary(uniqueKeysWithValues: store.hosts.map { ($0.id, $0.helperRoutingLabels) }))
-        .environment(\.companionOpenAgent) { target in open(target) }
-        .environment(\.companionOpenDispatcher, navigation.dispatcherDesktops.isEmpty ? nil : openDispatcherFromHeader)
-        .environment(\.companionAgentSettings, .init(canOpen: { [store] in store.canEditSettings($0) }, open: { settingsTarget = $0 },
-                                                      openDetails: { detailsTarget = $0 }))
-        .environment(\.companionAgentWake, .init(choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
-                                                   wake: { [store] target, choice in Task { await store.wake(target, choice) } }))
-        .environment(\.companionOpenReview) { review = $0 }
-        .environment(\.companionTerminal, .init(availability: { [store] in store.terminalAvailability($0) }, open: { terminal = $0 }))
+        rootActions(tabContent)
         .fullScreenCover(item: $terminal, onDismiss: resumeDispatcherLaunch) { scope in
             CompanionTerminalScreenView(store: store, scope: scope)
                 .companionTheme(preferences.theme(forHost: scope.hostID, hosts: store.hosts))
@@ -163,6 +127,56 @@ struct CompanionRootView: View {
         .onChange(of: store.hosts) { previous, hosts in
             updateNavigation(previous: previous, hosts: hosts)
         }
+    }
+
+    private var tabContent: some View {
+        TabView(selection: Binding(get: { navigation.tab }, set: {
+            if let action = navigation.selectFromTabBar($0) {
+                CompanionUIActions.record(action.control, on: action.screen)
+            }
+            mirrorSelection()
+        })) {
+            Tab("Home", systemImage: "house", value: CompanionTab.home) {
+                stack(.home) { homeRoot }
+            }
+            if navigation.tabs.contains(.dispatcher) {
+                Tab("Dispatch", systemImage: "point.3.connected.trianglepath.dotted", value: CompanionTab.dispatcher) {
+                    stack(.dispatcher) {
+                        CompanionDispatcherRootBody { AnyView(dispatcherRoot) }
+                    }
+                }
+                .badge(store.dispatcherNeedsYouCount + navigation.dispatcherReplies.unreadHostIDs.count)
+            }
+            Tab("Needs you", systemImage: "tray", value: CompanionTab.needsYou) {
+                stack(.needsYou) { CompanionNeedsYouView(store: store, decisions: decisions) }
+            }
+            .badge(store.needsYouCount)
+            Tab(value: CompanionTab.search, role: .search) {
+                stack(.search) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents, agentSort: preferences.projectSort) }
+            }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+        .tabBarMinimizeBehavior(.onScrollDown)
+    }
+
+    private func rootActions<Content: View>(_ content: Content) -> some View {
+        let dispatcher: (@MainActor (String) -> Void)?
+        if navigation.dispatcherDesktops.isEmpty { dispatcher = nil }
+        else { dispatcher = { hostID in openDispatcherFromHeader(hostID) } }
+        let settings = CompanionAgentSettingsAction(canOpen: { [store] in store.canEditSettings($0) },
+            open: { settingsTarget = $0 }, openDetails: { detailsTarget = $0 })
+        let wake = CompanionAgentWakeAction(choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
+            wake: { [store] target, choice in Task { await store.wake(target, choice) } })
+        let terminalAction = CompanionTerminalAction(availability: { [store] in store.terminalAvailability($0) }, open: { terminal = $0 })
+        return content
+        .companionTheme(preferences.sharedTheme(hosts: store.hosts))
+        .environment(\.companionHelperLabels, Dictionary(uniqueKeysWithValues: store.hosts.map { ($0.id, $0.helperRoutingLabels) }))
+        .environment(\.companionOpenAgent) { target in open(target) }
+        .environment(\.companionOpenDispatcher, dispatcher)
+        .environment(\.companionAgentSettings, settings)
+        .environment(\.companionAgentWake, wake)
+        .environment(\.companionOpenReview) { review = $0 }
+        .environment(\.companionTerminal, terminalAction)
     }
 
     private func updateNavigation(previous: [CompanionHost], hosts: [CompanionHost]) {
