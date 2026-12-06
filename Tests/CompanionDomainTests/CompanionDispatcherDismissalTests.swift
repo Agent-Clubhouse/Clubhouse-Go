@@ -19,4 +19,10 @@ import Testing
         #expect(large.progress == 0.95 && large.shouldClose)
         #expect(CompanionDispatcherDismissal.drag(start: .zero, translation: .zero, predicted: .zero, size: .zero) == nil)
     }
+    @Test func aQuickHeaderFlickUsesItsProjectedEndAndHorizontalTranscriptDragsStayLocal() throws {
+        let flick = try #require(CompanionDispatcherDismissal.drag(start: .init(x: 180, y: 60), translation: .init(width: 0, height: 35), predicted: .init(width: 0, height: 400), size: size))
+        #expect(flick.shouldClose && flick.progress < 0.1)
+        #expect(CompanionDispatcherDismissal.drag(start: .init(x: 180, y: 300), translation: .init(width: 200, height: 0), predicted: .init(width: 240, height: 0), size: size) == nil)
+    }
+
 }

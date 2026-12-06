@@ -21,23 +21,28 @@ import SwiftUI
         weak var releasedStore = store
         let released = expectation(description: "Retired SwiftUI content released")
         var marker: DispatcherReleaseMarker? = DispatcherReleaseMarker { released.fulfill() }
-        owner.update(content: AnyView(StoreContent(store: store!, marker: marker)), presented: true, reduceMotion: true)
+        owner.update(content: AnyView(StoreContent(store: store!, marker: marker)), presented: true, reduceMotion: true, close: { [store] in _ = store?.hosts.count; return false })
         await owner.settled()
         var initial: UIHostingController<AnyView>? = try XCTUnwrap(owner.hosting)
         XCTAssertTrue(initial?.parent === root)
         XCTAssertTrue(initial!.view.accessibilityViewIsModal)
+        XCTAssertTrue(owner.anchor.accessibilityViewIsModal)
+        XCTAssertEqual(owner.anchor.gestureRecognizers?.count, 1)
+        weak var releasedGestureTarget = owner.anchor.gestureRecognizers?.first?.delegate
         XCTAssertEqual(owner.transitionKind, "crossFade")
         owner.update(content: AnyView(StoreContent(store: store!, marker: marker)), presented: false, reduceMotion: true)
         await owner.settled()
         XCTAssertTrue(initial!.view.isHidden)
         XCTAssertFalse(initial!.view.accessibilityViewIsModal)
         XCTAssertTrue(owner.hosting === initial, "Closing preserves the Dispatcher editor graph")
-        owner.update(content: AnyView(StoreContent(store: store!, marker: marker)), presented: true, reduceMotion: true)
+        owner.update(content: AnyView(StoreContent(store: store!, marker: marker)), presented: true, reduceMotion: true, close: { [store] in _ = store?.hosts.count; return false })
         await owner.settled()
         XCTAssertTrue(owner.hosting === initial)
         store?.shutdown(); store = nil; marker = nil
         await owner.stop().value
         XCTAssertNil(owner.hosting)
+        XCTAssertNil(releasedGestureTarget)
+        XCTAssertTrue(owner.anchor.gestureRecognizers?.isEmpty ?? true)
         XCTAssertNil(initial?.parent)
         initial = nil
         await fulfillment(of: [released], timeout: 5)
@@ -76,10 +81,10 @@ import SwiftUI
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
         await owner.scheduled?.value // Begin the drag while the opening animation is still active.
         let controller = try XCTUnwrap(owner.hosting)
-        owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false, dismissalProgress: 0.4)
+        owner.setDismissalProgress(0.4)
         await owner.settled()
         XCTAssertNotEqual(controller.view.transform, .identity)
-        owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false, dismissalProgress: 0)
+        owner.setDismissalProgress(0)
         await owner.settled()
         XCTAssertEqual(controller.view.transform, .identity)
         XCTAssertEqual(controller.view.alpha, 1)
@@ -99,7 +104,7 @@ import SwiftUI
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
         await owner.settled()
         let controller = try XCTUnwrap(owner.hosting)
-        owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false, dismissalProgress: 0.4)
+        owner.setDismissalProgress(0.4)
         await owner.settled()
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false, active: false)
         XCTAssertEqual(controller.view.transform, .identity)
@@ -107,6 +112,30 @@ import SwiftUI
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
         await owner.settled()
         XCTAssertTrue(owner.hosting === controller && controller.view.accessibilityViewIsModal)
+        await owner.stop().value
+    }
+
+    func testSuspendingDuringCloseCannotLeaveAnInvisibleHitShield() async throws {
+        let owner = CompanionDispatcherPresentationOwner()
+        let root = UIViewController()
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
+        await owner.settled()
+        let controller = try XCTUnwrap(owner.hosting)
+        owner.update(content: AnyView(Text("Dispatcher")), presented: false, reduceMotion: false)
+        await owner.scheduled?.value
+        owner.update(content: AnyView(Text("Dispatcher")), presented: false, reduceMotion: false, active: false)
+        XCTAssertTrue(controller.view.isHidden)
+        XCTAssertFalse(owner.anchor.isUserInteractionEnabled)
+        XCTAssertFalse(owner.anchor.accessibilityViewIsModal)
+        XCTAssertFalse(controller.view.accessibilityViewIsModal)
+        owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
+        await owner.settled()
+        XCTAssertTrue(owner.hosting === controller && owner.anchor.isUserInteractionEnabled)
+        XCTAssertEqual(controller.view.transform, .identity)
         await owner.stop().value
     }
 
