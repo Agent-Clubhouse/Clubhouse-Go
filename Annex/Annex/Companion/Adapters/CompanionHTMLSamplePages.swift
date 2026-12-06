@@ -10,7 +10,7 @@ nonisolated enum CompanionHTMLSamplePages {
         .merging(["e-tall-report.html": tallReport]) { _, new in new }
     /// Synthetic long report: small embedded image, literal tables, no external resources.
     static let tallReport: String = {
-        let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jC1sAAAAASUVORK5CYII="
+        let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
         let sections = (1...12).map { number in
             "<section><h2>Section \(number)</h2><img alt='Sample image \(number)' src='data:image/png;base64,\(image)' width='280' height='160'><table><thead><tr><th>Item</th><th>Value</th></tr></thead><tbody>" +
             (1...8).map { "<tr><td>Sample \($0)</td><td>\(number * $0)</td></tr>" }.joined() + "</tbody></table><p>End of section \(number)</p></section>"
