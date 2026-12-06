@@ -91,13 +91,14 @@ import ClubhouseTransport
 
     @MainActor @Test func liveEventsAndChatSnapshotsUseTheSameRoutedProjection() async throws {
         let recorded = try ContractFixtures.chatEvent("msg_routed_burst")
+        let session = try #require(recorded["sessionId"]?.string)
         let expected = try message(recorded)
         let harness = try await LiveServiceHarness.start()
         defer { harness.stop() }
-        try await harness.loadSession()
+        try await harness.loadSession(LiveServiceHarness.chatSnapshot(session: session))
         await harness.transport.emit(.message(.init(type: "chat:event", payload: .object(["agentId": .string("agent"), "event": recorded]))))
         try await harness.waitUntil { harness.store.conversation(for: harness.target).items.contains(.message(expected)) }
-        await harness.transport.setRead("chat", LiveServiceHarness.chatSnapshot(events: [recorded]))
+        await harness.transport.setRead("chat", LiveServiceHarness.chatSnapshot(session: session, events: [recorded]))
         let history = try await harness.service.history(for: harness.target)
         #expect(history.items.contains(.message(expected)))
     }

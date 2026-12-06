@@ -79,4 +79,74 @@ struct CompanionHostProjectionOrderTests {
         #expect(!beforeRead, "A start older than an authoritative read cannot reclaim its timeline")
     }
 
+    @Test func authoritativeHistoryCanResumeAndUnretireARetiredSession() {
+        var order = CompanionHostProjectionOrder()
+        order.installHistory("S1", target: target, observedBeforeRead: 10)
+        _ = order.admitChat(event("S2"), target: target, projectedSession: "S1", hostSequence: 20)
+        let afterS2 = order.chatRevision(target)
+        #expect(order.isRetiredSession("S1", target: target))
+        #expect(order.canInstallHistory("S1", target: target, since: afterS2), "A fresh read after S2 can authoritatively resume S1")
+        order.installHistory("S1", target: target, observedBeforeRead: 30)
+        #expect(!order.isRetiredSession("S1", target: target), "Installing resumed history must un-retire S1")
+        #expect(order.isRetiredSession("S2", target: target))
+        let resumedLive = order.admitChat(event("S1", "agent_message_chunk", sequence: 2), target: target, projectedSession: "S1", hostSequence: 31)
+        #expect(resumedLive, "Live events for an un-retired session must be admitted")
+    }
+
+    @Test func controlEpochChangeRetiresOldStreamEpochAndViceVersa() {
+        func envelope(type: String, seq: Int64? = nil, lastSeq: Int64? = nil, epoch: String? = nil, controlEpoch: String? = nil) -> AnnexEnvelope {
+            var value = AnnexEnvelope(type: type, seq: seq, lastSeq: lastSeq, epoch: epoch)
+            value.controlEpoch = controlEpoch
+            return value
+        }
+
+        var order = CompanionHostProjectionOrder()
+        let first = order.admitSnapshot(envelope(type: "snapshot", lastSeq: 10, epoch: "S1", controlEpoch: "C1"))
+        #expect(first)
+        let observedC2 = order.observeControlEpoch("C2")
+        #expect(observedC2)
+        let lateStreamEvent = order.admitEvent(envelope(type: "agent:status", seq: 11, epoch: "S1"))
+        #expect(!lateStreamEvent, "Late old-stream WS event must be rejected after control epoch changes")
+        let lateStreamSnapshot = order.admitSnapshot(envelope(type: "snapshot", lastSeq: 12, epoch: "S1"))
+        #expect(!lateStreamSnapshot, "Late old-stream snapshot must be rejected after control epoch changes")
+        let freshStreamSnapshot = order.admitSnapshot(envelope(type: "snapshot", lastSeq: 1, epoch: "S2"))
+        #expect(freshStreamSnapshot)
+
+        var symmetric = CompanionHostProjectionOrder()
+        let symFirst = symmetric.admitSnapshot(envelope(type: "snapshot", lastSeq: 10, epoch: "S1", controlEpoch: "C1"))
+        #expect(symFirst)
+        let symNextStream = symmetric.admitSnapshot(envelope(type: "snapshot", lastSeq: 1, epoch: "S2"))
+        #expect(symNextStream)
+        let lateControl = symmetric.observeControlEpoch("C1")
+        #expect(!lateControl, "Late old control epoch must be rejected after stream epoch changes")
+        let lateControlEvent = symmetric.admitEvent(envelope(type: "agent:status", seq: 2, controlEpoch: "C1"))
+        #expect(!lateControlEvent, "Late old-control WS event must be rejected after stream epoch changes")
+        let freshControl = symmetric.observeControlEpoch("C2")
+        #expect(freshControl)
+        #expect(symmetric.observedSequence == 1)
+    }
+
+    @Test func serverRestartResetsSequencesAndChatsWithoutRetiringCurrentEpoch() {
+        var order = CompanionHostProjectionOrder()
+        let first = order.admitSnapshot(.init(type: "snapshot", lastSeq: 50, epoch: "E1"))
+        #expect(first)
+        let ev = order.admitEvent(.init(type: "agent:status", seq: 55, epoch: "E1"))
+        #expect(ev)
+        order.installHistory("S1", target: target, observedBeforeRead: 55)
+        let switched = order.admitChat(event("S2"), target: target, projectedSession: "S1", hostSequence: 60)
+        #expect(switched)
+        let beforeToken = order.token
+
+        order.resetForServerRestart()
+        #expect(order.token != beforeToken)
+        #expect(order.observedSequence == nil)
+        #expect(!order.isRetiredSession("S1", target: target))
+        let postSnap = order.admitSnapshot(.init(type: "snapshot", lastSeq: 1, epoch: "E1"))
+        #expect(postSnap)
+        let postEvent = order.admitEvent(.init(type: "agent:status", seq: 2, epoch: "E1"))
+        #expect(postEvent)
+        let postChat = order.admitChat(event("S1", sequence: 1), target: target, projectedSession: nil, hostSequence: 3)
+        #expect(postChat)
+    }
+
 }

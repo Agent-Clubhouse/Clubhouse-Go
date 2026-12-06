@@ -144,6 +144,304 @@ import Testing
         #expect(result.items.map(\.id) == ["message:hello"])
     }
 
+    @Test func resumingARetiredSessionViaHistoryUnretiresLiveEvents() async throws {
+        let h = try await Harness.start(configure: enablePresence)
+        defer { h.stop() }
+        try await h.loadSession(Harness.chatSnapshot(session: "s1"))
+        try await h.loadSession(Harness.chatSnapshot(session: "s2"))
+        // Desktop legitimately resumes s1.
+        await h.transport.setRead("chat", Harness.chatSnapshot(session: "s1", events: [
+            Harness.chatEvent("s1", sequence: 2, type: "agent_message", data: ["messageId": .string("resumed"), "text": .string("Resumed")])
+        ]))
+        let history = try await h.service.history(for: h.target)
+        #expect(history.sessionID == "s1")
+        #expect(history.items.map(\.id) == ["message:hello", "message:resumed"])
+        await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string("agent"),
+            "event": Harness.chatEvent("s1", sequence: 3, type: "agent_message_chunk", data: ["messageId": .string("live"), "text": .string("After resume")])
+        ]), seq: 30, epoch: "epoch")))
+        try await emitBarrier("after-resume", sequence: 31, in: h)
+        let messages = h.store.conversation(for: h.target).items.compactMap { if case .message(let m) = $0 { m } else { nil } }
+        #expect(messages.contains { $0.id == "live" && $0.text == "After resume" })
+    }
+
+    @Test func bufferedResumeOfRetiredSessionKeepsHostSequenceOnReplay() async throws {
+        let h = try await Harness.start(configure: enablePresence)
+        defer { h.stop() }
+        await h.transport.setRead("chat", Harness.chatSnapshot(session: "s1"))
+        await h.store.load(h.target)
+        try await h.waitUntil { h.store.conversation(for: h.target).sessionID == "s1" }
+        await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string("agent"),
+            "event": Harness.chatEvent("s2", sequence: 1, type: "session_started", data: [:])
+        ]), seq: 20, epoch: "epoch")))
+        try await h.waitUntil { h.store.conversation(for: h.target).sessionID == "s2" }
+
+        await h.transport.pauseNextRead("chat")
+        await h.transport.failRead("chat", .rejected(status: 500, code: "chat_failed"))
+        let loading = Task {
+            do { _ = try await h.service.history(for: h.target); return false }
+            catch { return true }
+        }
+        try await h.waitUntil { await h.transport.isReadPaused("chat") }
+        await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string("agent"),
+            "event": Harness.chatEvent("s1", sequence: 1, type: "session_started", data: [:])
+        ]), seq: 60, epoch: "epoch")))
+        await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string("agent"),
+            "event": Harness.chatEvent("s1", sequence: 2, type: "agent_message_chunk", data: ["messageId": .string("replayed"), "text": .string("Resumed while buffered")])
+        ]), seq: 61, epoch: "epoch")))
+        try await emitBarrier("after-buffered-resume", sequence: 62, in: h)
+        await h.transport.resumeRead("chat")
+        #expect(await loading.value)
+        try await emitBarrier("after-replay", sequence: 63, in: h)
+        let conversation = h.store.conversation(for: h.target)
+        #expect(conversation.sessionID == "s1")
+        let messages = conversation.items.compactMap { if case .message(let m) = $0 { m } else { nil } }
+        #expect(messages.contains { $0.id == "replayed" && $0.text == "Resumed while buffered" })
+    }
+
+    @Test func sameEpochServerRestartResetsSequencesAndChats() async throws {
+        let h = try await Harness.start(configure: enablePresence)
+        defer { h.stop() }
+        await h.transport.emit(snapshot(sequence: 50, includeNewProject: false))
+        try await emitBarrier("pre-restart", sequence: 51, in: h)
+        await h.transport.setRead("chat", Harness.chatSnapshot(session: "s1"))
+        await h.store.load(h.target)
+        try await h.waitUntil { h.store.conversation(for: h.target).sessionID == "s1" }
+        await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string("agent"),
+            "event": Harness.chatEvent("s2", sequence: 1, type: "session_started", data: [:])
+        ]), seq: 55, epoch: "epoch")))
+        try await h.waitUntil { h.store.conversation(for: h.target).sessionID == "s2" }
+
+        // Pause refresh's projects read so the post-restart socket snapshot itself is what introduces new-project.
+        await h.transport.setProjects(.array([
+            .object(["id": .string("project"), "name": .string("Project")]),
+            .object(["id": .string("new-project"), "name": .string("New project")])
+        ]))
+        await h.transport.pauseNextRead("projects")
+        await h.transport.emit(.resyncRequired(.serverRestart))
+        await h.transport.emit(snapshot(sequence: 1, includeNewProject: true))
+        await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string("agent"),
+            "event": Harness.chatEvent("s1", sequence: 1, type: "session_started", data: [:])
+        ]), seq: 2, epoch: "epoch")))
+        await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string("agent"),
+            "event": Harness.chatEvent("s1", sequence: 2, type: "agent_message_chunk", data: ["messageId": .string("post"), "text": .string("After restart")])
+        ]), seq: 3, epoch: "epoch")))
+        try await h.waitUntil { await h.transport.isReadPaused("projects") }
+        await h.transport.resumeRead("projects")
+        // Verify post-restart snapshot, low-seq presence event, and reused chat session all pass.
+        try await emitBarrier("post-restart", sequence: 4, in: h)
+        #expect(h.host?.projects.map(\.id).sorted() == ["new-project", "project"])
+        #expect(h.store.conversation(for: h.target).sessionID == "s1")
+        let messages = h.store.conversation(for: h.target).items.compactMap { if case .message(let m) = $0 { m } else { nil } }
+        #expect(messages.contains { $0.id == "post" && $0.text == "After restart" })
+    }
+
+    @Test func projectsReadAfterEarlierSnapshotStillApplies() async throws {
+        let h = try await Harness.start()
+        defer { h.stop() }
+        await h.transport.pauseNextRead("capabilities")
+        let refresh = Task { try await h.refreshCatalog() }
+        try await h.waitUntil { await h.transport.isReadPaused("capabilities") }
+        // A snapshot arrives BEFORE /projects even starts.
+        await h.transport.emit(snapshot(sequence: 50, includeNewProject: false))
+        await h.transport.setProjects(.array([
+            .object(["id": .string("project"), "name": .string("Project")]),
+            .object(["id": .string("after-snapshot"), "name": .string("After snapshot")])
+        ]))
+        await h.transport.resumeRead("capabilities")
+        try await refresh.value
+        #expect(h.host?.projects.map(\.id).sorted() == ["after-snapshot", "project"])
+    }
+
+    @Test func tokenRotationDuringNetworkReadSkipsStaleDestructiveResets() async throws {
+        let grantRequests = try #require(try ContractFixtures.json("snapshot-grant-requests.json")["value"])
+        let h = try await Harness.start(configure: { transport in
+            await transport.setEpoch("epoch-0")
+            await transport.setFeature("network", .object([
+                "version": .integer(1),
+                "path": .string("/api/v1/mobile/network"),
+                "membersPath": .string("/api/v1/mobile/network/members"),
+                "event": .string("network:changed"),
+                "pairField": .string("network"),
+            ]))
+            await transport.setFeature("grantRequests", .object(["version": .integer(1), "snapshotField": .string("grantRequests")]))
+            await transport.addCommands(["grant.answer"])
+            await transport.setRead("network", .object(["version": .integer(1), "network": .null, "members": .array([])]))
+        })
+        defer { h.stop() }
+        #expect(h.host?.controlEpoch == "epoch-0")
+
+        // Next refresh reads epoch-1 capabilities, then pauses on /network.
+        await h.transport.setEpoch("epoch-1")
+        await h.transport.pauseNextRead("network")
+        await h.transport.emit(.resyncRequired(.reconnected))
+        try await h.waitUntil { await h.transport.isReadPaused("network") }
+
+        // While /network is paused, a newer epoch-2 snapshot arrives with epoch-2 grant requests.
+        await h.transport.setEpoch("epoch-2")
+        var fresh = AnnexEnvelope(type: "snapshot", payload: .object([
+            "projects": .array([.object(["id": .string("project"), "name": .string("Project")])]),
+            "agents": .object(["project": .array([.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("idle")])])]),
+            "grantRequests": grantRequests,
+        ]), lastSeq: 1, epoch: "stream-2")
+        fresh.controlEpoch = "epoch-2"
+        await h.transport.emit(.message(fresh))
+        try await h.waitUntil { h.host?.grantRequests.count == 2 }
+
+        await h.transport.resumeRead("network")
+        try await h.waitUntil { h.host?.controlEpoch == "epoch-2" && h.host?.connection == .connected }
+        #expect(h.host?.grantRequests.count == 2, "Stale epoch-1 refresh must not wipe epoch-2 grant requests after /network")
+        #expect(h.host?.controlEpoch == "epoch-2")
+    }
+
+    @Test func tokenRotationDuringCatchUpDoesNotMarkHostConnected() async throws {
+        let h = try await Harness.start(configure: { transport in
+            await transport.setFeature("agentState", .object(["version": .integer(1)]))
+            await transport.setRead("agentState", .object(["agents": .array([])]))
+        })
+        defer { h.stop() }
+        try await h.loadSession()
+
+        await h.transport.pauseNextRead("agentState")
+        await h.transport.emit(.resyncRequired(.reconnected))
+        try await h.waitUntil { await h.transport.isReadPaused("agentState") }
+        try await h.waitUntil { h.host?.connection == .synchronizing }
+
+        // Hold the follow-up refresh's capabilities read so we can observe connection state right after catchUp returns.
+        await h.transport.setEpoch("epoch-2")
+        await h.transport.pauseNextRead("capabilities")
+        guard case .message(var fresh) = snapshot(sequence: 1, includeNewProject: true, epoch: "stream-2") else { return }
+        fresh.controlEpoch = "epoch-2"
+        await h.transport.emit(.message(fresh))
+        try await h.waitUntil { h.host?.projects.contains { $0.id == "new-project" } == true }
+
+        let stream = h.service.events()
+        let sawConnected = Task { @MainActor () -> Bool in
+            for await event in stream {
+                if case .hosts(let hosts) = event,
+                   hosts.first(where: { $0.id == Harness.hostID })?.connection == .connected {
+                    return true
+                }
+            }
+            return false
+        }
+        await h.transport.resumeRead("agentState")
+        try await h.waitUntil { await h.transport.isReadPaused("capabilities") }
+        sawConnected.cancel()
+        let prematurelyConnected = await sawConnected.value
+        #expect(!prematurelyConnected, "A refresh whose token rotated during catchUp must not emit .connected")
+        #expect(h.host?.connection == .synchronizing)
+
+        await h.transport.resumeRead("capabilities")
+        try await h.waitUntil { h.host?.connection == .connected }
+    }
+
+    @Test(arguments: [false, true])
+    func foreignNeverSeenOldSessionEventWhileBufferedDoesNotFailHistoryLoad(warm: Bool) async throws {
+        let h = try await Harness.start(configure: enablePresence)
+        defer { h.stop() }
+        let current = Harness.chatSnapshot(session: "s2")
+        if warm { try await h.loadSession(current) }
+        await h.transport.holdNextRead("chat", returning: current)
+        let loading = Task { try await h.service.history(for: h.target) }
+        try await h.waitUntil { await h.transport.isReadPaused("chat") }
+        await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string("agent"),
+            "event": Harness.chatEvent("foreign-never-seen", sequence: 999, type: "session_ended", data: ["reason": .string("idle_timeout")])
+        ]), seq: 100, epoch: "epoch")))
+        try await emitBarrier("after-foreign", sequence: 101, in: h)
+        await h.transport.resumeRead("chat")
+        let result = try await loading.value
+        #expect(result.sessionID == "s2")
+        #expect(result.items.map(\.id) == ["message:hello"])
+    }
+
+    @Test func canInstallHistoryRefusalAllowsStoreRereadRetryWithoutHostResync() async throws {
+        let h = try await Harness.start(configure: { transport in
+            await enablePresence(transport)
+            await transport.setAgents(.array([
+                .object(["id": .string("agent"), "name": .string("Agent"), "status": .string("idle")]),
+                .object(["id": .string("other"), "name": .string("Other"), "status": .string("idle")]),
+            ]))
+        })
+        defer { h.stop() }
+        let other = CompanionTarget(hostID: Harness.hostID, projectID: "project", agentID: "other")
+        await h.transport.setRead("chat", Harness.chatSnapshot(session: "s1"))
+        await h.store.load(h.target)
+        await h.store.load(other)
+        try await h.waitUntil {
+            h.store.conversation(for: h.target).sessionID == "s1" && h.store.conversation(for: other).sessionID == "s1"
+        }
+
+        // Hold first read with stale s1; the store's automatic reread will receive fresh s2.
+        await h.transport.holdNextRead("chat", returning: Harness.chatSnapshot(session: "s1"))
+        await h.transport.setRead("chat", Harness.chatSnapshot(session: "s2", events: [
+            Harness.chatEvent("s2", sequence: 2, type: "agent_message", data: ["messageId": .string("retried"), "text": .string("Fresh s2")])
+        ]))
+        let load = Task { await h.store.load(h.target, force: true) }
+        try await h.waitUntil { await h.transport.isReadPaused("chat") }
+        await h.transport.emit(.message(.init(type: "chat:event", payload: .object([
+            "agentId": .string("agent"),
+            "event": Harness.chatEvent("s2", sequence: 1, type: "session_started", data: [:])
+        ]), seq: 20, epoch: "epoch")))
+        try await emitBarrier("after-switch", sequence: 21, in: h)
+        await h.transport.resumeRead("chat")
+        await load.value
+
+        let conversation = h.store.conversation(for: h.target)
+        #expect(conversation.sessionID == "s2")
+        #expect(conversation.error == nil)
+        #expect(!conversation.requiresResync)
+        #expect(conversation.items.contains { if case .message(let m) = $0 { m.id == "retried" } else { false } })
+        #expect(!h.store.conversation(for: other).requiresResync, "Per-chat refusal must not emit a host-wide resyncRequired")
+    }
+
+    @Test func readOnlyFallbackKeepsSleepingStatusAndWakeCapability() async throws {
+        let h = try await Harness.start()
+        defer { h.stop() }
+        await h.transport.setRead("chat", Harness.chatSnapshot(session: "s1", events: [
+            Harness.chatEvent("s1", sequence: 2, type: "agent_message", data: ["messageId": .string("m2"), "text": .string("Two")]),
+            Harness.chatEvent("s1", sequence: 3, type: "agent_message", data: ["messageId": .string("m3"), "text": .string("Three")]),
+        ]))
+        await h.store.load(h.target)
+        try await h.waitUntil { h.store.conversation(for: h.target).lastSequence == 3 }
+
+        // Agent sleeps and returns a readOnly snapshot for the same session with a shorter/older tail sequence.
+        await h.transport.setRead("chat", .object([
+            "sessionId": .string("s1"),
+            "state": .string("sleeping"),
+            "readOnly": .bool(true),
+            "canStart": .bool(true),
+            "events": .array([Harness.chatEvent("s1", sequence: 1, type: "agent_message", data: ["messageId": .string("hello"), "text": .string("Hello")])]),
+        ]))
+        let history = try await h.service.history(for: h.target)
+        #expect(history.capabilities?.contains(.wake) == true)
+        try await h.waitUntil { h.store.agent(for: h.target)?.status == .sleeping }
+        #expect(h.store.agent(for: h.target)?.capabilities.contains(.wake) == true)
+        try await h.service.wake(h.target, resume: true, clientCommandID: "wake-1")
+    }
+
+    private func enablePresence(_ transport: ScriptedAnnexTransport) async {
+        await transport.setFeature("dispatcher", .object([
+            "version": .integer(1), "enabled": .bool(true), "flagOn": .bool(true),
+            "presence": .object(["version": .integer(1), "snapshotField": .string("dispatcherPresence"), "event": .string("dispatcher:presence")])
+        ]))
+    }
+
+    private func emitBarrier(_ id: String, sequence: Int64, epoch: String = "epoch", in h: Harness) async throws {
+        await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: .object(["remotes": .array([
+            .object(["machineId": .string(id), "machineName": .string(id), "label": .string(id),
+                     "state": .string("online"), "link": .object(["state": .string("active")])])
+        ])]), seq: sequence, epoch: epoch)))
+        try await h.waitUntil { h.host?.dispatcherPresence?.remotes.first?.machineId == id }
+    }
+
     private func snapshot(sequence: Int64, includeNewProject: Bool, epoch: String = "epoch") -> AnnexTransportEvent {
         var projects: [AnnexJSON] = [.object(["id": .string("project"), "name": .string("Project")])]
         var agents: [String: AnnexJSON] = ["project": .array([.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("idle")])])]

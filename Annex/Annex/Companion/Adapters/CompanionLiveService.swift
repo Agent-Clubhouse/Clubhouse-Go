@@ -35,6 +35,7 @@ import ClubhouseTransport
     private var needsCatchUp: Set<String> = []
     private var subscribers: [UUID: AsyncStream<CompanionEvent>.Continuation] = [:]
     private var buffers: [CompanionTarget: [AnnexJSON]] = [:]
+    private var bufferHostSequences: [CompanionTarget: [Int64?]] = [:]
     private var historyGenerations: [CompanionTarget: UUID] = [:]
     private var quickCatalog: [String: AnnexJSON] = [:]
     /// The snapshot's Dispatcher record, retained for catalog refreshes; REST catalogs never list it.
@@ -209,7 +210,10 @@ import ClubhouseTransport
             let chatRevision = projectionOrder[target.hostID]?.chatRevision(target)
             let observedBeforeRead = projectionOrder[target.hostID]?.observedSequence
             historyGenerations[target] = generation
-            if buffers[target] == nil { buffers[target] = [] }
+            if buffers[target] == nil {
+                buffers[target] = []
+                bufferHostSequences[target] = []
+            }
             do {
                 let snapshot = try await transport.read(.chat(agentID: target.agentID))
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
@@ -244,44 +248,52 @@ import ClubhouseTransport
                     projection.capabilities = snapshot["canStart"].boolValue && capabilities[target.hostID]?.commands.contains("agent.start") == true ? [.chat, .wake] : []
                 }
                 guard projectionOrder[target.hostID]?.canInstallHistory(projection.sessionID, target: target, since: chatRevision) != false else {
-                    emit(.resyncRequired(hostID: target.hostID))
                     throw CompanionHistoryReadChanged(message: "The conversation changed while loading. Refresh to synchronize its current session.")
                 }
                 // A REST page must cover the state already observed when it began;
                 // later buffered deltas cannot repair a missing earlier prefix.
                 if projection.sessionID == previousSessionID, projection.lastSequence < previousSequence,
                    var current = projections[target] {
-                    // If we missed this session's start before it entered the catalog,
-                    // the read still supplies its capabilities, not older timeline data.
-                    if current.sessionStartSequence == nil, let caps = snapshot["capabilities"], caps != .null {
+                    if isReadOnly {
+                        current.endSession(projection.status)
+                        current.capabilities = projection.capabilities
+                    } else if current.sessionStartSequence == nil, let caps = snapshot["capabilities"], caps != .null {
+                        // If we missed this session's start before it entered the catalog,
+                        // the read still supplies its capabilities, not older timeline data.
                         current.updateCapabilities(caps)
                     }
                     projection = current
                 }
                 // Live events received while HTTP was in flight are applied after its snapshot.
-                let buffered = buffers.removeValue(forKey: target) ?? []
+                let buffered = takeBufferedChat(for: target)
                 var needsRefresh = false
                 var startedDuringRead = false
-                for event in buffered {
+                var installedOrder = projectionOrder[target.hostID, default: .init()]
+                var appliedHostSequence = observedBeforeRead
+                installedOrder.installHistory(projection.sessionID, target: target, observedBeforeRead: observedBeforeRead)
+                for (event, hostSequence) in buffered {
                     if event["sessionId"]?.string == projection.sessionID {
                         let previousStart = projection.sessionStartSequence
                         projection.allowsHistoricalQueueInference = false
                         projection.apply(event)
                         if projection.sessionStartSequence != previousStart { startedDuringRead = true }
-                    } else if event["sessionId"]?.string != previousSessionID || projection.sessionID == previousSessionID {
+                        if let hostSequence {
+                            appliedHostSequence = appliedHostSequence.map { max($0, hostSequence) } ?? hostSequence
+                        }
+                    } else if installedOrder.admitChat(event, target: target, projectedSession: projection.sessionID, hostSequence: hostSequence) {
                         // Cross-session sequence numbers cannot establish whether a
                         // different session began before or after the HTTP snapshot.
                         needsRefresh = true
                     }
-                    // A buffered event from the previously displayed session cannot
-                    // roll a newer authoritative snapshot back to that old session.
+                    // A foreign or retired old-session non-start event cannot
+                    // roll a newer authoritative snapshot back or fail its load.
                 }
                 if needsRefresh {
                     emit(.resyncRequired(hostID: target.hostID))
                     throw CompanionServiceError.unavailable("The conversation changed while loading. Refresh to synchronize its current session.")
                 }
                 if isReadOnly { readOnly.insert(target) } else { readOnly.remove(target) }
-                projectionOrder[target.hostID, default: .init()].installHistory(projection.sessionID, target: target, observedBeforeRead: observedBeforeRead)
+                projectionOrder[target.hostID, default: .init()].installHistory(projection.sessionID, target: target, observedBeforeRead: appliedHostSequence)
                 projections[target] = projection
                 updateAgent(target, projection: projection)
                 emitHosts()
@@ -291,8 +303,8 @@ import ClubhouseTransport
                              capabilities: availableCapabilities(projection.capabilities, target: target))
             } catch {
                 guard historyGenerations[target] == generation, projectionOrder[target.hostID]?.token == hostToken else { throw CancellationError() }
-                let pending = buffers.removeValue(forKey: target) ?? []
-                for event in pending { project(event, target: target) }
+                let pending = takeBufferedChat(for: target)
+                for (event, hostSequence) in pending { project(event, target: target, hostSequence: hostSequence) }
                 if error is CompanionHistoryReadChanged { throw error }
                 // Kept apart so the store can read once more; its text is the generic one shown today.
                 if case .rejected(409, "chat_read_changed", _)? = error as? AnnexTransportError {
@@ -1235,6 +1247,7 @@ import ClubhouseTransport
         quickCatalog.removeValue(forKey: hostID)
         needsCatchUp.remove(hostID)
         buffers = buffers.filter { $0.key.hostID != hostID }
+        bufferHostSequences = bufferHostSequences.filter { $0.key.hostID != hostID }
         historyGenerations = historyGenerations.filter { $0.key.hostID != hostID }
         readOnly = readOnly.filter { $0.hostID != hostID }
         helperLabelsCache.removeValue(forKey: hostID)
@@ -1312,9 +1325,17 @@ import ClubhouseTransport
         fullReviews = fullReviews.filter { $0.key.hostID != hostID }
         reviewGenerations[hostID] = UUID()
     }
+    private func takeBufferedChat(for target: CompanionTarget) -> [(event: AnnexJSON, hostSequence: Int64?)] {
+        let events = buffers.removeValue(forKey: target) ?? []
+        let sequences = bufferHostSequences.removeValue(forKey: target) ?? []
+        return events.enumerated().map { index, event in
+            (event, index < sequences.count ? sequences[index] : nil)
+        }
+    }
     private func retireProjectionReads(hostID: String) {
         historyGenerations = historyGenerations.filter { $0.key.hostID != hostID }
         buffers = buffers.filter { $0.key.hostID != hostID }
+        bufferHostSequences = bufferHostSequences.filter { $0.key.hostID != hostID }
     }
     private func invalidateProjectionReads(hostID: String) {
         projectionOrder[hostID, default: .init()].invalidateReads()
@@ -1387,6 +1408,10 @@ import ClubhouseTransport
         case .connection(.disconnected), .connection(.suspended), .resyncRequired:
             resolvedGrantRequests[hostID] = nil
         default: break
+        }
+        if case .resyncRequired(.serverRestart) = event {
+            projectionOrder[hostID, default: .init()].resetForServerRestart()
+            retireProjectionReads(hostID: hostID)
         }
         if case .message(let envelope) = event {
             if envelope.type == "snapshot" {
@@ -1624,9 +1649,10 @@ import ClubhouseTransport
             case .reconnecting, .failed: if !isSuspended { onUnreachable?(hostID) }
             default: break
             }
-        case .resyncRequired:
+        case .resyncRequired(let reason):
             retireRemoteReads(hostID: hostID)
             clearFullReviews(hostID: hostID)
+            if reason == .serverRestart { projectionOrder[hostID]?.resetChats() }
             invalidateProjectionReads(hostID: hostID)
             // The next snapshot is whole; events missed since may have reopened a request.
             beginSynchronizing(hostID: hostID)
@@ -1698,17 +1724,22 @@ import ClubhouseTransport
                 guard let agentID = payload["agentId"]?.string, let event = payload["event"], let target = target(agentID: agentID, hostID: hostID) else { return }
                 if buffers[target] == nil {
                     guard projectionOrder[hostID, default: .init()].admitChat(event, target: target, projectedSession: projections[target]?.sessionID, hostSequence: envelope.seq) else { return }
-                } else if var check = projectionOrder[hostID], check.isRetiredSession(event["sessionId"]?.string, target: target) {
-                    // Admission must also fence the history buffer. Validate without
-                    // granting ownership before the authoritative read reconciles it.
-                    guard check.admitChat(event, target: target, projectedSession: projections[target]?.sessionID, hostSequence: envelope.seq) else { return }
+                } else if projectionOrder[hostID]?.hasKnownSession(for: target, projectedSession: projections[target]?.sessionID) == true
+                            || event["type"]?.string == "session_started" {
+                    guard projectionOrder[hostID, default: .init()].admitChat(event, target: target, projectedSession: projections[target]?.sessionID, hostSequence: envelope.seq) else { return }
+                } else {
+                    guard CompanionHostProjectionOrder.isWellFormedChatEvent(event) else { return }
                 }
                 if envelope.replayed != true {
                     let context = envelope.tc?.string.flatMap { AnnexTraceContext(traceparent: $0) }
                     streamDiagnostics.receive(event, target: target, context: context, binding: envelope.diagnosticBinding)
                 }
-                if buffers[target] != nil { buffers[target]?.append(event) }
-                else { project(event, target: target) }
+                if buffers[target] != nil {
+                    buffers[target]?.append(event)
+                    bufferHostSequences[target, default: []].append(envelope.seq)
+                } else {
+                    project(event, target: target, hostSequence: envelope.seq, alreadyAdmitted: true)
+                }
             case "agent:spawned":
                 rememberQuick(payload, hostID: hostID)
                 scheduleRefresh(hostID: hostID)
@@ -1760,7 +1791,6 @@ import ClubhouseTransport
         let readToken = historyReadTokens[hostID]
         let hostToken = projectionOrder[hostID]?.token
         var refreshToken = hostToken
-        let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
         do {
             let rawCaps = try? await transport.read(.capabilities)
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
@@ -1773,14 +1803,22 @@ import ClubhouseTransport
             emitHosts()
             let newCapabilities = rawCaps == nil ? capabilities[hostID]
                 : (rawCaps?["controlAvailable"]).boolValue == true ? try rawCaps?.decode(AnnexCapabilities.self) : nil
-            if newCapabilities?.supportsNetwork == true,
-               let raw = try? await transport.read(.network), let snapshot = try? raw.decode(AnnexNetworkSnapshot.self) {
-                await onNetwork?(hostID, snapshot)
+            if newCapabilities?.supportsNetwork == true {
+                let raw = try? await transport.read(.network)
                 guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                guard projectionOrder[hostID]?.token == hostToken else { refreshAgain.insert(hostID); return }
+                if let snapshot = try? raw?.decode(AnnexNetworkSnapshot.self) {
+                    await onNetwork?(hostID, snapshot)
+                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                    guard projectionOrder[hostID]?.token == hostToken else { refreshAgain.insert(hostID); return }
+                }
             }
             // Capabilities (epoch, commands, features) apply before the catalog reads, so the open conversation can
             // reload its history now, under this connection's capabilities, instead of after every project's agents.
             if rawCaps != nil {
+                let token = projectionOrder[hostID]?.token
+                guard projectionOrder[hostID, default: .init()].observeControlEpoch(newCapabilities?.epoch) else { return }
+                if projectionOrder[hostID]?.token != token { retireProjectionReads(hostID: hostID) }
                 knownCapabilities.insert(hostID)
                 if capabilities[hostID]?.epoch != newCapabilities?.epoch || capabilities[hostID]?.supportsGroupRoles != newCapabilities?.supportsGroupRoles ||
                     capabilities[hostID]?.supportsHandoffs != newCapabilities?.supportsHandoffs {
@@ -1809,9 +1847,6 @@ import ClubhouseTransport
                     // epoch cannot revive an old witness without a new host read.
                     providerV2CapabilityRevisions[hostID] = UUID()
                 }
-                let token = projectionOrder[hostID]?.token
-                guard projectionOrder[hostID, default: .init()].observeControlEpoch(newCapabilities?.epoch) else { return }
-                if projectionOrder[hostID]?.token != token { retireProjectionReads(hostID: hostID) }
                 capabilities[hostID] = newCapabilities
                 if let epoch = newCapabilities?.epoch { hosts[hostID]?.controlEpoch = epoch }
                 hosts[hostID]?.canUpdateApp = newCapabilities?.supportsAppUpdate == true
@@ -1882,6 +1917,7 @@ import ClubhouseTransport
                 emitHosts()
             }
             refreshToken = projectionOrder[hostID]?.token
+            let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
             let rawProjects = try await transport.read(.projects)
             let projects = rawProjects["projects"] ?? rawProjects
             let agents = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
@@ -1894,8 +1930,10 @@ import ClubhouseTransport
                 // A failed catch-up keeps the catalog's statuses and runs again on the next refresh.
                 let caughtUp = (try? await catchUp(hostID: hostID, transport: transport)) != nil
                 guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
                 if caughtUp { needsCatchUp.remove(hostID) }
             }
+            guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
             hosts[hostID]?.connection = .connected
             refreshHelperRoutingLabels(hostID: hostID)
         } catch {
@@ -2285,8 +2323,10 @@ import ClubhouseTransport
     private func target(agentID: String, hostID: String) -> CompanionTarget? {
         hosts[hostID]?.allAgents.first { $0.id.agentID == agentID }?.id
     }
-    private func project(_ event: AnnexJSON, target: CompanionTarget) {
-        guard projectionOrder[target.hostID, default: .init()].admitChat(event, target: target, projectedSession: projections[target]?.sessionID) else { return }
+    private func project(_ event: AnnexJSON, target: CompanionTarget, hostSequence: Int64? = nil, alreadyAdmitted: Bool = false) {
+        if !alreadyAdmitted {
+            guard projectionOrder[target.hostID, default: .init()].admitChat(event, target: target, projectedSession: projections[target]?.sessionID, hostSequence: hostSequence) else { return }
+        }
         // Live events leave the saved transcript era, even when the session id is unchanged.
         projections[target, default: .init()].allowsHistoricalQueueInference = false
         let oldSession = projections[target]?.sessionID
@@ -3030,6 +3070,7 @@ import ClubhouseTransport
         for target in Set(projections.keys).union(buffers.keys).union(historyGenerations.keys) where target.hostID == hostID && target.projectID == projectID {
             projections[target] = nil
             buffers[target] = nil
+            bufferHostSequences[target] = nil
             historyGenerations[target] = nil
             readOnly.remove(target)
         }

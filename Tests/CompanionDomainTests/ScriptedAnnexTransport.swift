@@ -149,6 +149,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
     static func key(_ route: AnnexReadRoute) -> String {
         switch route {
         case .capabilities: "capabilities"
+        case .network: "network"
         case .projects: "projects"
         case .agents: "agents"
         case .agentState: "agentState"

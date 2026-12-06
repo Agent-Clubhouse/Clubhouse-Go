@@ -29,11 +29,26 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
 
     mutating func invalidateReads() { token = UUID() }
 
+    mutating func resetForServerRestart() {
+        token = UUID()
+        snapshotSequence = nil
+        eventSequence = nil
+        chats = [:]
+    }
+
+    mutating func resetChats() {
+        chats = [:]
+    }
+
     mutating func observeControlEpoch(_ epoch: String?) -> Bool {
         guard let epoch else { return true }
         guard !retiredControlEpochs.contains(epoch) else { return false }
         if let old = controlEpoch, old != epoch {
             retiredControlEpochs.insert(old)
+            if let oldStream = streamEpoch {
+                retiredStreamEpochs.insert(oldStream)
+                streamEpoch = nil
+            }
             token = UUID(); chats = [:]; snapshotSequence = nil; eventSequence = nil
         }
         controlEpoch = epoch
@@ -43,31 +58,41 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
     mutating func admitSnapshot(_ envelope: AnnexEnvelope) -> Bool {
         if let epoch = envelope.controlEpoch, retiredControlEpochs.contains(epoch) { return false }
         if let epoch = envelope.epoch, retiredStreamEpochs.contains(epoch) { return false }
-        // First validate the epoch before comparing its sequence with another epoch.
-        guard observeControlEpoch(envelope.controlEpoch) else { return false }
-        if let epoch = envelope.epoch {
-            if let old = streamEpoch, old != epoch {
-                retiredStreamEpochs.insert(old)
-                token = UUID(); chats = [:]; snapshotSequence = nil; eventSequence = nil
-            }
-            streamEpoch = epoch
-        }
-        if let sequence = envelope.snapshotSequence {
+        let controlChanged = envelope.controlEpoch != nil && controlEpoch != nil && envelope.controlEpoch != controlEpoch
+        let streamChanged = envelope.epoch != nil && streamEpoch != nil && envelope.epoch != streamEpoch
+        if !controlChanged && !streamChanged, envelope.epoch != nil, let sequence = envelope.snapshotSequence {
             guard sequence >= max(snapshotSequence ?? 0, eventSequence ?? 0) else { return false }
-            snapshotSequence = sequence
+        } else if envelope.epoch != nil, let sequence = envelope.snapshotSequence, sequence < 0 {
+            return false
         }
+        if controlChanged || streamChanged {
+            if let old = controlEpoch, old != envelope.controlEpoch {
+                retiredControlEpochs.insert(old)
+                controlEpoch = nil
+            }
+            if let old = streamEpoch, old != envelope.epoch {
+                retiredStreamEpochs.insert(old)
+                streamEpoch = nil
+            }
+            token = UUID(); chats = [:]; snapshotSequence = nil; eventSequence = nil
+        }
+        if let epoch = envelope.controlEpoch { controlEpoch = epoch }
+        if let epoch = envelope.epoch { streamEpoch = epoch }
+        if envelope.epoch != nil, let sequence = envelope.snapshotSequence { snapshotSequence = sequence }
         snapshotRevision = UUID()
         return true
     }
 
     func matches(_ envelope: AnnexEnvelope) -> Bool {
-        (envelope.controlEpoch == nil || controlEpoch == nil || envelope.controlEpoch == controlEpoch)
+        if let epoch = envelope.controlEpoch, retiredControlEpochs.contains(epoch) { return false }
+        if let epoch = envelope.epoch, retiredStreamEpochs.contains(epoch) { return false }
+        return (envelope.controlEpoch == nil || controlEpoch == nil || envelope.controlEpoch == controlEpoch)
             && (envelope.epoch == nil || streamEpoch == nil || envelope.epoch == streamEpoch)
     }
 
     mutating func admitEvent(_ envelope: AnnexEnvelope) -> Bool {
         guard matches(envelope) else { return false }
-        if let sequence = envelope.seq {
+        if envelope.epoch != nil, let sequence = envelope.seq {
             // Snapshots cover the catalog, not a chat transcript. Replayed chat events
             // still reach their own session-local sequence fence, including another
             // agent's events below this host's latest observed sequence.
@@ -75,6 +100,16 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
             eventSequence = max(eventSequence ?? sequence, sequence)
         }
         return true
+    }
+
+    static func isWellFormedChatEvent(_ event: AnnexJSON) -> Bool {
+        guard event["sessionId"]?.string != nil, let sequence = event["seq"]?.integer, sequence > 0,
+              event["type"]?.string != nil else { return false }
+        return true
+    }
+
+    func hasKnownSession(for target: CompanionTarget, projectedSession: String?) -> Bool {
+        (chats[target]?.session ?? projectedSession) != nil
     }
 
     mutating func admitChat(_ event: AnnexJSON, target: CompanionTarget, projectedSession: String?, hostSequence: Int64? = nil) -> Bool {
@@ -116,12 +151,12 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
 
     func canInstallHistory(_ session: String?, target: CompanionTarget, since revision: UUID?) -> Bool {
         guard let chat = chats[target] else { return true }
-        if let session, chat.retired.contains(session) { return false }
         return chat.revision == revision || chat.session == session
     }
 
     mutating func installHistory(_ session: String?, target: CompanionTarget, observedBeforeRead: Int64? = nil) {
         var chat = chats[target] ?? Chat(session: nil)
+        if let session { chat.retired.remove(session) }
         if chat.session != session {
             if let old = chat.session { chat.retired.insert(old) }
             chat.session = session; chat.revision = UUID()
