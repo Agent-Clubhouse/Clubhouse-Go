@@ -74,6 +74,38 @@ import Testing
         store.shutdown()
     }
 
+    @Test(arguments: ["history", "timeline", "reset"])
+    func authoritativeRecoveryFencesHeldPreWriteMissWhenTheToolDisappears(_ recovery: String) async throws {
+        let (store, service, target) = await fixture()
+        let scope = try #require(store.fileStatScope(for: target))
+        let path = "created-after-held-stat.md", other = "existing.md", oldMissing = "missing.md"
+        await store.requestFileStats([oldMissing], in: scope)
+        let tool = CompanionTool(id: "dropped-write", name: "apply_patch", summary: "Create file", output: nil,
+                                 state: .running, images: [.file(path)])
+        store.apply(.upsert(target, .tool(tool), sequence: nil))
+        service.suspended = true
+        let mountedRows = Task { await store.requestFileStats([path, other], in: scope) }
+        while service.reply == nil { await Task.yield() }
+        let mentions: [CompanionTimelineItem] = [.message(.init(id: "retained-row", role: .assistant, text: path + " " + other))]
+        // The authoritative replacement omits the tool entirely; no completion is delivered.
+        if recovery == "history" {
+            service.items = mentions
+            await store.load(target, force: true)
+        } else {
+            store.apply(.timeline(target, items: mentions, sequence: 10, reset: recovery == "reset", sessionID: service.sessionID))
+        }
+        #expect(store.fileStatScope(for: target) == scope)
+        service.suspended = false
+        service.reply?.resume(returning: [other]); service.reply = nil
+        await mountedRows.value
+        #expect(store.confirmedFilePaths(in: scope) == [path, other], "The mounted lease must progress without a second request or remount")
+        #expect(service.requests.filter { $0.contains(path) }.count == 2, "The pre-write miss must be fenced and freshly checked")
+        #expect(service.requests.filter { $0.contains(other) }.count == 1, "The unrelated held reply remains authoritative")
+        await store.requestFileStats([oldMissing], in: scope)
+        #expect(service.requests.filter { $0.contains(oldMissing) }.count == 1, "Older durable negatives remain cached")
+        store.shutdown()
+    }
+
     @Test(arguments: [false, true])
     func toolCompletionDoesNotAbandonAnotherVisibleRowsHeldStat(_ cachedMissing: Bool) async throws {
         let (store, service, target) = await fixture()
