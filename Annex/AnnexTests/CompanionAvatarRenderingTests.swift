@@ -28,6 +28,9 @@ import ClubhouseTransport
             UIColor.cyan.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
         }
+        let pixels = try XCTUnwrap(UIImage(data: icon)?.cgImage)
+        XCTAssertEqual(pixels.width, 16, "The encoded fixture must match the icon reference's pixel width")
+        XCTAssertEqual(pixels.height, 16, "The encoded fixture must match the icon reference's pixel height")
         let agentID = try XCTUnwrap(host.dispatcher?.liveAgent?.id.agentID)
         let version = CompanionIconReference.digest(icon)
         let metadata: AnnexJSON = .object(["version": .string(version), "type": .string("image/png"),
