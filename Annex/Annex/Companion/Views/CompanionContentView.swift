@@ -100,7 +100,7 @@ private struct CompanionContentPreviews: ViewModifier {
                             epoch == detailsEpoch && store.richContentAvailable(for: target) &&
                             store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope
                         }, read: {
-                            try? await store.content(reference, target: target, contentRoots: archiveRoots)
+                            try? await store.content(reference, target: target, contentRoots: archiveRoots, maximumFileBytes: CompanionHTMLThumbnail.maximumSourceBytes)
                         }, didRead: { content in
                             if details.count >= 24 { details.removeAll() }
                             details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
