@@ -126,12 +126,13 @@ struct CompanionIdentityFace: View {
     var icon: CompanionIconReference?
     var size: CGFloat
     var isQuick = false
+    var cachedOnly = false
     @State private var loadedImage: UIImage?
     @State private var loadedIcon: CompanionIconReference?
     @Environment(\.companionPalette) private var palette
     private var face: CompanionAgentFace { .content(name: name, emoji: emoji, hasIcon: icon != nil, isQuick: isQuick) }
     private var requestedIcon: CompanionIconReference? { face == .icon ? icon : nil }
-    private struct LoadID: Hashable { var icon: CompanionIconReference?; var points: Int }
+    private struct LoadID: Hashable { var icon: CompanionIconReference?; var points: Int; var cachedOnly: Bool }
 
     var body: some View {
         let identity = CompanionIdentityColor.agentRGB(color)
@@ -159,11 +160,15 @@ struct CompanionIdentityFace: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .task(id: LoadID(icon: requestedIcon, points: Int(size.rounded(.up)))) {
+        .task(id: LoadID(icon: requestedIcon, points: Int(size.rounded(.up)), cachedOnly: cachedOnly)) {
             let key = requestedIcon
             loadedImage = nil; loadedIcon = nil
             guard let key else { return }
-            let result = await CompanionIconStore.shared.image(for: key, points: Double(size))
+            let result = if cachedOnly {
+                await CompanionIconStore.shared.cachedImage(for: key, points: Double(size))
+            } else {
+                await CompanionIconStore.shared.image(for: key, points: Double(size))
+            }
             guard !Task.isCancelled else { return }
             loadedImage = result.map { UIImage(cgImage: $0.cgImage) }; loadedIcon = key
         }
