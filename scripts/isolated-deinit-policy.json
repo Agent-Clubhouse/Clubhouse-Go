@@ -134,6 +134,7 @@
           "fileStatContexts": "[ CompanionTarget : CompanionFileStatContext ]",
           "fileStatPairingsInFlight": "Set < String >",
           "fileStatTrust": "[ String : UUID ]",
+          "fileStatRevisions": "[ CompanionFileStatScope : UInt64 ]",
           "fileStatWork": "[ CompanionFileStatScope : CompanionFileStatWork ]",
           "pendingRemoteWorkflows": "[ CompanionRemoteWorkflow : PendingRemoteWorkflow ]",
           "remoteWorkflowOwners": "[ CompanionRemoteWorkflow : UUID ]",
