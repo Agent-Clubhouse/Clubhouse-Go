@@ -431,6 +431,29 @@ struct CompanionFreeAgentModeTests {
         return store
     }
 
+    @Test func dispatcherNeverSendsProviderEffortWhileAgentsKeepIt() async throws {
+        let service = ControlsService()
+        let store = CompanionStore(service: service)
+        defer { store.stop() }
+        var host = CompanionPreviewService.hosts(now: .now, dispatcher: true)[0]
+        let dispatcher = try #require(host.dispatcher?.agent?.id)
+        host.dispatcher?.agent?.chatControls = controls
+        store.apply(.hosts([host]))
+        await store.load(dispatcher)
+        try #require(store.canChangeChatControls(dispatcher), "Exercise a live Dispatcher, not a disabled no-op")
+        await store.setModel("opus", effort: .set("low"), target: dispatcher)
+        #expect(service.models.isEmpty, "Dispatcher effort-only changes belong to Behavior, not chat.setModel")
+        await store.setModel("sonnet", effort: .set("high"), target: dispatcher)
+        #expect(service.models.map(\.0) == ["sonnet"])
+        #expect(service.models.allSatisfy { $0.1 == nil }, "A Dispatcher model change must not carry provider effort")
+
+        let agentService = ControlsService()
+        let agentStore = makeStore(agentService, controls: controls)
+        defer { agentStore.stop() }
+        await agentStore.setModel("opus", effort: .set("low"), target: target)
+        #expect(agentService.models.map(\.1) == [.set("low")], "Agent reasoning effort remains supported")
+    }
+
     @Test func levelAndModelChangesAreSent() async {
         let service = ControlsService()
         let store = makeStore(service, controls: controls)
