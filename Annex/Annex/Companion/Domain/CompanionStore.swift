@@ -2196,13 +2196,39 @@ import Observation
     /// A message to a sleeping agent starts its session; the chat has to be read first to know it can.
     func wake(_ target: CompanionTarget, message: String, choice: CompanionWakeChoice? = nil) async {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, host(for: target)?.connection.canOperate == true else { return }
-        setDraft(text, for: target)
-        if let choice { wakeMessageChoices[target] = choice }
+        guard !text.isEmpty, !isShutDown, !Task.isCancelled else { return }
+        guard host(for: target)?.connection.canOperate == true else {
+            if agent(for: target) != nil { selection = target }
+            operationErrors[target] = "Wake message wasn't sent. Reconnect to your computer and try again."
+            return
+        }
+        // Own the needed read before opening: selection's observer must not start a
+        // background reload that this action cannot await. A pre-existing read stays external.
+        let current = conversation(for: target)
+        let owner: HistoryLoadOwner? = !current.isLoading && (!current.isLoaded || current.requiresResync) ? beginLoad(target) : nil
         selection = target
-        await load(target)
-        if canSend(target) { await sendDraft(to: target, wakeChoice: choice ?? firstMessageChoice(for: target)) }
-        else if operationErrors[target] == nil { operationErrors[target] = "\(agent(for: target)?.name ?? "This agent") can't be woken from your device. Your message is in its composer." }
+        if let owner { await finishLoad(target, owner: owner) }
+        guard !isShutDown, !Task.isCancelled else { return }
+        guard canSend(target) else {
+            let conversation = conversation(for: target)
+            if let error = conversation.error { operationErrors[target] = "Wake message wasn't sent because conversation history couldn't be loaded: \(error)" }
+            else if host(for: target)?.connection.canOperate != true { operationErrors[target] = "Wake message wasn't sent. Reconnect to your computer and try again." }
+            else if conversation.isLoading { operationErrors[target] = "Wake message wasn't sent because history is still loading. Try again when it finishes." }
+            else if conversation.requiresResync { operationErrors[target] = "Wake message wasn't sent because the conversation needs to refresh. Try again after it refreshes." }
+            else if !canOperate(target) || pendingCommands.contains(target) { operationErrors[target] = "Wake message wasn't sent. Wait for the current action to finish before trying again." }
+            else if agent(for: target) == nil { operationErrors[target] = "Wake message wasn't sent because this agent is no longer available." }
+            else { operationErrors[target] = "Wake message wasn't sent. This agent doesn't support messages from your device. Open it on your computer." }
+            return
+        }
+        // This action owns a separate text-only message. The composer's draft, images and
+        // first-message choice belong to the person and must survive both success and refusal.
+        let commandID = UUID().uuidString
+        let outgoing = CompanionMessage(id: "local-\(commandID)", role: .user, text: text,
+                                        timestamp: Date(), delivery: .sending, clientCommandID: commandID)
+        conversations[target, default: .init()].items.append(.message(outgoing))
+        if let refusal = await submit(outgoing, to: target, wakeChoice: choice ?? firstMessageChoice(for: target)) {
+            operationErrors[target] = refusal
+        }
     }
 
     func changes(for project: CompanionProjectTarget) async throws -> CompanionChanges {
