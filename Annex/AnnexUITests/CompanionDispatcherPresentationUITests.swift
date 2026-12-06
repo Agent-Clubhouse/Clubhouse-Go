@@ -44,6 +44,18 @@ import XCTest
         XCTAssertTrue(bar.buttons["Search"].isSelected)
         capture(app, "Three ordinary tabs without a Dispatcher")
     }
+    func testZoomedDispatcherCanOpenAndDismissItsContextSheet() {
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home", "--companion-preview-context-window"], attempts: 1)
+        open(app)
+        waitAndTap(app.buttons["Context and plan limits"], until: app.navigationBars["Context and limits"])
+        capture(app, "Context sheet inside the full-screen Dispatcher")
+        waitAndTap(app.buttons["Close"], until: app.buttons["companion-dispatcher-close"])
+        XCTAssertTrue(element(app, "companion-composer").isHittable)
+        XCTAssertFalse(app.tabBars.firstMatch.isHittable)
+        waitAndTap(app.buttons["companion-dispatcher-close"], until: app.buttons["companion-dispatcher-launch"])
+        XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
+    }
+
     func testReduceMotionPresentationAndColdLaunchRestoreTheDispatcherDraft() {
         let flags = ["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-reduce-motion"]
         let app = launchApp(flags + ["--companion-preview-start-home"], attempts: 1)
