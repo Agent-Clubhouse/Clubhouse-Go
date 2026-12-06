@@ -2591,23 +2591,10 @@ import Observation
             if replacedMessage { advanceFileStats(for: target) }
         case .textDelta(let target, let messageID, let text, let sequence):
             guard accept(sequence, for: target) else { return }
-            var items = conversation(for: target).items
-            if let index = items.firstIndex(where: { $0.id == "message:\(messageID)" }), case .message(var message) = items[index] {
-                message.text += text
-                message.isStreaming = true
-                items[index] = .message(message)
-            } else {
-                items.append(.message(.init(id: messageID, role: .assistant, text: text, isStreaming: true)))
-            }
-            conversations[target, default: .init()].items = items
+            conversations[target, default: .init()].appendTextDelta(messageID: messageID, text: text)
         case .streamFinished(let target, let messageID, let sequence):
             guard accept(sequence, for: target) else { return }
-            var items = conversation(for: target).items
-            if let index = items.firstIndex(where: { $0.id == "message:\(messageID)" }), case .message(var message) = items[index] {
-                message.isStreaming = false
-                items[index] = .message(message)
-                conversations[target, default: .init()].items = items
-            }
+            conversations[target]?.finishStream(messageID: messageID)
         }
     }
 
@@ -2740,9 +2727,7 @@ import Observation
         // Assistant text cannot reconcile optimistic user sends or carry phone-local images. Mutate in place,
         // avoiding a full-array copy and scans of unrelated history for every chunk.
         if case .message(let message) = incoming, message.role == .assistant {
-            if let index = conversations[target]?.items.lastIndex(where: { $0.id == incoming.id }) {
-                conversations[target]?.items[index] = incoming
-            } else { conversations[target, default: .init()].items.append(incoming) }
+            conversations[target, default: .init()].upsertAssistant(message)
             return
         }
         var items = conversation(for: target).items

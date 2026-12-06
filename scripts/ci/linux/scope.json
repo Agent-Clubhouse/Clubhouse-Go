@@ -68,6 +68,7 @@
     "Annex/Annex/Companion/Domain/CompanionStateLifetime.swift",
     "Annex/Annex/Companion/Domain/CompanionStatus.swift",
     "Annex/Annex/Companion/Domain/CompanionStore.swift",
+    "Annex/Annex/Companion/Domain/CompanionStreamWork.swift",
     "Annex/Annex/Companion/Domain/CompanionStructuredPreview.swift",
     "Annex/Annex/Companion/Domain/CompanionTerminal.swift",
     "Annex/Annex/Companion/Domain/CompanionTerminalLinks.swift",

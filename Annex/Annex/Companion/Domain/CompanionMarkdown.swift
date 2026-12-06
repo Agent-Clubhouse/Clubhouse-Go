@@ -45,9 +45,11 @@ struct CompanionMarkdownTable: Equatable, Sendable {
     var columnCount: Int { alignments.count }
 }
 
-enum CompanionMarkdown {
+nonisolated enum CompanionMarkdown {
     nonisolated static func markup(_ text: String) -> Document {
-        Document(parsing: CompanionTextLinks.markdownSource(text))
+        let source = CompanionTextLinks.markdownSource(text)
+        CompanionStreamWork.record?(.parsedBytes(source.utf8.count))
+        return Document(parsing: source)
     }
 
     /// Plain message bodies share the bounded parse cache but retain their original visible source.
@@ -55,18 +57,23 @@ enum CompanionMarkdown {
         let key = "literal\u{0}\(text)" as NSString
         if let cached = cache.object(forKey: key), case .paragraph(let value) = cached.document.blocks.first { return value }
         let value = CompanionTextLinks.literal(text)
-        cache.setObject(Box(.init(blocks: [.paragraph(value)])), forKey: key)
+        cache.setObject(Box(.init(blocks: [.paragraph(value)])), forKey: key, cost: text.utf8.count * 16)
         return value
     }
 
     /// Parses `text`, memoised per (text, streaming) so long transcripts don't re-parse on every render.
-    static func document(_ text: String, streaming: Bool = false) -> CompanionMarkdownDocument {
+    static func document(_ text: String, streaming: Bool = false, messageID: String? = nil) -> CompanionMarkdownDocument {
+        if let messageID { return CompanionMessageSlices.cache.document(messageID: messageID, text: text, streaming: streaming) }
+        // Anonymous streaming callers cannot identify a reply: parse without retaining old prefixes.
+        if streaming {
+            return AnnexTelemetry.shared.measurePerformance(.markdownParse, textBytes: text.utf8.count) { parse(text, streaming: true) }
+        }
         let key = "\(streaming ? 1 : 0)\u{0}\(text)" as NSString
         if let cached = cache.object(forKey: key) { return cached.document }
         let document = AnnexTelemetry.shared.measurePerformance(.markdownParse, textBytes: text.utf8.count) {
             parse(text, streaming: streaming)
         }
-        cache.setObject(Box(document), forKey: key)
+        cache.setObject(Box(document), forKey: key, cost: text.utf8.count * 16)
         return document
     }
 
@@ -88,12 +95,7 @@ enum CompanionMarkdown {
         var fence: Substring?
         var tailStart = 0
         for (index, line) in lines.enumerated() {
-            let trimmed = line.drop { $0 == " " }
-            if let open = fence {
-                if trimmed.hasPrefix(open) && trimmed.drop(while: { $0 == open.first }).allSatisfy(\.isWhitespace) { fence = nil }
-            } else if let marker = fenceMarker(trimmed) {
-                fence = marker
-            } else if trimmed.allSatisfy(\.isWhitespace) {
+            if !advanceStreamingFence(line, fence: &fence), line.allSatisfy(\.isWhitespace) {
                 tailStart = index + 1
             }
         }
@@ -106,6 +108,18 @@ enum CompanionMarkdown {
         let mayBecomeUnderline = !last.isEmpty && last.allSatisfy { "-=*_ ".contains($0) }
         guard isTable || mayBecomeUnderline else { return (text, nil) }
         return (lines[..<tailStart].joined(separator: "\n"), tail)
+    }
+
+    /// Shared with incremental prefix admission: preserve this legacy raw-fence state even
+    /// where cmark treats the same marker as indented code or HTML rather than a code fence.
+    static func advanceStreamingFence(_ line: Substring, fence: inout Substring?) -> Bool {
+        let trimmed = line.drop { $0 == " " }
+        if let open = fence {
+            if trimmed.hasPrefix(open) && trimmed.drop(while: { $0 == open.first }).allSatisfy(\.isWhitespace) { fence = nil }
+            return true
+        }
+        if let marker = fenceMarker(trimmed) { fence = marker; return true }
+        return false
     }
 
     private static func fenceMarker(_ line: Substring) -> Substring? {
@@ -215,6 +229,7 @@ enum CompanionMarkdown {
     nonisolated(unsafe) private static let cache: NSCache<NSString, Box> = {
         let cache = NSCache<NSString, Box>()
         cache.countLimit = 256
+        cache.totalCostLimit = 8 * 1_024 * 1_024
         return cache
     }()
 }

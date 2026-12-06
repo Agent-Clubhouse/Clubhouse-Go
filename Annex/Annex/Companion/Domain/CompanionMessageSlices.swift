@@ -17,23 +17,17 @@ struct CompanionMessageSlice: Identifiable, Equatable, Sendable {
     let blocks: [CompanionMarkdownBlock]
 }
 
-enum CompanionMessageSlices {
+nonisolated enum CompanionMessageSlices {
     /// About two thirds of a phone screen of body text at the default text size.
     static let defaultBudget = 1_200
 
     /// The reply's slices. Earlier slices don't change as a streaming reply grows: only its last slice does, and
     /// new slices follow it, so the lazy stack keeps the sizes it has already measured.
     static func slices(messageID: String, text: String, streaming: Bool, budget: Int = defaultBudget) -> [CompanionMessageSlice] {
-        let key = "\(budget)\u{0}\(streaming ? 1 : 0)\u{0}\(messageID)\u{0}\(text)" as NSString
-        if let cached = cache.object(forKey: key) { return cached.slices }
-        let groups = split(CompanionMarkdown.document(text, streaming: streaming).blocks, budget: budget)
-        let slices = groups.enumerated().map { index, group in
-            CompanionMessageSlice(id: index == 0 ? messageID : "\(messageID)#\(index)", index: index, isLast: index == groups.count - 1,
-                                  continuesBlock: group.continuesBlock, blocks: group.blocks)
-        }
-        cache.setObject(Box(slices), forKey: key)
-        return slices
+        cache.slices(messageID: messageID, text: text, streaming: streaming, budget: budget)
     }
+
+    nonisolated static let cache = CompanionStreamingRenderCache()
 
     struct Group: Equatable {
         var blocks: [CompanionMarkdownBlock]
@@ -161,17 +155,7 @@ enum CompanionMessageSlices {
         return pieces
     }
 
-    private final class Box: NSObject {
-        // ARC-only teardown; reviewed in docs/isolated-deinit.md.
-        nonisolated deinit {}
-        let slices: [CompanionMessageSlice]
-        init(_ slices: [CompanionMessageSlice]) { self.slices = slices }
-    }
-    nonisolated(unsafe) private static let cache: NSCache<NSString, Box> = {
-        let cache = NSCache<NSString, Box>()
-        cache.countLimit = 400
-        return cache
-    }()
+
 }
 
 /// A row the conversation lays out: a timeline row, or one slice of an agent reply.

@@ -175,7 +175,7 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionLocalDrafts` | arc_only | Thread-safe Foundation UserDefaults plus fixed snapshot/journal key Strings. Immediate per-target JSON records and snapshot-first journal retirement run on MainActor; no callback, task or UI owner. Empty deinit performs no write. |
 | `CompanionLocalFinished` | arc_only | UserDefaults plus fixed String; no UI fields or deinit I/O. |
 | `CompanionMarkdown.Box` | arc_only | Immutable markdown document value; NSObject cache wrapper has no UI fields. |
-| `CompanionMessageSlices.Box` | arc_only | Immutable array of message-slice values; NSObject cache wrapper has no UI fields. |
+| `CompanionStreamingRenderCache` | arc_only | Replaces the slice Box. NSLock, String-keyed value entries, String LRU order and Int cost/entry limits. Entries retain only String/Bool/Int and existing Sendable markdown/slice values (AttributedString, URL, nested arrays/enums). No AST, UI, callback, task or service owner; every access is locked and empty nonisolated teardown performs no work. |
 | `CompanionPartExpansion` | arc_only | Optional Bool and Observation registrar only. |
 | `CompanionProviderV2Flow` | main_actor | Injected service and two callbacks keep synthesized MainActor teardown. Production closures capture Store weakly plus a value target; Store.shutdown releases providerV2Flows before any await inside Runtime’s task. Other fields are typed Sendable value evidence, with no resend queue or teardown work. |
 | `CompanionPreferences` | arc_only | Stored choices are values and UserDefaults; the last-tab choice is a Sendable raw-value enum, and recent choices contain only Sendable CompanionTarget values. UIDevice is read during init, not retained. No callback, UI owner or teardown change. |
@@ -327,6 +327,12 @@ Their existing empty ARC-only deinits gain no cleanup work.
 The #644 re-pair appearance invalidation in `CompanionPreferences` retains only a `Set<String>` of host identifiers until a fresh authoritative appearance report; it adds no callback, UI owner or teardown resource.
 
 For #821, `CompanionDecisionQueue.Pending` retains optional String epoch/session witnesses. Its production commit still captures only the reviewed UI-free Store, and passes a value presentation. No UI owner or teardown effect is added.
+
+Streaming work (#828) adds a String → (first Int, last Int) index and Bool mutation fence to the
+existing Sendable conversation value. Bulk item replacement rebuilds it; indexed edits preserve it.
+No callback, UI, task or teardown owner is added to Store. Scoped work counters retain no recorder
+in Store or the render cache; TaskLocal installs a Sendable test recorder only for the measured call.
+The old slice cache wrapper is removed. All other affinity policies and capture surfaces are unchanged.
 
 #910 adds only value metadata to retained graphs: optional `CompanionSessionHistorySupport` (a String enum) in an agent and optional numeric PTY snapshot headers in `AnnexHTTPResponse`. The buffer itself is a bounded Sendable String/value snapshot; no callback, UI owner or teardown effect is retained by the transport or service. New preview and presentation code uses structs/enums.
 The #910 DEBUG archive-reader construction injects a stateless `CompanionAntigravityArchiveTransport` actor plus target/session values. It has no credentials, socket, callbacks, mutable state or UI captures; command execution is refused. The existing reader's ARC-only policy is unchanged.
