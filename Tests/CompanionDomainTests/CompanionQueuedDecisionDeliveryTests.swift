@@ -24,6 +24,7 @@ import Testing
     private var sendWaiter: CheckedContinuation<Void, Never>?
     var cancelError: Error?
     var sendError: Error?
+    var sends: [CompanionSendRequest] = []
     var holdResponse = false
     var responseError: Error?
     var holdEachResponse = false
@@ -48,6 +49,7 @@ import Testing
         let gate = historyGate; historyGate = nil; gate?.resume(returning: history)
     }
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
+        sends.append(request)
         if holdSend {
             await withCheckedContinuation {
                 sendGate = $0
@@ -771,6 +773,38 @@ import Testing
         #expect(store.conversation(for: target).items.contains(.approval(accepted)))
         #expect(store.conversation(for: target).items.contains(.approval(c)))
         #expect(!store.pendingCommands.contains(target))
+    }
+
+    @Test(arguments: ["cancel", "send"], [false, true])
+    func shutdownRetiresSharedCommandLeasesAndPreservesClosedDrafts(kind: String, fails: Bool) async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown(); service.finishCancel(); service.finishSend() }
+        service.holdCancel = kind == "cancel"
+        service.holdSend = kind == "send"
+        if fails {
+            service.cancelError = CompanionServiceError.rejected("Old cancel refused")
+            service.sendError = CompanionServiceError.rejected("Old send refused")
+        }
+        store.setDraft("Old send", for: target)
+        let old = Task {
+            if kind == "cancel" { await store.cancel(target) }
+            else { await store.sendDraft(to: target) }
+        }
+        if kind == "cancel" { await service.waitForCancel() } else { await service.waitForSend() }
+        store.shutdown()
+        let retired = store.conversation(for: target).items
+        #expect(store.pendingCommands.isEmpty)
+        if kind == "cancel" { service.finishCancel() } else { service.finishSend() }
+        await old.value
+        #expect(store.pendingCommands.isEmpty)
+        #expect(store.conversation(for: target).items == retired)
+        #expect(store.operationErrors[target] == nil)
+        service.holdSend = false
+        store.setDraft("Keep this closed draft", for: target)
+        #expect(!store.canSend(target))
+        await store.sendDraft(to: target)
+        #expect(store.drafts[target] == "Keep this closed draft")
+        #expect(service.sends.count == (kind == "send" ? 1 : 0))
     }
 
     @Test func timerDoesNotCancelTheTaskThatCommitsTheDecision() async {
