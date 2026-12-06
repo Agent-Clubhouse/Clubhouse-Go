@@ -145,6 +145,7 @@ else
   # crashed runs and launched the same app mid-test. It is deleted at teardown.
   UDID="$(xcrun simctl create "go-ui-feedback-telemetry-live ($SIM_NAME)" "$SIM_TYPE" "$SIM_RUNTIME")"
   CREATED_SIMULATOR="$UDID"
+  touch "$HOME/Library/Developer/CoreSimulator/Devices/$UDID/.metadata_never_index"
   log "Simulator: a new $SIM_NAME ($UDID, ${SIM_RUNTIME##*.})"
   xcrun simctl boot "$UDID"
   BOOTED_SIMULATOR="$UDID"
