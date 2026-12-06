@@ -232,13 +232,13 @@ import ClubhouseTransport
     func pair(link: CompanionPairingLink, remember: Bool) async throws {
         let pin = try AnnexCertificatePin(sha256: link.certificate)
         let routes = link.hosts.compactMap { try? AnnexEndpoint.advertised(host: $0, port: link.port) }
-        guard let first = routes.first else { throw CompanionServiceError.unavailable("This pairing code has no address. Show a new code on your desktop.") }
+        guard let first = routes.first else { throw CompanionServiceError.unavailable("This pairing code has no address. Show a new code on your computer.") }
         let candidate = try TrustedAnnexHost(endpoint: first, verifiedHostID: link.identity, verifiedCertificatePin: pin)
         // Every address in the code at once (home Wi-Fi, Tailscale): only one serving the code's certificate counts.
         guard let endpoint = await AnnexRediscovery.firstAnswering(candidate, routes: routes, timeout: .seconds(10), probe: {
             try await AnnexTrustProbe.inspect(endpoint: $0)
         }) else {
-            throw CompanionServiceError.unavailable("Couldn't reach the desktop that showed this code. Check that this phone is on the same Wi-Fi, or on Tailscale.")
+            throw CompanionServiceError.unavailable("Couldn't reach the computer that showed this code. Check that this device is on the same Wi-Fi, or on Tailscale.")
         }
         let host = try TrustedAnnexHost(endpoint: endpoint, verifiedHostID: link.identity, verifiedCertificatePin: pin)
         try await pair(host: host, pin: link.pin, names: CompanionPairingNames(deviceName: preferences.pairingAlias, link: link), routes: routes, remember: remember)
@@ -366,9 +366,9 @@ struct CompanionAppRoot: View {
                                     suppressed: showPairing || runtime.restoreError != nil || runtime.isRestoring,
                                     captureScreen: shakeAttachesScreenshot)
             .overlay(alignment: .top) {
-                if runtime.isRestoring { ProgressView("Restoring desktops…").padding(.horizontal, 18).padding(.vertical, 12).glassEffect(.regular, in: .capsule).padding() }
+                if runtime.isRestoring { ProgressView("Restoring computers…").padding(.horizontal, 18).padding(.vertical, 12).glassEffect(.regular, in: .capsule).padding() }
             }
-            .alert("Could not restore desktops", isPresented: Binding(get: { runtime.restoreError != nil }, set: { if !$0 { runtime.acknowledgeRestoreError() } })) {
+            .alert("Could not restore computers", isPresented: Binding(get: { runtime.restoreError != nil }, set: { if !$0 { runtime.acknowledgeRestoreError() } })) {
                 Button("OK", action: runtime.acknowledgeRestoreError)
             } message: { Text(runtime.restoreError ?? "") }
             .task {
@@ -442,7 +442,7 @@ struct CompanionAppRoot: View {
             if ProcessInfo.processInfo.environment["CLUBHOUSE_COMPANION_MANUAL_TEST"] == "1" { showPairing = true; return }
             let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: config.host, port: config.port), verifiedHostID: config.hostID,
                                             verifiedCertificatePin: AnnexCertificatePin(sha256: config.certificatePin))
-            try await runtime.pair(host: host, pin: config.pin, name: config.name ?? "Integration desktop", remember: false)
+            try await runtime.pair(host: host, pin: config.pin, name: config.name ?? "Integration computer", remember: false)
         } catch { runtime.restoreError = CompanionLiveService.readableError(error) }
     }
     #endif
@@ -475,9 +475,9 @@ struct CompanionSettingsSheet: View {
             })
             .companionTelemetryScreen(.settings)
         }
-        .confirmationDialog("Forget \(hostToForget?.name ?? "desktop")?", isPresented: Binding(get: { hostToForget != nil }, set: { if !$0 { hostToForget = nil } }), titleVisibility: .visible) {
+        .confirmationDialog("Forget \(hostToForget?.name ?? "computer")?", isPresented: Binding(get: { hostToForget != nil }, set: { if !$0 { hostToForget = nil } }), titleVisibility: .visible) {
             if let host = hostToForget {
-                Button("Forget desktop", role: .destructive) {
+                Button("Forget computer", role: .destructive) {
                     CompanionUIActions.record(.confirm, on: .desktopSettings)
                     Task {
                         removingHostID = host.id
@@ -488,7 +488,7 @@ struct CompanionSettingsSheet: View {
                     }
                 }
             }
-        } message: { Text("This removes access from this device. Desktop trust remains until you disconnect this device in desktop settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
+        } message: { Text("This removes access from this device. Computer trust remains until you disconnect this device in computer settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
         .confirmationDialog("End this session pairing?", isPresented: Binding(get: { hostToEnd != nil }, set: { if !$0 { hostToEnd = nil } }), titleVisibility: .visible) {
             if let host = hostToEnd {
                 Button("End session pairing", role: .destructive) {
@@ -502,7 +502,7 @@ struct CompanionSettingsSheet: View {
                     }
                 }
             }
-        } message: { Text("This asks the desktop to revoke this device's session access, then removes it here. Your agents keep running.") }
+        } message: { Text("This asks the computer to revoke this device's session access, then removes it here. Your agents keep running.") }
     }
 }
 
@@ -515,7 +515,7 @@ struct CompanionDesktopConnectionActions: View {
     var endSession: () -> Void = {}
     var body: some View {
         Section("Connection details") {
-            Text("Verified desktop identity").font(.caption).foregroundStyle(.secondary)
+            Text("Verified computer identity").font(.caption).foregroundStyle(.secondary)
             Text(host.id).font(.caption.monospaced()).textSelection(.enabled)
             if let notice = host.snapshotTruncationNotice {
                 Text(notice).font(.caption).foregroundStyle(.secondary)

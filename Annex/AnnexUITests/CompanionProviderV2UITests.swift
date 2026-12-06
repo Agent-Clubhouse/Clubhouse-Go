@@ -305,9 +305,9 @@ final class CompanionProviderV2UITests: ReliableUITestCase {
             let creation = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "This is not a provider handshake")).firstMatch
             if largeText {
                 XCTAssertTrue(captureReadableProviderRow("provider-v2-start-creation", in: app,
-                    containing: ["host observed PTY creation", "This is not a provider handshake"], name: "V2 Large historical creation fully readable after confirmed Start"))
+                    containing: ["computer observed PTY creation", "This is not a provider handshake"], name: "V2 Large historical creation fully readable after confirmed Start"))
             } else { XCTAssertTrue(scrollTo(creation, in: app, maxSwipes: 12)) }
-            XCTAssertTrue(creation.label.contains("host observed PTY creation"))
+            XCTAssertTrue(creation.label.contains("computer observed PTY creation"))
             captureProvider(app, "V2 held historical creation is not a current runtime claim")
         }
     }

@@ -20,7 +20,7 @@ nonisolated struct CompanionIconCatalog: Codable, Sendable, Equatable {
 
     static func omissionNotice(_ snapshot: AnnexEnvelope) -> String? {
         guard snapshot.snapshotTruncated?.omitted.contains("iconRefs") == true else { return nil }
-        return "Some images were left out of the latest desktop update to keep it small. Previously loaded images are kept when available."
+        return "Some images were left out of the latest computer update to keep it small. Previously loaded images are kept when available."
     }
 
     /// Only object submaps establish absence. Missing/null/invalid maps are unknown.

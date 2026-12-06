@@ -71,7 +71,7 @@ import XCTest
         XCTAssertTrue(element(app, "plan-limits-unavailable-preview-studio").exists,
                       "Unsupported plan limits remain explicitly unavailable, independent of context settings")
         XCTAssertEqual(element(app, "companion-context-plan-limits-footer").label,
-                       "Every desktop and provider: Settings › Plan limits.")
+                       "Every computer and provider: Settings › Plan limits.")
         let settings = app.buttons["companion-context-settings-row"]
         XCTAssertTrue(settings.isHittable)
         assertMinimumTarget(settings, "Context settings", width: 0)
@@ -189,7 +189,7 @@ import XCTest
             list.swipeUp(velocity: .slow)
         }
         XCTAssertTrue(footer.exists && footer.isHittable, "The Settings disclosure remains reachable by scrolling the sheet")
-        XCTAssertEqual(footer.label, "Every desktop and provider: Settings › Plan limits.")
+        XCTAssertEqual(footer.label, "Every computer and provider: Settings › Plan limits.")
         XCTAssertTrue(pixelContains(list.frame.intersection(app.frame), footer.frame))
         let disclosure = XCTAttachment(screenshot: app.screenshot())
         disclosure.name = "Review Cedar context footer after normal List scroll"

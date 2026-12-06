@@ -85,8 +85,8 @@ struct CompanionHelperPresetsView: View {
                 }
                 if projectID == nil && agentID == nil && host?.helperRouting?.supportsPresets == true {
                     Section {
-                        Text("Choose the model and effort each Auto level uses on this desktop.").font(.subheadline)
-                        if host?.connection.canOperate != true { Text("Connect to the desktop to change presets.").foregroundStyle(.secondary) }
+                        Text("Choose the model and effort each Auto level uses on this computer.").font(.subheadline)
+                        if host?.connection.canOperate != true { Text("Connect to the computer to change presets.").foregroundStyle(.secondary) }
                     }
                     ForEach((host?.helperRouting?.presetProviders ?? page.providers.keys.sorted()), id: \.self) { id in
                         if let provider = page.providers[id], provider.autoEligible, !provider.cells.isEmpty {

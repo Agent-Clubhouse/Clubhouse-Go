@@ -72,7 +72,7 @@ extension QuickSpawnV2LiveTests {
         defer { h.stop() }
         let agent = try #require(h.host?.projects.first?.agents.first)
         #expect(agent.isQuick && agent.id.agentID == "desktop-quick")
-        #expect(agent.subtitle == "Started on desktop")
+        #expect(agent.subtitle == "Started on computer")
     }
 }
 

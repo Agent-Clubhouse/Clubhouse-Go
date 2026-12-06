@@ -141,7 +141,7 @@ import UIKit
     var pairingAlias: String {
         let typed = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallback = systemDeviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return String((typed.isEmpty ? (fallback.isEmpty ? "iPhone" : fallback) : typed).prefix(128))
+        return String((typed.isEmpty ? (fallback.isEmpty ? "Device" : fallback) : typed).prefix(128))
     }
 
     /// Keeps the name that was used to pair, so a desktop and this phone agree on it.

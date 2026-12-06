@@ -86,7 +86,7 @@ import XCTest
             }
             XCTAssertTrue(name.isHittable)
             name.tap()
-            let child = app.navigationBars["Name on desktops"]
+            let child = app.navigationBars["Name on computers"]
             XCTAssertTrue(child.waitForExistence(timeout: 5))
             child.buttons["Settings"].tap()
             XCTAssertTrue(settings.waitForExistence(timeout: 5))

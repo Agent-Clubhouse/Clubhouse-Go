@@ -273,7 +273,7 @@ import ClubhouseTransport
             resumable = false; spawnUnacked = false; needsNewIdentity = true
             let known: Set<String> = ["session_expired", "session_not_found", "invalid_session_id", "session_in_use", "authorization_revoked",
                                       "too_many_shells", "internal_error", ""]
-            yield(.failed(known.contains(code) ? Self.message(for: code) : "The desktop couldn't reattach this shell: \(code)"))
+            yield(.failed(known.contains(code) ? Self.message(for: code) : "The computer couldn't reattach this shell: \(code)"))
         }
     }
 
@@ -289,20 +289,20 @@ import ClubhouseTransport
     /// The desktop's error codes in the phone's words. A failed spawn sends the shell's own error text.
     nonisolated static func message(for code: String) -> String {
         switch code {
-        case "project_not_found": "This project is no longer on your desktop."
-        case "agent_not_found": "This agent is no longer on your desktop."
-        case "agent_not_running": "This agent isn't running. Start it on your desktop to see its terminal."
+        case "project_not_found": "This project is no longer on your computer."
+        case "agent_not_found": "This agent is no longer on your computer."
+        case "agent_not_running": "This agent isn't running. Start it on your computer to see its terminal."
         case "agent_not_terminal": "This agent doesn't run in a terminal."
-        case "too_many_shells": "Too many terminals are open from this phone. Close one and try again."
-        case "session_expired": "The desktop ended this shell after it was away too long."
-        case "terminal_unavailable": "The desktop couldn't reach this shell right now. Try again."
-        case "busy": "The desktop is busy. Try again in a moment."
-        case "authorization_revoked": "This phone's access to the desktop was revoked. Pair it again to open terminals."
-        case "session_in_use", "session_not_found", "invalid_session_id": "The desktop lost track of this terminal. Open it again."
-        case "internal_error", "": "The desktop couldn't open this terminal. Try again."
-        case "Control messages require mTLS authentication": "Pair this desktop again to open terminals."
-        case let text where text.hasPrefix("pty:input"): "That paste was too long for the desktop."
-        default: "The desktop couldn't start a shell: \(code)"
+        case "too_many_shells": "Too many terminals are open from this device. Close one and try again."
+        case "session_expired": "The computer ended this shell after it was away too long."
+        case "terminal_unavailable": "The computer couldn't reach this shell right now. Try again."
+        case "busy": "The computer is busy. Try again in a moment."
+        case "authorization_revoked": "This device's access to the computer was revoked. Pair it again to open terminals."
+        case "session_in_use", "session_not_found", "invalid_session_id": "The computer lost track of this terminal. Open it again."
+        case "internal_error", "": "The computer couldn't open this terminal. Try again."
+        case "Control messages require mTLS authentication": "Pair this computer again to open terminals."
+        case let text where text.hasPrefix("pty:input"): "That paste was too long for the computer."
+        default: "The computer couldn't start a shell: \(code)"
         }
     }
 }

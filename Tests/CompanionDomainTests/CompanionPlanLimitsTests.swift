@@ -36,7 +36,7 @@ import Testing
         hosts[0].connection = .connected
         hosts[0].helperRouting = nil
         #expect(scope.readableHosts(in: hosts).isEmpty)
-        #expect(scope.group(in: hosts)?.unavailableText == "This desktop doesn’t report plan limits.")
+        #expect(scope.group(in: hosts)?.unavailableText == "This computer doesn’t report plan limits.")
         #expect(scope.group(in: []) == nil)
         #expect(scope.readableHosts(in: []).isEmpty)
     }
@@ -48,7 +48,7 @@ import Testing
         #expect(groups.map(\.id) == hosts.map(\.id))
         #expect(groups.filter(\.canRead).count == 2)
         #expect(groups[1].unavailableText == "Travel MacBook is offline")
-        #expect(groups[3].unavailableText == "This desktop doesn’t report plan limits.")
+        #expect(groups[3].unavailableText == "This computer doesn’t report plan limits.")
         var reconnecting = hosts[0]; reconnecting.connection = .reconnecting
         #expect(CompanionPlanLimitsGroup(host: reconnecting).unavailableText == "Looking for Studio Mac…")
         #expect(CompanionPlanLimitsGroup.groups([]).isEmpty)

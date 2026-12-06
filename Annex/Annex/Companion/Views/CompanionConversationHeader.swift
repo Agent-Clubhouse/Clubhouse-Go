@@ -321,7 +321,7 @@ struct CompanionConversationUsageSheet: View {
                     }
                     .padding(.vertical, 8)
                     if store.host(for: target)?.connection.canOperate != true {
-                        Text("Desktop unavailable. Reported values may be out of date.")
+                        Text("Computer unavailable. Reported values may be out of date.")
                             .font(.subheadline).foregroundStyle(.secondary)
                             .accessibilityIdentifier("companion-context-offline-note")
                     }
@@ -337,7 +337,7 @@ struct CompanionConversationUsageSheet: View {
                 }
                 CompanionAgentPlanLimitsSection(store: store, scope: scope)
                 Section {
-                    Text("Every desktop and provider: Settings › Plan limits.")
+                    Text("Every computer and provider: Settings › Plan limits.")
                         .font(.footnote).foregroundStyle(.secondary)
                         .accessibilityIdentifier("companion-context-plan-limits-footer")
                 }

@@ -152,7 +152,7 @@ extension CompanionManagedSpawnUITests {
         XCTAssertTrue(scrollTo(lead, in: app, maxSwipes: 6)); lead.tap()
         app.buttons["new-agent-create"].tap()
         let message = required ? "Turn on Clubhouse managed to create from a template or Blank."
-            : "That context setting is no longer available for this model. Choose one offered by the desktop or reset to Default."
+            : "That context setting is no longer available for this model. Choose one offered by the computer or reset to Default."
         let error = app.staticTexts[message]
         XCTAssertTrue(scrollTo(error, in: app, up: false, maxSwipes: 6))
         XCTAssertEqual(app.textFields["new-agent-name"].value as? String, "brave-otter")

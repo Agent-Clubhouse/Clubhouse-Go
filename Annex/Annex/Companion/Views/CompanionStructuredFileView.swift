@@ -65,7 +65,7 @@ struct CompanionStructuredFileView: View {
                 CompanionSourceReader(source: source, tokens: tokens)
             }
             if content.truncated {
-                Text("Partial preview from your desktop. Source and Copy include only the received text.")
+                Text("Partial preview from your computer. Source and Copy include only the received text.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Button(content.truncated ? "Copy partial source" : "Copy exact source", systemImage: "doc.on.doc") { UIPasteboard.general.string = source }

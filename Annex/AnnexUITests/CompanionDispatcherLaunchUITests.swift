@@ -55,7 +55,7 @@ import XCTest
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
         nativeAction()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
-        let restoreError = app.alerts["Could not restore desktops"]
+        let restoreError = app.alerts["Could not restore computers"]
         let unexpectedRestoreFailure = restoreError.waitForExistence(timeout: 3)
         if unexpectedRestoreFailure {
             screenshot(app, "native-cold-unexpected-restore-error")

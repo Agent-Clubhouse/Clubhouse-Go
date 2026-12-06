@@ -251,7 +251,7 @@ extension CompanionDesktopTheme {
     /// The payload has no light/dark flag; the mode follows the base color, as the desktop's own UI does.
     static func transported(_ colors: [String: String], gradient: [String] = [], terminal: [String: String]? = nil) -> CompanionDesktopTheme? {
         guard let base = colors["base"].flatMap({ CompanionRGB(hex: $0) }), colors["accent"].flatMap({ CompanionRGB(hex: $0) }) != nil else { return nil }
-        var theme = CompanionDesktopTheme(id: "desktop", name: "Desktop theme", source: "Desktop", mode: base.luminance < 0.5 ? .dark : .light,
+        var theme = CompanionDesktopTheme(id: "desktop", name: "Computer theme", source: "Computer", mode: base.luminance < 0.5 ? .dark : .light,
                                           colors: colors, gradient: gradient)
         theme.terminalSource = terminal
         return theme

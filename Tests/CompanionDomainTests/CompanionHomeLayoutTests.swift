@@ -50,12 +50,12 @@ struct CompanionHomeSummaryTests {
     @Test func connectionCountAppearsAtThreeDesktopsAndOnlyCountsConnected() {
         var hosts = (0..<5).map { CompanionHost(id: "\($0)", name: "Mac \($0)", endpoint: "", connection: .connected, projects: []) }
         #expect(CompanionHomeSummary(hosts: Array(hosts.prefix(2)), needsYou: 0).connectionLabel == nil)
-        #expect(CompanionHomeSummary(hosts: Array(hosts.prefix(3)), needsYou: 0).connectionLabel == "3 of 3 desktops connected")
+        #expect(CompanionHomeSummary(hosts: Array(hosts.prefix(3)), needsYou: 0).connectionLabel == "3 of 3 computers connected")
         hosts[3].connection = .reconnecting
         hosts[4].connection = .offline
-        #expect(CompanionHomeSummary(hosts: hosts, needsYou: 0).connectionLabel == "3 of 5 desktops connected")
+        #expect(CompanionHomeSummary(hosts: hosts, needsYou: 0).connectionLabel == "3 of 5 computers connected")
         hosts[2].connection = .synchronizing
-        #expect(CompanionHomeSummary(hosts: hosts, needsYou: 0).connectionLabel == "2 of 5 desktops connected")
+        #expect(CompanionHomeSummary(hosts: hosts, needsYou: 0).connectionLabel == "2 of 5 computers connected")
     }
 
     @MainActor @Test func summaryFollowsAgentAndConnectionReports() {
