@@ -160,7 +160,6 @@ struct CompanionAgentContextMenu: View {
 struct CompanionWakeButtons: View {
     @Bindable var store: CompanionStore
     let target: CompanionTarget
-    var onGlass = false
     @Environment(\.companionTelemetryScreen) private var screen
     var body: some View {
         let choices = store.wakeChoices(for: target)
@@ -172,8 +171,7 @@ struct CompanionWakeButtons: View {
                 .disabled(!store.canWake(target))
                 .accessibilityIdentifier(index == 0 ? "companion-wake" : "companion-wake-\(choice.rawValue)")
             if index == 0 {
-                if onGlass { button.buttonStyle(.borderedProminent).companionProminentLabel().buttonBorderShape(.capsule) }
-                else { button.buttonStyle(.glassProminent).companionProminentLabel() }
+                button.buttonStyle(.borderedProminent).companionProminentLabel().buttonBorderShape(.capsule)
             } else { button.buttonStyle(.bordered).buttonBorderShape(.capsule) }
         }
     }

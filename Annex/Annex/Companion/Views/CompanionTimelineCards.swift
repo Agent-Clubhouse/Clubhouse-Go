@@ -732,29 +732,22 @@ struct CompanionApprovalCard: View {
     }
 }
 
-/// Full review and the compact tray share option availability, confirmation, and allow gating.
+/// Full review preserves option availability, persistent-choice confirmation, and allow gating.
 struct CompanionApprovalActions: View {
     let approval: CompanionApproval
     let canRespond: Bool
     let canAllow: Bool
     let persistentApprovals: Bool
-    var compact = false
     let respond: (CompanionApprovalOption) -> Void
     @State private var confirming: CompanionApprovalOption?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if compact {
+            ViewThatFits(in: .horizontal) {
                 HStack { decisionButtons }
-                    .lineLimit(1)
-                    .frame(height: 44)
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack { decisionButtons }
-                    VStack(alignment: .leading) { decisionButtons }
-                }
+                VStack(alignment: .leading) { decisionButtons }
             }
-            if !compact { persistentOptions }
+            persistentOptions
         }
         .disabled(!canRespond)
         .confirmationDialog(confirming.map { "\($0.label)?" } ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
@@ -767,41 +760,24 @@ struct CompanionApprovalActions: View {
         }
     }
     private var primaryOptions: [CompanionApprovalOption] {
-        if !compact { return approval.options.filter(\.isOneOff) }
-        return [approval.options.first { $0.kind == .allowOnce }, approval.options.first { $0.kind == .rejectOnce }]
-            .compactMap { $0 }
+        approval.options.filter(\.isOneOff)
     }
     @ViewBuilder private var decisionButtons: some View {
         ForEach(primaryOptions) { option in
             if option.kind == .allowOnce {
                 Button { respond(option) } label: {
-                    Label(option.label, systemImage: "checkmark").frame(minHeight: compact ? 28 : nil)
+                    Label(option.label, systemImage: "checkmark")
                 }
                 .buttonStyle(.borderedProminent).companionProminentLabel().disabled(!canAllow)
             } else {
                 Button(role: .destructive) { respond(option) } label: {
-                    Label(option.label, systemImage: "xmark").frame(minHeight: compact ? 28 : nil)
+                    Label(option.label, systemImage: "xmark")
                 }
                 .buttonStyle(.bordered)
             }
         }
         if approval.options.isEmpty {
             Text("Review this request on desktop.").font(.caption).foregroundStyle(.secondary)
-        }
-        let additional = approval.options.filter { !primaryOptions.contains($0) }
-        if compact, !additional.isEmpty {
-            Menu("More", systemImage: "ellipsis") {
-                ForEach(additional) { option in
-                    if option.isAnswerable(persistentApprovals: persistentApprovals) {
-                        Button(option.label) { choose(option) }.disabled(option.allows && !canAllow)
-                    } else {
-                        Text("\(option.label) — choose on desktop")
-                    }
-                }
-            }
-                .labelStyle(.iconOnly)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityIdentifier("companion-approval-more")
         }
     }
     /// Options that change the agent's permissions for good ("Allow always"). The desktop lists them with the rest, numbered.

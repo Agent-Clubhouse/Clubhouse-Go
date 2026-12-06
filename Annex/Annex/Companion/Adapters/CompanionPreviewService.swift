@@ -1643,13 +1643,6 @@ import ClubhouseTransport
     }
     func diff(of file: CompanionChangedFile, in project: CompanionProjectTarget) async throws -> CompanionFileDiff {
         try await Task.sleep(for: .milliseconds(200))
-        #if DEBUG && canImport(UIKit)
-        if CompanionPinnedBarsFixture.showsDiff, file.status == .modified {
-            let original = (1...80).map { "let sample\($0) = \($0)" }.joined(separator: "\n")
-            let modified = (1...80).map { "let sample\($0) = \($0 + 100)" }.joined(separator: "\n")
-            return .make(path: file.path, original: original, modified: modified)
-        }
-        #endif
         switch file.status {
         case .added: return .make(path: file.path, original: "", modified: "struct ProjectPage {\n    var finished: [Run]\n}\n")
         case .deleted: return .make(path: file.path, original: "# Old notes\n\nNothing to keep.\n", modified: nil)

@@ -1449,32 +1449,6 @@
         }
       ]
     },
-    "Annex/Annex/Companion/Views/CompanionDeinitProbe.swift": {
-      "constructor:CompanionDecisionQueue": [
-        {
-          "expression": "CompanionDecisionQueue { _ in }",
-          "producers": {}
-        },
-        {
-          "expression": "CompanionDecisionQueue { _ in }",
-          "producers": {}
-        }
-      ],
-      "constructor:CompanionStateLifetime": [
-        {
-          "expression": "CompanionStateLifetime { CompanionDecisionQueue { _ in } }",
-          "producers": {}
-        }
-      ],
-      "constructor:CompanionStore": [
-        {
-          "expression": "CompanionStore ( service : service )",
-          "producers": {
-            "service": "CompanionPreviewService ( showsDispatcher : true )"
-          }
-        }
-      ]
-    },
     "Annex/Annex/Companion/Views/CompanionConversationHeaderFixture.swift": {
       "constructor:CompanionStore": [
         {

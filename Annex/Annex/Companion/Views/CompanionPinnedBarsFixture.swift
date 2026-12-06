@@ -7,9 +7,8 @@ import ClubhouseTransport
 struct CompanionPinnedBarsFixture: View {
     let store: CompanionStore
     @State private var ready = false
-    static var showsDiff: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-pinned-diff") }
     static var showsFullReview: Bool { ProcessInfo.processInfo.arguments.contains("--companion-preview-pinned-full-review") }
-    static var isEnabled: Bool { showsDiff || showsFullReview }
+    static var isEnabled: Bool { showsFullReview }
     static var reference: CompanionEventReference {
         CompanionEventReference(event: .object([
             "agentId": .string(CompanionPreviewService.target.agentID), "sessionId": .string("sample-pinned-bars"),
@@ -21,14 +20,7 @@ struct CompanionPinnedBarsFixture: View {
     var body: some View {
         Group {
             if ready {
-                if Self.showsFullReview {
-                    CompanionFullEventReview(reference: Self.reference, target: CompanionPreviewService.target, store: store)
-                } else {
-                    NavigationStack {
-                        CompanionChangesView(store: store, project: .init(hostID: CompanionPreviewService.target.hostID,
-                                                                         projectID: CompanionPreviewService.target.projectID))
-                    }
-                }
+                CompanionFullEventReview(reference: Self.reference, target: CompanionPreviewService.target, store: store)
             } else { ProgressView("Preparing sample desktop…") }
         }
         .companionTheme(CompanionPreviewService.appearanceTheme ?? .clubhouse)
