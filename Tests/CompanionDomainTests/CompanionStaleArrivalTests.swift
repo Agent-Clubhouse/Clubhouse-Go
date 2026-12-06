@@ -427,6 +427,127 @@ import Testing
         try await h.service.wake(h.target, resume: true, clientCommandID: "wake-1")
     }
 
+    @Test func olderRealWireSnapshotWithoutEpochCannotReplaceANewerCatalog() async throws {
+        let controlEpoch = try #require(try ContractFixtures.body("capabilities.json")["epoch"]?.string)
+        let h = try await Harness.start(configure: { transport in
+            await transport.setEpoch(controlEpoch)
+            await enablePresence(transport)
+        })
+        defer { h.stop() }
+        await h.transport.emit(try realWireSnapshot(lastSeq: 50, controlEpoch: controlEpoch, extraProjectID: "proj_newer"))
+        try await h.waitUntil { h.host?.projects.contains { $0.id == "proj_newer" } == true }
+        await h.transport.emit(try realWireSnapshot(lastSeq: 40, controlEpoch: controlEpoch, extraProjectID: nil))
+        try await emitBarrier("real-wire-snap-barrier", sequence: 51, epoch: nil, in: h)
+        #expect(h.host?.projects.contains { $0.id == "proj_newer" } == true,
+                "An older snapshot with payload.lastSeq + controlEpoch and epoch == nil must not replace a newer catalog")
+    }
+
+    @Test func staleRealWireEventsWithoutEpochAreRejected() async throws {
+        let controlEpoch = try #require(try ContractFixtures.body("capabilities.json")["epoch"]?.string)
+        let h = try await Harness.start(configure: { transport in
+            await transport.setEpoch(controlEpoch)
+            await enablePresence(transport)
+        })
+        defer { h.stop() }
+        await h.transport.emit(try realWireSnapshot(lastSeq: 10, controlEpoch: controlEpoch, extraProjectID: nil))
+        try await h.waitUntil { h.host?.projects.contains { $0.id == "proj_app" } == true }
+        await h.transport.emit(try realWireHelperRoutingChanged(seq: 20, revision: "r2.0"))
+        try await h.waitUntil { h.host?.helperRoutingRevision == "r2.0" }
+        await h.transport.emit(try realWireHelperRoutingChanged(seq: 19, revision: "r1.3"))
+        await h.transport.emit(try realWireHelperRoutingChanged(seq: 20, revision: "r1.9"))
+        try await emitBarrier("real-wire-event-barrier", sequence: 21, epoch: nil, in: h)
+        #expect(h.host?.helperRoutingRevision == "r2.0",
+                "Stale WS events with seq and epoch == nil must not overwrite newer state")
+    }
+
+    @Test func historyAfterRealWireEventsSeedsHostSequenceAgainstReplayedSessionStart() async throws {
+        let controlEpoch = try #require(try ContractFixtures.body("capabilities.json")["epoch"]?.string)
+        let h = try await Harness.start(configure: { transport in
+            await transport.setEpoch(controlEpoch)
+            await enablePresence(transport)
+        })
+        defer { h.stop() }
+        await h.transport.emit(try realWireSnapshot(lastSeq: 50, controlEpoch: controlEpoch, extraProjectID: nil))
+        await h.transport.emit(try realWireHelperRoutingChanged(seq: 100, revision: "r2.0"))
+        try await h.waitUntil {
+            h.host?.projects.contains { $0.id == "proj_app" } == true && h.host?.helperRoutingRevision == "r2.0"
+        }
+
+        let target = CompanionTarget(hostID: Harness.hostID, projectID: "proj_app", agentID: "durable_chat")
+        await h.transport.setRead("chat", try ContractFixtures.body("chat-snapshot.json"))
+        await h.store.load(target)
+        try await h.waitUntil { h.store.conversation(for: target).sessionID == "sess_live" }
+
+        // Deliver an older replayed session_started + chunk (seq 90..91, epoch == nil) from before history was read.
+        await h.transport.emit(try realWireChatEvent(agentID: "durable_chat", session: "sess_old", chatSeq: 1, outerSeq: 90, type: "session_started", replayed: true))
+        await h.transport.emit(try realWireChatEvent(agentID: "durable_chat", session: "sess_old", chatSeq: 2, outerSeq: 91, type: "agent_message_chunk", data: [
+            "messageId": .string("stale-replay"), "text": .string("Stale replay")
+        ], replayed: true))
+        try await emitBarrier("real-wire-history-barrier", sequence: 101, epoch: nil, in: h)
+
+        let conversation = h.store.conversation(for: target)
+        #expect(conversation.sessionID == "sess_live",
+                "History installed after real-wire events must seed hostSequence so an older replayed session_started cannot reclaim the timeline")
+        let hasStale = conversation.items.contains { if case .message(let m) = $0 { m.id == "stale-replay" || m.text.contains("Stale replay") } else { false } }
+        #expect(!hasStale)
+    }
+
+    private func realWireSnapshot(lastSeq: Int64, controlEpoch: String, extraProjectID: String?) throws -> AnnexTransportEvent {
+        guard case .object(var frame)? = try ContractFixtures.json("snapshot.json")["frame"],
+              case .object(var payload)? = frame["payload"] else {
+            throw AnnexTransportError.malformedResponse
+        }
+        payload["lastSeq"] = .integer(lastSeq)
+        if let extraProjectID {
+            var projects = payload["projects"].arrayValue
+            projects.append(.object(["id": .string(extraProjectID), "name": .string("Newer")]))
+            payload["projects"] = .array(projects)
+            if case .object(var agents)? = payload["agents"] {
+                agents[extraProjectID] = .array([])
+                payload["agents"] = .object(agents)
+            }
+        }
+        frame["payload"] = .object(payload)
+        var envelope = try JSONDecoder().decode(AnnexEnvelope.self, from: JSONEncoder().encode(AnnexJSON.object(frame)))
+        #expect(envelope.epoch == nil && envelope.lastSeq == nil && envelope.snapshotSequence == lastSeq)
+        envelope.controlEpoch = controlEpoch
+        return .message(envelope)
+    }
+
+    private func realWireHelperRoutingChanged(seq: Int64, revision: String) throws -> AnnexTransportEvent {
+        guard case .object(var frame)? = try ContractFixtures.json("helper-routing-changed.json")["frames"].arrayValue.first,
+              case .object(var payload)? = frame["payload"] else {
+            throw AnnexTransportError.malformedResponse
+        }
+        frame["seq"] = .integer(seq)
+        payload["revision"] = .string(revision)
+        frame["payload"] = .object(payload)
+        let envelope = try JSONDecoder().decode(AnnexEnvelope.self, from: JSONEncoder().encode(AnnexJSON.object(frame)))
+        #expect(envelope.epoch == nil && envelope.controlEpoch == nil && envelope.seq == seq)
+        return .message(envelope)
+    }
+
+    private func realWireChatEvent(agentID: String, session: String, chatSeq: Int64, outerSeq: Int64, type: String, data: [String: AnnexJSON]? = nil, replayed: Bool = false) throws -> AnnexTransportEvent {
+        guard case .object(var frame)? = try ContractFixtures.json("chat-events.json")["frames"].arrayValue.first,
+              case .object(var payload)? = frame["payload"],
+              case .object(var chatEvent)? = payload["event"] else {
+            throw AnnexTransportError.malformedResponse
+        }
+        chatEvent["agentId"] = .string(agentID)
+        chatEvent["sessionId"] = .string(session)
+        chatEvent["seq"] = .integer(chatSeq)
+        chatEvent["type"] = .string(type)
+        if let data { chatEvent["data"] = .object(data) }
+        payload["agentId"] = .string(agentID)
+        payload["event"] = .object(chatEvent)
+        frame["payload"] = .object(payload)
+        frame["seq"] = .integer(outerSeq)
+        frame["replayed"] = .bool(replayed)
+        let envelope = try JSONDecoder().decode(AnnexEnvelope.self, from: JSONEncoder().encode(AnnexJSON.object(frame)))
+        #expect(envelope.epoch == nil && envelope.controlEpoch == nil && envelope.seq == outerSeq)
+        return .message(envelope)
+    }
+
     private func enablePresence(_ transport: ScriptedAnnexTransport) async {
         await transport.setFeature("dispatcher", .object([
             "version": .integer(1), "enabled": .bool(true), "flagOn": .bool(true),
@@ -434,7 +555,7 @@ import Testing
         ]))
     }
 
-    private func emitBarrier(_ id: String, sequence: Int64, epoch: String = "epoch", in h: Harness) async throws {
+    private func emitBarrier(_ id: String, sequence: Int64, epoch: String? = "epoch", in h: Harness) async throws {
         await h.transport.emit(.message(.init(type: "dispatcher:presence", payload: .object(["remotes": .array([
             .object(["machineId": .string(id), "machineName": .string(id), "label": .string(id),
                      "state": .string("online"), "link": .object(["state": .string("active")])])

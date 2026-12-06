@@ -60,9 +60,9 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
         if let epoch = envelope.epoch, retiredStreamEpochs.contains(epoch) { return false }
         let controlChanged = envelope.controlEpoch != nil && controlEpoch != nil && envelope.controlEpoch != controlEpoch
         let streamChanged = envelope.epoch != nil && streamEpoch != nil && envelope.epoch != streamEpoch
-        if !controlChanged && !streamChanged, envelope.epoch != nil, let sequence = envelope.snapshotSequence {
+        if !controlChanged && !streamChanged, let sequence = envelope.snapshotSequence {
             guard sequence >= max(snapshotSequence ?? 0, eventSequence ?? 0) else { return false }
-        } else if envelope.epoch != nil, let sequence = envelope.snapshotSequence, sequence < 0 {
+        } else if let sequence = envelope.snapshotSequence, sequence < 0 {
             return false
         }
         if controlChanged || streamChanged {
@@ -78,7 +78,7 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
         }
         if let epoch = envelope.controlEpoch { controlEpoch = epoch }
         if let epoch = envelope.epoch { streamEpoch = epoch }
-        if envelope.epoch != nil, let sequence = envelope.snapshotSequence { snapshotSequence = sequence }
+        if let sequence = envelope.snapshotSequence { snapshotSequence = sequence }
         snapshotRevision = UUID()
         return true
     }
@@ -92,7 +92,7 @@ nonisolated struct CompanionHostProjectionOrder: Sendable {
 
     mutating func admitEvent(_ envelope: AnnexEnvelope) -> Bool {
         guard matches(envelope) else { return false }
-        if envelope.epoch != nil, let sequence = envelope.seq {
+        if let sequence = envelope.seq {
             // Snapshots cover the catalog, not a chat transcript. Replayed chat events
             // still reach their own session-local sequence fence, including another
             // agent's events below this host's latest observed sequence.

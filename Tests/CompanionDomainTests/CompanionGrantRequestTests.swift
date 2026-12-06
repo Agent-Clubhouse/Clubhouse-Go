@@ -452,11 +452,12 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
     static let callID = "grant_00000000-0000-4000-8000-000000000009"
     static let askID = "grant_00000000-0000-4000-8000-000000000010"
 
-    private func snapshot(_ rows: AnnexJSON? = nil, projectName: String? = nil) throws -> AnnexJSON {
+    private func snapshot(_ rows: AnnexJSON? = nil, projectName: String? = nil, lastSeq: Int64? = nil) throws -> AnnexJSON {
         guard case .object(var frame)? = try ContractFixtures.json("snapshot.json")["frame"], case .object(var payload)? = frame["payload"] else {
             throw AnnexTransportError.malformedResponse
         }
         payload["grantRequests"] = try rows ?? ContractFixtures.json("snapshot-grant-requests.json")["value"]
+        if let lastSeq { payload["lastSeq"] = .integer(lastSeq) }
         if let projectName {
             guard case .array(var projects)? = payload["projects"],
                   let index = projects.firstIndex(where: { $0["id"]?.string == "proj_app" }),
@@ -473,7 +474,14 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
     private func rows(_ ids: [String]) throws -> AnnexJSON {
         .array((try ContractFixtures.json("snapshot-grant-requests.json")["value"]).arrayValue.filter { ids.contains($0["requestId"]?.string ?? "") })
     }
-    private func event(_ index: Int) throws -> AnnexJSON { try #require((try ContractFixtures.json("grant-request-events.json")["frames"]).arrayValue[safe: index]) }
+    private func event(_ index: Int, seq: Int64? = nil) throws -> AnnexJSON {
+        let recorded = try #require((try ContractFixtures.json("grant-request-events.json")["frames"]).arrayValue[safe: index])
+        guard let seq else { return recorded }
+        _ = try JSONDecoder().decode(AnnexEnvelope.self, from: JSONEncoder().encode(recorded))
+        guard case .object(var frame) = recorded else { throw AnnexTransportError.malformedResponse }
+        frame["seq"] = .integer(seq)
+        return .object(frame)
+    }
 
     private func connect() async throws -> (CompanionLiveService, CompanionStore, GrantTransport) {
         let transport = GrantTransport()
@@ -569,20 +577,20 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
         let (service, store, transport) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.hostID) }
         // Answered anywhere: the row goes at once, before the snapshot that follows.
-        try transport.emit(try event(1))
+        try transport.emit(try event(1, seq: 1000))
         try await waitUntil { ids(store) == [Self.askID] }
         // A snapshot from before the answer still lists it: it stays gone.
-        try transport.emit(try snapshot())
+        try transport.emit(try snapshot(lastSeq: 1000))
         try await Task.sleep(for: .milliseconds(30))
         #expect(ids(store) == [Self.askID])
         // Its lasting Allow couldn't be saved: `opened` with the same id, then a snapshot with the row.
-        try transport.emit(try event(0))
-        try transport.emit(try snapshot())
+        try transport.emit(try event(0, seq: 1001))
+        try transport.emit(try snapshot(lastSeq: 1001))
         try await waitUntil { ids(store) == [Self.callID, Self.askID] }
         // Expired and withdrawn ids this phone never saw are tolerated.
-        try transport.emit(try event(2))
-        try transport.emit(try event(3))
-        try transport.emit(try snapshot(try rows([Self.askID])))
+        try transport.emit(try event(2, seq: 1002))
+        try transport.emit(try event(3, seq: 1003))
+        try transport.emit(try snapshot(try rows([Self.askID]), lastSeq: 1003))
         try await waitUntil { ids(store) == [Self.askID] }
     }
 
@@ -593,7 +601,7 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
         try transport.emit(.object(["type": .string("grant_request:opened"), "seq": .integer(1001),
                                     "payload": .object(["agentId": .string("durable_chat"), "requestId": .string("grant_about_this_phone"),
                                                         "kind": .string("call"), "projectId": .string("proj_app")])]))
-        try transport.emit(try snapshot())
+        try transport.emit(try snapshot(lastSeq: 1001))
         try await Task.sleep(for: .milliseconds(30))
         #expect(ids(store) == [Self.callID, Self.askID])
         #expect(store.attentionItems().compactMap(\.grantRequest).allSatisfy { $0.id != "grant_about_this_phone" })
@@ -602,11 +610,11 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
     @Test func aReconnectTrustsTheNextWholeSnapshot() async throws {
         let (service, store, transport) = try await connect()
         defer { store.stop(); service.remove(hostID: Self.hostID) }
-        try transport.emit(try event(1))
+        try transport.emit(try event(1, seq: 1000))
         try await waitUntil { ids(store) == [Self.askID] }
         transport.drop()
         transport.connect()
-        try transport.emit(try snapshot())
+        try transport.emit(try snapshot(lastSeq: 1000))
         try await waitUntil { ids(store) == [Self.callID, Self.askID] }
     }
 }

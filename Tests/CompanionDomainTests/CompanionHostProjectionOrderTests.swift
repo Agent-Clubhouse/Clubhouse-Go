@@ -149,4 +149,84 @@ struct CompanionHostProjectionOrderTests {
         #expect(postChat)
     }
 
+    @Test func realWireSnapshotsAndEventsEnforceWatermarksWithoutTopLevelEpoch() throws {
+        let controlEpoch = try #require(try ContractFixtures.body("capabilities.json")["epoch"]?.string)
+        func realWireSnapshot(lastSeq: Int64) throws -> AnnexEnvelope {
+            guard case .object(var frame)? = try ContractFixtures.json("snapshot.json")["frame"],
+                  case .object(var payload)? = frame["payload"] else {
+                throw AnnexTransportError.malformedResponse
+            }
+            payload["lastSeq"] = .integer(lastSeq)
+            frame["payload"] = .object(payload)
+            var envelope = try JSONDecoder().decode(AnnexEnvelope.self, from: JSONEncoder().encode(AnnexJSON.object(frame)))
+            #expect(envelope.epoch == nil && envelope.lastSeq == nil && envelope.snapshotSequence == lastSeq)
+            envelope.controlEpoch = controlEpoch
+            return envelope
+        }
+        func realWireEvent(seq: Int64, revision: String = "r1.3") throws -> AnnexEnvelope {
+            guard case .object(var frame)? = try ContractFixtures.json("helper-routing-changed.json")["frames"].arrayValue.first,
+                  case .object(var payload)? = frame["payload"] else {
+                throw AnnexTransportError.malformedResponse
+            }
+            frame["seq"] = .integer(seq)
+            payload["revision"] = .string(revision)
+            frame["payload"] = .object(payload)
+            let envelope = try JSONDecoder().decode(AnnexEnvelope.self, from: JSONEncoder().encode(AnnexJSON.object(frame)))
+            #expect(envelope.epoch == nil && envelope.controlEpoch == nil && envelope.seq == seq)
+            return envelope
+        }
+        func realWireChatStart(session: String, seq: Int64, replayed: Bool = true) throws -> (AnnexEnvelope, AnnexJSON) {
+            guard case .object(var frame)? = try ContractFixtures.json("chat-events.json")["frames"].arrayValue.first,
+                  case .object(var payload)? = frame["payload"],
+                  case .object(var chatEvent)? = payload["event"] else {
+                throw AnnexTransportError.malformedResponse
+            }
+            chatEvent["sessionId"] = .string(session)
+            chatEvent["seq"] = .integer(1)
+            payload["event"] = .object(chatEvent)
+            frame["payload"] = .object(payload)
+            frame["seq"] = .integer(seq)
+            frame["replayed"] = .bool(replayed)
+            let envelope = try JSONDecoder().decode(AnnexEnvelope.self, from: JSONEncoder().encode(AnnexJSON.object(frame)))
+            #expect(envelope.epoch == nil && envelope.controlEpoch == nil && envelope.seq == seq)
+            return (envelope, .object(chatEvent))
+        }
+
+        var order = CompanionHostProjectionOrder()
+        let first = order.admitSnapshot(try realWireSnapshot(lastSeq: 50))
+        #expect(first && order.observedSequence == 50)
+        let olderSnap = order.admitSnapshot(try realWireSnapshot(lastSeq: 40))
+        #expect(!olderSnap, "Older payload.lastSeq snapshot without top-level epoch must be rejected")
+        let negativeSnap = order.admitSnapshot(try realWireSnapshot(lastSeq: -1))
+        #expect(!negativeSnap)
+
+        let freshEvent = order.admitEvent(try realWireEvent(seq: 55, revision: "r2.0"))
+        #expect(freshEvent && order.observedSequence == 55)
+        let duplicateEvent = order.admitEvent(try realWireEvent(seq: 55, revision: "r1.9"))
+        #expect(!duplicateEvent, "Duplicate-seq WS event without top-level epoch must be rejected")
+        let staleEvent = order.admitEvent(try realWireEvent(seq: 54, revision: "r1.3"))
+        #expect(!staleEvent, "Stale WS event without top-level epoch must be rejected")
+        let staleSnapAfterEvent = order.admitSnapshot(try realWireSnapshot(lastSeq: 54))
+        #expect(!staleSnapAfterEvent, "Snapshot older than observed WS event without top-level epoch must be rejected")
+
+        order.installHistory("sess_live", target: target, observedBeforeRead: order.observedSequence)
+        let (replayedEnvelope, replayedStart) = try realWireChatStart(session: "sess_old", seq: 45, replayed: true)
+        let replayedEventAdmitted = order.admitEvent(replayedEnvelope)
+        #expect(replayedEventAdmitted, "Replayed chat events still reach their chat fence")
+        let oldStart = order.admitChat(replayedStart, target: target, projectedSession: "sess_live", hostSequence: replayedEnvelope.seq)
+        #expect(!oldStart, "Observed sequence seeded into installHistory must block an older replayed session_started")
+        let (newerEnvelope, newerStart) = try realWireChatStart(session: "sess_next", seq: 56, replayed: false)
+        let newerEventAdmitted = order.admitEvent(newerEnvelope)
+        #expect(newerEventAdmitted)
+        let newerStartAdmitted = order.admitChat(newerStart, target: target, projectedSession: "sess_live", hostSequence: newerEnvelope.seq)
+        #expect(newerStartAdmitted)
+
+        order.resetForServerRestart()
+        #expect(order.observedSequence == nil)
+        let postSnap = order.admitSnapshot(try realWireSnapshot(lastSeq: 1))
+        #expect(postSnap)
+        let postEvent = order.admitEvent(try realWireEvent(seq: 2))
+        #expect(postEvent)
+    }
+
 }
