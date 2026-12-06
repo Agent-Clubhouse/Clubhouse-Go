@@ -176,13 +176,29 @@ import Testing
     let paths = cache.nextBatch(["writing.md", "exists.md"], generation: generation)
     let authority = cache.authority(for: paths)
     cache.retirePendingForHistoryReplacement()
+    cache.retirePendingForHistoryReplacement() // coalesce repeated replacements behind one held reply
     cache.complete(paths, confirmed: ["exists.md"], generation: generation, authority: authority)
     #expect(!cache.hasAnswer("writing.md"), "The old missing reply is no longer authoritative")
-    #expect(!cache.hasAnswer("exists.md"), "All outstanding observations must be checked against the replacement")
+    #expect(cache.isConfirmed("exists.md"), "A retired positive reply is still authoritative good news")
     #expect(cache.isConfirmed("positive.md"))
     #expect(cache.hasAnswer("negative.md"))
     let next = cache.nextBatch(paths, generation: generation)
-    #expect(next == paths)
+    #expect(next == ["writing.md"], "Only the retired missing reply is re-requested once")
     cache.complete(next, confirmed: Set(paths), generation: generation)
     #expect(cache.isConfirmed("writing.md") && cache.isConfirmed("exists.md"))
+}
+
+@Test @MainActor func fileStatReplacementDistinguishesStreamingAndProgressFromReplacedContent() {
+    let message = CompanionTimelineItem.message(.init(id: "m", role: .assistant, text: "Original"))
+    let appended = CompanionTimelineItem.message(.init(id: "m", role: .assistant, text: "Original and more"))
+    let edited = CompanionTimelineItem.message(.init(id: "m", role: .assistant, text: "Replacement"))
+    var tool = CompanionTool(id: "t", name: "Write", summary: "Working", output: nil, state: .running, images: [.file("a.md")])
+    let original = CompanionTimelineItem.tool(tool)
+    tool.summary = "More progress"
+    #expect(!CompanionStore.replacesFileStatContent([message, original], with: [appended, .tool(tool)]))
+    #expect(!CompanionStore.replacesFileStatContent([message], with: [message, original]))
+    #expect(CompanionStore.replacesFileStatContent([message], with: [edited]))
+    #expect(CompanionStore.replacesFileStatContent([message, original], with: [message]))
+    tool.images = []
+    #expect(!CompanionStore.replacesFileStatContent([original], with: [.tool(tool)]), "A retained tool's live output/references may change during progress")
 }

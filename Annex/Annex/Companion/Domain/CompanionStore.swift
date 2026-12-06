@@ -483,7 +483,21 @@ import Observation
             }
         })
     }
-    private func reconcileFileStatsAfterHistory(_ previous: [CompanionTimelineItem], target: CompanionTarget) {
+    /// Live rich-event timelines also contain appends and tool progress; neither
+    /// replaces the observations against which an in-flight stat was admitted.
+    static func replacesFileStatContent(_ previous: [CompanionTimelineItem], with incoming: [CompanionTimelineItem]) -> Bool {
+        let next = Dictionary(incoming.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+        for old in previous {
+            guard let new = next[old.id] else { return true }
+            switch (old, new) {
+            case (.message(let before), .message(let after)):
+                if !after.text.hasPrefix(before.text) || !before.images.allSatisfy({ after.images.contains($0) }) { return true }
+            default: break
+            }
+        }
+        return false
+    }
+    private func reconcileFileStatsAfterHistory(_ previous: [CompanionTimelineItem], target: CompanionTarget, replacement: Bool = true) {
         let items = conversation(for: target).items
         let previouslyCompleted = Set(previous.compactMap { item -> String? in
             guard case .tool(let tool) = item, tool.state == .completed else { return nil }
@@ -492,8 +506,10 @@ import Observation
         let newlyCompleted = items.filter { !previouslyCompleted.contains($0.id) }
         let paths = Self.filePaths(in: newlyCompleted, completed: true)
         for scope in Array(fileStatWork.keys) where scope.target == target && scope.sessionID == conversation(for: target).sessionID {
-            fileStatWork[scope]?.cache.retirePendingForHistoryReplacement()
-            fileStatWork[scope]?.cache.invalidateProvisionalMissing()
+            if replacement {
+                fileStatWork[scope]?.cache.retirePendingForHistoryReplacement()
+                fileStatWork[scope]?.cache.invalidateProvisionalMissing()
+            }
             fileStatWork[scope]?.cache.invalidateMissing(paths)
         }
     }
@@ -2501,7 +2517,8 @@ import Observation
             }
             let previousItems = conversation(for: target).items
             conversations[target, default: .init()].items = merged + local
-            reconcileFileStatsAfterHistory(previousItems, target: target)
+            reconcileFileStatsAfterHistory(previousItems, target: target,
+                replacement: replacesTimeline || Self.replacesFileStatContent(previousItems, with: merged + local))
             refreshHomeDecisionItems(merged + local, for: target)
             conversations[target, default: .init()].historyRevision = UUID()
             conversations[target, default: .init()].lastSequence = sequence

@@ -101,45 +101,55 @@ import Testing
         await mountedRows.value
         #expect(store.confirmedFilePaths(in: scope) == [path, other, "already-confirmed.md"], "The mounted lease must progress without a second request or remount")
         #expect(service.requests.filter { $0.contains(path) }.count == 2, "The pre-write miss must be fenced and freshly checked")
-        #expect(service.requests.filter { $0.contains(other) }.count == 2, "Replacement retires all pending observations: B is re-requested exactly once, without remounting")
+        #expect(service.requests.filter { $0.contains(other) }.count == 1, "A retired positive reply is good news and must not be fetched again")
         await store.requestFileStats([oldMissing, "already-confirmed.md"], in: scope)
         #expect(service.requests.filter { $0.contains(oldMissing) }.count == 1, "Older durable negatives remain cached")
         #expect(service.requests.filter { $0.contains("already-confirmed.md") }.count == 1, "Confirmed positives survive replacement without another stat")
         store.shutdown()
     }
 
-    @Test func liveToolProgressDoesNotRetireHeldStatsOrStarveConfirmedFiles() async throws {
+    @Test(arguments: [false, true])
+    func liveToolProgressDoesNotRetireHeldStatsOrStarveConfirmedFiles(_ missingWhileRunning: Bool) async throws {
         let (store, service, target) = await fixture()
         var projector = CompanionChatProjector()
         let path = "progress.md"
         func event(_ type: String, _ seq: Int64, _ data: [String: AnnexJSON]) -> AnnexJSON {
             .object(["sessionId": .string(service.sessionID), "seq": .integer(seq), "type": .string(type), "data": .object(data)])
         }
-        projector.apply(event("tool_call", 1, ["toolCallId": .string("working"), "name": .string("Write"), "status": .string("running")]))
+        projector.apply(event("tool_call", 1, ["toolCallId": .string("working"), "toolName": .string("Write"), "status": .string("in_progress"), "locations": .array([.object(["path": .string(path)])])]))
         store.apply(projector.liveUpdate(for: event("tool_call", 1, [:]), target: target, previousSessionID: service.sessionID))
         let scope = try #require(store.fileStatScope(for: target))
         service.suspended = true
-        let mounted = Task { await store.requestFileStats([path], in: scope) }
+        var mountedFinished = false
+        let mounted = Task { await store.requestFileStats([path], in: scope); mountedFinished = true }
         while service.reply == nil { await Task.yield() }
         #expect(store.confirmedFilePaths(in: scope).isEmpty)
         for wave in 0..<3 {
             for update in 0..<3 {
                 let seq = Int64(2 + wave * 3 + update)
-                let progress = event("tool_call_update", seq, ["toolCallId": .string("working"), "status": .string("running"), "title": .string("Progress \(seq)")])
+                let progress = event("tool_call_update", seq, ["toolCallId": .string("working"), "status": .string("in_progress"), "title": .string("Progress \(seq)")])
                 projector.apply(progress)
                 let timeline = projector.liveUpdate(for: progress, target: target, previousSessionID: service.sessionID)
                 if case .timeline = timeline {} else { Issue.record("This must exercise the real rich-event timeline path") }
                 store.apply(timeline)
             }
-            service.reply?.resume(returning: [path]); service.reply = nil
-            while service.reply == nil && !store.confirmedFilePaths(in: scope).contains(path) { await Task.yield() }
-            if store.confirmedFilePaths(in: scope).contains(path) { break }
+            service.reply?.resume(returning: missingWhileRunning ? [] : [path]); service.reply = nil
+            while service.reply == nil && !mountedFinished { await Task.yield() }
+            if mountedFinished { break }
         }
         service.suspended = false
         service.reply?.resume(returning: [path]); service.reply = nil
         await mounted.value
-        #expect(store.confirmedFilePaths(in: scope).contains(path), "Live progress cannot starve good news")
         #expect(service.requests.count == 1, "Progress timelines must not cause one stat per round trip")
+        if missingWhileRunning {
+            #expect(!store.confirmedFilePaths(in: scope).contains(path))
+            let completed = event("tool_call_update", 20, ["toolCallId": .string("working"), "status": .string("completed")])
+            projector.apply(completed)
+            store.apply(projector.liveUpdate(for: completed, target: target, previousSessionID: service.sessionID))
+            await store.requestFileStats([path], in: scope)
+            #expect(service.requests.count == 2, "Only completion permits the missing path's one fresh lookup")
+        }
+        #expect(store.confirmedFilePaths(in: scope).contains(path), "Live progress cannot starve good news")
         store.shutdown()
     }
 

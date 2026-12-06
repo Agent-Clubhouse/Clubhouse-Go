@@ -9,14 +9,15 @@ struct CompanionFileStatCache: Sendable {
     static let capacity = 2_000
     private var answers: [String: Bool] = [:]
     private var pending: [String: UUID] = [:]
+    private var retiredPending: Set<String> = []
     private var provisionalMissing: Set<String> = []
     private var generation = UUID()
     mutating func begin() -> UUID {
-        pending.removeAll(); generation = UUID(); return generation
+        pending.removeAll(); retiredPending.removeAll(); generation = UUID(); return generation
     }
     mutating func cancel(generation token: UUID) {
         guard generation == token else { return }
-        pending.removeAll(); generation = UUID()
+        pending.removeAll(); retiredPending.removeAll(); generation = UUID()
     }
     var confirmedPaths: Set<String> { Set(answers.compactMap { $0.value ? $0.key : nil }) }
     func hasAnswer(_ path: String) -> Bool { answers[path] != nil }
@@ -26,6 +27,7 @@ struct CompanionFileStatCache: Sendable {
         var changed = false
         for path in paths {
             provisionalMissing.remove(path)
+            retiredPending.remove(path)
             if answers[path] == false { answers[path] = nil; changed = true }
             if pending.removeValue(forKey: path) != nil { changed = true }
         }
@@ -39,7 +41,9 @@ struct CompanionFileStatCache: Sendable {
     /// An authoritative transcript supersedes every outstanding observation,
     /// regardless of when a tool appeared. Keep durable answers and row leases.
     mutating func retirePendingForHistoryReplacement() {
-        pending.removeAll()
+        // Keep the request coalesced until its reply: repeated replacements
+        // cannot enqueue parallel work. Only a retired missing answer needs a retry.
+        retiredPending.formUnion(pending.keys)
     }
     func authority(for paths: [String]) -> [String: UUID] {
         pending.filter { paths.contains($0.key) }
@@ -58,7 +62,9 @@ struct CompanionFileStatCache: Sendable {
         guard token == generation else { return }
         for path in paths {
             guard let pendingToken = pending[path], authority == nil || authority?[path] == pendingToken else { continue }
+            let retired = retiredPending.remove(path) != nil
             pending[path] = nil
+            if retired && !confirmed.contains(path) { continue }
             answers[path] = confirmed.contains(path)
             if !confirmed.contains(path), pathsBeingWritten.contains(path) { provisionalMissing.insert(path) }
             else { provisionalMissing.remove(path) }
