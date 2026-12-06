@@ -550,7 +550,9 @@ struct CompanionConversationView: View, Equatable {
                 dismissComposer: dismissComposer,
                 header: { timelineHeader }, entry: { entry, items in timelineEntry(entry, items: items) }).equatable()
         }
-        .id(target)
+        // The hidden renderer owns a private reader. Opening seeds from the current real bookmark,
+        // including a reading choice made elsewhere after the idle render was prepared.
+        .id(CompanionConversationLoadIdentity(target: target, prewarming: isPrewarming))
     }
 
     /// Recovery owns loading/errors above the transcript; archive and settled empty-state content stay here.

@@ -94,7 +94,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         if !presented, active, canDismiss, !hasOpened, let warmupContent, let warmupKey,
            warmedKey != warmupKey, warmup == nil {
             self.warmupContent = warmupContent; self.warmupKey = warmupKey
-            warmup = Task.detached(priority: .background) { @MainActor [weak self, clock] in
+            warmup = Task(priority: .background) { @MainActor [weak self, clock] in
                 // Let launch/catalog work and the first interaction settle. Never retain the owner across sleep.
                 #if DEBUG
                 CompanionDispatcherWarmupDiagnostics.record(stage: 4, flags: ["owner": self != nil, "cancelled": Task.isCancelled], clock: clock)
