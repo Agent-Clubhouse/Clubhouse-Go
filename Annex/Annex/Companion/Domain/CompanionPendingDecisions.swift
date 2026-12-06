@@ -1,7 +1,7 @@
 import Foundation
 
 /// Requests recovered outside the transcript tail still precede newer requests; submitting stays until settled.
-enum CompanionPendingDecision: Equatable, Identifiable {
+enum CompanionPendingDecision: Equatable, Identifiable, Sendable {
     case approval(CompanionApproval)
     case question(CompanionQuestion)
 
@@ -84,17 +84,26 @@ enum CompanionDecisionResponseOutcome: Equatable, Sendable {
 }
 
 /// A presented callback cannot answer a same-ID replacement, a new session, or a restarted desktop.
-struct CompanionDecisionPresentation: Equatable {
+struct CompanionDecisionPresentation: Equatable, Hashable, Sendable {
     let target: CompanionTarget
     let epoch: String?
     let sessionID: String?
     let decision: CompanionPendingDecision
+    var attemptID: UUID? = nil
+
+    // Equality also compares the entire payload. Colliding hashes for same-ID replacement
+    // payloads are safe; dictionaries still require full presentation equality.
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(target); hasher.combine(epoch); hasher.combine(sessionID)
+        hasher.combine(decision.id); hasher.combine(attemptID)
+    }
 }
 
 extension CompanionStore {
     func decisionPresentation(_ decision: CompanionPendingDecision, target: CompanionTarget) -> CompanionDecisionPresentation {
         .init(target: target, epoch: host(for: target)?.controlEpoch,
-              sessionID: conversationChrome(for: target).sessionID, decision: decision)
+              sessionID: conversationChrome(for: target).sessionID, decision: decision,
+              attemptID: approvalAttemptID(decision.id, target: target))
     }
 
     func currentDecision(for presentation: CompanionDecisionPresentation) -> CompanionPendingDecision? {
@@ -112,18 +121,25 @@ extension CompanionStore {
             return approvalResponseNotSent(.requestChanged, approval: approval, option: option, target: presentation.target)
         }
         guard currentDecision(for: presentation) == presentation.decision else {
-            // Duplicate callbacks cannot reopen a request or add a false refusal notice after its result.
-            // Match the entire original payload, changing only the resolution, inside the same presentation.
-            if let item = conversationChrome(for: presentation.target).decisionItems.first(where: { $0.id == "approval:\(approval.id)" }),
-               case .approval(let current) = item,
-               [.submitting, .allowed, .denied, .uncertain].contains(current.resolution) {
-                var original = approval
-                original.resolution = current.resolution
-                if original == current { return .notSent(.alreadyHandled) }
-            }
+            if approvalAlreadyHandled(approval, target: presentation.target) { return .notSent(.alreadyHandled) }
             return approvalResponseNotSent(.requestChanged, approval: approval, option: option, target: presentation.target)
         }
+        // Any service invocation retires all earlier intentions for this request, including
+        // a direct answer whose refusal restored the original pending payload.
+        guard presentation.attemptID == approvalAttemptID(presentation.decision.id, target: presentation.target) else {
+            return .notSent(.alreadyHandled)
+        }
         return await respond(approval, option: option, target: presentation.target)
+    }
+
+    func approvalAlreadyHandled(_ approval: CompanionApproval, target: CompanionTarget) -> Bool {
+        guard approval.eventReference.map({ $0.sessionID == conversationChrome(for: target).sessionID }) ?? true,
+              let item = conversationChrome(for: target).decisionItems.first(where: { $0.id == "approval:\(approval.id)" }),
+              case .approval(let current) = item,
+              [.submitting, .allowed, .denied, .uncertain].contains(current.resolution) else { return false }
+        var original = approval
+        original.resolution = current.resolution
+        return original == current
     }
 
     func answer(_ presentation: CompanionDecisionPresentation, answers: [String: CompanionAnswer]) async {

@@ -136,7 +136,7 @@ import Testing
         #expect(service.responses.first?.wasCancelled == false)
         #expect(queue.pending.isEmpty)
         #expect(store.decisionNotices(for: target).isEmpty)
-        await queue.send(approval.id)
+        await queue.send(pending().id)
         #expect(service.responses.count == 1)
     }
 
@@ -153,7 +153,7 @@ import Testing
         await clock.waitForSleepers(); clock.advance(by: .seconds(3))
         #expect(await commits.next() == .notSent(.needsResync))
         await clock.waitForSleepers()
-        #expect(queue.isPending(approval.id) && service.responses.isEmpty)
+        #expect(queue.isPending(pending().id) && service.responses.isEmpty)
         await refresh(store, service: service, approval: approval)
         #expect(!store.conversation(for: target).requiresResync)
         clock.advance(by: .seconds(3))
@@ -177,7 +177,7 @@ import Testing
         await clock.waitForSleepers(); clock.advance(by: .seconds(3))
         #expect(await commits.next() == .notSent(.commandInFlight))
         await clock.waitForSleepers()
-        #expect(queue.isPending(approval.id) && service.responses.isEmpty)
+        #expect(queue.isPending(pending().id) && service.responses.isEmpty)
         service.finishCancel(); await cancel.value
         clock.advance(by: .seconds(3))
         #expect(await commits.next() == .attempted)
@@ -197,10 +197,10 @@ import Testing
         await clock.waitForSleepers(); clock.advance(by: .seconds(3))
         #expect(await commits.next() == .notSent(.needsResync))
         await clock.waitForSleepers()
-        queue.undo(approval.id)
+        queue.undo(pending().id)
         await refresh(store, service: service, approval: approval)
         clock.advance(by: .seconds(3))
-        await queue.send(approval.id)
+        await queue.send(pending().id)
         #expect(queue.pending.isEmpty && service.responses.isEmpty)
         #expect(clock.sleeperCount == 0)
     }
@@ -238,14 +238,14 @@ import Testing
         service.holdResponse = true
         let queue = CompanionDecisionQueue { await store.respond($0.presentation, option: $0.option) }
         queue.schedule(pending())
-        let first = Task { await queue.send(approval.id) }
+        let first = Task { await queue.send(pending().id) }
         await service.waitForResponse()
         queue.schedule(pending())
-        await queue.send(approval.id)
+        await queue.send(pending().id)
         #expect(service.responses.count == 1)
-        service.finishResponse(); await first.value
+        service.finishResponse(); _ = await first.value
         #expect(queue.pending.isEmpty)
-        await queue.send(approval.id)
+        await queue.send(pending().id)
         #expect(service.responses.count == 1)
     }
 
@@ -258,11 +258,11 @@ import Testing
         let queue = CompanionDecisionQueue(clock: clock.clock) { await store.respond($0.presentation, option: $0.option) }
         queue.schedule(pending())
         await clock.waitForSleepers()
-        await queue.send(approval.id)
+        await queue.send(pending().id)
         #expect(queue.pending.isEmpty && service.responses.count == 1)
         #expect(store.operationErrors[target] != nil)
         clock.advance(by: .seconds(30))
-        await queue.send(approval.id)
+        await queue.send(pending().id)
         #expect(service.responses.count == 1)
         #expect(clock.sleeperCount == 0)
     }
@@ -275,13 +275,13 @@ import Testing
         let queue = CompanionDecisionQueue(clock: clock.clock) { await store.respond($0.presentation, option: $0.option) }
         queue.schedule(pending())
         await clock.waitForSleepers()
-        await queue.send(approval.id)
+        await queue.send(pending().id)
         #expect(queue.pending.isEmpty && service.responses.isEmpty)
         #expect(store.decisionNotices(for: target).first?.cause == .reconnecting)
         #expect(store.decisionNotices(for: target).first?.message.contains("Answer again") == true)
         store.apply(.hosts([host()]))
         clock.advance(by: .seconds(30))
-        await queue.send(approval.id)
+        await queue.send(pending().id)
         #expect(service.responses.isEmpty && clock.sleeperCount == 0)
     }
 
@@ -292,7 +292,7 @@ import Testing
         queue.schedule(pending())
         await clock.waitForSleepers()
         store.shutdown()
-        await queue.send(approval.id)
+        await queue.send(pending().id)
         #expect(queue.pending.isEmpty && service.responses.isEmpty)
         #expect(store.decisionNotices.isEmpty)
     }
@@ -334,8 +334,8 @@ import Testing
         #expect(notice.message.contains("needs to refresh") && notice.message.hasPrefix("Not sent"))
     }
 
-    @Test(arguments: [false, true])
-    func aRefusedDirectOppositeAnswerRetiresAnOlderSwipe(afterDeferral: Bool) async {
+    @Test(arguments: [false, true], [false, true])
+    func aRefusedDirectOppositeAnswerRetiresAnOlderSwipe(afterDeferral: Bool, presented: Bool) async {
         let service = QueuedDecisionService(), store = store(service)
         defer { store.shutdown() }
         let clock = AnnexManualClock()
@@ -353,7 +353,10 @@ import Testing
             await refresh(store, service: service, approval: approval)
         }
         service.responseError = CompanionServiceError.rejected("Direct Deny refused")
-        #expect(await store.respond(approval, option: deny, target: target) == .attempted)
+        let outcome: CompanionDecisionResponseOutcome
+        if presented { outcome = await store.respond(store.decisionPresentation(.approval(approval), target: target), option: deny) }
+        else { outcome = await store.respond(approval, option: deny, target: target) }
+        #expect(outcome == .attempted)
         #expect(store.conversation(for: target).items.contains(.approval(approval)))
         service.responseError = nil
         store.dismissError(for: target)
@@ -404,8 +407,69 @@ import Testing
         replacement.summary = "A genuinely changed payload"
         #expect(await store.respond(replacement, option: deny, target: target) == .notSent(.requestChanged))
         #expect(store.decisionNotices(for: target).count == 1, "Changed payloads still have an explicit refusal")
-        service.finishResponse(); await first.value
+        service.finishResponse(); _ = await first.value
         #expect(service.responses.count == 1)
+    }
+
+    @Test func aFreshHumanSwipeAfterRefusalUsesTheNewAttemptWitness() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        service.responseError = CompanionServiceError.rejected("Direct Deny refused")
+        await store.respond(approval, option: deny, target: target)
+        service.responseError = nil
+        let presentation = store.decisionPresentation(.approval(approval), target: target)
+        var fresh = pending(allowing: true)
+        fresh.attemptID = presentation.attemptID
+        #expect(fresh.attemptID != nil)
+        let queue = CompanionDecisionQueue { await store.respond($0.presentation, option: $0.option) }
+        queue.schedule(fresh)
+        await queue.send(fresh.id)
+        #expect(service.responses.map(\.optionID) == [deny.id, allow.id])
+        #expect(queue.pending.isEmpty)
+    }
+
+    @Test func attemptingOneRequestDoesNotRetireAnotherRequestsQueuedIntent() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        var otherApproval = approval
+        otherApproval.id = "another-request"
+        store.apply(.timeline(target, items: [.approval(approval), .approval(otherApproval)], sequence: 2, reset: true, sessionID: "session"))
+        var otherDecision = pending(allowing: true)
+        otherDecision.approval = otherApproval
+        let queue = CompanionDecisionQueue { await store.respond($0.presentation, option: $0.option) }
+        queue.schedule(otherDecision)
+        await store.respond(approval, option: deny, target: target)
+        await queue.send(otherDecision.id)
+        #expect(service.responses.map(\.approvalID) == [approval.id, otherApproval.id])
+        #expect(service.responses.map(\.optionID) == [deny.id, allow.id])
+    }
+
+    @Test(arguments: ["computer", "project", "agent", "epoch", "session", "payload", "attempt"])
+    func undoAndTimersUseTheEntirePresentation(context: String) async {
+        let clock = AnnexManualClock()
+        let first = pending()
+        var second = first
+        switch context {
+        case "computer": second.target.hostID = "other"
+        case "project": second.target.projectID = "other"
+        case "agent": second.target.agentID = "other"
+        case "epoch": second.epoch = "other"
+        case "session": second.sessionID = "other"
+        case "payload": second.approval.summary = "A replacement request"
+        default: second.attemptID = UUID()
+        }
+        let (events, signal) = AsyncStream<CompanionDecisionQueue.Pending>.makeStream()
+        defer { signal.finish() }
+        var commits = events.makeAsyncIterator()
+        let queue = CompanionDecisionQueue(clock: clock.clock) { decision in signal.yield(decision); return .attempted }
+        queue.schedule(first); queue.schedule(second)
+        await clock.waitForSleepers(2)
+        #expect(queue.pending.count == 2)
+        queue.undo(first.id)
+        #expect(!queue.isPending(first.id) && queue.isPending(second.id))
+        clock.advance(by: .seconds(3))
+        #expect(await commits.next() == second)
+        #expect(queue.pending.isEmpty)
     }
 
     @Test func timerDoesNotCancelTheTaskThatCommitsTheDecision() async {

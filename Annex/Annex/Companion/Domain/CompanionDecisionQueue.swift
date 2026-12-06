@@ -14,10 +14,11 @@ import ClubhouseTransport
         var agentName: String
         var epoch: String?
         var sessionID: String?
+        var attemptID: UUID? = nil
         var presentation: CompanionDecisionPresentation {
-            .init(target: target, epoch: epoch, sessionID: sessionID, decision: .approval(approval))
+            .init(target: target, epoch: epoch, sessionID: sessionID, decision: .approval(approval), attemptID: attemptID)
         }
-        var id: String { approval.id }
+        var id: CompanionDecisionPresentation { presentation }
         var allows: Bool { option.kind == .allowOnce }
     }
 
@@ -25,8 +26,8 @@ import ClubhouseTransport
     @ObservationIgnored private let clock: AnnexClock
     @ObservationIgnored private let delay: Duration
     @ObservationIgnored private let commit: @MainActor (Pending) async -> CompanionDecisionResponseOutcome
-    @ObservationIgnored private var inFlight: Set<String> = []
-    @ObservationIgnored private var timers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var inFlight: Set<CompanionDecisionPresentation> = []
+    @ObservationIgnored private var timers: [CompanionDecisionPresentation: Task<Void, Never>] = [:]
 
     init(delay: Duration = .seconds(3), clock: AnnexClock = .live, commit: @escaping @MainActor (Pending) async -> CompanionDecisionResponseOutcome) {
         self.clock = clock
@@ -34,7 +35,7 @@ import ClubhouseTransport
         self.commit = commit
     }
 
-    func isPending(_ approvalID: String) -> Bool { pending.contains { $0.id == approvalID } }
+    func isPending(_ approvalID: CompanionDecisionPresentation) -> Bool { pending.contains { $0.id == approvalID } }
 
     func schedule(_ decision: Pending) {
         guard !isPending(decision.id), !inFlight.contains(decision.id) else { return }
@@ -47,17 +48,17 @@ import ClubhouseTransport
         }
     }
 
-    func undo(_ approvalID: String) {
+    func undo(_ approvalID: CompanionDecisionPresentation) {
         timers.removeValue(forKey: approvalID)?.cancel()
         pending.removeAll { $0.id == approvalID }
     }
 
     /// Sends now instead of waiting out the undo window.
-    func send(_ approvalID: String) async {
+    func send(_ approvalID: CompanionDecisionPresentation) async {
         await commitPending(approvalID, cancelTimer: true)
     }
 
-    private func commitPending(_ approvalID: String, cancelTimer: Bool) async {
+    private func commitPending(_ approvalID: CompanionDecisionPresentation, cancelTimer: Bool) async {
         guard !Task.isCancelled, !inFlight.contains(approvalID) else { return }
         let timer = timers.removeValue(forKey: approvalID)
         if cancelTimer { timer?.cancel() }

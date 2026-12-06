@@ -296,6 +296,7 @@ import Observation
         appUpdateCheckAttempts.removeAll()
         appUpdateChecksAlreadyRunning.removeAll()
         decisionNotices.removeAll()
+        approvalAttempts.removeAll()
         grantAnswerAttempts.removeAll()
         grantRequestsInFlight.removeAll()
         grantRequestErrors.removeAll()
@@ -1035,11 +1036,19 @@ import Observation
         catch { fail(error, for: target) }
     }
 
+    // A value-only witness shared by queued presentations and every direct/raw answer.
+    // Retain the last attempt while this chat exists: even a refused answer supersedes old intent.
+    private var approvalAttempts: [CompanionTarget: [String: UUID]] = [:]
+    func approvalAttemptID(_ decisionID: String, target: CompanionTarget) -> UUID? {
+        approvalAttempts[target]?[decisionID]
+    }
+
     @discardableResult
     func respond(_ approval: CompanionApproval, option: CompanionApprovalOption, target: CompanionTarget) async -> CompanionDecisionResponseOutcome {
         guard !isShutDown else { return .notSent(.shutDown) }
         guard conversation(for: target).items.contains(.approval(approval)),
               approval.eventReference.map({ $0.sessionID == conversation(for: target).sessionID }) ?? true else {
+            if approvalAlreadyHandled(approval, target: target) { return .notSent(.alreadyHandled) }
             return approvalResponseNotSent(.requestChanged, approval: approval, option: option, target: target)
         }
         let action = CompanionDecisionNotice.Action.approval(approval.id)
@@ -1065,6 +1074,7 @@ import Observation
         guard !option.allows || canApprove(approval, target: target) else {
             return approvalResponseNotSent(.reviewRequired, approval: approval, option: option, target: target)
         }
+        approvalAttempts[target, default: [:]]["approval:\(approval.id)"] = UUID()
         dismissDecisionNotice(hostID: target.hostID, action: action, target: target)
         var submitted = approval
         submitted.resolution = .submitting
@@ -2707,6 +2717,7 @@ import Observation
             }
         }
         for target in gone {
+            approvalAttempts[target] = nil
             conversations[target] = nil; historyGenerations[target] = nil; pendingCommands.remove(target)
             settingsMutationOwners[target] = nil
             if homeDecisionItems[target] != nil { homeDecisionItems[target] = nil }

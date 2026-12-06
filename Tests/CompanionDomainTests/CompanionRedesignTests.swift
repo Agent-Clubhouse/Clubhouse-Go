@@ -249,18 +249,18 @@ struct CompanionThemeTests {
 
     @Test func undoStopsTheDecision() async throws {
         var sent: [String] = []
-        let queue = CompanionDecisionQueue(delay: .milliseconds(50)) { sent.append($0.id); return .attempted }
+        let queue = CompanionDecisionQueue(delay: .milliseconds(50)) { sent.append($0.approval.id); return .attempted }
         queue.schedule(pending("x"))
-        #expect(queue.isPending("x"))
-        queue.undo("x")
+        #expect(queue.isPending(pending("x").id))
+        queue.undo(pending("x").id)
         try await Task.sleep(for: .milliseconds(150))
         #expect(sent.isEmpty)
-        #expect(!queue.isPending("x"))
+        #expect(!queue.isPending(pending("x").id))
     }
 
     @Test func decisionIsSentAfterTheWindow() async throws {
         var sent: [String] = []
-        let queue = CompanionDecisionQueue(delay: .milliseconds(30)) { sent.append($0.id); return .attempted }
+        let queue = CompanionDecisionQueue(delay: .milliseconds(30)) { sent.append($0.approval.id); return .attempted }
         queue.schedule(pending("y"))
         queue.schedule(pending("y"))
         // Wait for the main-actor timer rather than a fixed sleep; parallel suites can starve it on CI.
