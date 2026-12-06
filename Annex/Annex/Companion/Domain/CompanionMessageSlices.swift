@@ -15,6 +15,8 @@ struct CompanionMessageSlice: Identifiable, Equatable, Sendable {
     /// True when the slice starts partway through a paragraph, list or quote cut at the end of the slice before.
     let continuesBlock: Bool
     let blocks: [CompanionMarkdownBlock]
+    /// The source has advanced beyond this exact snapshot, including a pending final parse.
+    var awaitingUpdate = false
 }
 
 nonisolated enum CompanionMessageSlices {
@@ -200,9 +202,24 @@ enum CompanionTimelineEntry: Identifiable, Equatable, Sendable {
     }
 
     /// Agent replies and activity become one entry per slice; everything else stays one entry per row.
-    static func entries(for rows: [CompanionTimelineRow], budget: Int = CompanionMessageSlices.defaultBudget) -> [CompanionTimelineEntry] {
+    static func entries(for rows: [CompanionTimelineRow], budget: Int = CompanionMessageSlices.defaultBudget, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) -> [CompanionTimelineEntry] {
         rows.flatMap { row -> [CompanionTimelineEntry] in
             guard case .item(.message(let message)) = row, message.role != .user else { return [.row(row)] }
+            if let deferred {
+                let reserved = intent?.reserve(id: row.id, message: message) == true
+                if let snapshot = deferred.snapshots[row.id], snapshot.key.source.generation == message.streamRevision.generation {
+                    var slices = snapshot.slices
+                    if snapshot.key.source != message.streamRevision || snapshot.key.streaming != message.isStreaming {
+                        slices[slices.count - 1].awaitingUpdate = true
+                    }
+                    return slices.map { .slice(message, $0) }
+                }
+                if message.isStreaming || reserved || deferred.requestedIDs.contains(row.id) {
+                    // A typed pending state: no Markdown has been published yet. The message
+                    // view supplies its existing Responding indicator, never a fabricated parse.
+                    return [.slice(message, .init(id: row.id, index: 0, isLast: true, continuesBlock: false, blocks: [], awaitingUpdate: true))]
+                }
+            }
             return CompanionMessageSlices.slices(messageID: row.id, text: message.text, streaming: message.isStreaming, budget: budget)
                 .map { .slice(message, $0) }
         }
@@ -223,15 +240,15 @@ struct CompanionTimelineWindow: Equatable, Sendable {
 
     /// A paused opening starts at its canonical saved entry. Older rows are not prepared until requested.
     /// Unlike the normal tail window, this opt-in boundary can begin at an existing slice within a reply.
-    init?(rows: [CompanionTimelineRow], startingAt entryID: String) {
+    init?(rows: [CompanionTimelineRow], startingAt entryID: String, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) {
         let result: Self? = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
             guard let rowIndex = rows.lastIndex(where: { $0.contains(entryID: entryID) }) else { return nil }
-            let firstGroup = CompanionTimelineEntry.entries(for: [rows[rowIndex]])
+            let firstGroup = CompanionTimelineEntry.entries(for: [rows[rowIndex]], deferred: deferred, intent: intent)
             guard let canonical = CompanionTimelineEntry.jumpTarget(for: entryID, in: firstGroup),
                   let entryIndex = firstGroup.firstIndex(where: { $0.id == canonical.id }) else { return nil }
             var window = Self([], limit: 0)
             window.entries = Array(firstGroup[entryIndex...])
-            for row in rows.dropFirst(rowIndex + 1) { window.entries += CompanionTimelineEntry.entries(for: [row]) }
+            for row in rows.dropFirst(rowIndex + 1) { window.entries += CompanionTimelineEntry.entries(for: [row], deferred: deferred, intent: intent) }
             window.hiddenCount = rowIndex + entryIndex
             window.preparedRowCount = rows.count - rowIndex
             return window
@@ -259,7 +276,7 @@ struct CompanionTimelineWindow: Equatable, Sendable {
 
     /// Build newest rows first, stopping before parsing Markdown for hidden history. A whole reply still crosses
     /// the window edge intact. `hiddenCount` here counts omitted rows (only its nonzero state is presented).
-    init(rows: [CompanionTimelineRow], limit: Int, retaining entryID: String? = nil) {
+    init(rows: [CompanionTimelineRow], limit: Int, retaining entryID: String? = nil, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) {
         self = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
             var remaining = rows.count
             var groups: [[CompanionTimelineEntry]] = []
@@ -270,7 +287,7 @@ struct CompanionTimelineWindow: Equatable, Sendable {
             }
             while remaining > 0 && (count < max(0, limit) || retainedRow.map { remaining > $0 } == true) {
                 remaining -= 1
-                let group = CompanionTimelineEntry.entries(for: [rows[remaining]])
+                let group = CompanionTimelineEntry.entries(for: [rows[remaining]], deferred: deferred, intent: intent)
                 groups.append(group); count += group.count
             }
             var window = CompanionTimelineWindow([], limit: 0)

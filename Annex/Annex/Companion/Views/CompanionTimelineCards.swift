@@ -50,7 +50,7 @@ struct CompanionMessageView: View, Equatable {
                             .accessibilityIdentifier("companion-subagent-\(message.id)")
                     }
                     richText
-                    if message.isStreaming && slice?.isLast != false { ProgressView().controlSize(.small).accessibilityLabel("Responding") }
+                    if (message.isStreaming || slice?.awaitingUpdate == true) && slice?.isLast != false { ProgressView().controlSize(.small).accessibilityLabel("Responding") }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             case .system:
