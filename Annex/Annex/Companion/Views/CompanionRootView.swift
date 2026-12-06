@@ -275,7 +275,9 @@ struct CompanionRootView: View {
     }
 
     private func rootActions<Content: View>(_ content: Content) -> some View {
-        let dispatcher: (@MainActor (String) -> Void)? = navigation.dispatcherDesktops.isEmpty ? nil : { hostID in openDispatcherFromHeader(hostID) }
+        let dispatcher: (@MainActor (String) -> Void)?
+        if navigation.dispatcherDesktops.isEmpty { dispatcher = nil }
+        else { dispatcher = { @MainActor (hostID: String) in openDispatcherFromHeader(hostID) } }
         let settings = CompanionAgentSettingsAction(canOpen: { [store] in store.canEditSettings($0) },
             open: { settingsTarget = $0 }, openDetails: { detailsTarget = $0 })
         let wake = CompanionAgentWakeAction(choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
