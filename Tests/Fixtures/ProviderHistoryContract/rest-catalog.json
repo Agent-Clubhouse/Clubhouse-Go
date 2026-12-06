@@ -1,0 +1,367 @@
+{
+  "agents": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/projects/proj_app/agents"
+    },
+    "response": {
+      "body": [
+        {
+          "access": "ask",
+          "branch": "planner/standby",
+          "color": "indigo",
+          "detailedStatus": {
+            "message": "Needs permission",
+            "state": "needs_permission",
+            "timestamp": 1800000000000
+          },
+          "emoji": "🦊",
+          "executionMode": "chat",
+          "freeAgentMode": false,
+          "hasSession": true,
+          "icon": "durable_chat.png",
+          "id": "durable_chat",
+          "kind": "durable",
+          "lastActivityAt": 1790845200000,
+          "model": "opus",
+          "name": "planner",
+          "orchestration": {
+            "access": "same",
+            "accessLevels": [
+              "same",
+              "standard",
+              "auto",
+              "bypass"
+            ],
+            "autoHelpers": null,
+            "autoHelpersEffective": false,
+            "connectToDispatcher": true,
+            "control": "hands-off",
+            "controls": [
+              "hands-off",
+              "ask-before-start",
+              "ask-everything"
+            ],
+            "crossProjectHelpers": false,
+            "maxHelpers": 3,
+            "maxHelpersCap": 20,
+            "mcpEnabled": true,
+            "orchestrate": true,
+            "sources": {
+              "access": "default",
+              "autoHelpers": "default",
+              "connectToDispatcher": "default",
+              "control": "default",
+              "crossProjectHelpers": "default",
+              "maxHelpers": "agent",
+              "orchestrate": "agent"
+            }
+          },
+          "orchestrator": "claude-code",
+          "projectId": "proj_app",
+          "sessionHistory": "supported",
+          "status": "running"
+        },
+        {
+          "access": "ask",
+          "branch": null,
+          "color": "teal",
+          "detailedStatus": {
+            "message": "Needs permission",
+            "state": "needs_permission",
+            "timestamp": 1800000000000
+          },
+          "emoji": null,
+          "executionMode": "chat",
+          "freeAgentMode": false,
+          "hasSession": true,
+          "icon": null,
+          "id": "durable_basic",
+          "kind": "durable",
+          "lastActivityAt": 1790931600000,
+          "model": null,
+          "name": "reviewer",
+          "orchestration": {
+            "access": "same",
+            "accessLevels": [
+              "same",
+              "standard",
+              "auto",
+              "bypass"
+            ],
+            "autoHelpers": null,
+            "autoHelpersEffective": false,
+            "connectToDispatcher": false,
+            "control": "hands-off",
+            "controls": [
+              "hands-off",
+              "ask-before-start",
+              "ask-everything"
+            ],
+            "crossProjectHelpers": false,
+            "maxHelpers": 5,
+            "maxHelpersCap": 20,
+            "mcpEnabled": true,
+            "orchestrate": false,
+            "sources": {
+              "access": "default",
+              "autoHelpers": "default",
+              "connectToDispatcher": "default",
+              "control": "default",
+              "crossProjectHelpers": "default",
+              "maxHelpers": "default",
+              "orchestrate": "default"
+            }
+          },
+          "orchestrator": "codex-cli",
+          "projectId": "proj_app",
+          "sessionHistory": "supported",
+          "status": "running"
+        },
+        {
+          "access": "ask",
+          "branch": "brave-otter/standby",
+          "color": "amber",
+          "detailedStatus": null,
+          "emoji": null,
+          "executionMode": null,
+          "freeAgentMode": false,
+          "hasSession": true,
+          "icon": null,
+          "id": "durable_sleepy",
+          "kind": "durable",
+          "lastActivityAt": 1791018000000,
+          "model": null,
+          "name": "brave-otter",
+          "orchestration": {
+            "access": "same",
+            "accessLevels": [
+              "same",
+              "standard",
+              "auto",
+              "bypass"
+            ],
+            "autoHelpers": null,
+            "autoHelpersEffective": false,
+            "connectToDispatcher": false,
+            "control": "hands-off",
+            "controls": [
+              "hands-off",
+              "ask-before-start",
+              "ask-everything"
+            ],
+            "crossProjectHelpers": false,
+            "maxHelpers": 5,
+            "maxHelpersCap": 20,
+            "mcpEnabled": true,
+            "orchestrate": false,
+            "sources": {
+              "access": "default",
+              "autoHelpers": "default",
+              "connectToDispatcher": "default",
+              "control": "default",
+              "crossProjectHelpers": "default",
+              "maxHelpers": "default",
+              "orchestrate": "default"
+            }
+          },
+          "orchestrator": null,
+          "projectId": "proj_app",
+          "status": "sleeping"
+        },
+        {
+          "access": "ask",
+          "branch": null,
+          "color": "rose",
+          "detailedStatus": null,
+          "emoji": null,
+          "executionMode": "pty",
+          "freeAgentMode": false,
+          "hasSession": false,
+          "icon": null,
+          "id": "durable_term",
+          "kind": "durable",
+          "lastActivityAt": 1791104400000,
+          "model": null,
+          "name": "shell-runner",
+          "orchestration": {
+            "access": "same",
+            "accessLevels": [
+              "same",
+              "standard",
+              "auto",
+              "bypass"
+            ],
+            "autoHelpers": null,
+            "autoHelpersEffective": false,
+            "connectToDispatcher": false,
+            "control": "hands-off",
+            "controls": [
+              "hands-off",
+              "ask-before-start",
+              "ask-everything"
+            ],
+            "crossProjectHelpers": false,
+            "maxHelpers": 5,
+            "maxHelpersCap": 20,
+            "mcpEnabled": true,
+            "orchestrate": false,
+            "sources": {
+              "access": "default",
+              "autoHelpers": "default",
+              "connectToDispatcher": "default",
+              "control": "default",
+              "crossProjectHelpers": "default",
+              "maxHelpers": "default",
+              "orchestrate": "default"
+            }
+          },
+          "orchestrator": "claude-code",
+          "projectId": "proj_app",
+          "sessionHistory": "supported",
+          "status": "running"
+        },
+        {
+          "access": "ask",
+          "branch": null,
+          "color": "cyan",
+          "detailedStatus": null,
+          "emoji": null,
+          "executionMode": null,
+          "freeAgentMode": false,
+          "hasSession": false,
+          "icon": null,
+          "id": "durable_fresh",
+          "kind": "durable",
+          "lastActivityAt": 1791190800000,
+          "model": null,
+          "name": "fresh",
+          "orchestration": {
+            "access": "same",
+            "accessLevels": [
+              "same",
+              "standard",
+              "auto",
+              "bypass"
+            ],
+            "autoHelpers": null,
+            "autoHelpersEffective": false,
+            "connectToDispatcher": false,
+            "control": "hands-off",
+            "controls": [
+              "hands-off",
+              "ask-before-start",
+              "ask-everything"
+            ],
+            "crossProjectHelpers": false,
+            "maxHelpers": 5,
+            "maxHelpersCap": 20,
+            "mcpEnabled": true,
+            "orchestrate": false,
+            "sources": {
+              "access": "default",
+              "autoHelpers": "default",
+              "connectToDispatcher": "default",
+              "control": "default",
+              "crossProjectHelpers": "default",
+              "maxHelpers": "default",
+              "orchestrate": "default"
+            }
+          },
+          "orchestrator": null,
+          "projectId": "proj_app",
+          "status": "creating"
+        },
+        {
+          "access": "ask",
+          "branch": null,
+          "color": "violet",
+          "detailedStatus": null,
+          "emoji": null,
+          "executionMode": null,
+          "freeAgentMode": false,
+          "hasSession": false,
+          "icon": null,
+          "id": "durable_docs",
+          "kind": "durable",
+          "lastActivityAt": 1791277200000,
+          "model": null,
+          "name": "Docs",
+          "orchestration": {
+            "access": "same",
+            "accessLevels": [
+              "same",
+              "standard",
+              "auto",
+              "bypass"
+            ],
+            "autoHelpers": null,
+            "autoHelpersEffective": false,
+            "connectToDispatcher": false,
+            "control": "hands-off",
+            "controls": [
+              "hands-off",
+              "ask-before-start",
+              "ask-everything"
+            ],
+            "crossProjectHelpers": false,
+            "maxHelpers": 5,
+            "maxHelpersCap": 20,
+            "mcpEnabled": true,
+            "orchestrate": false,
+            "sources": {
+              "access": "default",
+              "autoHelpers": "default",
+              "connectToDispatcher": "default",
+              "control": "default",
+              "crossProjectHelpers": "default",
+              "maxHelpers": "default",
+              "orchestrate": "default"
+            }
+          },
+          "orchestrator": null,
+          "parentAgentId": "durable_chat",
+          "projectId": "proj_app",
+          "status": "sleeping"
+        }
+      ],
+      "status": 200
+    }
+  },
+  "projects": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/projects"
+    },
+    "response": {
+      "body": [
+        {
+          "color": "indigo",
+          "displayName": "App",
+          "icon": "proj_app.png",
+          "id": "proj_app",
+          "name": "app",
+          "path": "/work/app"
+        },
+        {
+          "id": "proj_docs",
+          "name": "docs",
+          "path": "/work/docs"
+        }
+      ],
+      "status": 200
+    }
+  },
+  "unknownProject": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v1/projects/missing/agents"
+    },
+    "response": {
+      "body": {
+        "error": "project_not_found"
+      },
+      "status": 404
+    }
+  }
+}

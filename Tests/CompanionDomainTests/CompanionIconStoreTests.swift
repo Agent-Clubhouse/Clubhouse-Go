@@ -275,25 +275,30 @@ import Testing
         let icons = CompanionIconStore(directory: root)
         let harness = try await LiveServiceHarness.start(iconStore: icons)
         defer { harness.stop() }
-        let png = try Self.png()
+        let image = try CompanionIconRefsTests.fixture("icon-images.json")["images"].arrayValue[0]
+        let bytes = try #require(Data(base64Encoded: image["base64"]!.string!))
+        let version = try #require(image["version"]?.string)
+        await icons.setFetcher(for: LiveServiceHarness.hostID) { _, _ in
+            .init(status: 200, contentType: "image/png", data: bytes, version: version)
+        }
         await harness.transport.emit(harness.snapshotEvent([
-            "projectIcons": .object(["project": .string("data:image/png;base64," + png.base64EncodedString())]),
-            "agentIcons": .object(["agent": .string("data:image/png;base64," + png.base64EncodedString())])
+            "iconRefs": .object(["projects": .object(["project": image]), "agents": .object(["agent": image])])
         ]))
         try await harness.waitUntil { harness.host?.projects.first?.agents.first?.icon != nil }
         let reference = try #require(harness.host?.projects.first?.agents.first?.icon)
+        #expect(await icons.image(for: reference, points: 32) != nil)
         await harness.transport.emit(.connection(.suspended))
         try await harness.waitUntil { harness.host?.connection == .offline }
         #expect(await icons.image(for: reference, points: 32) != nil)
         // A complete snapshot with no icons removes the appearance, even after a REST refresh.
-        await harness.transport.emit(harness.snapshotEvent([:]))
+        await harness.transport.emit(harness.snapshotEvent(["iconRefs": .object(["agents": .object([:]), "projects": .object([:])])]))
         try await harness.waitUntil { harness.host?.projects.first?.agents.first?.icon == nil }
         try await harness.refreshCatalog()
         #expect(harness.host?.projects.first?.icon == nil)
         #expect(harness.host?.projects.first?.agents.first?.icon == nil)
         await harness.transport.emit(harness.snapshotEvent([
-            "agentIcons": .object(["agent": .string("data:image/png;base64,AQID")]),
-            "projectIcons": .object(["project": .string("data:image/png;base64,AQID")])
+            "iconRefs": .object(["agents": .object(["agent": .object(["version": .string("invalid")])]),
+                                  "projects": .object(["project": .object(["version": .string("invalid")])])])
         ]))
         try await harness.loadSession()
         let history = try await harness.service.history(for: harness.target)
@@ -302,34 +307,6 @@ import Testing
         #expect(harness.host?.projects.first?.agents.first?.icon == nil)
     }
 
-    @MainActor @Test func aLargeInlineSnapshotRetainsOnlySmallReferences() async throws {
-        let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
-        let store = CompanionIconStore(directory: root)
-        let png = try Self.png() + Data(repeating: 0, count: 256 * 1024)
-        let url = "data:image/png;base64," + png.base64EncodedString()
-        let maps = Dictionary(uniqueKeysWithValues: (0..<40).map { ("agent-\($0)", AnnexJSON.string(url)) })
-        #expect(url.utf8.count * maps.count > 10 * 1024 * 1024)
-        let catalog = await CompanionIconCatalog.inline(projects: nil, agents: .object(maps), host: "desktop", store: store)
-        #expect(catalog.agents.count == 40)
-        let retained = String(reflecting: catalog)
-        #expect(retained.utf8.count < 32 * 1024)
-        #expect(!retained.contains("base64") && !retained.contains(url))
-        let again = await CompanionIconCatalog.inline(projects: nil, agents: .object(maps), host: "desktop", store: store)
-        #expect(catalog == again)
-        let removed = await CompanionIconCatalog.inline(projects: nil, agents: nil, host: "desktop", store: store)
-        #expect(removed.agents.isEmpty)
-
-        let harness = try await LiveServiceHarness.start(iconStore: store)
-        defer { harness.stop() }
-        var snapshotIcons = maps; snapshotIcons["agent"] = .string(url)
-        await harness.transport.emit(harness.snapshotEvent(["agentIcons": .object(snapshotIcons)]))
-        try await harness.waitUntil { harness.host?.projects.first?.agents.first?.icon != nil }
-        let liveCatalog = try #require(Mirror(reflecting: harness.service).children.first { $0.label == "iconCatalog" })
-        let liveRetained = String(reflecting: liveCatalog.value)
-        #expect(liveRetained.utf8.count < 32 * 1024)
-        #expect(!liveRetained.contains("base64") && !liveRetained.contains(url))
-        #expect(!String(reflecting: harness.host).contains("base64"))
-    }
 
     private func wait(_ condition: () async -> Bool) async throws {
         for _ in 0..<1000 { if await condition() { return }; try await Task.sleep(for: .milliseconds(2)) }

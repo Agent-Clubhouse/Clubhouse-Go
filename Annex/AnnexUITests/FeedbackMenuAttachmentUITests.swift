@@ -10,8 +10,9 @@ import XCTest
         XCTAssertTrue(scrollTo(send, in: app, maxSwipes: 6))
         send.tap()
         XCTAssertTrue(app.navigationBars["Send feedback"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.images["framebriar-attachment"].waitForExistence(timeout: 5),
+        XCTAssertTrue(app.descendants(matching: .any)["framebriar-attachment"].waitForExistence(timeout: 5),
                       "Settings retains the pre-sheet screenshot for review")
+        XCTAssertEqual(app.descendants(matching: .any)["framebriar-attachment"].elementType, .button)
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.navigationBars["Send feedback"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
@@ -40,7 +41,7 @@ import XCTest
         waitAndTap(actions, until: app.buttons["Send feedback"], timeout: 5, attempts: 1)
         app.buttons["Send feedback"].tap()
         XCTAssertTrue(app.navigationBars["Send feedback"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.images["framebriar-attachment"].waitForExistence(timeout: 5),
+        XCTAssertTrue(app.descendants(matching: .any)["framebriar-attachment"].waitForExistence(timeout: 5),
                       "The composed toolbar must freeze the chat before its menu opens")
         XCTAssertFalse(app.buttons["Add screenshot"].exists)
         app.buttons["Cancel"].tap()

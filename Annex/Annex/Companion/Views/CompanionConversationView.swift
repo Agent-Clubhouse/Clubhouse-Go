@@ -38,6 +38,7 @@ struct CompanionConversationView: View, Equatable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionOpenAgent) private var openAgent
+    @Environment(\.companionOpenDispatcher) private var openDispatcher
     @Environment(\.companionAgentSettings) private var agentSettings
     @Environment(\.companionSendFeedback) private var sendFeedback
 
@@ -136,7 +137,7 @@ struct CompanionConversationView: View, Equatable {
                 Text("A provider action is awaiting confirmation. Open Agent settings to check its result.")
                     .font(.subheadline).padding(.horizontal)
             }
-            if store.sleepRequests.contains(target), !(agent.isDispatcher && store.host(for: target)?.dispatcher?.mcpOff != nil) {
+            if store.sleepRequests.contains(target) {
                 HStack {
                     CompanionSleepAction(store: store, target: target)
                 }
@@ -208,10 +209,12 @@ struct CompanionConversationView: View, Equatable {
             if showsActions {
                 // A semantic reservation avoids the native Back/blank-item AX snapshot stall on iOS 26.
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Header alignment", systemImage: "circle") {}
+                    HStack(spacing: 0) {
+                        headerLeadingControl
+                        Spacer(minLength: 0)
+                    }
                         .frame(width: headerLeadingReservation, height: 44)
-                        .hidden()
-                        // Keep measurement outside the hidden content so UIKit lays out the measuring UIView.
+                        // Keep measurement outside the content, including the hidden alignment fallback.
                         .background {
                             CompanionToolbarIdentityCenter { frame, width in
                                 recordHeaderSide(frame, barWidth: width, leading: true)
@@ -219,7 +222,6 @@ struct CompanionConversationView: View, Equatable {
                                 observeHeader(.leading, frame, barWidth: width, availableWidth: available.size.width)
                             }
                         }
-                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
                 .sharedBackgroundVisibility(.hidden)
                 // Identity and actions draw their own palette cards, independently of native bar glass.
@@ -384,6 +386,28 @@ struct CompanionConversationView: View, Equatable {
         }
     }
 
+    @ViewBuilder private var headerLeadingControl: some View {
+        if let openDispatcher, !agent.isDispatcher, !store.isDispatcher(target) {
+            Button { openDispatcher(target.hostID) } label: {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .companionToolbarSecondary()
+            .companionFloatingSurface(Circle(), interactive: true)
+            .accessibilityLabel("Dispatcher")
+            .accessibilityHint("Opens your Dispatcher conversation")
+            .accessibilityIdentifier("companion-chat-dispatcher")
+        } else {
+            Button("Header alignment", systemImage: "circle") {}
+                .frame(width: 44, height: 44)
+                .hidden()
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+
     /// How far the identity's name pill hangs below the navigation bar, at most.
     private static let headerPillClearance: CGFloat = 8
 
@@ -391,8 +415,7 @@ struct CompanionConversationView: View, Equatable {
 
     private var headerAccessibilityLabel: String {
         [agent.displayName, contextName, agent.status.label, headerActivityDetails,
-         (agent.displayedChatAccess?.label
-          ?? (agent.freeAgentMode ? CompanionFreeAgentMode.title : nil)).map { "Access: \($0)" }]
+         agent.displayedChatAccess.map { "Access: \($0.label)" }]
             .compactMap { $0 }.joined(separator: ", ")
     }
 

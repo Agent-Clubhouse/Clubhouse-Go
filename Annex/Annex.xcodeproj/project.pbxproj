@@ -21,6 +21,7 @@
 				Transport/AnnexClientIdentity.swift,
 				Transport/AnnexCommands.swift,
                 Transport/AnnexAppUpdate.swift,
+                Transport/AnnexAgentBuffer.swift,
                 Transport/AnnexZIPListing.swift,
                 Transport/AnnexFullEvent.swift,
                 Transport/AnnexFullEventIO.swift,

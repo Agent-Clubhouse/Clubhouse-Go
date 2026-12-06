@@ -9,7 +9,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
     var ownerID = UUID()
     func makeCoordinator() -> Coordinator { Coordinator(ownerID: ownerID, stopped: stopped) }
     func makeUIView(context: Context) -> WKWebView { Self.makeWebView(coordinator: context.coordinator) }
-    static func makeWebView(coordinator: Coordinator) -> WKWebView {
+    static func makeWebView(coordinator: Coordinator, documentHandler: (any WKURLSchemeHandler)? = nil) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -22,7 +22,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController = WKUserContentController()
         configuration.userContentController.addUserScript(.init(source: CompanionHTMLPreviewPolicy.disableRealtime, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        configuration.setURLSchemeHandler(coordinator.document, forURLScheme: CompanionHTMLPreviewPolicy.scheme)
+        configuration.setURLSchemeHandler(documentHandler ?? coordinator.document, forURLScheme: CompanionHTMLPreviewPolicy.scheme)
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = coordinator; view.uiDelegate = coordinator
         view.allowsLinkPreview = false
@@ -88,6 +88,12 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         var retired = false
         var watchdog: Task<Void, Never>?
         var heartbeat: Task<Void, Never>?
+        var setupWatchdog: Task<Void, Never>?
+        var awaitingCommit = false
+        var hasCommitted = false
+        var pendingProbe: UUID?
+        var currentNavigation: WKNavigation?
+        static let setupWatchdogSeconds: Double = 15
         var ruleIdentifiers: [String] = []
         private var appliedRules: [WKContentRuleList] = []
         typealias RuleCompiler = @MainActor (String, String) async throws -> WKContentRuleList?
@@ -116,8 +122,15 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
             }
             current = source; self.remote = permitsRemote
             generation = UUID(); let generation = generation
-            watchdog?.cancel(); heartbeat?.cancel()
-            armWatchdog()
+            // The old document still executes until the replacement commits. Preserve its
+            // pending probe and original deadline across any number of setup generations.
+            heartbeat?.cancel(); heartbeat = nil
+            currentNavigation = nil
+            document.url = nil; document.data = nil; document.served = false
+            awaitingCommit = true
+            armSetupWatchdog()
+            // A reused view can still be executing its old document during isolation setup.
+            if hasCommitted { ping() }
             Task { [weak self] in
                 guard let self, let webView = self.webView else { return }
                 do {
@@ -136,37 +149,67 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
                     self.appliedRules = [rules]
                     self.document.url = url; self.document.data = data; self.document.csp = CompanionHTMLPreviewPolicy.csp(remote: permitsRemote); self.document.served = false
                     self.allowedInitial = url
-                    self.armWatchdog()
-                    webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+                    self.currentNavigation = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
                 } catch { guard !self.retired, self.generation == generation else { return }; self.stop("HTML isolation could not be configured. Source remains available.") }
             }
         }
-        func armWatchdog() {
+        func armSetupWatchdog() {
+            setupWatchdog?.cancel()
+            let generation = generation
+            let deadline = ContinuousClock.now.advanced(by: .seconds(Self.setupWatchdogSeconds))
+            setupWatchdog = Task { [weak self] in
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard let self, !Task.isCancelled, !self.retired, self.generation == generation, self.awaitingCommit else { return }
+                self.stop("Page stopped: HTML preview setup did not complete within 15 seconds. Source remains available.")
+            }
+        }
+        func armWatchdog(probe: UUID) {
             watchdog?.cancel()
             let deadline = ContinuousClock.now.advanced(by: .seconds(CompanionHTMLPreviewPolicy.watchdogSeconds))
             watchdog = Task { [weak self] in
                 do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-                self?.stop("Page stopped: the HTML preview did not respond within 5 seconds. Source remains available.")
+                guard let self, !Task.isCancelled, !self.retired, self.pendingProbe == probe else { return }
+                self.stop("Page stopped: the HTML preview did not respond within 5 seconds. Source remains available.")
             }
         }
         func ping() {
-            guard !retired, let webView else { return }
-            let generation = generation
-            heartbeat?.cancel()
-            // Keep the existing deadline while waiting for a response. Starting a ping
-            // must not extend the five-second budget since the last confirmed response.
+            guard !retired, hasCommitted, pendingProbe == nil, let webView else { return }
+            let probe = UUID(); pendingProbe = probe
+            heartbeat?.cancel(); heartbeat = nil
+            // Only an actual outstanding probe has a response deadline. A delayed idle
+            // poll is not evidence that the WebContent process failed to respond.
+            armWatchdog(probe: probe)
+            // Probe identity belongs to the executing document, not the requested source.
+            // Commit/retire invalidate it before any late response can affect a new document.
             webView.evaluateJavaScript("globalThis.__clubhousePreviewRealtimeDisabled === true") { [weak self] result, error in
-                guard let self, !self.retired, self.generation == generation else { return }
+                guard let self, !self.retired, self.pendingProbe == probe else { return }
                 guard error == nil, result as? Bool == true else { self.stop("HTML isolation checks failed. Source remains available."); return }
-                self.armWatchdog()
+                self.pendingProbe = nil
+                self.watchdog?.cancel(); self.watchdog = nil
                 self.heartbeat = Task { [weak self] in
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                     self?.ping()
                 }
             }
         }
-        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { ping() }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ping() }
+        private func isCurrent(_ navigation: WKNavigation?, in webView: WKWebView) -> Bool {
+            if let currentNavigation { return navigation === currentNavigation }
+            // Native hosted probes load the admitted document directly without update().
+            return document.url != nil && webView.url == document.url
+        }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            guard !retired, isCurrent(navigation, in: webView) else { return }
+            awaitingCommit = false; hasCommitted = true
+            setupWatchdog?.cancel(); setupWatchdog = nil
+            pendingProbe = nil; watchdog?.cancel(); watchdog = nil
+            heartbeat?.cancel(); heartbeat = nil
+            ping()
+        }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard !retired, isCurrent(navigation, in: webView) else { return }
+            if !hasCommitted { self.webView(webView, didCommit: navigation) }
+            else { ping() }
+        }
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { stop("Page stopped: WebKit ended this preview. Source remains available.") }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { stop("This HTML preview couldn't load in isolation. Source remains available.") }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -199,7 +242,9 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         func stop(_ reason: String) { guard !retired else { return }; retire(); stopped(reason) }
         func retire() {
             guard !retired else { return }; retired = true
-            generation = UUID(); watchdog?.cancel(); heartbeat?.cancel()
+            generation = UUID(); watchdog?.cancel(); heartbeat?.cancel(); setupWatchdog?.cancel()
+            watchdog = nil; heartbeat = nil; setupWatchdog = nil
+            pendingProbe = nil; currentNavigation = nil; awaitingCommit = false; hasCommitted = false
             if admitted, Self.active === self { Self.active = nil }
             admitted = false
             allowedInitial = nil

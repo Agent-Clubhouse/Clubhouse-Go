@@ -248,11 +248,11 @@ struct CompanionIdentityTests {
                                                    id: "p", agents: [], icon: reference)
         #expect(project.name == "Website" && project.color == "teal" && project.emoji == "🌐" && project.icon == reference)
         var durable = agent("d")
-        CompanionLiveService.applyIdentity(.object(["color": .string("rose"), "freeAgentMode": .bool(true)]), icon: reference, to: &durable)
-        #expect(durable.color == "rose" && durable.freeAgentMode && durable.icon == reference)
+        CompanionLiveService.applyIdentity(.object(["color": .string("rose"), "access": .string("auto")]), icon: reference, to: &durable)
+        #expect(durable.color == "rose" && durable.access == .auto && durable.icon == reference)
         var quick = agent("q")
-        CompanionLiveService.applyIdentity(.object(["freeAgentMode": .bool(false)]), icon: nil, to: &quick)
-        #expect(!quick.freeAgentMode && quick.color == nil)
+        CompanionLiveService.applyIdentity(.object(["access": .string("ask")]), icon: nil, to: &quick)
+        #expect(quick.access == .ask && quick.color == nil)
     }
 }
 
