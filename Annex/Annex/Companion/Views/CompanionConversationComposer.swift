@@ -122,8 +122,8 @@ struct CompanionConversationComposer: View {
                         get: { store.wakeMessageChoices[target] }, set: { store.wakeMessageChoices[target] = $0 }))
                         .disabled(store.pendingCommands.contains(target))
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { CompanionWakeButtons(store: store, target: target, onGlass: true) }
-                        VStack(alignment: .leading, spacing: 8) { CompanionWakeButtons(store: store, target: target, onGlass: true) }
+                        HStack(spacing: 8) { CompanionWakeButtons(store: store, target: target) }
+                        VStack(alignment: .leading, spacing: 8) { CompanionWakeButtons(store: store, target: target) }
                     }
                 }
                 .padding(12)
