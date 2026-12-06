@@ -74,10 +74,13 @@ enum CompanionLinkTarget: Equatable, Sendable {
 extension CompanionContentReference {
     /// The desktop resolves a link as it would one in its own chat: spellings, `#heading`, symlinks and folders (`chatLinks` v1).
     /// A file is then read through `/content` at the desktop's real path; a folder comes back as its listing.
-    @MainActor static func open(link href: String, hostName: String, resolve: (String) async throws -> CompanionLinkTarget,
+    @MainActor static func open(link href: String, hostName: String, maximumFileBytes: Int? = nil, resolve: (String) async throws -> CompanionLinkTarget,
                                 load: (Self) async throws -> CompanionContent) async throws -> CompanionContent {
         switch try await resolve(href) {
-        case .file(let path, _, _, let size):
+        case .file(let path, let name, let kind, let size):
+            if let maximumFileBytes, let size, size > maximumFileBytes {
+                return .init(kind: kind, name: name, size: size, tooLarge: true, desktopPath: path)
+            }
             var content = try await load(.file(path))
             content.desktopPath = path
             if content.size == nil { content.size = size.flatMap { $0 >= 0 ? $0 : nil } }
@@ -87,7 +90,7 @@ extension CompanionContentReference {
         case .notAllowed: throw CompanionLinkError.notAllowed
         }
     }
-    static let linksNeedUpdate = "Update Clubhouse on your desktop to open links from your phone."
+    static let linksNeedUpdate = "Update Clubhouse on your computer to open links from your device."
 }
 
 /// The route's own answers for a link that doesn't open: named, without a retry that can't help.

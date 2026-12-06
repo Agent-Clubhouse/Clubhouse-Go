@@ -30,11 +30,21 @@ final class ShakeUITests: XCTestCase {
         if alert.waitForExistence(timeout: 1) { alert.buttons["Cancel"].tap() }
     }
 
+    /// Whether a capture is attached. On a small phone the image's row isn't built until the form scrolls to it.
+    private var attachmentExists: Bool {
+        let attachment = app.descendants(matching: .any)["framebriar-attachment"]
+        if !attachment.exists {
+            let start = app.collectionViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -200)))
+        }
+        return attachment.waitForExistence(timeout: 2)
+    }
+
     func testHomeOpensTheComposerOnceWithACapture() {
         launch("--callback")
         shake()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.images["framebriar-attachment"].exists, "The screen is attached for review")
+        XCTAssertTrue(attachmentExists, "The screen is attached for review")
         XCTAssertFalse(app.staticTexts["framebriar-result-title"].exists, "Opening never sends")
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["open-sheet"].waitForExistence(timeout: 5))
@@ -66,6 +76,8 @@ final class ShakeUITests: XCTestCase {
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["open-sheet"].waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 0.7)
+        // The harness's last row, which a small phone doesn't build until it's scrolled to.
+        if !app.staticTexts["composer-state"].exists { app.swipeUp() }
         print("SHAKE-RESULT after-close composer-state=\(app.staticTexts["composer-state"].label)")
         Thread.sleep(forTimeInterval: cooldown)
         shake()
@@ -157,7 +169,7 @@ final class ShakeUITests: XCTestCase {
         XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 1))
         shake()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.images["framebriar-attachment"].exists)
+        XCTAssertTrue(attachmentExists)
     }
 
     func testAHostResponderStillGetsItsMotionEndedAndTheComposerStillOpens() {
@@ -195,7 +207,11 @@ final class ShakeUITests: XCTestCase {
         launch("--callback", "--no-capture")
         shake()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.images["framebriar-attachment"].exists)
+        // Rows on both sides of the image's place are built, so its absence means something on a small phone.
+        let start = app.collectionViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
+        for _ in 0..<6 where !app.buttons["What this means"].exists { start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -80))) }
+        XCTAssertTrue(app.buttons["Add screenshot"].exists && app.buttons["What this means"].exists, "The rows either side of the image's place")
+        XCTAssertFalse(app.descendants(matching: .any)["framebriar-attachment"].exists)
     }
 }
 

@@ -19,7 +19,7 @@ struct CompanionZIPListingView: View {
                 ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented).accessibilityIdentifier("companion-zip-sort")
             if listing.truncated {
-                Text("Partial listing: \(listing.entries.count) of \(listing.entryCount) entries. Open the archive on your desktop for the rest.")
+                Text("Partial listing: \(listing.entries.count) of \(listing.entryCount) entries. Open the archive on your computer for the rest.")
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("companion-zip-truncated")
             }
             ScrollView {

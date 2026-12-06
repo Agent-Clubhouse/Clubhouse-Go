@@ -14,6 +14,23 @@ extension XCUIApplication {
 /// condition (one or two slow lookups) still runs on every remaining iteration after it holds. Use these loops instead.
 @MainActor
 class ReliableUITestCase: XCTestCase {
+    /// Full-screen Dispatcher has an explicit return control; tab navigation starts after it closes.
+    func closeCompanionDispatcherIfPresented(in app: XCUIApplication) {
+        let close = app.buttons["companion-dispatcher-close"]
+        if close.exists { waitAndTap(close, untilGone: close) }
+    }
+
+    func selectCompanionRootTab(_ title: String, in app: XCUIApplication) {
+        let dispatcher = title == "Dispatch" || title == "Dispatcher"
+        if dispatcher && app.buttons["companion-dispatcher-close"].exists { return }
+        closeCompanionDispatcherIfPresented(in: app)
+        let button = dispatcher ? app.buttons["companion-dispatcher-launch"]
+            : app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        button.tap()
+    }
+
     /// Steps fail with a message once a test runs this close to its execution time allowance. A test killed by the
     /// allowance restarts the runner and is not retried, so it should fail first.
     private static let allowanceMargin: TimeInterval = 30
@@ -151,6 +168,26 @@ class ReliableUITestCase: XCTestCase {
     func rowContentBottom(in app: XCUIApplication) -> CGFloat {
         let tabBar = app.tabBars.firstMatch
         return (tabBar.exists ? tabBar.frame.minY : app.frame.maxY) - 12
+    }
+
+    /// A hittable List row can still sit partly under navigation or the tab bar.
+    /// Finish bounded native travel before a caller checks or touches the whole row.
+    @discardableResult
+    func scrollToWholeRow(_ row: XCUIElement, in app: XCUIApplication, maxPans: Int = 6,
+                          file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        for _ in 0..<maxPans {
+            checkTimeLeft("fully revealing \(row)", file: file, line: line)
+            let top = app.navigationBars.firstMatch.frame.maxY + 12
+            let bottom = rowContentBottom(in: app)
+            let frame = row.frame
+            if row.exists && row.isHittable && frame.minY >= top && frame.maxY <= bottom { return true }
+            let distance = frame.minY < top ? min(120, max(24, top - frame.minY)) : -min(120, max(24, frame.maxY - bottom))
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)))
+        }
+        return row.exists && row.isHittable
+            && row.frame.minY >= app.navigationBars.firstMatch.frame.maxY + 12
+            && row.frame.maxY <= rowContentBottom(in: app)
     }
 
     /// These pushed fixture chats hide their tab bar. The navigation bar starts

@@ -25,13 +25,16 @@ struct CompanionDispatcherLaunchSheet: View {
             List { content }
                 .navigationTitle("Message Dispatcher")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { cancelButton } }
+                .companionSheetChrome(kind: .readOnly, size: .compact, onDismiss: {
+                    CompanionUIActions.record(.cancel, on: .dispatcher)
+                    dismiss()
+                })
         }
     }
     @ViewBuilder private var content: some View {
         if desktops.isEmpty {
             ContentUnavailableView("No Dispatcher available", systemImage: "point.3.connected.trianglepath.dotted",
-                description: Text("Pair a desktop and enable its Dispatcher in Clubhouse, then try again."))
+                description: Text("Pair a computer and enable its Dispatcher in Clubhouse, then try again."))
                 .listRowBackground(Color.clear)
                 .accessibilityIdentifier("dispatcher-launch-unavailable")
                 .accessibilityValue(diagnostics ?? "")
@@ -52,11 +55,5 @@ struct CompanionDispatcherLaunchSheet: View {
         }
         .accessibilityLabel(desktop.accessibilityLabel)
         .accessibilityIdentifier("dispatcher-launch-choose-" + desktop.id)
-    }
-    private var cancelButton: some View {
-        Button("Cancel", systemImage: "xmark") {
-            CompanionUIActions.record(.cancel, on: .dispatcher)
-            dismiss()
-        }
     }
 }

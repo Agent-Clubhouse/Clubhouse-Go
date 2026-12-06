@@ -90,10 +90,10 @@ import UIKit
         // A single real tap in blank transcript space, with no rescue tap.
         transcriptPoint(app).tap()
         assertDismissed(app, draft: "Keep my Dispatcher draft")
-        XCTAssertTrue(tab(app, "Home").isHittable)
-        tab(app, "Home").tap()
+        XCTAssertTrue(app.buttons["companion-dispatcher-close"].isHittable)
+        selectCompanionRootTab("Home", in: app)
         XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 5))
-        tab(app, "Dispatch").tap()
+        selectCompanionRootTab("Dispatcher", in: app)
         XCTAssertTrue(app.navigationBars["Dispatcher"].waitForExistence(timeout: 5))
         assertDismissed(app, draft: "Keep my Dispatcher draft")
 
@@ -114,8 +114,8 @@ import UIKit
         let start = transcriptPoint(app)
         start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
         assertDismissed(app, draft: "Keep my Dispatcher draft")
-        XCTAssertTrue(tab(app, "Home").isHittable)
-        screenshot(app, "Dispatcher draft kept and tabs reachable")
+        XCTAssertTrue(app.buttons["companion-dispatcher-close"].isHittable)
+        screenshot(app, "Dispatcher draft kept and Close reachable")
     }
     func testEmptyDispatcherCanDismissAndReturnHome() { dispatcher(["--companion-preview-empty-chat"]) }
     func testShortDispatcherCanDismissAndReturnHome() { dispatcher([]) }
@@ -245,7 +245,8 @@ import UIKit
             assertMinimumTarget(control, control.identifier)
             XCTAssertLessThanOrEqual(pixelAligned(composer.frame.maxY), pixelAligned(control.frame.minY), "The editor sits above its action row")
         }
-        XCTAssertGreaterThanOrEqual(composer.frame.width, app.frame.width * 0.7, "The draft keeps the full text row with every control visible")
+        XCTAssertGreaterThanOrEqual(composer.frame.width, (app.frame.width - attach.frame.width - 8) * 0.7,
+                                    "The draft keeps the available text row beside the external image control")
         XCTAssertLessThanOrEqual(pixelAligned(interrupt.frame.maxX), pixelAligned(send.frame.minX))
         XCTAssertLessThanOrEqual(pixelAligned(send.frame.minX - interrupt.frame.maxX), 16, "Interrupt sits beside Send")
         XCTAssertLessThanOrEqual(pixelAligned(send.frame.maxX), pixelAligned(dismiss.frame.minX))

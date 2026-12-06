@@ -108,8 +108,8 @@ import Testing
         #expect(unknown.emptySystemImage == "arrow.triangle.2.circlepath")
         let unpaired = CompanionAttentionAvailability(hosts: [])
         #expect(unpaired.unavailableHosts.isEmpty)
-        #expect(unpaired.emptyTitle == "No desktops paired")
-        #expect(unpaired.emptyDetail == "Pair a desktop to see what needs you.")
+        #expect(unpaired.emptyTitle == "No computers paired")
+        #expect(unpaired.emptyDetail == "Pair a computer to see what needs you.")
         #expect(unpaired.emptySystemImage == "desktopcomputer")
     }
 

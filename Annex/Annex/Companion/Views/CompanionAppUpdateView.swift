@@ -41,7 +41,7 @@ struct CompanionAppUpdateLink: View {
             NavigationLink {
                 CompanionAppUpdateView(store: store, hostID: host.id)
             } label: {
-                let title = host.appUpdate.map { CompanionAppUpdateText.indicator($0, desktop: host.name) } ?? "Desktop updates on \(host.name)"
+                let title = host.appUpdate.map { CompanionAppUpdateText.indicator($0, desktop: host.name) } ?? "Computer updates on \(host.name)"
                 if settingsRow {
                     CompanionSettingsRowLabel(title, symbol: "arrow.down.circle", tone: .info)
                 } else { Label(title, systemImage: "arrow.down.circle") }
@@ -58,7 +58,7 @@ struct CompanionAppUpdateLink: View {
                 CompanionAppUpdateCheckAction(store: store, host: host)
             }
         } else if host.canUpdateApp {
-            Text(host.appUpdateError ?? "Desktop update status is not available yet.")
+            Text(host.appUpdateError ?? "Computer update status is not available yet.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -86,7 +86,7 @@ struct CompanionAppUpdateView: View {
                             Text("Restart will be available when the download finishes.")
                         }
                         if update.state == .none {
-                            if !host.canCheckAppUpdate { Text("Check for updates on the desktop.") }
+                            if !host.canCheckAppUpdate { Text("Check for updates on the computer.") }
                         }
                         CompanionAppUpdateCheckAction(store: store, host: host)
                         if let reason = update.reason { Text(reason) }
@@ -99,7 +99,7 @@ struct CompanionAppUpdateView: View {
                             }
 
                             if request.state == .pendingApproval && host.appUpdateApproval == nil {
-                                ProgressView("Waiting for the desktop's interruption review…")
+                                ProgressView("Waiting for the computer's interruption review…")
                             }
                             if request.canCancel && host.appUpdateApproval == nil {
                                 Button("Cancel update request", role: .destructive) {
@@ -120,7 +120,7 @@ struct CompanionAppUpdateView: View {
                                 .accessibilityIdentifier("app-update-request")
                                 .disabled(!host.connection.canOperate || store.appUpdateInFlight.contains(hostID))
                             } else {
-                                Text("Requesting a restart needs the Dispatcher on and available. You can also use the desktop update banner.")
+                                Text("Requesting a restart needs the Dispatcher on and available. You can also use the computer update banner.")
                                 if let dispatcher = host.dispatcher, !dispatcher.enabled {
                                     if let blocker = dispatcher.turnOnBlocker { Text(blocker) }
                                     else {
@@ -155,10 +155,10 @@ struct CompanionAppUpdateView: View {
                 }
                 if !host.connection.canOperate { Text(host.connection.detail) }
             } else {
-                Text("This desktop does not offer updates from your phone.")
+                Text("This computer does not offer updates from your device.")
             }
         }
         .companionTelemetryScreen(.desktopUpdate)
-        .navigationTitle("Desktop update")
+        .navigationTitle("Computer update")
     }
 }

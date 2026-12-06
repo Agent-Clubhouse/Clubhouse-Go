@@ -567,12 +567,12 @@ public final class Telemetry: @unchecked Sendable {
                     } else { reject(items); requeueLocked(rest); armLocked(now()) }
                     return false
                 case 429:
-                    let header = reply?.headers["retry-after"].flatMap(Double.init)
+                    let header = Telemetry.parseRetryAfter(reply?.headers["retry-after"], now: now())
                     requeueLocked(items + rest)
-                    backoffLocked(min(TelemetryLimits.maxRetryAfter, header.map { max(0, $0) } ?? TelemetryLimits.flushInterval)); return false
+                    backoffLocked(header.map { min(TelemetryLimits.maxRetryAfter, max(TelemetryLimits.minRetryAfter, $0)) } ?? TelemetryLimits.flushInterval); return false
                 case 0, 408, 500...:
                     requeueLocked(items + rest)
-                    let header = reply?.headers["retry-after"].flatMap(Double.init)
+                    let header = Telemetry.parseRetryAfter(reply?.headers["retry-after"], now: now())
                     backoffLocked(min(TelemetryLimits.maxRetryAfter, max(exponentialDelay(), header ?? 0))); return false
                 default:
                     reject(items); return nil // 400 and other 4xx: never retry
@@ -591,6 +591,76 @@ public final class Telemetry: @unchecked Sendable {
     }
     private func signal(of payload: Payload) -> Signal {
         switch payload { case .span: .traces; case .log: .logs; case .metric: .metrics }
+    }
+
+    private static let retryMonths: [String: Int] = [
+        "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
+        "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12
+    ]
+    private static let imfDateRegex = try! NSRegularExpression(pattern: "^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\\d{4}) (\\d{2}):(\\d{2}):(\\d{2}) GMT$")
+    private static let rfc850DateRegex = try! NSRegularExpression(pattern: "^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\\d{2}) (\\d{2}):(\\d{2}):(\\d{2}) GMT$")
+    private static let asctimeDateRegex = try! NSRegularExpression(pattern: "^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( \\d|\\d{2}) (\\d{2}):(\\d{2}):(\\d{2}) (\\d{4})$")
+    private static let deltaSecondsRegex = try! NSRegularExpression(pattern: "^\\d+(?:\\.\\d+)?$")
+
+    /// Parses RFC 9110 Retry-After (delta-seconds or strict UTC HTTP-date) into bounded seconds, or nil if absent/invalid.
+    static func parseRetryAfter(_ raw: String?, now: Date) -> TimeInterval? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let ns = trimmed as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        if deltaSecondsRegex.firstMatch(in: trimmed, range: range) != nil {
+            guard let seconds = Double(trimmed), seconds.isFinite, seconds < TelemetryLimits.maxRetryAfter else {
+                return TelemetryLimits.maxRetryAfter
+            }
+            return seconds
+        }
+        guard let date = parseHttpDateUTC(trimmed, ns: ns, range: range, now: now) else { return nil }
+        return min(TelemetryLimits.maxRetryAfter, max(0, date.timeIntervalSince(now)))
+    }
+
+    private static func parseHttpDateUTC(_ trimmed: String, ns: NSString, range: NSRange, now: Date) -> Date? {
+        let year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        if let m = imfDateRegex.firstMatch(in: trimmed, range: range),
+           let d = Int(ns.substring(with: m.range(at: 1))),
+           let mo = retryMonths[ns.substring(with: m.range(at: 2))],
+           let y = Int(ns.substring(with: m.range(at: 3))),
+           let h = Int(ns.substring(with: m.range(at: 4))),
+           let mi = Int(ns.substring(with: m.range(at: 5))),
+           let s = Int(ns.substring(with: m.range(at: 6))) {
+            year = y; month = mo; day = d; hour = h; minute = mi; second = s
+        } else if let m = rfc850DateRegex.firstMatch(in: trimmed, range: range),
+                  let d = Int(ns.substring(with: m.range(at: 1))),
+                  let mo = retryMonths[ns.substring(with: m.range(at: 2))],
+                  let yy = Int(ns.substring(with: m.range(at: 3))),
+                  let h = Int(ns.substring(with: m.range(at: 4))),
+                  let mi = Int(ns.substring(with: m.range(at: 5))),
+                  let s = Int(ns.substring(with: m.range(at: 6))) {
+            let nowYear = utcCal.component(.year, from: now)
+            var y = (nowYear / 100) * 100 + yy
+            if y - nowYear > 50 { y -= 100 } else if nowYear - y > 50 { y += 100 }
+            year = y; month = mo; day = d; hour = h; minute = mi; second = s
+        } else if let m = asctimeDateRegex.firstMatch(in: trimmed, range: range),
+                  let mo = retryMonths[ns.substring(with: m.range(at: 1))],
+                  let d = Int(ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)),
+                  let h = Int(ns.substring(with: m.range(at: 3))),
+                  let mi = Int(ns.substring(with: m.range(at: 4))),
+                  let s = Int(ns.substring(with: m.range(at: 5))),
+                  let y = Int(ns.substring(with: m.range(at: 6))) {
+            year = y; month = mo; day = d; hour = h; minute = mi; second = s
+        } else { return nil }
+        guard hour <= 23, minute <= 59, second <= 59, day >= 1, day <= 31 else { return nil }
+        var comps = DateComponents()
+        comps.calendar = utcCal; comps.timeZone = utcCal.timeZone
+        comps.year = year; comps.month = month; comps.day = day
+        comps.hour = hour; comps.minute = minute; comps.second = second
+        guard let date = utcCal.date(from: comps) else { return nil }
+        let check = utcCal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        guard check.year == year, check.month == month, check.day == day,
+              check.hour == hour, check.minute == minute, check.second == second else { return nil }
+        return date
     }
     private func reject(_ items: [Item]) { dropped += items.count; for item in items { item.entry?.state = .rejected } }
     private func requeueLocked(_ items: [Item]) {

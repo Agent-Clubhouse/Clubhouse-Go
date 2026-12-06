@@ -71,7 +71,7 @@ private struct Desktop {
         #expect(preferences.pairingAlias.count == 128)
         let (blankSystem, _) = try makePreferences(system: "")
         blankSystem.deviceName = ""
-        #expect(blankSystem.pairingAlias == "iPhone")
+        #expect(blankSystem.pairingAlias == "Device")
     }
 
     @Test func savingKeepsTheNameUsedToPair() throws {

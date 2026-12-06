@@ -178,9 +178,9 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
     @ViewBuilder private func avatar(_ desktop: CompanionDispatcherDesktop, size: CGFloat) -> some View {
         if let agent = agent(desktop) { CompanionAgentAvatar(agent: agent, size: size).accessibilityHidden(true) }
         else {
-            Text(String(desktop.displayName.prefix(1))).font(.system(size: size * 0.45, weight: .semibold))
-                .foregroundStyle(Color(palette.onTint)).frame(width: size, height: size)
-                .background(Color(palette.tint), in: Circle()).accessibilityHidden(true)
+            CompanionIdentityFace(name: desktop.displayName, color: desktop.color,
+                                  emoji: desktop.emoji, icon: desktop.icon, size: size, cachedOnly: true)
+                .accessibilityHidden(true)
         }
     }
 }
@@ -217,8 +217,8 @@ struct CompanionDispatcherPreviewReports: View {
             Button("Resume turn") { report(status: .working) }.accessibilityIdentifier("dispatcher-preview-resume-turn")
           }
           HStack {
-            Button("Disconnect desktop") { report(connection: .offline) }.accessibilityIdentifier("dispatcher-preview-disconnect")
-            Button("Reconnect desktop") { report(connection: .connected) }.accessibilityIdentifier("dispatcher-preview-reconnect")
+            Button("Disconnect computer") { report(connection: .offline) }.accessibilityIdentifier("dispatcher-preview-disconnect")
+            Button("Reconnect computer") { report(connection: .connected) }.accessibilityIdentifier("dispatcher-preview-reconnect")
             Button("Report Dispatcher off") { report(enabled: false) }.accessibilityIdentifier("dispatcher-preview-off")
           }
           HStack {

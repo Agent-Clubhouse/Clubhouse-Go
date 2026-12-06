@@ -53,14 +53,13 @@ import Testing
         #expect(Set(caps.grantRequests?.answers ?? []) == Set(AnnexCommand.GrantAnswer.allCases.map(\.rawValue)))
         #expect(caps.supportsAgentCreate && caps.supportsAgentSettings && caps.supportsModelSwitch && caps.supportsLevelSwitch)
         #expect(caps.supportsManagedCreate && caps.managedCreate?.version == 1 && caps.createOptions?.version == 1)
-        #expect(caps.supportsPersistentApprovals && caps.supportsFreeAgentMode && caps.supportsHelperRequests)
+        #expect(caps.supportsPersistentApprovals && caps.supportsHelperRequests)
         #expect(caps.supportsFinishedQuickAgents && caps.supportsProjectState && caps.supportsTerminal && caps.supportsAgentState)
         #expect(caps.supportsLinkedProjectState && caps.linkedProjectState?.version == 1)
         #expect(caps.supportsSlashCommands && caps.slashCommands?.version == 1)
         #expect(caps.supportsChatLinks && caps.chatLinks?.version == 1 && caps.chatLinks?.path == "/api/v1/mobile/agents/{agentId}/link?href={href}")
         #expect(caps.supportsOrchestration && caps.orchestration?.version == 1)
         #expect(caps.supportsAccess && caps.access?.version == 1)
-        #expect(caps.supportsProviderControl)
         #expect(caps.supportsProviderApplyV2 && caps.supportsProviderStartV2)
         #expect(caps.supportsShellReattach && caps.shellReattach?.graceSeconds == 300)
         #expect(caps.attachments == .init(imageTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"], maxImageBytes: 3_932_160, maxCount: 10))
@@ -96,7 +95,10 @@ import Testing
                 let request = try #require(item["request"])
                 // Personas and Clubhouse Mode were retired (Clubhouse #2901). The desktop still accepts `persona: null` as a
                 // no-op for older phones, but this phone never sends either field.
-                if Self.retiredUpdateFields.contains(where: { request[$0] != nil }) { continue }
+                if request["freeAgentMode"] != nil || Self.retiredUpdateFields.contains(where: { request[$0] != nil }) { continue }
+                // These compatibility recordings are for older phones. Current v2
+                // provider envelopes are pinned by ProviderControlV2CommandTests.
+                if ["agent.providerPreview", "agent.providerChange"].contains(type), request["contractVersion"] != .integer(2) { continue }
                 guard let kind = Self.kind(from: request) else { Issue.record("No phone command for \(type) \(item["name"]?.string ?? "")"); continue }
                 let command = AnnexCommand(commandID: try #require(request["commandId"]?.string), epoch: try #require(request["epoch"]?.string), kind: kind)
                 var expected = request
@@ -277,17 +279,17 @@ import Testing
         case "agent.stop": return s("agentId").map { .stop(agentID: $0, waitForStopped: b("waitForStopped")) }
         case "agent.providerPreview":
             guard let agent = s("agentId"), let provider = s("provider") else { return nil }
-            return .providerPreview(agentID: agent, provider: provider)
+            return .providerPreviewV2(agentID: agent, provider: provider, selection: .init())
         case "agent.providerChange":
             guard let agent = s("agentId"), let provider = s("provider"), let expectedState = s("expectedState") else { return nil }
-            return .providerChange(agentID: agent, provider: provider, expectedState: expectedState)
+            return .providerChangeV2(agentID: agent, provider: provider, selection: .init(), expectedState: expectedState)
         case "agent.spawn":
             guard let p = s("projectId"), let prompt = s("prompt") else { return nil }
             return .spawn(projectID: p, prompt: prompt, model: s("model"), orchestrator: s("orchestrator"))
         case "agent.create":
             guard let p = s("projectId"), let name = s("name"), let color = s("color") else { return nil }
             return .create(.init(projectID: p, name: name, color: color, orchestrator: s("orchestrator"), model: s("model"),
-                                 freeAgentMode: b("freeAgentMode"), useWorktree: b("useWorktree"), mcpIDs: strings("mcpIds"),
+                                 useWorktree: b("useWorktree"), mcpIDs: strings("mcpIds"),
                                  branchName: s("branchName"), branchFrom: s("branchFrom"), folderName: s("folderName"),
                                  orchestration: orchestration(r["orchestration"]), access: s("access"),
                                  managedSelection: b("managed") == true ? (b("blank") == true ? .blank : s("templateId").map(AnnexAgentCreate.ManagedSelection.template)) : (b("managed") == false ? .plain : nil)))
@@ -303,7 +305,7 @@ import Testing
             return .update(.init(agentID: a, name: s("name"), color: s("color"), emoji: clearable("emoji"), orchestrator: s("orchestrator"), model: s("model"),
                                  contextWindow: clearable("contextWindow"),
                                  runtime: s("runtime").flatMap(AnnexAgentUpdate.Runtime.init(rawValue:)),
-                                 freeAgentMode: b("freeAgentMode"), idleSleep: idle,
+                                 idleSleep: idle,
                                  orchestration: orchestration(r["orchestration"]), access: s("access")))
         case "project.setPinned": return s("projectId").flatMap { p in b("pinned").map { .setProjectPinned(projectID: p, pinned: $0) } }
         case "project.setInactive": return s("projectId").flatMap { p in b("inactive").map { .setProjectInactive(projectID: p, inactive: $0) } }
@@ -362,15 +364,15 @@ import Testing
             .question(agentID: "a", sessionID: "s", requestID: "r", answers: ["q": .array([.string("x")])]),
             .start(agentID: "a", message: "m", resume: true, expectedProvider: "o", expectedSessionID: "native"),
             .stop(agentID: "a", waitForStopped: true),
-            .providerPreview(agentID: "a", provider: "o"),
-            .providerChange(agentID: "a", provider: "o", expectedState: "opaque"),
+            .providerPreviewV2(agentID: "a", provider: "o", selection: .init()),
+            .providerChangeV2(agentID: "a", provider: "o", selection: .init(), expectedState: "opaque"),
             .spawn(projectID: "p", prompt: "p", model: "m", orchestrator: "o"),
-            .create(.init(projectID: "p", name: "n", color: "c", orchestrator: "o", model: "m", freeAgentMode: true, useWorktree: true,
+            .create(.init(projectID: "p", name: "n", color: "c", orchestrator: "o", model: "m", useWorktree: true,
                           mcpIDs: ["x"], branchName: "b", branchFrom: "main", folderName: "f", orchestration: .init(orchestrate: .set(true)))),
             .create(.init(projectID: "p", name: "n", color: "c", orchestrator: "o", model: "default", managedSelection: .blank)),
             .create(.init(projectID: "p", name: "n", color: "c", orchestrator: "o", model: "default", managedSelection: .template("t"))),
             .update(.init(agentID: "a", name: "n", color: "c", emoji: .clear, orchestrator: "o", model: "m", contextWindow: .clear, runtime: .chat,
-                          freeAgentMode: true, idleSleep: .minutes(30), orchestration: .init(maxHelpers: .clear))),
+                          idleSleep: .minutes(30), orchestration: .init(maxHelpers: .clear))),
             .setProjectPinned(projectID: "p", pinned: true),
             .setProjectInactive(projectID: "p", inactive: true),
             .dismissFinishedQuick(projectID: "p", agentID: "a"),

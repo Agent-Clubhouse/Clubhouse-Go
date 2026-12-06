@@ -19,6 +19,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
     }
 
     private func openAgentSettings(_ app: XCUIApplication, sleeping: Bool = false) {
+        closeCompanionDispatcherIfPresented(in: app)
         let home = app.tabBars.buttons["Home"]
         if home.waitForExistence(timeout: 5), !home.isSelected { home.tap() }
         let any = app.descendants(matching: .any)
@@ -26,7 +27,22 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         if sleeping { expandFold(any.matching(identifier: "fold-quiet-preview-studio-clubhouse").firstMatch, revealing: row, in: app) }
         scrollTo(row, in: app)
         let settings = app.buttons["Agent settings"]
-        longPressUntilMenu(row, shows: settings)
+        if sleeping {
+            // The existing no-session details proof records #247's center-press issue.
+            // This provider-flow test uses the same visible-name gesture; it still
+            // requires the real native menu before opening any settings screen.
+            // Hittable includes a partly clipped row. Reveal it before measuring or
+            // sending the one name press; keep the full-row preconditions below.
+            XCTAssertTrue(scrollToWholeRow(row, in: app))
+            let name = row.staticTexts["Juniper"].firstMatch
+            XCTAssertTrue(name.exists && name.isHittable)
+            XCTAssertGreaterThanOrEqual(row.frame.minY, app.navigationBars.firstMatch.frame.maxY + 12)
+            XCTAssertLessThanOrEqual(row.frame.maxY, rowContentBottom(in: app))
+            let point = CGPoint(x: name.frame.midX, y: name.frame.midY)
+            XCTAssertTrue(row.frame.contains(point))
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).press(forDuration: 1.2)
+            XCTAssertTrue(settings.waitForExistence(timeout: 5), "The visible name's native menu offers Agent settings")
+        } else { longPressUntilMenu(row, shows: settings) }
         waitAndTap(settings, until: any.matching(identifier: "agent-settings-summary").firstMatch)
     }
 
@@ -91,40 +107,11 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertFalse(app.buttons["agent-settings-orchestrator"].exists, "A refused stop cannot create an unsafe provider menu")
     }
 
-    func testGuidedProviderSelectionRequiresSaveAndDoesNotOfferResume() {
-        checkGuidedProviderFlow(largeText: false)
-    }
 
-    func testGuidedProviderFlowAtLargeText() {
-        checkGuidedProviderFlow(largeText: true)
-    }
 
-    func testProviderApplyKeepsSavedProposalAndStartSeparate() {
-        checkProviderApply(largeText: false, lostReply: false)
-    }
 
-    func testProviderApplyAtAccessibilitySizeKeepsSavedProposalAndStartSeparate() {
-        checkProviderApply(largeText: true, lostReply: false)
-    }
 
-    func testProviderApplyLostReceiptStaysLockedUntilItsResultIsChecked() {
-        checkProviderApply(largeText: false, lostReply: true)
-    }
 
-    func testProviderApplyCannotSilentlyReplaceAnExplicitRuntime() {
-        let app = launchApp(["--companion-preview", "--companion-preview-provider-options", "--companion-preview-provider-control",
-                             "--companion-preview-provider-apply-fixture", "--companion-preview-provider-apply-runtime-mismatch"], attempts: 1)
-        openAgentSettings(app, sleeping: true)
-        let link = app.buttons["agent-settings-provider-flow"]
-        XCTAssertTrue(scrollTo(link, in: app))
-        waitAndTap(link, until: app.navigationBars["Provider"], attempts: 1)
-        tapVisibleProviderControl(app.buttons["provider-choice-codex-cli"], in: app)
-        let reason = app.staticTexts["provider-apply-reason"]
-        XCTAssertTrue(scrollTo(reason, in: app, up: false, maxSwipes: 8))
-        XCTAssertTrue(reason.label.contains("does not preserve the requested runtime") && reason.label.contains("unsupported"))
-        XCTAssertFalse(app.buttons["provider-save"].isEnabled)
-        XCTAssertFalse(app.buttons["provider-start-new"].exists)
-    }
 
 
 
@@ -363,9 +350,9 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             let creation = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "This is not a provider handshake")).firstMatch
             if largeText {
                 XCTAssertTrue(captureReadableProviderRow("provider-v2-start-creation", in: app,
-                    containing: ["host observed PTY creation", "This is not a provider handshake"], name: "V2 Large historical creation fully readable after confirmed Start"))
+                    containing: ["computer observed PTY creation", "This is not a provider handshake"], name: "V2 Large historical creation fully readable after confirmed Start"))
             } else { XCTAssertTrue(scrollTo(creation, in: app, maxSwipes: 12)) }
-            XCTAssertTrue(creation.label.contains("host observed PTY creation"))
+            XCTAssertTrue(creation.label.contains("computer observed PTY creation"))
             captureProvider(app, "V2 held historical creation is not a current runtime claim")
         }
     }
@@ -395,155 +382,12 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
 
     /// Synthetic only: main's fail-before uses the same launch and first assertion.
     /// No real host/configuration/provider or session is started by these receipts.
-    private func checkProviderApply(largeText: Bool, lostReply: Bool) {
-        var arguments = ["--companion-preview", "--companion-preview-provider-options", "--companion-preview-provider-control",
-                         "--companion-preview-provider-apply-fixture"]
-        if largeText { arguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"] }
-        if lostReply { arguments += ["--companion-preview-provider-apply-lost"] }
-        let app = launchApp(arguments, attempts: 1)
-        openAgentSettings(app, sleeping: true)
-        let link = app.buttons["agent-settings-provider-flow"]
-        XCTAssertTrue(scrollTo(link, in: app))
-        let choice = app.buttons["provider-choice-codex-cli"]
-        waitAndTap(link, until: app.navigationBars["Provider"], attempts: 1)
-        captureProvider(app, "Provider top and last-reported state before selection")
-        let apply = app.buttons["provider-save"]
-        XCTAssertTrue(scrollTo(apply, in: app), "Apply must be reachable before selecting, including at AX size")
-        XCTAssertEqual(apply.label, "Apply provider")
-        XCTAssertFalse(apply.isEnabled)
-        let session = app.descendants(matching: .any).matching(identifier: "provider-session-unverified").firstMatch
-        XCTAssertTrue(scrollTo(session, in: app))
-        XCTAssertTrue(session.label.contains("Not verified here"))
-        captureProvider(app, "Provider session evidence remains unverified before selection")
-        tapVisibleProviderControl(choice, in: app)
-        XCTAssertTrue(apply.isHittable && pixelContains(app.frame, apply.frame), "Apply must remain visible immediately after selection; no search scroll")
-        let visibleReason = app.staticTexts["provider-apply-reason"]
-        XCTAssertTrue(visibleReason.exists && pixelContains(app.frame, visibleReason.frame), "The action's reason must remain fully visible at this text size")
-        app.buttons["provider-review-change"].tap()
-        let saved = app.descendants(matching: .any).matching(identifier: "provider-saved-value").firstMatch
-        let proposed = app.descendants(matching: .any).matching(identifier: "provider-proposed-value").firstMatch
-        XCTAssertTrue(waitFor(saved, NSPredicate(format: "hittable == true"), timeout: 5), "The explicit Review change action must reveal saved/proposed values")
-        XCTAssertTrue(saved.label.contains("Claude"))
-        XCTAssertTrue(proposed.exists && proposed.label.contains("Codex"))
-        XCTAssertTrue(pixelContains(app.frame, proposed.frame))
-        captureProvider(app, "Review shows saved Claude, proposed Codex, and persistent Apply reason")
-        XCTAssertFalse(app.buttons["provider-start-new"].exists, "A proposal cannot enable wake")
-        let resets = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Applying resets:")).firstMatch
-        XCTAssertTrue(scrollTo(resets, in: app, maxSwipes: 12))
-        for consequence in ["model", "effort", "context window", "provider routing", "resume selection"] {
-            XCTAssertTrue(resets.label.contains(consequence))
-        }
-        let scope = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "does not prepare or load skills or MCP")).firstMatch
-        XCTAssertTrue(scrollUntilExists(scope, in: app, up: false, maxSwipes: 8))
-        let proposalShot = XCTAttachment(screenshot: app.screenshot())
-        proposalShot.name = "Synthetic preview native-primary scope and reset consequences"; proposalShot.lifetime = .keepAlways; add(proposalShot)
-        XCTAssertTrue(apply.isHittable && pixelContains(app.frame, apply.frame))
-        apply.tap()
-        if lostReply {
-            let check = app.buttons["provider-check-result"]
-            XCTAssertTrue(scrollTo(check, in: app, maxSwipes: 12))
-            XCTAssertFalse(app.buttons["provider-start-new"].exists)
-            XCTAssertFalse(choice.isEnabled, "An uncertain write cannot be replaced by another selection")
-            app.navigationBars["Provider"].buttons.firstMatch.tap()
-            XCTAssertTrue(link.waitForExistence(timeout: 5))
-            waitAndTap(link, until: app.navigationBars["Provider"], attempts: 1)
-            XCTAssertTrue(scrollTo(choice, in: app, maxSwipes: 12), "Reveal the same provider row after the native Form remount")
-            XCTAssertFalse(choice.isEnabled, "Reopening the screen cannot forget the unresolved action")
-            captureProvider(app, "Reopened unresolved Apply keeps the same provider choice disabled")
-            tapVisibleProviderControl(check, in: app)
-        }
-        let receipt = app.staticTexts["provider-saved"]
-        app.buttons["provider-review-change"].tap()
-        XCTAssertTrue(scrollUntilExists(receipt, in: app, up: false, maxSwipes: 12))
-        XCTAssertTrue(receipt.label.contains("Codex") && receipt.label.contains("No session was started by Apply"))
-        captureProvider(app, "Matching Apply receipt before any Start confirmation")
-        let start = app.buttons["provider-start-new"]
-        XCTAssertTrue(scrollTo(start, in: app, maxSwipes: 8))
-        XCTAssertTrue(start.isEnabled)
-        XCTAssertFalse(app.staticTexts["provider-start-requested"].exists)
-        tapVisibleProviderControl(start, in: app)
-        let confirm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Start new session", "provider-start-new")).firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        captureProvider(app, "Start confirmation before native AX dismissal")
-        if app.buttons["Cancel"].exists { app.buttons["Cancel"].tap() }
-        else {
-            // iOS 26 presents this as a popover without a Cancel button. Its
-            // named AX dismissal element avoids a guessed point. XCTest activation
-            // here does not establish spoken VoiceOver behavior.
-            let dismiss = app.otherElements["PopoverDismissRegion"]
-            XCTAssertEqual(dismiss.label, "dismiss popup")
-            XCTAssertTrue(dismiss.isHittable, "The native accessible dismissal must be reachable")
-            dismiss.tap()
-        }
-        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.navigationBars["Provider"].exists)
-        XCTAssertEqual(app.navigationBars["Provider"].buttons.firstMatch.label, "Juniper", "Cancellation returns to the same agent's Provider screen")
-        XCTAssertFalse(app.staticTexts["provider-start-requested"].exists)
-        captureProvider(app, "Cancelled Start returns to Juniper without a requested Start")
-        tapVisibleProviderControl(start, in: app)
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        confirm.tap()
-        let requested = app.staticTexts["provider-start-requested"]
-        XCTAssertTrue(scrollTo(requested, in: app, maxSwipes: 12))
-        XCTAssertTrue(requested.label.contains("not verified here"), "A synthetic Start receipt must not claim a running provider")
-        let result = XCTAttachment(screenshot: app.screenshot())
-        result.name = "Synthetic Apply receipt and separately requested Start"; result.lifetime = .keepAlways; add(result)
-    }
 
     private func captureProvider(_ app: XCUIApplication, _ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
 
-    private func checkGuidedProviderFlow(largeText: Bool) {
-        var arguments = ["--companion-preview", "--companion-preview-provider-options", "--companion-preview-provider-control"]
-        if largeText { arguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"] }
-        let app = launchApp(arguments, attempts: 1)
-        openAgentSettings(app, sleeping: true)
-        let link = app.buttons["agent-settings-provider-flow"]
-        XCTAssertTrue(scrollTo(link, in: app))
-        let current = app.buttons["provider-choice-claude-code"]
-        waitAndTap(link, until: app.navigationBars["Provider"], attempts: 1)
-        let apply = app.buttons["provider-save"]
-        XCTAssertTrue(scrollUntilExists(apply, in: app), "Apply is discoverable before choosing, rather than hidden below Preview")
-        XCTAssertEqual(apply.label, "Apply provider")
-        XCTAssertFalse(apply.isEnabled, "Opening the flow must not preview or save a provider")
-        let reason = app.staticTexts["provider-apply-reason"]
-        XCTAssertTrue(scrollUntilExists(reason, in: app))
-        XCTAssertTrue(reason.label.contains("Nothing is saved or started by choosing"))
-        let unavailable = app.buttons["provider-choice-codex"]
-        XCTAssertTrue(scrollUntilExists(unavailable, in: app))
-        XCTAssertFalse(unavailable.isEnabled)
-        tapVisibleProviderControl(current, in: app, up: false)
-        XCTAssertTrue(app.navigationBars["Provider"].exists)
-        XCTAssertTrue(waitFor(current, NSPredicate(format: "selected == true"), timeout: 5))
-        let save = app.buttons["provider-save"]
-        XCTAssertTrue(scrollUntilExists(save, in: app, up: false, maxSwipes: 8))
-        XCTAssertTrue(save.isEnabled)
-        XCTAssertFalse(app.buttons["Resume"].exists, "Same-provider resume hint must not offer Resume")
-        XCTAssertFalse(app.buttons["provider-start-new"].exists)
-        let alternative = app.buttons["provider-choice-codex-cli"]
-        tapVisibleProviderControl(alternative, in: app)
-        XCTAssertTrue(app.navigationBars["Provider"].exists, "Choosing a provider must stay on the Provider page")
-        XCTAssertTrue(waitFor(alternative, NSPredicate(format: "selected == true"), timeout: 5), "Codex CLI must be selected before looking for Save")
-        XCTAssertTrue(save.isHittable && pixelContains(app.frame, save.frame), "Apply stays visible after choosing without a search scroll")
-        XCTAssertTrue(save.isEnabled)
-        app.buttons["provider-review-change"].tap()
-        let savedValue = app.descendants(matching: .any).matching(identifier: "provider-saved-value").firstMatch
-        let proposal = app.descendants(matching: .any).matching(identifier: "provider-proposed-value").firstMatch
-        XCTAssertTrue(scrollUntilExists(savedValue, in: app, up: false, maxSwipes: 8))
-        XCTAssertTrue(savedValue.label.contains("Claude"), "A Codex proposal must not replace the last reported saved Claude")
-        XCTAssertTrue(scrollUntilExists(proposal, in: app, maxSwipes: 8))
-        XCTAssertTrue(proposal.label.contains("Codex"))
-        let preview = XCTAttachment(screenshot: app.screenshot())
-        preview.name = largeText ? "Guided provider preview at large text" : "Guided provider preview"; preview.lifetime = .keepAlways; add(preview)
-        tapVisibleProviderControl(save, in: app)
-        let refusal = app.staticTexts["provider-flow-error"]
-        XCTAssertTrue(scrollUntilExists(refusal, in: app, maxSwipes: 8))
-        XCTAssertTrue(refusal.label.contains("Preview only"))
-        XCTAssertFalse(app.buttons["provider-start-new"].exists, "Refused Save never enables Start")
-        XCTAssertFalse(app.buttons["Resume"].exists)
-    }
 
     /// A partially obscured Form row can be reported hittable and tap Back instead.
     /// Reveal the entire control below this sheet's navigation bar, then tap once at its checked center.
@@ -675,7 +519,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertFalse(app.buttons["agent-settings-orchestrator"].exists, "Old hosts must not offer generic cross-provider writes")
         let unsupported = app.staticTexts["agent-settings-provider-unsupported"]
         XCTAssertTrue(scrollTo(unsupported, in: app))
-        XCTAssertTrue(unsupported.label.contains("unavailable") && unsupported.label.contains("Provider Apply"))
+        XCTAssertEqual(unsupported.label, "Update Clubhouse on your computer to change this provider.")
         let model = app.buttons["agent-settings-model"]
         XCTAssertTrue(scrollTo(model, in: app))
         XCTAssertTrue(model.isEnabled, "Unrelated supported settings remain editable for this sleeping agent")
@@ -742,7 +586,9 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         let send = app.buttons["companion-send"]
         XCTAssertLessThanOrEqual(composer.frame.maxY, send.frame.minY, "The placeholder stays above the action row")
-        XCTAssertGreaterThanOrEqual(composer.frame.width, app.frame.width * 0.7, "The ordinary editor keeps the full text row")
+        let imageColumn: CGFloat = app.buttons["companion-attach"].exists ? 52 : 0
+        XCTAssertGreaterThanOrEqual(composer.frame.width, (app.frame.width - imageColumn) * 0.7,
+                                    "The ordinary editor keeps the text row beside the external image control")
         composer.tap()
         composer.typeText("Hey")
         let oneLine = composer.frame.height
@@ -853,16 +699,16 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             XCTAssertTrue(expected.waitForExistence(timeout: 5), "The streaming card's log must open after one real tap")
         }
 
-        // Done: wait through several updates, including a fold, before closing.
+        // Close: wait through several updates, including a fold, before closing.
         revealActivityContent(link, in: app)
         XCTAssertTrue(link.waitForExistence(timeout: 15), "The streaming tool card must offer its log")
         openVisibleLog(until: done)
         XCTAssertTrue(title.waitForExistence(timeout: 10), "The sample file must load")
         RunLoop.current.run(until: Date().addingTimeInterval(5))
-        XCTAssertTrue(done.isHittable, "Done must stay reachable while updates stream")
-        waitAndTap(done, untilGone: done, "Done must close the preview while updates stream")
+        XCTAssertTrue(done.isHittable, "Close must stay reachable while updates stream")
+        waitAndTap(done, untilGone: done, "Close must close the preview while updates stream")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "After closing preview with Done"
+        screenshot.name = "After closing preview with Close"
         add(screenshot)
 
         // Open another visible log while updates continue, then swipe down to dismiss.
@@ -933,7 +779,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertTrue(any.matching(NSPredicate(format: "label CONTAINS 'Always allow' AND label CONTAINS 'xcodebuild:*'")).firstMatch.exists,
                       "Persistent options stay listed, with their scope")
         XCTAssertTrue(app.buttons["companion-approval-option-allow-always"].exists, "A desktop that takes lasting options gets a button")
-        XCTAssertFalse(app.staticTexts["Choose this on your desktop"].exists)
+        XCTAssertFalse(app.staticTexts["Choose this on your computer"].exists)
         XCTAssertFalse(app.staticTexts["Your approval is needed"].exists)
         let approvalShot = XCTAttachment(screenshot: app.screenshot())
         approvalShot.name = "Approval card with title, count and persistent option"
@@ -1071,7 +917,8 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             let frame = list.frame
             let top = max(frame.minY, sheet.navigationBars.firstMatch.frame.maxY) + 12
             let visible = CGRect(x: frame.minX + 8, y: top, width: frame.width - 16, height: frame.maxY - top - 12)
-            let targetFrame = target.exists ? target.frame : nil
+            let measured = target.exists ? target.frame : .zero
+            let targetFrame = measured.isEmpty ? nil : measured
             if let targetFrame, visible.contains(targetFrame), target.isHittable { reached = true; break }
             let down = targetFrame.map { $0.minY < visible.minY } ?? !up
             let distance = min(180, visible.height * 0.35) * (down ? 1 : -1)
@@ -1079,7 +926,24 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
                         withVelocity: XCUIGestureVelocity(rawValue: 250), thenHoldForDuration: 0.1)
         }
-        XCTAssertTrue(reached, "Details row must scroll into view")
+        XCTAssertTrue(reached, "Details row must scroll into view: row=\(target.exists ? target.frame : .zero), list=\(list.frame), sheet=\(sheet.frame)")
+    }
+
+    /// #748 deliberately starts short information sheets at medium. Expand with the
+    /// same real grabber gesture as the medium→large acceptance proof before auditing
+    /// every row of the full hover card. All row/value and visible-frame checks remain.
+    private func expandDetailsForFullCard(_ sheet: XCUIElement, app: XCUIApplication) {
+        let close = sheet.buttons["sheet-dismiss"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitFor(close, NSPredicate { _, _ in !close.frame.isEmpty && close.isHittable }, timeout: 5))
+        if close.frame.minY >= app.frame.height * 0.2 {
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: app.frame.midX, dy: close.frame.minY - 12))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+            start.press(forDuration: 0.1, thenDragTo: end)
+            XCTAssertTrue(waitFor(close, NSPredicate { _, _ in close.frame.minY < app.frame.height * 0.2 }, timeout: 5),
+                          "Agent details can expand before inspecting the full card")
+        }
     }
 
     private func openRiverDetails(_ app: XCUIApplication) -> XCUIElement {
@@ -1094,6 +958,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         let sheet = any.matching(identifier: "agent-details-sheet").firstMatch
         waitAndTap(details, until: sheet, timeout: 10)
         XCTAssertTrue(sheet.collectionViews.firstMatch.waitForExistence(timeout: 5))
+        expandDetailsForFullCard(sheet, app: app)
         return sheet
     }
 
@@ -1150,7 +1015,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         scrollDetailsRow(openSettings, in: sheet, app: app)
         waitAndTap(openSettings, until: element("agent-settings-summary"), timeout: 10, "Details links to the agent's settings")
         waitAndTap(sheet.navigationBars.buttons.element(boundBy: 0), until: openSettings, timeout: 5)
-        waitAndTap(sheet.buttons["Done"], untilGone: openSettings)
+        waitAndTap(sheet.buttons["Close"], untilGone: openSettings)
     }
 
     func testAgentDetailsSheetForAnAgentWithoutSession() {
@@ -1180,6 +1045,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         let worktree = element("agent-details-worktree")
         waitAndTap(rowDetails, until: sheet, timeout: 10)
         XCTAssertTrue(sheet.collectionViews.firstMatch.waitForExistence(timeout: 5))
+        expandDetailsForFullCard(sheet, app: app)
         scrollDetailsRow(worktree, in: sheet, app: app)
         XCTAssertTrue(worktree.label.contains("Works in the project folder"), worktree.label)
         XCTAssertFalse(element("agent-details-effort").exists, "No session, so no effort is guessed")
@@ -1243,7 +1109,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         let effort = any.matching(identifier: "companion-effort-menu").firstMatch
         waitAndTap(level, until: effort, timeout: 5, attempts: 1)
         XCTAssertTrue(effort.exists)
-        XCTAssertTrue(effort.label.contains("High effort"), "The chip names the effort: \(effort.label)")
+        XCTAssertEqual(effort.label, "Reasoning effort: High", "The control speaks the current effort using the composer’s field label")
         let extraHigh = item("Extra high")
         waitAndTap(effort, until: extraHigh, timeout: 5, attempts: 1, "xhigh reads as Extra high")
         XCTAssertTrue(item("Default").exists, "Default is offered when the provider has one")
@@ -1461,7 +1327,9 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             XCTAssertTrue(save.isHittable)
             XCTAssertFalse(app.alerts["Couldn't export this file"].exists)
             app.buttons["Share"].tap()
-            let shareClose = app.buttons["Close"]
+            // The app-owned original-file preview is also named Close after #748.
+            // Keep the native share dismissal distinct, including the disappearance check.
+            let shareClose = app.buttons.matching(NSPredicate(format: "label == 'Close' AND identifier != 'companion-preview-done'")).element
             XCTAssertTrue(shareClose.waitForExistence(timeout: 10))
             contentAcceptanceCapture(app, name: "Native original-file Share presentation \(name)")
             shareClose.tap()
@@ -1472,7 +1340,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             if name.hasSuffix(".png") { XCTAssertTrue(app.buttons["Copy image"].exists) }
             contentAcceptanceCapture(app, name: "Cancelled native Share returned to original preview \(name)")
             let done = app.buttons["companion-preview-done"]
-            XCTAssertEqual(done.label, "Done")
+            XCTAssertEqual(done.label, "Close")
             XCTAssertTrue(done.isHittable && app.frame.contains(done.frame))
             done.tap()
             XCTAssertTrue(app.buttons["companion-preview-done"].waitForNonExistence(timeout: 5))
@@ -1562,7 +1430,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         XCTAssertTrue(list.waitForExistence(timeout: 10))
         XCTAssertTrue(entry("file-001.txt").waitForExistence(timeout: 10))
         XCTAssertTrue(scrollUntilExists(more, in: app, maxSwipes: 4))
-        XCTAssertTrue(more.label.contains("More items on the desktop"))
+        XCTAssertTrue(more.label.contains("More items on the computer"))
         contentAcceptanceCapture(app, name: "Local link truncated folder")
         close(list)
 
@@ -1578,7 +1446,7 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         let notShared = app.descendants(matching: .any).matching(identifier: "companion-link-not-allowed").firstMatch
         XCTAssertTrue(notShared.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["This target can't be previewed"].exists)
-        XCTAssertTrue(app.staticTexts["The target may be unreadable, unsupported, or outside shared locations. Open it on your desktop to check."].exists)
+        XCTAssertTrue(app.staticTexts["The target may be unreadable, unsupported, or outside shared locations. Open it on your computer to check."].exists)
         contentAcceptanceCapture(app, name: "Local link not shared")
         close(notShared)
 

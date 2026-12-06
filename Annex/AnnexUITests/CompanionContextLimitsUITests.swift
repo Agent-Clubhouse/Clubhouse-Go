@@ -56,7 +56,7 @@ import XCTest
             XCTAssertFalse(element(app, "plan-limits-preview-work-claude-code").exists)
             capture(app, "\(name) own provider windows")
             let footer = reveal("companion-context-plan-limits-footer", in: app)
-            XCTAssertEqual(footer.label, "Every desktop and provider: Settings › Plan limits.")
+            XCTAssertEqual(footer.label, "Every computer and provider: Settings › Plan limits.")
             dismiss(app)
             app.terminate()
         }

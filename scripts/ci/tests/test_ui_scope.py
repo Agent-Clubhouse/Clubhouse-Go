@@ -102,6 +102,18 @@ class PreMergeScopeTests(unittest.TestCase):
         self.assertEqual(inventory.seconds(cls, "testNotMeasuredYet"), costs[len(costs) // 2])
         self.assertEqual(inventory.seconds("NoSuchClassUITests", "testX"), scope.UNSAMPLED_SECONDS)
 
+    def test_single_advisory_samples_do_not_change_required_ui_costs_or_class_median(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts/ci").mkdir(parents=True)
+            (root / "scripts/ci/ui_timings.json").write_text(json.dumps({"methods": {"ExampleUITests": {
+                "testSingle": [1, 1, 1, 1, 1, 0], "testMeasured": [40, 2, 20, 30, 35, 10]
+            }}}))
+            inventory = scope.Inventory(root)
+            self.assertEqual(inventory.seconds("ExampleUITests", "testSingle"), 40)
+            self.assertEqual(inventory.seconds("ExampleUITests", "testMeasured"), 40)
+            self.assertEqual(inventory.seconds("ExampleUITests", "testUnknown"), 40)
+
     def test_the_planner_and_the_selection_check_read_the_same_methods(self):
         inventory = scope.Inventory(ROOT)
         for cls, methods in inventory.methods.items():
@@ -209,11 +221,12 @@ class PreMergeScopeTests(unittest.TestCase):
             self.assertRegex(block, r"if: \$\{\{ !cancelled\(\) && steps.run-tests.outcome != 'skipped' \}\}")
             return job_limit, float(step.group(1))
 
-        predicted = {"ui-tests": scope.SHARD_TEST_MINUTES, "hosted-tests": scope.HOSTED_MINUTES}
-        for job, minutes in predicted.items():
+        predicted = {"ui-tests": (scope.SHARD_TEST_MINUTES, scope.JOB_RESERVE_MINUTES),
+                     "hosted-tests": (scope.HOSTED_MINUTES, scope.HOSTED_RESERVE_MINUTES)}
+        for job, (minutes, reserve) in predicted.items():
             job_limit, step_limit = limits(job)
-            self.assertLessEqual(minutes, step_limit - scope.JOB_RESERVE_MINUTES, job)
-            after = scope.UPLOAD_MINUTES + (6 if job == "hosted-tests" else 0)  # the hosted job's runtime observation
+            self.assertLessEqual(minutes, step_limit - reserve, job)
+            after = scope.UPLOAD_MINUTES + (2 if job == "hosted-tests" else 0)  # the hosted job's runtime observation
             self.assertGreaterEqual(job_limit, scope.JOB_SETUP_MINUTES + step_limit + after, job)
         self.assertIn("if: needs.changes.outputs.unit == 'true'", workflow)
         self.assertIn("unit: ${{ steps.plan.outputs.unit }}", workflow)

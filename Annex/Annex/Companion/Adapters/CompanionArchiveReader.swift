@@ -29,6 +29,8 @@ import ClubhouseTransport
             accumulated[sequence] = event
         }
         var projection = CompanionChatProjector()
+        // Saved sessions may predate queue_state; preserve their original turn-boundary rendering.
+        projection.allowsHistoricalQueueInference = true
         for sequence in accumulated.keys.sorted() {
             if let event = accumulated[sequence] { projection.apply(event) }
         }
@@ -44,6 +46,6 @@ import ClubhouseTransport
         // A non-advancing cursor must never trap the user in an endless load loop.
         let cursor = next.flatMap { value in value > 0 && (before == nil || value < before!) ? value : nil }
         return .init(items: projection.items, nextBeforeSequence: cursor,
-                     contentRoots: CompanionLiveService.contentRoots(from: snapshot, windows: windows))
+                     contentRoots: CompanionContentRoots.from(snapshot: snapshot, windows: windows))
     }
 }

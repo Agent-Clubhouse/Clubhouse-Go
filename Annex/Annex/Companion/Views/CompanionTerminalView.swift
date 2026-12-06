@@ -63,6 +63,11 @@ struct CompanionTerminalScreenView: View {
     @State private var keyboardWasUp = false
 
     var body: some View {
+        if case .agentPTY(let target) = scope, store.agent(for: target)?.usesReadOnlyAgentBuffer == true {
+            CompanionAgentBufferView(store: store, target: target)
+        } else { interactiveBody }
+    }
+    private var interactiveBody: some View {
         NavigationStack {
             Group {
                 if let session {
@@ -73,18 +78,13 @@ struct CompanionTerminalScreenView: View {
             }
             .navigationTitle(session?.title ?? "Terminal")
             .navigationBarTitleDisplayMode(.inline)
+            .companionSheetChrome(kind: .readOnly, usesTheme: false, dismissIdentifier: "terminal-done", onDismiss: {
+                CompanionUIActions.record(.done, on: .terminal)
+                dismiss()
+            })
             .toolbarBackground(Color(colors.background), for: .navigationBar)
             .toolbarColorScheme(colors.background.luminance < 0.4 ? .dark : .light, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        CompanionUIActions.record(.done, on: .terminal)
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark").foregroundStyle(Color(colors.foreground)).accessibilityLabel("Done")
-                    }
-                    .accessibilityIdentifier("terminal-done")
-                }
                 if let session {
                     if !session.links.isEmpty {
                         ToolbarItem(placement: .topBarTrailing) {
@@ -191,6 +191,11 @@ struct CompanionAgentTerminalPane: View {
     @State private var openError: String?
 
     var body: some View {
+        if store.agent(for: target)?.usesReadOnlyAgentBuffer == true {
+            CompanionAgentBufferView(store: store, target: target, embedded: true)
+        } else { interactiveBody }
+    }
+    private var interactiveBody: some View {
         Group {
             if let session {
                 CompanionTerminalPane(session: session, colors: (store.host(for: target)?.theme ?? .clubhouse).terminal)
@@ -248,7 +253,7 @@ struct CompanionTerminalPane: View {
             }
         case .closed: EmptyView()
         case .connecting: banner("Connecting…", systemImage: nil, progress: true)
-        case .reconnecting: banner("Reconnecting to your desktop…", systemImage: nil, progress: true)
+        case .reconnecting: banner("Reconnecting to your computer…", systemImage: nil, progress: true)
         case .exited(let code):
             banner(code.map { "Exited with code \($0)." } ?? "Exited.", systemImage: "stop.circle",
                    action: (session.scope.resizesPTY ? "New shell" : "Reattach", .restartTerminal, session.restart))

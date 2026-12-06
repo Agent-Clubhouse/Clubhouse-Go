@@ -32,7 +32,7 @@ import XCTest
         app.tabBars.buttons["Home"].tap()
         XCTAssertTrue(app.buttons["desktop-chip-host-preview-laptop"].isSelected, "Scope lasts across tab switches")
         app.buttons["Settings"].tap()
-        let remove = app.buttons["Report Travel desktop removed"]
+        let remove = app.buttons["Report Travel computer removed"]
         XCTAssertTrue(scrollUntilExists(remove, in: app) && scrollTo(remove, in: app))
         remove.tap()
         app.buttons["settings-close"].tap()
@@ -94,7 +94,7 @@ import XCTest
         for (name, flags) in variants {
             let app = launchApp(["--companion-preview", "--companion-preview-home-five-desktops"] + flags, allowance: 360, attempts: 1)
             XCTAssertTrue(app.buttons["desktop-chip-all"].waitForExistence(timeout: 15))
-            XCTAssertTrue(app.staticTexts["home-summary"].label.contains("3 of 5 desktops connected"))
+            XCTAssertTrue(app.staticTexts["home-summary"].label.contains("3 of 5 computers connected"))
             capture(app, "Home desktop chips All \(name)")
             select("preview-laptop", in: app)
             XCTAssertTrue(waitFor(app.staticTexts["home-summary"], NSPredicate(format: "label CONTAINS '0 working' AND label CONTAINS '0 need you'"), timeout: 5))

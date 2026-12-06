@@ -21,7 +21,7 @@ extension CompanionFinishedRun {
             return CompanionFinishedRun(target: .init(hostID: project.hostID, projectID: project.projectID, agentID: agentID),
                                         name: value["name"]?.string ?? agentID, mission: value["prompt"]?.string ?? "",
                                         exitCode: exitCode, status: cancelled ? .stopped : exitCode != 0 ? .failed : .completed,
-                                        completedAt: value["finishedAt"].flatMap(CompanionLiveService.date(from:)) ?? Date(timeIntervalSince1970: 0),
+                                        completedAt: value["finishedAt"].flatMap(CompanionTimestamp.date(from:)) ?? Date(timeIntervalSince1970: 0),
                                         summary: value["summary"]?.string)
         }
     }

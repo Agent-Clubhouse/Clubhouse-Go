@@ -1,29 +1,72 @@
-# Advisory Linux logic slice (#673)
+# Required Linux package tests and the Mac remainder
 
-The unchanged root package does **not** currently build on Linux. Probe run
-46578301280, job 142406225985 (Swift 6.2.4, official `swift:6.2-noble`) failed
-on `AnnexClientIdentity.swift` importing Security. Root cold/warm builds took
-20.007/2.326 seconds; `swift test` failed in 2.344 seconds, executing zero tests.
-Framebriar build/test failed on CryptoKit in 4.606/1.397 seconds, also zero tests.
-The complete job assigned interval was 84 seconds. These are failures, not Linux
-coverage. `probe.py` preserves a repeatable diagnostic without modifying product
-code or Git configuration.
+CI builds byte-identical whole files listed in `scope.json`: 75 Domain files,
+30 Transport files and 23 Adapter files. UIKit-gated fixtures and Darwin-only
+localized presentation methods provide no Linux runtime coverage. The selected
+54 Domain and 18 Transport test/helper files contain 573 test declarations;
+the receipt records actual discovery and execution, including parameterized cases.
+The closure includes the real Store, projector, markdown, decoding and value logic.
+It does not claim that the Darwin root package builds on Linux. Bonjour discovery
+and its real NetService tests stay on Mac; Linux Foundation has no NetService.
+Foundation Markdown inline intents are also Darwin-only, so the renderer, slicing
+and their dependent tests stay on Mac. Portable bookmarks use the same shared
+150-entry token without depending on rendering. Mixed hash tests remain on Mac.
 
-`portable.py` builds a deliberately partial target from the whole files named in
-`scope.json`: seven self-contained production files and six complete existing
-test files. Copies must remain byte-identical before and after execution; there
-are no replacement types, test-body rewrites or assertion filters. The generated
-package retains the CompanionDomain module name and records all omitted files
-and their static test declarations. It tests return-key/selection logic, jump
-matching, feedback triggers, state lifetime and terminal-link/screen logic. It
-does not test capture/rendering, transport, Store, platform adapters or the entire
-Domain target. It makes no 90-percent or root-package portability claim.
+Data declarations are separated from image ingestion and pinned transport. The
+client-info cache uses the same OSAllocatedUnfairLock on Darwin and an NSLock on
+Linux; both serialize the same computation. No SDK hash or image implementation
+is substituted. Existing Markdown and OpenTelemetry dependency versions match
+the root manifest; there is no new dependency.
 
-The new workflow runs on pull requests and main pushes using a free hosted Linux
-runner. It is advisory/non-required. Every existing Mac package/native/hosted,
-coverage, vendor, Release and inventory check stays unchanged. The projection
-must build, discover every selected declaration and execute a nonempty passing
-Swift Testing run; missing discovery, build errors and empty tests fail. Full
-logs, source hashes, exact scope, omitted scope, cold/warm timings and results
-are retained in `linux-portable-logic`. Expanding the scope requires real
-production dependencies, whole tests, and another actual Linux run.
+`portable.py` copies the original production/tests without rewriting assertions,
+checks every copied hash before and after execution, requires every declaration
+to execute successfully, and retains complete build/discovery/test logs. Supporting fixtures, Info.plist
+and release-script text are copied unchanged for the existing oracles. Independent
+discovery and terminal-result counts also cover duplicate bare test names.
+There are no platform substitutes or stubs.
+
+The reusable `ci-linux.yml` job is required by `CI result`. The Mac package job
+waits for Linux to pass before starting, preventing avoidable Mac package work
+when these portable tests fail. All selected test files also keep running on Mac.
+The native Mac coverage ratchet and its denominator are entirely unchanged.
+Cross-platform coverage union and exclusion of duplicate Mac tests are deferred:
+LLVM LCOV omits some explicit line records that its JSON summary includes. The
+experimental union correctly failed closed on a real native profile, so it is
+not used here. The WIP is retained separately for a follow-up with real-profile
+validation. No coverage baseline is lowered.
+
+`portable.json` records every deferred source/test file explicitly. Security,
+CryptoKit, UIKit/ImageIO, platform services and their dependency closure remain
+on Mac. #847 guard rails remain on the platform that executes their tests; no
+assertion is removed or replaced by a count-only check.
+
+## Timeout evidence
+
+`timing-baseline.json` retains successful job IDs from 40 completed CI runs.
+Nearest-rank p95 excludes queue time and failed/cancelled jobs. Recent successful
+samples: UI n=9, hosted n=3, packages n=8; iPad has only one recent UI-smoke sample,
+so its existing test-step limits and historical worst-case guards are retained.
+
+| Lane | Measured p95 job / test step | Before job / step | After job / step |
+| --- | ---: | ---: | ---: |
+| UI | 41.90 / 35.53 min | 60 / 45 | 53 / 43 |
+| Hosted | 23.95 / 18.43 min | 42 / 25 | 34 / 22 |
+| iPad hosted | No recent successful sample | 38 / 25 | 35 / 25 |
+| iPad smoke | 10.62 / 7.07 min | 25 / 12 | 22 / 12 |
+| Swift packages | 8.48 min | 20 | 12 |
+
+The hosted advisory runtime observation shrinks from six to two minutes; observed
+successful probes finished in about 32 seconds. Job limits still include setup,
+verification and upload reserves. UI's plan-time ceiling is 35 minutes beneath a
+43-minute step; the existing full-run shard target remains 30 minutes, avoiding
+extra Mac setups. These limits reduce failed-run waste, not the measured duration
+of a successful job. Actual Mac minutes saved are reported from the PR/main run,
+not inferred from timeout reductions.
+
+Current successful-run Mac test-runtime savings: **0 minutes**, because native
+coverage still requires the duplicate tests. The package timeout cap saves up to
+eight minutes on a timed-out PR package job; this is not a steady-state runtime
+claim. The required Linux preflight can avoid starting the Mac package job on a
+portable regression. The broader portable closure is proven independently before duplicate Mac tests
+can be removed with a validated coverage union. No successful-run Mac speedup is
+claimed merely because Linux now executes more tests.

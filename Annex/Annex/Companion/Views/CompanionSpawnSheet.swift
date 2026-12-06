@@ -69,24 +69,20 @@ struct CompanionSpawnSheet: View {
             .tint(Color(palette.tint))
             .navigationTitle(supportsDurable ? "New agent" : "New quick agent")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", systemImage: "xmark") { dismiss() }.companionToolbarClose().disabled(store.spawnInProgress || store.createInProgress)
-                }
-                if effectiveKind == .durable {
-                    ToolbarItem(placement: .confirmationAction) { createButton }
-                }
-            }
+            .companionSheetChrome(kind: .editing, dismissDisabled: store.spawnInProgress || store.createInProgress,
+                                  confirm: effectiveKind == .durable ? .init(title: "Create", enabled: !createDisabled,
+                                      busy: store.createInProgress, busyLabel: "Creating agent", identifier: "new-agent-create", hint: createAccessibilityHint, commandReturn: true,
+                                      action: createDurableAgent) : nil)
             .interactiveDismissDisabled(store.spawnInProgress || store.createInProgress || !prompt.isEmpty)
             .confirmationDialog("Finish reviewing the previous request?", isPresented: $confirmReviewedSpawn, titleVisibility: .visible) {
                 Button("Continue with a new task") {
                     store.acknowledgeReviewedSpawn()
                     prompt = ""
                 }
-            } message: { Text("The earlier agent may still be running. Continue only after checking the desktop's agent list; starting a new task does not cancel it.") }
+            } message: { Text("The earlier agent may still be running. Continue only after checking the computer's agent list; starting a new task does not cancel it.") }
             .confirmationDialog("Finish reviewing the previous request?", isPresented: $confirmReviewedCreate, titleVisibility: .visible) {
                 Button("Create another agent") { store.acknowledgeReviewedCreate() }
-            } message: { Text("The earlier agent may already be on your desktop. Continue only after checking its agent list.") }
+            } message: { Text("The earlier agent may already be on your computer. Continue only after checking its agent list.") }
             .confirmationDialog("Use \(pendingQuickAccess?.label ?? "elevated Access")?", isPresented: $confirmQuickAccess, titleVisibility: .visible) {
                 Button("Use \(pendingQuickAccess?.label ?? "elevated Access")", role: .destructive) {
                     quickAccess = pendingQuickAccess; pendingQuickAccess = nil
@@ -116,7 +112,6 @@ struct CompanionSpawnSheet: View {
         .task(id: OptionsReadID(project: durableProject, retry: optionsRetry)) { [project = durableProject] in
             await loadOptions(for: project)
         }
-        .presentationDetents([.large])
         .onChange(of: store.projectEntries) { reconcileSelection($1) }
         .onChange(of: project) { _, _ in
             quickAccess = nil; quickParentID = nil; pendingQuickAccess = nil; confirmQuickAccess = false
@@ -127,7 +122,7 @@ struct CompanionSpawnSheet: View {
         if project == nil {
             Form {
                 Section("Project") { projectMenu }
-                Section("Machine") { machinePicker }
+                Section("Computer") { machinePicker }
             }
             .scrollContentBackground(.hidden)
         } else if effectiveKind == .durable { durableForm } else { quickForm }
@@ -193,7 +188,7 @@ struct CompanionSpawnSheet: View {
                     }
                     if let request = store.uncertainSpawnRequest { uncertain(request) }
                     startButton
-                    Text("The agent runs in this project on your desktop. You can follow its progress and steer it from the conversation.")
+                    Text("The agent runs in this project on your computer. You can follow its progress and steer it from the conversation.")
                         .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                 }
                 .padding(20)
@@ -216,12 +211,12 @@ struct CompanionSpawnSheet: View {
     private var quickSpawnChoices: some View {
         VStack(spacing: 0) {
             Divider().padding(.leading, 14)
-            choiceMenu("Access", value: quickAccess?.label ?? "Desktop default", selection: Binding(get: { quickAccess }, set: { level in
+            choiceMenu("Access", value: quickAccess?.label ?? "Computer default", selection: Binding(get: { quickAccess }, set: { level in
                 if let level, level.needsConfirmation(from: quickAccess ?? .ask) {
                     pendingQuickAccess = level; confirmQuickAccess = true
                 } else { quickAccess = level }
             })) {
-                Text("Desktop default").tag(Optional<CompanionPermissionLevel>.none)
+                Text("Computer default").tag(Optional<CompanionPermissionLevel>.none)
                 if let quickAccess, !quickAccessChoices.contains(where: { $0.id == quickAccess }) {
                     Text("\(quickAccess.label) (not available for this CLI)").tag(Optional(quickAccess)).disabled(true)
                 }
@@ -286,8 +281,8 @@ struct CompanionSpawnSheet: View {
     }
 
     private var machinePicker: some View {
-        Picker("Machine", selection: $project) {
-            Text("Choose a machine").tag(Optional<CompanionProjectTarget>.none)
+        Picker("Computer", selection: $project) {
+            Text("Choose a computer").tag(Optional<CompanionProjectTarget>.none)
             ForEach(selectedEntry?.members ?? []) { member in
                 Text((selectedEntry?.label(for: member) ?? member.host.name) + (member.host.connection.canOperate ? "" : " · Offline"))
                     .tag(Optional(member.id))
@@ -310,7 +305,7 @@ struct CompanionSpawnSheet: View {
     }
 
     private var startButton: some View {
-        Button {
+        Button(role: .confirm) {
             guard let project else { return }
             Task { if await store.spawn(project: project, prompt: prompt, provider: nonempty(provider), model: nonempty(model),
                 contractVersion: supportsQuickSpawnV2 ? 2 : nil, access: supportsQuickSpawnV2 ? quickAccess : nil,
@@ -331,7 +326,7 @@ struct CompanionSpawnSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("We couldn't confirm the agent started", systemImage: "exclamationmark.triangle").font(.headline)
                 .foregroundStyle(Color(palette.warning))
-            Text("Your desktop may already have started it. Check before trying again, so you don't get two.").font(.subheadline)
+            Text("Your computer may already have started it. Check before trying again, so you don't get two.").font(.subheadline)
             Text(request.prompt).font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
             HStack {
                 Button("Check previous request") { Task { if await store.checkSpawnOutcome() { dismiss() } } }
@@ -495,7 +490,7 @@ struct CompanionSpawnSheet: View {
                     Button("Try again", action: retryOptions)
                 }
             } else {
-                Section { ProgressView("Loading the desktop's options…").frame(maxWidth: .infinity) }
+                Section { ProgressView("Loading the computer's options…").frame(maxWidth: .infinity) }
             }
             Section {
                 EmptyView()
@@ -678,7 +673,7 @@ struct CompanionSpawnSheet: View {
                 let current = durable.access ?? options.defaultAccess
                 choiceMenu("Access", value: current.map { level in
                     options.options.accessLevels.first { $0.id == level }?.label ?? level.label
-                } ?? "Desktop default", selection: Binding(get: { durable.access ?? options.defaultAccess }, set: { level in
+                } ?? "Computer default", selection: Binding(get: { durable.access ?? options.defaultAccess }, set: { level in
                     let current = durable.access ?? options.defaultAccess ?? .ask
                     if let level, level.needsConfirmation(from: current) {
                         pendingAccess = level
@@ -686,7 +681,7 @@ struct CompanionSpawnSheet: View {
                     } else { durable.access = level }
                 })) {
                     if !options.accessChoices(for: durable.orchestrator).contains(where: { $0.id == current }) {
-                        Text(current.map { "\($0.label) (not available for this CLI)" } ?? "Desktop default")
+                        Text(current.map { "\($0.label) (not available for this CLI)" } ?? "Computer default")
                             .tag(current).disabled(true)
                     }
                     ForEach(options.accessChoices(for: durable.orchestrator)) { choice in
@@ -698,7 +693,7 @@ struct CompanionSpawnSheet: View {
                 LabeledContent("Access", value: "Set by the CLI").accessibilityIdentifier("new-agent-access")
             }
         } else {
-            LabeledContent("Access", value: "Desktop default").accessibilityIdentifier("new-agent-access")
+            LabeledContent("Access", value: "Computer default").accessibilityIdentifier("new-agent-access")
         }
     }
 
@@ -756,12 +751,12 @@ struct CompanionSpawnSheet: View {
     private var managedUnavailable: Bool { durable.managedOn && !offersManaged }
     private var showsManagedUnavailable: Bool { managedUnavailable && !durable.loading && durable.options != nil }
     private var managedUnavailableMessage: String {
-        "This desktop no longer offers templates. Close and reopen New agent to create a plain agent."
+        "This computer no longer offers templates. Close and reopen New agent to create a plain agent."
     }
 
     @ViewBuilder private func managedTemplates(_ options: CompanionCreateOptions) -> some View {
         Section {
-            templateRow(selection: .blank, name: "Blank", description: "Identity and Clubhouse tools only. Add parts later on the desktop.")
+            templateRow(selection: .blank, name: "Blank", description: "Identity and Clubhouse tools only. Add parts later on the computer.")
         } header: {
             Text("Template")
         } footer: {
@@ -835,24 +830,11 @@ struct CompanionSpawnSheet: View {
         Task { if await store.create(request) { dismiss() } }
     }
 
-    private var createButton: some View {
-        Button(action: createDurableAgent) {
-            if store.createInProgress { ProgressView().accessibilityLabel("Creating agent") }
-            else { Text("Create") }
-        }
-        .buttonStyle(.glassProminent).companionProminentLabel()
-        .disabled(createDisabled)
-        .opacity(managedUnavailable || (isManaged && durable.managedSelection == nil) ? 0.45 : 1)
-        .keyboardShortcut(.return, modifiers: .command)
-        .accessibilityHint(createAccessibilityHint)
-        .accessibilityIdentifier("new-agent-create")
-    }
-
     private var uncertainCreate: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("We couldn't confirm the agent was created", systemImage: "exclamationmark.triangle").font(.headline)
                 .foregroundStyle(Color(palette.warning))
-            Text("Your desktop may already have it. Check before trying again, so you don't get two.").font(.subheadline)
+            Text("Your computer may already have it. Check before trying again, so you don't get two.").font(.subheadline)
             HStack {
                 Button("Check again") { Task { if await store.checkCreateOutcome() { dismiss() } } }
                     .disabled(store.createInProgress)

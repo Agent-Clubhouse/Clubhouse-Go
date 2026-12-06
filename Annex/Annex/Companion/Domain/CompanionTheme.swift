@@ -1,7 +1,7 @@
 import Foundation
 
 /// An sRGB color with 0...1 components. Theme mapping stays free of UI frameworks so it can be unit tested.
-struct CompanionRGB: Hashable, Sendable {
+struct CompanionRGB: Hashable, Codable, Sendable {
     var red: Double
     var green: Double
     var blue: Double
@@ -66,8 +66,8 @@ struct CompanionRGB: Hashable, Sendable {
 }
 
 /// A desktop theme as Clubhouse defines it. Only the colors the phone uses are kept.
-struct CompanionDesktopTheme: Identifiable, Sendable, Equatable {
-    enum Mode: String, Sendable, Hashable { case light, dark }
+struct CompanionDesktopTheme: Identifiable, Codable, Sendable, Equatable {
+    enum Mode: String, Codable, Sendable, Hashable { case light, dark }
     var id: String
     var name: String
     var source: String
@@ -251,7 +251,7 @@ extension CompanionDesktopTheme {
     /// The payload has no light/dark flag; the mode follows the base color, as the desktop's own UI does.
     static func transported(_ colors: [String: String], gradient: [String] = [], terminal: [String: String]? = nil) -> CompanionDesktopTheme? {
         guard let base = colors["base"].flatMap({ CompanionRGB(hex: $0) }), colors["accent"].flatMap({ CompanionRGB(hex: $0) }) != nil else { return nil }
-        var theme = CompanionDesktopTheme(id: "desktop", name: "Desktop theme", source: "Desktop", mode: base.luminance < 0.5 ? .dark : .light,
+        var theme = CompanionDesktopTheme(id: "desktop", name: "Computer theme", source: "Computer", mode: base.luminance < 0.5 ? .dark : .light,
                                           colors: colors, gradient: gradient)
         theme.terminalSource = terminal
         return theme

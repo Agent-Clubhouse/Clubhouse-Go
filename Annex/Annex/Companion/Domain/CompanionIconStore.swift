@@ -6,42 +6,11 @@ import UniformTypeIdentifiers
 import ClubhouseTransport
 #endif
 
-/// Validated v1 metadata; source bytes still require hash, MIME and ImageIO validation.
-nonisolated struct CompanionIconMetadata: Hashable, Sendable {
-    let type: String
-    let bytes: Int
-    let width: Int
-    let height: Int
-    static let types = ["image/png", "image/jpeg", "image/gif", "image/webp"]
-    init?(_ value: AnnexJSON) {
-        guard let version = value["version"]?.string, Self.validVersion(version),
-              let type = value["type"]?.string, Self.types.contains(type),
-              let b = value["bytes"]?.integer, (1...73728).contains(b),
-              let w = value["width"]?.integer, (1...256).contains(w),
-              let h = value["height"]?.integer, (1...256).contains(h) else { return nil }
-        self.type = type; bytes = Int(b); width = Int(w); height = Int(h)
-    }
-    static func validVersion(_ value: String) -> Bool { value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }
-    static func version(etag: String?) -> String? {
-        guard let etag, etag.utf8.count == 66, etag.first == "\"", etag.last == "\"" else { return nil }
-        let value = String(etag.dropFirst().dropLast()); return validVersion(value) ? value : nil
-    }
-}
-
-/// Local identity only. The protocol adapter supplies the opaque version; these are not wire fields.
-nonisolated struct CompanionIconReference: Hashable, Sendable {
-    enum Kind: String, Sendable { case agent, project }
-    let host: String
-    let kind: Kind
-    let id: String
-    let version: String
-    var metadata: CompanionIconMetadata? = nil
-
+nonisolated extension CompanionIconReference {
     static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     static func inline(host: String, kind: Kind, id: String, data: Data) -> Self {
         .init(host: host, kind: kind, id: id, version: digest(data))
     }
-    var identity: Self { var value = self; value.metadata = nil; return value }
     var hostDigest: String { Self.digest(Data(host.utf8)) }
     var digest: String {
         // Length-delimited fields avoid ambiguous identities without putting raw IDs on disk.
@@ -129,7 +98,10 @@ actor CompanionIconStore {
     }
     func setFetcher(for host: String, _ fetcher: Fetcher?) { fetchers[host] = fetcher }
     func fileURL(for key: CompanionIconReference) -> URL {
-        directory.appendingPathComponent(key.hostDigest, isDirectory: true).appendingPathComponent(key.digest)
+        fileURL(hostDigest: key.hostDigest, imageDigest: key.digest)
+    }
+    private func fileURL(hostDigest: String, imageDigest: String) -> URL {
+        directory.appendingPathComponent(hostDigest, isDirectory: true).appendingPathComponent(imageDigest)
     }
 
     /// Inline data is consumed once; callers retain only the returned key, never its base64 or decoded bytes.
@@ -164,6 +136,14 @@ actor CompanionIconStore {
             evict(); metric()
             return true
         } catch { return false }
+    }
+
+    /// Cached launch chrome never opens a remote request or changes reference authorization.
+    func cachedImage(for key: CompanionIconReference, points: Double) -> CompanionIconImage? {
+        guard !removedHosts.contains(key.host), CompanionIconMetadata.validVersion(key.version) else { return nil }
+        prepare()
+        let pixels = max(1, min(384, Int((points.isFinite ? max(1, min(128, points)) : 32) * 3)))
+        return read(key, pixels: pixels)
     }
 
     func image(for key: CompanionIconReference, points: Double) async -> CompanionIconImage? {
@@ -321,9 +301,12 @@ actor CompanionIconStore {
             while let url = urls?.nextObject() as? URL {
                 guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]), values.isRegularFile == true else { continue }
                 let isDigest: (String) -> Bool = { $0.count == 64 && $0.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }
-                guard isDigest(url.lastPathComponent), isDigest(url.deletingLastPathComponent().lastPathComponent), let bytes = values.fileSize, bytes > 0, bytes <= limits.imageBytes else { try? FileManager.default.removeItem(at: url); continue }
+                guard urls?.level == 2, isDigest(url.lastPathComponent), isDigest(url.deletingLastPathComponent().lastPathComponent), let bytes = values.fileSize, bytes > 0, bytes <= limits.imageBytes else { try? FileManager.default.removeItem(at: url); continue }
                 let access = values.contentModificationDate?.timeIntervalSince1970 ?? 0
-                files[url] = .init(bytes: bytes, access: access); stats.totalBytes += bytes; lastAccess = max(lastAccess, access)
+                // Enumeration can return /private/var aliases for a configured /var URL.
+                // Reconstruct the key exactly as lookups do, retaining the caller's directory.
+                let indexed = fileURL(hostDigest: url.deletingLastPathComponent().lastPathComponent, imageDigest: url.lastPathComponent)
+                files[indexed] = .init(bytes: bytes, access: access); stats.totalBytes += bytes; lastAccess = max(lastAccess, access)
             }
             evict()
         } catch { /* A disk-cache failure cannot affect the host or chat. */ }

@@ -4,8 +4,9 @@ import Testing
 
 struct FeedbackDiagnosticsTests {
     @Test func connectionFailureAndBackoffProduceFrozenAllowlistedEntriesWithoutExport() throws {
+        let testCaptureOwner = UUID()
         let source = AnnexTelemetry()
-        source.setEnrolledCapture(true) // local Connection diagnostics remains Off
+        source.setEnrolledCapture(true, owner: testCaptureOwner) // local Connection diagnostics remains Off
         let attempt = UUID(), connection = UUID()
         let failure = source.begin(.websocket)
         failure.identifier(.connectionID, connection); failure.identifier(.connectionAttemptID, attempt)
@@ -36,7 +37,8 @@ struct FeedbackDiagnosticsTests {
     }
 
     @Test func utcTimestampsAttemptedOperationsAndOptionalFieldOmissionMatchFinalV1() throws {
-        let source = AnnexTelemetry(); source.setEnrolledCapture(true)
+        let testCaptureOwner = UUID()
+        let source = AnnexTelemetry(); source.setEnrolledCapture(true, owner: testCaptureOwner)
         let attempt = source.begin(.reconnect)
         attempt.fail(.offline); attempt.end()
         let frozen = AnnexFeedbackDiagnostics.capture(from: source)
@@ -135,7 +137,8 @@ struct FeedbackDiagnosticsTests {
     source.setEnrolledCapture(true, owner: older)
     let newToken = source.observeRecords { newRecords.add($0) }
     source.setEnrolledCapture(true, owner: newer)
-    source.setRecordSink { debugRecords.add($0) }
+    let debugToken = source.observeRecords { debugRecords.add($0) }
+    defer { source.removeRecordObserver(debugToken) }
     source.record(.background)
     source.removeRecordObserver(oldToken); source.setEnrolledCapture(false, owner: older)
     source.record(.foreground)

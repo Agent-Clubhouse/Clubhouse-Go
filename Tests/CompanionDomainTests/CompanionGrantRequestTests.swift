@@ -54,7 +54,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
     var host = CompanionHost(id: "mac", name: "MacBook", endpoint: "", connection: connection, projects: [.init(id: "p1", name: "P1", agents: agents)])
     host.canAnswerGrantRequests = capable
     host.grantRequests = requests
-    if let dispatcher { host.dispatcher = .init(enabled: true, flagOn: true, agent: dispatcher) }
+    if let dispatcher { host.dispatcher = .init(enabled: true, agent: dispatcher) }
     store.apply(.hosts([host]))
     return (store, service)
 }
@@ -218,7 +218,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
     @Test func qaLostReplyWarningSurvivesABlockedReconnectTap() async throws {
         let request = ask()
         let (store, service) = makeStore([request])
-        service.failures = [CompanionServiceError.uncertain("The desktop may have received this command, but its reply was lost.")]
+        service.failures = [CompanionServiceError.uncertain("The computer may have received this command, but its reply was lost.")]
         await store.answer(request, with: .allowLasting)
         let originalError = try #require(store.grantRequestErrors[request.slot])
         var host = store.hosts[0]
@@ -365,7 +365,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
 
     @Test func aLostReplyRetriesWithTheSameCommandID() async {
         let (store, service) = makeStore([ask()])
-        service.failures = [CompanionServiceError.uncertain("The desktop may have received this command, but its reply was lost.")]
+        service.failures = [CompanionServiceError.uncertain("The computer may have received this command, but its reply was lost.")]
         await store.answer(ask(), with: .allowLasting)
         #expect(store.grantRequestErrors[ask().slot]?.contains("reply was lost") == true && store.hosts[0].grantRequests.count == 1)
         await store.answer(ask(), with: .allowLasting)

@@ -1,3 +1,4 @@
+import AnnexTestSupport
 import Foundation
 import XCTest
 import SwiftUI
@@ -283,7 +284,7 @@ extension CompanionNetworkTests {
                                    name: name, subtitle: "", status: .idle)
         agent.isDispatcher = true
         return CompanionHost(id: id, name: "Studio", endpoint: "", connection: .connected, projects: [],
-                             dispatcher: .init(enabled: true, flagOn: true, agent: agent))
+                             dispatcher: .init(enabled: true, agent: agent))
     }
 
     private func seed(_ runtime: CompanionRuntime, host: CompanionHost) throws {
@@ -405,7 +406,7 @@ extension CompanionNetworkTests {
         }
         // Like OK: the alert animates away and its binding acknowledges, then the launch result presents.
         let alert = try XCTUnwrap(presentedAlert)
-        XCTAssertEqual(alert.title, "Could not restore desktops")
+        XCTAssertEqual(alert.title, "Could not restore computers")
         alert.dismiss(animated: true)
         try await waitUntil { runtime.restoreError == nil && inbox.pending == nil }
         XCTAssertNil(runtime.restoredHostIDs)

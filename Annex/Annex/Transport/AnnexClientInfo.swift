@@ -1,12 +1,11 @@
 import Foundation
-import os
 #if canImport(UIKit)
 import UIKit
 #endif
 
 /// Display-only wire metadata. Never include identity, device names or source revisions.
 nonisolated public enum AnnexClientInfo {
-    private static let cache = OSAllocatedUnfairLock<String?>(initialState: nil)
+    private static let cache = AnnexClientInfoLock(initialState: nil)
     static let headerName = "X-Clubhouse-Client"
 
     /// Five bounded ASCII values make the complete header smaller than 512 bytes.
@@ -36,7 +35,7 @@ nonisolated public enum AnnexClientInfo {
         }
     }
 
-    static func cachedHeader(using cache: OSAllocatedUnfairLock<String?>, make: @Sendable () -> String) -> String {
+    static func cachedHeader(using cache: AnnexClientInfoLock, make: @Sendable () -> String) -> String {
         cache.withLock { value in
             if let value { return value }
             let result = make()

@@ -1,4 +1,6 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 /// A table or code block opened on its own, full screen (#180). It keeps a copy of the block, so the sheet
