@@ -1,6 +1,7 @@
 import importlib.util
 import pathlib
 import unittest
+import tempfile
 
 PATH = pathlib.Path(__file__).resolve().parents[1] / 'copy_lint.py'
 SPEC = importlib.util.spec_from_file_location('copy_lint', PATH)
@@ -53,11 +54,32 @@ class CopyLintTests(unittest.TestCase):
         source = 'let role = AnnexJSON.string("phone"); guard kind == "desktop" else { return }'
         self.assertEqual(COPY.violations(source), [])
 
+    def test_runtime_preview_models_stay_in_scope(self):
+        live = {"CompanionStructuredPreview.swift", "CompanionHTMLPreviewPolicy.swift",
+                "CompanionMarkdownBlockPreview.swift", "CompanionMarkdownFilePreview.swift",
+                "CompanionPreviewRoot.swift"}
+        fixtures = {"CompanionPreviewService.swift", "CompanionAntigravityPreview.swift", "FramebriarShakePreview.swift"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            source = root / "Annex/Annex/Companion"
+            source.mkdir(parents=True)
+            for name in live | fixtures:
+                (source / name).write_text('Text("Open it on your desktop")')
+            self.assertEqual({p.name for p in COPY.sources(root)}, live)
+
+    def test_usage_descriptions_are_copy_but_bundle_identifiers_are_not(self):
+        source = ('INFOPLIST_KEY_NSCameraUsageDescription = "Scan the code shown on your Mac.";'
+                  'PRODUCT_BUNDLE_IDENTIFIER = "org.desktop.phone";')
+        self.assertEqual([x[2] for x in COPY.usage_description_violations(source)], ["Mac"])
+
     def test_current_product_copy_uses_the_current_vocabulary(self):
         root = PATH.parents[2]
         remaining = [(str(path.relative_to(root)), word)
                      for path in COPY.sources(root)
                      for _, _, word in COPY.violations(path.read_text())]
+        project = root / "Annex/Annex.xcodeproj/project.pbxproj"
+        remaining += [(str(project.relative_to(root)), word)
+                      for _, _, word in COPY.usage_description_violations(project.read_text())]
         self.assertEqual(remaining, [])
 
     def test_only_copy_segments_are_reported_beside_wire_keys_and_identifiers(self):

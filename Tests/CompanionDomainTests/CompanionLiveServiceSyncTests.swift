@@ -66,7 +66,7 @@ import Testing
         })
         defer { harness.stop() }
         await harness.transport.emit(.connection(.retrying(attempt: 1, delaySeconds: 30, error: .responseTooLarge)))
-        let message = "The desktop sent more data than your phone can accept. We'll try again shortly."
+        let message = "The computer sent more data than your device can accept. We'll try again shortly."
         try await harness.waitUntil { harness.host?.connection == .failed(message) }
         #expect(harness.host?.connection.detail == message, "The existing host row shows this detail beside Retry")
         #expect(calls.hosts.isEmpty, "Rediscovery must not bypass the size retry delay for a reachable host")
@@ -377,7 +377,7 @@ import Testing
             #expect(await serviceErrorKind { _ = try await harness.service.content(reference, target: harness.target) } == .unavailable)
             // Read like the desktop's own 404 content_unavailable, never as an address problem.
             #expect(await serviceErrorText { _ = try await harness.service.content(reference, target: harness.target) }
-                    == "This image can't be previewed from Fixture. Open it on your desktop to check.")
+                    == "This image can't be previewed from Fixture. Open it on your computer to check.")
         }
         #expect(await !harness.transport.readRoutes.contains { $0.name == "chatContent" })
     }
@@ -385,7 +385,7 @@ import Testing
     @Test func unreadableOrOversizedPreviewsSayWhy() async throws {
         let harness = try await richContentHarness()
         defer { harness.stop() }
-        let unreadable = "Fixture sent a preview this phone can't read. Updating the desktop may help."
+        let unreadable = "Fixture sent a preview this device can't read. Updating the computer may help."
         func preview(_ value: AnnexJSON) async -> String? {
             await harness.transport.setRead("chatContent", value)
             return await serviceErrorText { _ = try await harness.service.content(.file("a.bin"), target: harness.target) }
@@ -395,7 +395,7 @@ import Testing
         #expect(await preview(.object(["kind": .string("other"), "name": .string("a.bin"), "base64": .string("not base64!")])) == unreadable)
         #expect(await preview(.object(["kind": .string("other"), "name": .string("a.bin"),
                                        "base64": .string(String(repeating: "A", count: 12 * 1024 * 1024 + 4))]))
-                == "This file is too large to preview on your phone. Open it on Fixture.")
+                == "This file is too large to preview on your device. Open it on Fixture.")
         // Within the encoded limit but over 8 MB once decoded.
         let decodedTooLarge = Data(count: 8 * 1024 * 1024 + 3).base64EncodedString()
         #expect(await preview(.object(["kind": .string("other"), "name": .string("a.bin"), "base64": .string(decodedTooLarge)])) == unreadable)
@@ -413,10 +413,10 @@ import Testing
             return await serviceErrorText { _ = try await harness.service.content(reference, target: harness.target) }
         }
         #expect(await refused(.rejected(status: 404, code: "agent_not_found"), .file("a.txt")) == "This agent is no longer on Fixture.")
-        #expect(await refused(.rejected(status: 404, code: "not_found"), .image(Self.mediaRef)) == "This image can't be previewed from Fixture. Open it on your desktop to check.")
+        #expect(await refused(.rejected(status: 404, code: "not_found"), .image(Self.mediaRef)) == "This image can't be previewed from Fixture. Open it on your computer to check.")
         #expect(await refused(.rejected(status: 404, code: nil), .file("a.txt"))
                 == CompanionContentReference.unavailableLinkMessage(hostName: "Fixture"))
-        #expect(await refused(.responseTooLarge, .file("a.txt")) == "This file is too large to preview on your phone. Open it on Fixture.")
+        #expect(await refused(.responseTooLarge, .file("a.txt")) == "This file is too large to preview on your device. Open it on Fixture.")
         #expect(await refused(.rateLimited(code: nil, retryAfterSeconds: 3), .file("a.txt")) == "The computer is busy. Try again in a moment.")
     }
 }

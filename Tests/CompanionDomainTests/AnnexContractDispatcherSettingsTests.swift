@@ -376,7 +376,7 @@ import Testing
         }
         await harness.transport.enqueue(.rejected(code: "invalid_behavior", message: "turbo isn't a Behavior."))
         await #expect { _ = try await harness.store.updateDispatcher(.init(behavior: "turbo"), hostID: LiveServiceHarness.hostID) } throws: {
-            $0.localizedDescription.hasPrefix("That Behavior isn't one the desktop offers.")
+            $0.localizedDescription.hasPrefix("That Behavior isn't one the computer offers.")
         }
     }
 

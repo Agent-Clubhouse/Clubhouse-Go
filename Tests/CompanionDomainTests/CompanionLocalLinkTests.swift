@@ -184,7 +184,7 @@ import Testing
         #expect(unavailable?.contains("can't be previewed from Fixture") == true)
         #expect(unavailable?.contains("Rich chat content is off") == false)
         #expect(await refused(.rejected(status: 404, code: "not_found")) == CompanionLinkError.missing(hostName: "Fixture").localizedDescription)
-        #expect(await refused(.rejected(status: 400, code: "invalid_query")) == "This link can't be opened from the phone. Open it on Fixture.")
+        #expect(await refused(.rejected(status: 400, code: "invalid_query")) == "This link can't be opened from the device. Open it on Fixture.")
         await h.transport.setRead("chatLink", .object(["version": .integer(1), "type": .string("socket")]))
         await #expect(throws: CompanionServiceError.self) { try await h.store.content(.link("a.md"), target: h.target) }
     }

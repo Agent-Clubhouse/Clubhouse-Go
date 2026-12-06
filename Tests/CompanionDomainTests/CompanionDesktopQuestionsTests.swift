@@ -95,7 +95,7 @@ import Testing
 
     @Test func missingDesktopNameUsesHonestFallback() throws {
         let group = try #require(CompanionDesktopQuestions(items: [.question(first)]))
-        #expect(group.message(hostName: nil) == "Answer it in Clubhouse on your desktop.")
+        #expect(group.message(hostName: nil) == "Answer it in Clubhouse on your computer.")
         #expect(group.message(hostName: "") == group.message(hostName: nil))
     }
     @Test(arguments: ["question:first", "question:later"], [-20.0, 15.0, 500.0])

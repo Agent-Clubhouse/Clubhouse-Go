@@ -803,8 +803,8 @@ private func isResize(_ frame: AnnexTerminalFrame) -> Bool { if case .resize = f
     (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"authorization_revoked"}"#, .failed("This device's access to the computer was revoked. Pair it again to open terminals.")),
     (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"too_many_shells"}"#, .failed("Too many terminals are open from this device. Close one and try again.")),
     (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"internal_error"}"#, .failed("The computer couldn't open this terminal. Try again.")),
-    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"synthetic_unknown"}"#, .failed("The desktop couldn't reattach this shell: synthetic_unknown")),
-    (#"{"op":"pty:reattach-shell","sessionId":"s1","message":"synthetic_unknown"}"#, .failed("The desktop couldn't reattach this shell: synthetic_unknown")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","code":"synthetic_unknown"}"#, .failed("The computer couldn't reattach this shell: synthetic_unknown")),
+    (#"{"op":"pty:reattach-shell","sessionId":"s1","message":"synthetic_unknown"}"#, .failed("The computer couldn't reattach this shell: synthetic_unknown")),
 ])
 func aRefusedReattachSaysWhyAndNeverSpawns(payload: String, expected: CompanionTerminalSession.State) async throws {
     let (session, transport) = await reattachShell(reattach: true)

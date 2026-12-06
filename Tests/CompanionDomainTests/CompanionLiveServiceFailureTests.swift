@@ -276,7 +276,7 @@ import Testing
         #expect(await serviceErrorText { _ = try await service.settings(for: target) } == "This agent is no longer on the computer.")
         await harness.transport.setRead("agentSettings", .object(["settings": .object([:])]))
         #expect(await serviceErrorText { _ = try await service.settings(for: target) }
-                == "The desktop sent settings this phone can't read. Updating the desktop may help.")
+                == "The computer sent settings this device can't read. Updating the computer may help.")
         await harness.transport.failRead("agentSettings", .disconnected)
         #expect(await serviceErrorText { _ = try await service.settings(for: target) } == "The computer is offline. Reconnect to continue.")
 
@@ -286,7 +286,7 @@ import Testing
         #expect(await serviceErrorText { _ = try await service.createOptions(for: project) } == "Computer request failed (404).")
         await harness.transport.setRead("createOptions", .object([:]))
         #expect(await serviceErrorText { _ = try await service.createOptions(for: project) }
-                == "The desktop sent new agent options this phone can't read. Updating the desktop may help.")
+                == "The computer sent new agent options this device can't read. Updating the computer may help.")
 
         #expect(await serviceErrorText { _ = try await service.updateSettings(.init(), target: target, clientCommandID: "u0") } == "Nothing to change.")
 

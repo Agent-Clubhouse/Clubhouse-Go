@@ -87,11 +87,21 @@ def violations(source):
     return sorted(found)
 
 
+def usage_description_violations(source):
+    found = []
+    pattern = re.compile(r'\bINFOPLIST_KEY_NS\w*UsageDescription\s*=\s*"((?:\\.|[^"\\])*)"\s*;')
+    for setting in pattern.finditer(source):
+        for match in WORDS.finditer(source, setting.start(1), setting.end(1)):
+            found.append((match.start(), match.end(), match.group()))
+    return found
+
+
 def sources(root):
     for path in sorted((root / 'Annex/Annex').rglob('*.swift')):
         # Fixture transcripts and sample names are custom content, not interface wording.
         if 'Fixture' in path.name or 'Gallery' in path.name: continue
-        if 'Preview' in path.name and path.name != 'CompanionPreviewRoot.swift': continue
+        if path.name.startswith('CompanionPreview') and path.name != 'CompanionPreviewRoot.swift': continue
+        if path.name in {'CompanionAntigravityPreview.swift', 'FramebriarShakePreview.swift'}: continue
         if path.name.endswith('Samples.swift'): continue
         yield path
 
@@ -106,6 +116,13 @@ def main():
         for begin, _, word in violations(text):
             line = text.count('\n', 0, begin) + 1
             print(f'{path.relative_to(args.root)}:{line}: retired device word {word!r}: {text.splitlines()[line - 1].strip()}')
+            count += 1
+    project = args.root / 'Annex/Annex.xcodeproj/project.pbxproj'
+    if project.exists():
+        text = project.read_text()
+        for begin, _, word in usage_description_violations(text):
+            line = text.count('\n', 0, begin) + 1
+            print(f'{project.relative_to(args.root)}:{line}: retired device word {word!r} in usage description')
             count += 1
     print(f'Copy lint: {count} retired device words', file=sys.stderr)
     return bool(count)
