@@ -12,6 +12,44 @@ import ClubhouseTransport
                      dispatcher: .init(enabled: enabled, agent: agent))
     }
 
+    @Test func dispatcherPresentationReturnsToEachSourceTabAndItsExactStack() {
+        let desktop = host()
+        let worker = CompanionTarget(hostID: desktop.id, projectID: "project", agentID: "worker")
+        for source in [CompanionTab.home, .needsYou, .search] {
+            var navigation = CompanionNavigation()
+            navigation.update(hosts: [desktop])
+            navigation.select(source)
+            navigation.paths[source] = [.agent(worker)]
+            navigation.select(.dispatcher)
+            #expect(navigation.isDispatcherPresented && navigation.baseTab == source)
+            #expect(navigation.visibleAgent == desktop.dispatcher?.agent?.id)
+            navigation.closeDispatcher()
+            #expect(!navigation.isDispatcherPresented && navigation.tab == source)
+            #expect(navigation.visibleAgent == worker && navigation.paths[source] == [.agent(worker)])
+            navigation.closeDispatcher()
+            #expect(navigation.tab == source, "Repeated dismissal cannot reset a regular tab")
+        }
+    }
+
+    @Test func dispatcherPresentationRestoresColdAndExternalLaunchKeepsTheSourcePath() throws {
+        let desktop = host()
+        let cache = [try #require(CompanionDispatcherDesktop(host: desktop))]
+        var cold = CompanionNavigation(lastTab: .dispatcher, cached: cache)
+        #expect(cold.isDispatcherPresented && cold.baseTab == .home)
+        cold.closeDispatcher()
+        #expect(cold.tab == .home)
+        var navigation = CompanionNavigation()
+        navigation.update(hosts: [desktop])
+        navigation.select(.search)
+        let worker = CompanionTarget(hostID: desktop.id, projectID: "project", agentID: "worker")
+        navigation.paths[.search] = [.agent(worker)]
+        navigation.open(try #require(desktop.dispatcher?.agent?.id), hosts: [desktop])
+        #expect(navigation.isDispatcherPresented && navigation.baseTab == .search)
+        navigation.closeDispatcher()
+        #expect(navigation.tab == .search && navigation.visibleAgent == worker)
+        #expect(navigation.tabs == [.home, .needsYou, .search])
+    }
+
     @Test func headerDispatcherPrefersTheAgentsHostAndClearsOnlyTheDispatcherPath() throws {
         let hosts = [host("studio"), host("laptop")]
         var navigation = CompanionNavigation()
