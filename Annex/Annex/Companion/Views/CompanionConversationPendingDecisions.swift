@@ -22,7 +22,7 @@ struct CompanionConversationPendingDecisions: View {
 
     var body: some View {
         // Native Menu identity/content must not be rebuilt by a per-second expiry tick.
-        let queue = CompanionPendingDecision.pending(in: store.conversation(for: target).items, at: max(.now, expiryBoundary))
+        let queue = CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems, at: max(.now, expiryBoundary))
         let nextDeadline = queue.compactMap { decision -> Date? in
             guard case .approval(let approval) = decision, approval.resolution == .pending else { return nil }
             return approval.deadline
@@ -88,10 +88,10 @@ struct CompanionConversationPendingDecisions: View {
             CompanionComposerApprovalReviewSheet(store: store, target: target, selection: $review)
         }
         .onChange(of: store.host(for: target)?.controlEpoch) { _, _ in resetPresentation() }
-        .onChange(of: store.conversation(for: target).sessionID) { _, _ in resetPresentation() }
+        .onChange(of: store.conversationChrome(for: target).sessionID) { _, _ in resetPresentation() }
         .onChange(of: pendingIDs, initial: true) { old, new in
             if let added = old == new ? new.first : new.first(where: { !old.contains($0) }),
-               let decision = CompanionPendingDecision.pending(in: store.conversation(for: target).items).first(where: { $0.id == added }) {
+               let decision = CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems).first(where: { $0.id == added }) {
                 AccessibilityNotification.Announcement("\(isApproval(decision) ? "Approval" : "Question") needed: \(decision.summary). Review above the message box.").post()
             }
         }
@@ -251,7 +251,7 @@ struct CompanionConversationPendingDecisions: View {
     static func currentSelection(_ presentation: CompanionDecisionPresentation, in store: CompanionStore,
                                  selectedID: String?) -> CompanionPendingDecision? {
         guard let current = store.currentDecision(for: presentation),
-              CompanionPendingDecision.selected(in: CompanionPendingDecision.pending(in: store.conversation(for: presentation.target).items),
+              CompanionPendingDecision.selected(in: CompanionPendingDecision.pending(in: store.conversationChrome(for: presentation.target).decisionItems),
                                                 id: selectedID) == current else { return nil }
         return current
     }
@@ -273,7 +273,7 @@ struct CompanionConversationPendingDecisions: View {
         review = .init(target: target, approvalID: requestID, presentation: presentation)
     }
     private func select(_ direction: Int, queue: [CompanionPendingDecision], index: Int) {
-        let currentQueue = CompanionPendingDecision.pending(in: store.conversation(for: target).items)
+        let currentQueue = CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems)
         guard currentQueue == queue,
               CompanionPendingDecision.selected(in: currentQueue, id: selectedID)?.id == queue[index].id else { return }
         selectedID = currentQueue[max(0, min(currentQueue.count - 1, index + direction))].id
@@ -287,7 +287,7 @@ struct CompanionConversationPendingDecisions: View {
     }
 
     private var pendingIDs: [String] {
-        CompanionPendingDecision.pending(in: store.conversation(for: target).items).map(\.id)
+        CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems).map(\.id)
     }
     private var isCompactPresentation: Bool {
         hasCompactRoom || dynamicTypeSize.isAccessibilitySize

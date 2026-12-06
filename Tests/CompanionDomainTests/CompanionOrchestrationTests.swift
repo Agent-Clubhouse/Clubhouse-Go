@@ -9,7 +9,7 @@ private func json(_ text: String) throws -> AnnexJSON { try JSONDecoder().decode
 
 private let policyJSON = #"""
 {"orchestrate":true,"access":"auto","control":"ask-before-start","maxHelpers":3,
- "sources":{"orchestrate":"agent","access":"persona","control":"agent","maxHelpers":"default"},
+ "sources":{"orchestrate":"agent","access":"default","control":"agent","maxHelpers":"default"},
  "maxHelpersCap":8,"controls":["hands-off","ask-before-start","ask-everything"],"accessLevels":["same","standard","auto","bypass"]}
 """#
 
@@ -29,7 +29,7 @@ private func settingsJSON(orchestration: String?) -> String {
         #expect(policy.maxHelpers == 3 && policy.maxHelpersCap == 8)
         #expect(policy.controls == ["hands-off", "ask-before-start", "ask-everything"])
         #expect(policy.accessLevels == ["same", "standard", "auto", "bypass"])
-        #expect(policy.sources == ["orchestrate": .agent, "access": .persona, "control": .agent, "maxHelpers": .default])
+        #expect(policy.sources == ["orchestrate": .agent, "access": .default, "control": .agent, "maxHelpers": .default])
         #expect(policy.summary == "ask before starting · up to 3", "The Orchestrate card's one line")
         #expect(policy.maxHelpersRange == 1...8)
     }

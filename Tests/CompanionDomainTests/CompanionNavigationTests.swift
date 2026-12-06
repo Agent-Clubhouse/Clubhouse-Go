@@ -4,12 +4,12 @@ import ClubhouseTransport
 @testable import CompanionDomain
 
 @Suite struct CompanionNavigationTests {
-    private func host(_ id: String = "mac", enabled: Bool = true, flagOn: Bool = true,
+    private func host(_ id: String = "mac", enabled: Bool = true,
                       connection: CompanionConnection = .connected, status: CompanionAgentStatus = .idle) -> CompanionHost {
         var agent = CompanionAgent(id: .init(hostID: id, projectID: "__dispatcher__", agentID: "dispatcher"), name: "Dispatcher", subtitle: "", status: status)
         agent.isDispatcher = true
         return .init(id: id, name: id, endpoint: "", connection: connection, projects: [],
-                     dispatcher: .init(enabled: enabled, flagOn: flagOn, agent: agent))
+                     dispatcher: .init(enabled: enabled, agent: agent))
     }
 
     @Test func tabControlEmitsOneTypedIntentFromTheSourceTab() {
@@ -40,12 +40,11 @@ import ClubhouseTransport
             navigation.update(hosts: [host(connection: connection)])
             #expect(navigation.tabs == [.home, .dispatcher, .needsYou, .search])
         }
-        for flags in [(false, true), (true, false), (false, false)] {
-            var navigation = CompanionNavigation(lastTab: .dispatcher)
-            navigation.update(hosts: [host(enabled: flags.0, flagOn: flags.1)])
-            #expect(navigation.tabs == [.home, .needsYou, .search])
-            #expect(navigation.tab == .home)
-        }
+        var navigation = CompanionNavigation(lastTab: .dispatcher)
+        navigation.update(hosts: [host(enabled: false)])
+        #expect(navigation.tabs == [.home, .needsYou, .search])
+        #expect(navigation.tab == .home)
+
     }
 
     @Test func launchRestoresEveryTabAndOnlyResolvesDispatchBeforeInteraction() {

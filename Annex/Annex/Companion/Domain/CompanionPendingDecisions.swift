@@ -61,13 +61,13 @@ struct CompanionDecisionPresentation: Equatable {
 extension CompanionStore {
     func decisionPresentation(_ decision: CompanionPendingDecision, target: CompanionTarget) -> CompanionDecisionPresentation {
         .init(target: target, epoch: host(for: target)?.controlEpoch,
-              sessionID: conversation(for: target).sessionID, decision: decision)
+              sessionID: conversationChrome(for: target).sessionID, decision: decision)
     }
 
     func currentDecision(for presentation: CompanionDecisionPresentation) -> CompanionPendingDecision? {
         guard host(for: presentation.target)?.controlEpoch == presentation.epoch,
-              conversation(for: presentation.target).sessionID == presentation.sessionID else { return nil }
-        return CompanionPendingDecision.pending(in: conversation(for: presentation.target).items)
+              conversationChrome(for: presentation.target).sessionID == presentation.sessionID else { return nil }
+        return CompanionPendingDecision.pending(in: conversationChrome(for: presentation.target).decisionItems)
             .first { $0 == presentation.decision }
     }
 

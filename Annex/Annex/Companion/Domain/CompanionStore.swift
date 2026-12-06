@@ -38,8 +38,25 @@ import Observation
     }
     /// Images picked for each agent's next message. Kept for this session only, not across launches.
     var attachmentDrafts: [CompanionTarget: [CompanionImageAttachment]] = [:]
-    private(set) var conversations: [CompanionTarget: CompanionConversation] = [:] {
-        didSet { refreshFileStatContexts() }
+    @ObservationIgnored private(set) var conversations: [CompanionTarget: CompanionConversation] = [:] {
+        didSet { synchronizeConversationStates(); refreshFileStatContexts() }
+    }
+    @ObservationIgnored private var conversationStates: [CompanionTarget: CompanionConversationState] = [:]
+    @ObservationIgnored private var textOnlyConversationUpdate: (target: CompanionTarget, update: CompanionConversationState.TextUpdate)?
+
+    func conversationState(for target: CompanionTarget) -> CompanionConversationState {
+        if let state = conversationStates[target] { return state }
+        let state = CompanionConversationState(conversations[target])
+        conversationStates[target] = state
+        return state
+    }
+
+    func conversationChrome(for target: CompanionTarget) -> CompanionConversationChrome { conversationState(for: target).chrome }
+
+    private func synchronizeConversationStates() {
+        for (target, state) in conversationStates {
+            state.replace(with: conversations[target], textUpdate: target == textOnlyConversationUpdate?.target ? textOnlyConversationUpdate?.update : nil)
+        }
     }
     /// Home needs only decision values, not transcript text/sequence revisions. Update this
     /// projection at decision replacement/upsert/removal boundaries, never for stream chunks.
@@ -168,6 +185,7 @@ import Observation
     /// Stable metadata projection: streaming text never republishes the preview environment.
     private(set) var fileStatContexts: [CompanionTarget: CompanionFileStatContext] = [:]
     private var confirmedFileStats: [CompanionFileStatScope: Set<String>] = [:]
+    private var fileStatRevisions: [CompanionFileStatScope: UInt64] = [:]
     private var fileStatTrust: [String: UUID] = [:]
     private var fileStatPairingsInFlight: Set<String> = []
     @ObservationIgnored private var fileStatWork: [CompanionFileStatScope: CompanionFileStatWork] = [:]
@@ -352,12 +370,11 @@ import Observation
         let expansion = CompanionTranscriptExpansion(); transcriptExpansions[key] = expansion; return expansion
     }
 
-    func conversation(for target: CompanionTarget) -> CompanionConversation { conversations[target] ?? .init() }
+    func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
     func canOperate(_ target: CompanionTarget) -> Bool {
-        !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversation(for: target).requiresResync && !conversation(for: target).isLoading
+        !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversationChrome(for: target).requiresResync && !conversationChrome(for: target).isLoading
     }
     func canWake(_ target: CompanionTarget) -> Bool {
-        if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return false }
         return canOperate(target) && !pendingCommands.contains(target) && agent(for: target)?.capabilities.contains(.wake) == true
     }
     /// The ways to wake this agent: Wake & Resume only when it has a session to resume, and Start New Session.
@@ -367,10 +384,9 @@ import Observation
     /// A sleeping durable agent on a connected desktop, which a long-press can offer to wake before its chat is read.
     func mayWake(_ target: CompanionTarget) -> Bool {
         guard !sleepRequests.contains(target), !hasPendingProviderAction(target), !hasPendingExecutionPolicyUpdate(target) else { return false }
-        if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return false }
         guard let agent = agent(for: target), !agent.isQuick, agent.status == .sleeping || agent.status == .stopped else { return false }
         return host(for: target)?.connection.canOperate == true && !pendingCommands.contains(target)
-            && (!conversation(for: target).isLoaded || agent.capabilities.contains(.wake))
+            && (!conversationChrome(for: target).isLoaded || agent.capabilities.contains(.wake))
     }
     func wake(_ target: CompanionTarget, _ choice: CompanionWakeChoice = .wake) async {
         // From a row's menu the chat may not be read yet, and only its snapshot says whether waking is allowed.
@@ -437,9 +453,19 @@ import Observation
         guard let scope, validFileStatScope(scope) else { return [] }
         return confirmedFileStats[scope] ?? []
     }
+    func fileStatRevision(in scope: CompanionFileStatScope?) -> UInt64 {
+        guard let scope, validFileStatScope(scope) else { return 0 }
+        return fileStatRevisions[scope] ?? 0
+    }
+    #if DEBUG
+    func fileStatRequestsAreIdle(in scope: CompanionFileStatScope) -> Bool {
+        fileStatWork[scope]?.requests.isEmpty != false
+    }
+    #endif
     func retireFileStatScope(_ scope: CompanionFileStatScope) {
-        fileStatWork.removeValue(forKey: scope)?.worker?.cancel()
+        if let work = fileStatWork.removeValue(forKey: scope) { work.worker?.cancel(); work.queuedWorker?.cancel() }
         if confirmedFileStats[scope] != nil { confirmedFileStats[scope] = nil }
+        if fileStatRevisions[scope] != nil { fileStatRevisions[scope] = nil }
     }
     /// Visible-row leases share one bounded worker. Cached returns have no debounce or writes.
     func requestFileStats(_ paths: [String], in scope: CompanionFileStatScope) async {
@@ -458,47 +484,130 @@ import Observation
         let lease = UUID()
         fileStatWork[scope]?.lastUsed = fileStatClock
         fileStatWork[scope]?.requests[lease] = paths
-        if fileStatWork[scope]?.worker == nil {
-            let generation = fileStatWork[scope]!.generation
-            fileStatWork[scope]?.worker = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-                await self?.performFileStats(in: scope, generation: generation)
-            }
-        }
-        let worker = fileStatWork[scope]?.worker
+        scheduleFileStats(in: scope)
         await withTaskCancellationHandler {
-            await worker?.value
+            // A generation event can queue one new demand while this lease is
+            // mounted. Join that demand too; replies themselves schedule nothing.
+            while fileStatWork[scope]?.requests[lease] != nil,
+                  let worker = fileStatWork[scope]?.queuedWorker ?? fileStatWork[scope]?.worker {
+                await worker.value
+                if Task.isCancelled { break }
+            }
         } onCancel: { [self] in
-            // Capture the Sendable actor reference, not a shared mutable weak-capture slot.
             Task { @MainActor [weak self] in self?.releaseFileStatLease(lease, in: scope) }
         }
         releaseFileStatLease(lease, in: scope)
+    }
+    private func advanceFileStats(for target: CompanionTarget) {
+        for scope in Array(fileStatWork.keys) where scope.target == target && scope.sessionID == conversation(for: target).sessionID {
+            fileStatWork[scope]?.cache.advanceRevision()
+            fileStatRevisions[scope] = fileStatWork[scope]?.cache.revision
+            scheduleFileStats(in: scope)
+        }
+    }
+    private func scheduleFileStats(in scope: CompanionFileStatScope) {
+        guard let work = fileStatWork[scope], !work.requests.isEmpty, work.queuedWorker == nil else { return }
+        if work.worker != nil && work.workerRevision == work.cache.revision { return }
+        let previous = work.worker
+        let generation = work.generation
+        let clock = clock
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            do { try await clock.sleep(.milliseconds(150)) } catch { return }
+            guard let self, self.fileStatWork[scope]?.generation == generation,
+                  let queued = self.fileStatWork[scope]?.queuedWorker else { return }
+            self.fileStatWork[scope]?.worker = queued
+            self.fileStatWork[scope]?.queuedWorker = nil
+            self.fileStatWork[scope]?.workerID = id
+            let revision = self.fileStatWork[scope]!.cache.revision
+            self.fileStatWork[scope]?.workerRevision = revision
+            await self.performFileStats(in: scope, generation: generation, workerID: id, revision: revision)
+        }
+        fileStatWork[scope]?.queuedWorker = task
+    }
+    private static func filePaths(in items: [CompanionTimelineItem], completed: Bool) -> Set<String> {
+        Set(items.flatMap { item -> [String] in
+            guard case .tool(let tool) = item,
+                  completed ? tool.state == .completed : tool.state == .running else { return [] }
+            return CompanionContentReference.references(in: item).flatMap { reference -> [String] in
+                guard case .file = reference else { return [] }
+                return reference.statPaths()
+            }
+        })
+    }
+    /// Live rich-event timelines also contain appends and tool progress; neither
+    /// replaces the observations against which an in-flight stat was admitted.
+    static func replacesFileStatContent(_ previous: [CompanionTimelineItem], with incoming: [CompanionTimelineItem]) -> Bool {
+        let next = Dictionary(incoming.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+        for old in previous {
+            guard let new = next[old.id] else { return true }
+            switch (old, new) {
+            case (.message(let before), .message(let after)):
+                if !after.text.hasPrefix(before.text) || !before.images.allSatisfy({ after.images.contains($0) }) { return true }
+            default: break
+            }
+        }
+        return false
+    }
+    private func reconcileFileStatsAfterHistory(_ previous: [CompanionTimelineItem], target: CompanionTarget, replacement: Bool = true) {
+        let items = conversation(for: target).items
+        if replacement || Self.fileStatToolsChanged(previous, items) { advanceFileStats(for: target) }
+    }
+    private static func fileStatToolsChanged(_ previous: [CompanionTimelineItem], _ next: [CompanionTimelineItem]) -> Bool {
+        let old = Dictionary(previous.compactMap { item -> (String, CompanionTool)? in
+            guard case .tool(let tool) = item else { return nil }; return (tool.id, tool)
+        }, uniquingKeysWith: { _, newer in newer })
+        for item in next {
+            guard case .tool(let tool) = item else { continue }
+            if tool.state == .completed && old[tool.id]?.state != .completed { return true }
+            if tool.state == .running {
+                let before = old[tool.id].map { Self.filePaths(in: [.tool($0)], completed: false) } ?? []
+                if before != Self.filePaths(in: [item], completed: false) { return true }
+            }
+        }
+        return false
     }
     private func releaseFileStatLease(_ lease: UUID, in scope: CompanionFileStatScope) {
         guard fileStatWork[scope]?.requests.removeValue(forKey: lease) != nil else { return }
         if fileStatWork[scope]?.requests.isEmpty == true {
             fileStatWork[scope]?.worker?.cancel()
+            fileStatWork[scope]?.queuedWorker?.cancel()
             fileStatWork[scope]?.worker = nil
+            fileStatWork[scope]?.queuedWorker = nil
+            fileStatWork[scope]?.workerID = nil
+            fileStatWork[scope]?.workerRevision = nil
             if var work = fileStatWork[scope] {
                 work.cache.cancel(generation: work.generation)
                 work.generation = work.cache.begin()
                 fileStatWork[scope] = work
+                if (fileStatRevisions[scope] ?? 0) != work.cache.revision { fileStatRevisions[scope] = work.cache.revision }
             }
         }
     }
-    private func performFileStats(in scope: CompanionFileStatScope, generation: UUID) async {
+    private func performFileStats(in scope: CompanionFileStatScope, generation: UUID, workerID: UUID, revision: UInt64) async {
         defer {
-            if fileStatWork[scope]?.generation == generation { fileStatWork[scope]?.worker = nil }
+            if fileStatWork[scope]?.workerID == workerID {
+                fileStatWork[scope]?.worker = nil
+                fileStatWork[scope]?.workerID = nil
+                fileStatWork[scope]?.workerRevision = nil
+            }
         }
         while !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation {
             let paths = fileStatWork[scope]?.requests.values.flatMap { $0 } ?? []
-            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation) ?? []
-            guard !batch.isEmpty else { return }
+            let now = clock.monotonicNow()
+            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation, revision: revision, now: now) ?? []
+            if batch.isEmpty {
+                guard let deadline = fileStatWork[scope]?.cache.nextAdmissionDeadline(paths, revision: revision, now: now) else { return }
+                do { try await clock.sleep(.seconds(max(0.001, deadline - now))) } catch { return }
+                continue
+            }
+            let authority = fileStatWork[scope]?.cache.authority(for: batch) ?? [:]
             let confirmed: Set<String>
             do { confirmed = try await service.statFiles(batch, target: scope.target) }
             catch { confirmed = [] } // unavailable remains plain text, without retry storms
             guard !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation else { return }
-            fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation)
+            fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation, authority: authority)
             let next = fileStatWork[scope]?.cache.confirmedPaths ?? []
             if (confirmedFileStats[scope] ?? []) != next { confirmedFileStats[scope] = next }
         }
@@ -547,7 +656,6 @@ import Observation
         fileStatContexts[target]?.roots ?? .init()
     }
     func canSend(_ target: CompanionTarget) -> Bool {
-        if isDispatcher(target), let off = host(for: target)?.dispatcher?.mcpOff, !off.allows("chat.send") { return false }
         guard canOperate(target), !pendingCommands.contains(target), let agent = agent(for: target) else { return false }
         return agent.status == .working ? !agent.capabilities.intersection([.steer, .queue]).isEmpty : agent.capabilities.contains(.chat)
     }
@@ -555,7 +663,7 @@ import Observation
     /// Limits for the attach button. It shows only when the desktop takes uploads and the agent's live session takes images.
     func attachmentLimits(for target: CompanionTarget) -> CompanionAttachmentLimits? {
         guard let limits = host(for: target)?.attachments, agent(for: target)?.capabilities.contains(.images) == true,
-              imagesRefused[target] != (conversation(for: target).sessionID ?? "") else { return nil }
+              imagesRefused[target] != (conversationChrome(for: target).sessionID ?? "") else { return nil }
         return limits
     }
     func addAttachments(_ images: [CompanionImageAttachment], to target: CompanionTarget) {
@@ -660,6 +768,7 @@ import Observation
             var history = try await service.history(for: target)
             guard historyGenerations[target] == generation else { return }
             var current = conversation(for: target)
+            let previousItems = current.items
             if current.sessionID != history.sessionID { clearFullReviews(target) }
             contentRoots[target] = history.contentRoots
             if let capabilities = history.capabilities { setCapabilities(capabilities, for: target) }
@@ -693,6 +802,7 @@ import Observation
             }
             current.historyRevision = UUID()
             conversations[target] = current
+            reconcileFileStatsAfterHistory(previousItems, target: target)
             refreshHomeDecisionItems(current.items, for: target)
             reconcileDecisionNotices(authoritativeTarget: replacesHistory ? target : nil)
         } catch {
@@ -855,16 +965,7 @@ import Observation
         conversations[target, default: .init()].items = items
     }
 
-    func canSleepDispatcher(_ target: CompanionTarget) -> Bool {
-        isDispatcher(target) && canOperate(target) && !pendingCommands.contains(target)
-            && host(for: target)?.dispatcher?.mcpOff?.allows("agent.stop") == true
-    }
-    func sleepDispatcher(_ target: CompanionTarget) async {
-        guard canSleepDispatcher(target) else { return }
-        await sleepAgent(target)
-    }
     func canSleep(_ target: CompanionTarget) -> Bool {
-        if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return canSleepDispatcher(target) }
         return canOperate(target) && !pendingCommands.contains(target) && host(for: target)?.canStopAgents == true
             && agent(for: target).map { !$0.isQuick && $0.isSleepingOnDesktop == false } == true
     }
@@ -875,9 +976,7 @@ import Observation
         pendingCommands.insert(target); operationErrors[target] = nil
         defer { pendingCommands.remove(target) }
         do {
-            if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil {
-                try await service.sleepDispatcher(target, clientCommandID: UUID().uuidString)
-            } else if host(for: target)?.canControlProvider == true {
+            if host(for: target)?.canControlProvider == true {
                 let id = UUID().uuidString
                 confirmedSleepCommands[target] = id
                 try await service.sleepAndWait(target, clientCommandID: id)
@@ -1064,9 +1163,8 @@ import Observation
 
     func canApprove(_ request: CompanionHelperRequest) -> Bool {
         canAnswer(request) && request.canApprove
-            && (request.kind != .start || agent(for: request.agentTarget)?.orchestration?.mcpReportOnly != true)
+
     }
-    func isMCPReportOnly(_ target: CompanionTarget) -> Bool { agent(for: target)?.orchestration?.mcpReportOnly == true }
 
     /// Approve or decline a helper request, as the desktop's Needs you does. Approving a dispose with work at risk is
     /// the desktop's "Dispose anyway"; one whose checks couldn't run can only be declined.
@@ -1468,7 +1566,7 @@ import Observation
     /// Settings are offered for durable agents on desktops that support them.
     func canEditSettings(_ target: CompanionTarget) -> Bool {
         host(for: target)?.canEditSettings == true && agent(for: target).map { !$0.isQuick } == true
-            && !(isDispatcher(target) && host(for: target)?.dispatcher?.mcpOff != nil)
+
     }
     /// Cross-entry mutation admission, independent of whether chat has loaded.
     /// Reading settings and reviewing held provider evidence keep their own authority.
@@ -1873,13 +1971,13 @@ import Observation
 
     func dispatcherRecovery(for target: CompanionTarget) -> CompanionDispatcherRecovery? {
         guard !isShutDown, let host = host(for: target), host.isDispatcher(target), let agent = agent(for: target) else { return nil }
-        let ready = canOperate(target) && host.dispatcher?.enabled == true && host.dispatcher?.mcpOff == nil
+        let ready = canOperate(target) && host.dispatcher?.enabled == true
             && !pendingCommands.contains(target) && !dispatcherResetting.contains(host.id)
             && !dispatcherRecoveryPreparing.contains(target)
         let reason: String?
         if dispatcherRecoveryUnknown.contains(target) { reason = CompanionDispatcherRecovery.unknownReset }
         else if !host.connection.canOperate { reason = "Reconnect to \(host.name) before controlling this chat." }
-        else if host.dispatcher?.enabled != true || host.dispatcher?.mcpOff != nil { reason = "This Dispatcher isn't available for chat recovery on \(host.name)." }
+        else if host.dispatcher?.enabled != true { reason = "This Dispatcher isn't available for chat recovery on \(host.name)." }
         else if !ready { reason = "Wait for the current action and conversation refresh to finish." }
         else { reason = nil }
         let hasSession = conversation(for: target).sessionID?.isEmpty == false && host.controlEpoch?.isEmpty == false
@@ -1947,7 +2045,7 @@ import Observation
     }
     private func canReadDispatcherSettings(hostID: String) -> Bool {
         guard let host = hosts.first(where: { $0.id == hostID }) else { return false }
-        return host.canEditDispatcherSettings && host.dispatcher?.enabled == true && host.dispatcher?.mcpOff == nil
+        return host.canEditDispatcherSettings && host.dispatcher?.enabled == true
     }
     /// The last settings the desktop sent, kept current by the service.
     func dispatcherSettings(hostID: String) -> CompanionDispatcherSettings? {
@@ -2303,6 +2401,12 @@ import Observation
 
     func apply(_ event: CompanionEvent) {
         guard !isShutDown else { return }
+        switch event {
+        case .textDelta(let target, let id, _, _): textOnlyConversationUpdate = (target, .delta(id))
+        case .streamFinished(let target, let id, _): textOnlyConversationUpdate = (target, .finished(id))
+        default: break
+        }
+        defer { textOnlyConversationUpdate = nil }
         AnnexTelemetry.shared.measurePerformance(.storeApply) {
             let assistant: (CompanionTarget, String)? = switch event {
             case .upsert(let target, .message(let message), _) where message.role == .assistant: (target, message.id)
@@ -2314,8 +2418,14 @@ import Observation
             default: nil
             }
             let previousRevision = (assistant ?? tool).flatMap { conversations[$0.0]?.itemsRevision }
+            let statToolChange: CompanionTarget? = {
+                guard case .upsert(let target, .tool(let incoming), _) = event,
+                      Self.fileStatToolsChanged(conversation(for: target).items, [.tool(incoming)]) else { return nil }
+                return target
+            }()
             let selectedHostBefore: CompanionHost?? = if case .hosts = event { .some(selection.flatMap(host(for:))) } else { nil }
             applyEvent(event)
+            if let target = statToolChange { advanceFileStats(for: target) }
             if case .some(let before) = selectedHostBefore, let after = selection.flatMap(host(for:)),
                (after.canReadHistory && before?.canReadHistory != true) || (after.connection.canOperate && before?.connection.canOperate != true) {
                 reloadSelectionIfStale()
@@ -2418,8 +2528,7 @@ import Observation
                 guard confirmedSleepCommands[target] == nil else { continue }
                 guard let host = host(for: target), host.connection.canOperate else { continue }
                 let sleeping: Bool?
-                if isDispatcher(target), let off = host.dispatcher?.mcpOff { sleeping = !off.running }
-                else { sleeping = agent(for: target)?.isSleepingOnDesktop }
+                sleeping = agent(for: target)?.isSleepingOnDesktop
                 if sleeping == true {
                     sleepRequests.remove(target); operationErrors[target] = nil
                     retiredSleepConfirmations.remove(target)
@@ -2457,7 +2566,10 @@ import Observation
                 }
                 return item
             }
+            let previousItems = conversation(for: target).items
             conversations[target, default: .init()].items = merged + local
+            reconcileFileStatsAfterHistory(previousItems, target: target,
+                replacement: replacesTimeline || Self.replacesFileStatContent(previousItems, with: merged + local))
             refreshHomeDecisionItems(merged + local, for: target)
             conversations[target, default: .init()].historyRevision = UUID()
             conversations[target, default: .init()].lastSequence = sequence
@@ -2477,7 +2589,12 @@ import Observation
             }
         case .upsert(let target, let item, let sequence):
             guard accept(sequence, for: target) else { return }
+            let replacedMessage: Bool
+            if case .message = item {
+                replacedMessage = Self.replacesFileStatContent(conversation(for: target).items.filter { $0.id == item.id }, with: [item])
+            } else { replacedMessage = false }
             upsert(item, target: target)
+            if replacedMessage { advanceFileStats(for: target) }
         case .textDelta(let target, let messageID, let text, let sequence):
             guard accept(sequence, for: target) else { return }
             var items = conversation(for: target).items
@@ -2554,8 +2671,7 @@ import Observation
             let listed = Set(current.allAgents.map(\.id))
             for agent in previous.allAgents where !listed.contains(agent.id) {
                 if previous.isDispatcher(agent.id) {
-                    if current.dispatcher?.mcpOff != nil { continue }
-                    if current.dispatcher?.enabled == false || current.dispatcher?.flagOn == false ||
+                    if current.dispatcher?.enabled == false ||
                         current.dispatcher?.liveAgent != nil || (current.dispatcher == nil && current.hasLoadedCatalog) {
                         gone.insert(agent.id)
                     }

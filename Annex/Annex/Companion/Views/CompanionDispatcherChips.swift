@@ -178,9 +178,9 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
     @ViewBuilder private func avatar(_ desktop: CompanionDispatcherDesktop, size: CGFloat) -> some View {
         if let agent = agent(desktop) { CompanionAgentAvatar(agent: agent, size: size).accessibilityHidden(true) }
         else {
-            Text(String(desktop.displayName.prefix(1))).font(.system(size: size * 0.45, weight: .semibold))
-                .foregroundStyle(Color(palette.onTint)).frame(width: size, height: size)
-                .background(Color(palette.tint), in: Circle()).accessibilityHidden(true)
+            CompanionIdentityFace(name: desktop.displayName, color: desktop.color,
+                                  emoji: desktop.emoji, icon: desktop.icon, size: size, cachedOnly: true)
+                .accessibilityHidden(true)
         }
     }
 }
