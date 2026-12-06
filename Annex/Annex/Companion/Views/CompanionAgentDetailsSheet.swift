@@ -172,7 +172,7 @@ struct CompanionAgentDetailsSheet: View {
     private func changesUnavailable(_ details: CompanionAgentDetails) -> String {
         if details.hasWorkspace { return details.status == .starting ? "Changes show once the agent is set up." : "The computer couldn't read this agent's changes." }
         if loading { return "Loading…" }
-        return canLoadSettings ? "Update Clubhouse on your desktop to see this agent's changes." : "Changes aren't available from this computer."
+        return canLoadSettings ? "Update Clubhouse on your computer to see this agent's changes." : "Changes aren't available from this computer."
     }
 
     private func mcpTint(_ status: CompanionMCPServer.Status) -> Color {

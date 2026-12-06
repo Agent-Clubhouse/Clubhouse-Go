@@ -235,7 +235,7 @@ private struct CompanionGuidedProviderForm: View {
             LabeledContent("Proposed provider", value: name(value.provider))
             LabeledContent("Previewed agent state", value: value.state.rawValue.capitalized)
             LabeledContent("Next-start runtime", value: value.targetRuntime == .chat ? "Chat" : "Terminal")
-            Text(value.available ? "CLI found on this desktop." : "CLI unavailable on this computer.")
+            Text(value.available ? "CLI found on this computer." : "CLI unavailable on this computer.")
             Text(instructionSummary(value.instructions))
             Text("Only native primary instruction files were compared. This preview does not prepare or load skills or MCP setup; their delivery and nested instructions are not verified.")
                 .font(.caption)

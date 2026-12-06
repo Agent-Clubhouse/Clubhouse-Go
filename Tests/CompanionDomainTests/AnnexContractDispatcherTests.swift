@@ -135,7 +135,7 @@ import Testing
         let code = "future_dispatcher_refusal"
         let message = "This Dispatcher action isn't available on this desktop."
         #expect(CompanionLiveService.rejectionMessage(.init(code: code, message: message)) == message)
-        #expect(CompanionLiveService.rejectionMessage(nil) == "The desktop rejected this command.")
+        #expect(CompanionLiveService.rejectionMessage(nil) == "The computer rejected this command.")
         #expect(CompanionLiveService.rejectionMessage(.init(code: code, message: "")) == "The desktop rejected this command (future_dispatcher_refusal).")
         #expect(CompanionLiveService.rejectionMessage(.init(code: code, message: code)) == "The desktop rejected this command (future_dispatcher_refusal).")
     }
@@ -158,7 +158,7 @@ import Testing
     @Test func dispatcherRoutesWhileOffAreUnavailable() throws {
         let routes = try ContractFixtures.json("dispatcher-routes.json")
         #expect(routes["offChat"]?["response"]?["status"]?.integer == 404 && routes["offSettings"]?["response"]?["status"]?.integer == 404)
-        #expect(CompanionLiveService.agentReadError(AnnexTransportError.rejected(status: 404, code: "agent_not_found")) == "This agent is no longer on the desktop.")
+        #expect(CompanionLiveService.agentReadError(AnnexTransportError.rejected(status: 404, code: "agent_not_found")) == "This agent is no longer on the computer.")
         #expect(routes["git"]?["response"]?["body"]?["error"]?.string == "not_git_repo")
     }
 

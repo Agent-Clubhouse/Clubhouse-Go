@@ -1504,7 +1504,7 @@ import ClubhouseTransport
         guard let failure else { return "The computer rejected this command." }
         if failure.code == "too_large" { return "The computer rejected this command because it is too large." }
         return CompanionAgentCommandError.message(code: failure.code, message: failure.message)
-            ?? (failure.message.isEmpty || failure.message == failure.code ? "The desktop rejected this command (\(failure.code))." : failure.message)
+            ?? (failure.message.isEmpty || failure.message == failure.code ? "The computer rejected this command (\(failure.code))." : failure.message)
     }
     /// A failed command may have had partial effects; the desktop's sentence says what happened when it sends one.
     nonisolated static func failureMessage(_ failure: AnnexCommandReceipt.Failure?) -> String {
@@ -2119,7 +2119,7 @@ import ClubhouseTransport
         let name: String = value["name"]?.string ?? id
         let mission: String? = value["mission"]?.string ?? value["prompt"]?.string
         let subtitle: String = isQuick && (mission?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            ? "Started on desktop" : mission ?? value["branch"]?.string ?? ""
+            ? "Started on computer" : mission ?? value["branch"]?.string ?? ""
         let detailed = value["detailedStatus"] ?? meta?["detailedStatus"]
         // Without a live chat session the chat snapshot can only say "sleeping". When the catalog says
         // the agent is running anyway (in a terminal or headless), the catalog is right.

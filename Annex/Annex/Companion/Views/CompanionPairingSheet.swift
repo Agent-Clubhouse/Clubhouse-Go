@@ -66,12 +66,12 @@ struct CompanionPairingSheet: View {
                     }
                     .buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large)
                 } footer: {
-                    Text("Clubhouse shows the code in Settings → Annex. You can also scan it with the iPhone Camera. Or pair manually below.")
+                    Text("Clubhouse shows the code in Settings → Annex. You can also scan it with the Camera app. Or pair manually below.")
                 }
                 .listRowBackground(Color.clear)
                 Section("Nearby computers") {
                     if nearby.isEmpty {
-                        Label(discoveryError == nil ? "Looking for desktops on your network…" : "Nearby discovery is unavailable", systemImage: "antenna.radiowaves.left.and.right")
+                        Label(discoveryError == nil ? "Looking for computers on your network…" : "Nearby discovery is unavailable", systemImage: "antenna.radiowaves.left.and.right")
                             .font(.subheadline).foregroundStyle(.secondary)
                         if discoveryError != nil {
                             Text("Discovery may be blocked by Local Network access or by this network. Check iOS Settings, or enter the computer address and port below.")
@@ -105,7 +105,7 @@ struct CompanionPairingSheet: View {
                     }
                 }
                 Section("Computer address") {
-                    TextField("IP address, hostname, or computer:port", text: $address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).focused($focused, equals: .address)
+                    TextField("IP address, computer name, or address:port", text: $address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).focused($focused, equals: .address)
                     TextField("Port (unless included above)", text: $port).keyboardType(.numberPad)
                     TextField("Computer name on this device (optional)", text: $name)
                     Button {
@@ -140,7 +140,7 @@ struct CompanionPairingSheet: View {
                         remember = $0
                     }))
                 } header: { Text("Connect") } footer: {
-                    Text("Pairing lets this device control Clubhouse agents on your computer. " + (remember ? "Remembering saves access in this device's Keychain and keeps this device paired on desktop." : "This device keeps access in memory until the app closes. End the pairing in Computers & settings to revoke computer session trust; otherwise it remains until computer disconnect or Annex stops."))
+                    Text("Pairing lets this device control Clubhouse agents on your computer. " + (remember ? "Remembering saves access in this device's Keychain and keeps this device paired on computer." : "This device keeps access in memory until the app closes. End the pairing in Computers & settings to revoke computer session trust; otherwise it remains until computer disconnect or Annex stops."))
                 }
                 if let error { Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) } }
             }

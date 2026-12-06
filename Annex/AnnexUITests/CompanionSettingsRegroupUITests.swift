@@ -24,7 +24,7 @@ import UIKit
         XCTAssertFalse(app.switches["Shake to open feedback"].exists, "Shortcuts belong on Feedback options")
         capture(app, "451 Settings top - \(name)")
         waitAndTap(desktop, until: app.navigationBars["Studio Mac"])
-        XCTAssertTrue(app.staticTexts["Verified desktop identity"].exists)
+        XCTAssertTrue(app.staticTexts["Verified computer identity"].exists)
         if name == "accessibility XXXL" { capture(app, "451 Desktop identity - \(name)") }
         let retry = app.buttons["desktop-connection-retry"]
         XCTAssertTrue(scrollTo(retry, in: app, maxSwipes: 10))
@@ -55,7 +55,7 @@ import UIKit
         let expected = UIDevice.current.userInterfaceIdiom == .pad ? "This iPad" : "This iPhone"
         let title = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", expected)).firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "This phone")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "This device")).firstMatch.exists)
         XCTAssertTrue(app.buttons["settings-desktop-preview-studio"].label.contains("Studio Mac"),
                       "A computer's custom name is data, not interface vocabulary")
         capture(app, "Settings device name follows the actual idiom")
@@ -82,12 +82,12 @@ import UIKit
         waitAndTap(desktop, until: app.buttons["desktop-connection-retry"])
         let forget = app.buttons["desktop-connection-forget"]
         XCTAssertTrue(scrollTo(forget, in: app))
-        waitAndTap(forget, until: app.buttons["Forget desktop"])
+        waitAndTap(forget, until: app.buttons["Forget computer"])
         XCTAssertTrue(app.staticTexts["Forget Studio Mac?"].exists)
-        XCTAssertFalse(app.staticTexts["Desktop removed"].exists)
+        XCTAssertFalse(app.staticTexts["Computer removed"].exists)
         if app.buttons["Cancel"].exists { app.buttons["Cancel"].tap() }
-        else { waitAndTap(app.otherElements["PopoverDismissRegion"], untilGone: app.buttons["Forget desktop"]) }
-        XCTAssertTrue(app.staticTexts["Verified desktop identity"].exists)
+        else { waitAndTap(app.otherElements["PopoverDismissRegion"], untilGone: app.buttons["Forget computer"]) }
+        XCTAssertTrue(app.staticTexts["Verified computer identity"].exists)
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(desktop.waitForExistence(timeout: 5), "Cancel retains the paired desktop")
         app.buttons["settings-close"].tap()

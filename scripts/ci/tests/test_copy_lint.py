@@ -30,8 +30,13 @@ class CopyLintTests(unittest.TestCase):
         let payload = ["machine": "a"]
         let kind = payload["desktop"]
         Text("Connected").accessibilityIdentifier("desktop-picker")
-        let image = Image(systemName: "desktopcomputer")'''
+        let image = Image(systemName: "desktopcomputer")
+        request.setValue("computer.example", forHTTPHeaderField: "Host")'''
         self.assertEqual(COPY.violations(source), [])
+
+    def test_ternary_copy_is_not_mistaken_for_a_dictionary_key(self):
+        source = 'Text(connected ? "Desktop connected" : "Connection unknown")'
+        self.assertEqual([x[2] for x in COPY.violations(source)], ['Desktop'])
 
     def test_raw_and_multiline_copy_is_checked(self):
         source = 'Text(#"Pair a desktop"#)\nText("""\nChoose a machine\n""")'
@@ -47,7 +52,6 @@ class CopyLintTests(unittest.TestCase):
     def test_wire_role_values_keep_their_protocol_spelling(self):
         source = 'let role = AnnexJSON.string("phone"); guard kind == "desktop" else { return }'
         self.assertEqual(COPY.violations(source), [])
-        self.assertEqual(COPY.migrate(source), source)
 
     def test_current_product_copy_uses_the_current_vocabulary(self):
         root = PATH.parents[2]
@@ -56,6 +60,6 @@ class CopyLintTests(unittest.TestCase):
                      for _, _, word in COPY.violations(path.read_text())]
         self.assertEqual(remaining, [])
 
-    def test_replacements_preserve_interpolation_wire_keys_and_identifiers(self):
+    def test_only_copy_segments_are_reported_beside_wire_keys_and_identifiers(self):
         source = r'Text("Pair desktop \(host.name)").accessibilityIdentifier("desktop-picker"); let v = x["machine"]'
-        self.assertEqual(COPY.migrate(source), r'Text("Pair computer \(host.name)").accessibilityIdentifier("desktop-picker"); let v = x["machine"]')
+        self.assertEqual([source[a:b] for a, b, _ in COPY.violations(source)], ["desktop"])

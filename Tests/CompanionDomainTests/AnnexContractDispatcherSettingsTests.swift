@@ -482,7 +482,7 @@ import Testing
         await harness.transport.enqueue(.rejected(code: "dispatcher_off", message: "The Dispatcher is turned off."))
         await harness.store.confirmDispatcherReset(prompt)
         #expect(harness.store.dispatcherResetPrompt == nil, "Only a stale confirmation asks again")
-        #expect(harness.store.dispatcherResetNotices[hostID] == "The Dispatcher is turned off on the desktop. Turn it on first.")
+        #expect(harness.store.dispatcherResetNotices[hostID] == "The Dispatcher is turned off on the computer. Turn it on first.")
         #expect(await harness.transport.executed.count == 1)
     }
 

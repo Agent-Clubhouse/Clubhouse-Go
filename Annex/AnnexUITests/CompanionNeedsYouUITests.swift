@@ -18,7 +18,7 @@ import XCTest
         XCTAssertTrue(scrollUntilExists(retry, in: app))
         XCTAssertEqual(retry.label, "Retry Travel MacBook")
         XCTAssertTrue(app.staticTexts["Travel MacBook is offline"].exists)
-        XCTAssertFalse(app.staticTexts["Pending items are unknown until this desktop is ready."].exists, "The banner keeps only its compact connection summary")
+        XCTAssertFalse(app.staticTexts["Pending items are unknown until this computer is ready."].exists, "The banner keeps only its compact connection summary")
         XCTAssertFalse(app.staticTexts["Cached offline request"].exists)
         scrollUntilExists(request, in: app, up: false)
         XCTAssertTrue(request.exists, "The reachable desktop's request remains in the flat list")
@@ -39,7 +39,7 @@ import XCTest
         XCTAssertGreaterThan(title.frame.width, app.frame.width * 0.65, "Accessibility text gets the full banner width")
         let retry = app.buttons["needs-you-retry-all"]
         XCTAssertTrue(revealNoticeElement(retry, in: app))
-        XCTAssertEqual(retry.label, "Retry disconnected desktops")
+        XCTAssertEqual(retry.label, "Retry disconnected computers")
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'needs-you-retry-'")).count, 1)
         assertMinimumTarget(retry, "Retry disconnected desktops")
         XCTAssertFalse(app.staticTexts["Cached offline request"].exists)
@@ -63,7 +63,7 @@ import XCTest
         let app = open("online-empty")
         XCTAssertTrue(app.staticTexts["All caught up"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Nothing is waiting on you."].exists)
-        XCTAssertFalse(app.staticTexts["Pending items are unknown until this desktop is ready."].exists)
+        XCTAssertFalse(app.staticTexts["Pending items are unknown until this computer is ready."].exists)
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Retry")).count, 0)
     }
 

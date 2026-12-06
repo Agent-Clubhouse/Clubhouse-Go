@@ -86,7 +86,7 @@ struct CompanionMachineStateTests {
         }
         for linkState in ["paused", "unavailable"] {
             remote.link = .init(state: linkState, reason: "Do not display raw reasons")
-            #expect(remote.link.text == "Can't reach from this phone")
+            #expect(remote.link.text == "Can't reach from this device")
             #expect(remote.detailText(now: now) == "Offline\nCan't reach from this phone")
         }
     }

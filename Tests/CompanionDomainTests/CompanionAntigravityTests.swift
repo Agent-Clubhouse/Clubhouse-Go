@@ -51,13 +51,13 @@ import Testing
             _ = try await preview.sessions(for: CompanionPreviewService.target)
             Issue.record("Ordinary preview must not invent Antigravity archive records")
         } catch CompanionServiceError.unavailable(let message) {
-            #expect(message == "This desktop does not support conversation archives yet.")
+            #expect(message == "This computer does not support conversation archives yet.")
         } catch { Issue.record("Unexpected sessions error: \(error)") }
         do {
             _ = try preview.archive(for: CompanionPreviewService.target, sessionID: "sample-chat-record")
             Issue.record("Ordinary preview must not open the fictional archive")
         } catch CompanionServiceError.unavailable(let message) {
-            #expect(message == "This desktop does not support conversation archives yet.")
+            #expect(message == "This computer does not support conversation archives yet.")
         } catch { Issue.record("Unexpected archive error: \(error)") }
         do {
             _ = try await preview.agentBuffer(for: CompanionPreviewService.target)
@@ -156,7 +156,7 @@ import Testing
             _ = try await h.service.agentBuffer(for: h.target)
             Issue.record("ACP chat must not call the terminal-buffer route")
         } catch CompanionServiceError.unavailable(let message) {
-            #expect(message == "Reconnect to the agent's terminal on your desktop.")
+            #expect(message == "Reconnect to the agent's terminal on your computer.")
         }
         #expect(await h.transport.bufferReads.isEmpty)
     }
@@ -172,7 +172,7 @@ import Testing
             _ = try await h.store.agentBuffer(for: h.target)
             Issue.record("A failed buffer read must throw a readable error")
         } catch CompanionServiceError.unavailable(let message) {
-            #expect(message == "The desktop is offline. Reconnect to continue.")
+            #expect(message == "The computer is offline. Reconnect to continue.")
         } catch {
             Issue.record("Expected CompanionServiceError.unavailable, got \(error)")
         }

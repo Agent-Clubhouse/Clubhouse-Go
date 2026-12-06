@@ -79,7 +79,7 @@ private struct CompanionProviderV2Form: View {
                 .id("provider-v2-review")
                 if let start = flow.lastStart {
                     Section {
-                        Text(start.start.wasObserved ? "The host observed PTY creation with \(name(start.start.providerSelection ?? "unknown")). This is not a provider handshake." : "Runtime creation is unknown.")
+                        Text(start.start.wasObserved ? "The computer observed PTY creation with \(name(start.start.providerSelection ?? "unknown")). This is not a provider handshake." : "Runtime creation is unknown.")
                             .accessibilityIdentifier("provider-v2-start-creation")
                         LabeledContent("Command outcome", value: start.result.status)
                         LabeledContent("Observed at", value: start.start.observedAt ?? "Not reported")
@@ -161,7 +161,7 @@ private struct CompanionProviderV2Form: View {
             .accessibilityElement(children: .combine).accessibilityIdentifier(prefix + "-effort")
     }
     private func setting(_ value: AnnexProviderNextWakeV2.Value) -> String {
-        value.source == .providerDefault ? "Provider default (host reported)" : "\(value.value ?? "Unknown") (saved agent override)"
+        value.source == .providerDefault ? "Provider default (computer reported)" : "\(value.value ?? "Unknown") (saved agent override)"
     }
     private func name(_ value: String) -> String { settings.options.orchestrators.first { $0.id == value }?.displayName ?? value }
     private var reportedState: String {

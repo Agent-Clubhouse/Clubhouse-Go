@@ -331,7 +331,7 @@ extension CompanionProviderFlowTests {
         #expect(h.store.agent(for: h.target)?.isSleepingOnDesktop == false)
         #expect(!h.store.sleepRequests.contains(h.target))
         #expect(h.store.canOperate(h.target))
-        #expect(h.store.operationErrors[h.target] == "Sleep didn't complete; check the desktop.")
+        #expect(h.store.operationErrors[h.target] == "Sleep didn't complete; check the computer.")
         await h.store.refreshSleepState(h.target)
         #expect(await h.transport.executed.count == 1, "A catalog check never retries the retired stop")
     }

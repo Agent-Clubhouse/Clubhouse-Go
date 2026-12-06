@@ -530,9 +530,9 @@ final class ContractTransport: AnnexTransporting, @unchecked Sendable {
             case "images_not_supported": #expect(error as? CompanionAttachmentError == .imagesNotSupported)
             case "rate_limited": #expect(error as? CompanionAttachmentError == .rateLimited(retryAfter: 30))
             case "not_chat": #expect(text == CompanionLiveService.notChatMessage)
-            case "too_large": #expect(text == "This image is too large for the desktop.")
-            case "unsupported_image", "unsupported_media_type": #expect(text == "The desktop can't read this image.")
-            case "agent_not_found": #expect(text == "This agent is no longer on your desktop.")
+            case "too_large": #expect(text == "This image is too large for the computer.")
+            case "unsupported_image", "unsupported_media_type": #expect(text == "The computer can't read this image.")
+            case "agent_not_found": #expect(text == "This agent is no longer on your computer.")
             default: break
             }
         }

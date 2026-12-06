@@ -8,16 +8,16 @@ import XCTest
         continueAfterFailure = false
         let app = XCUIApplication()
         if ProcessInfo.processInfo.environment["CLUBHOUSE_RUN_MANUAL_SMOKE"] == "1" {
-            XCTAssertTrue(app.navigationBars["Pair a desktop"].waitForExistence(timeout: 60))
-            let pair = app.navigationBars["Pair a desktop"].buttons["Pair"]
+            XCTAssertTrue(app.navigationBars["Pair a computer"].waitForExistence(timeout: 60))
+            let pair = app.navigationBars["Pair a computer"].buttons["Pair"]
             XCTAssertFalse(pair.isEnabled, "A fixture address and PIN must not grant trust automatically")
-            let inspect = app.buttons["Inspect desktop"]
+            let inspect = app.buttons["Inspect computer"]
             if !inspect.isHittable { app.swipeUp() }
             inspect.tap()
             let certificate = app.textViews["TLS certificate fingerprint (SHA-256)"]
             expectation(for: NSPredicate(format: "value != %@ AND value != %@", "", "TLS certificate fingerprint (SHA-256)"), evaluatedWith: certificate)
             waitForExpectations(timeout: 15)
-            let trust = app.switches["These fingerprints match my desktop"]
+            let trust = app.switches["These fingerprints match my computer"]
             if !trust.isHittable { app.swipeUp() }
             trust.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
             expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: pair)

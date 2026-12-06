@@ -267,7 +267,7 @@ private var cameraMetadata: [CFString: Any] { [
         store.drafts[target] = "caption"
         await store.sendDraft(to: target)
         #expect(service.sent.isEmpty)
-        #expect(lastMessage(store)?.delivery == .failed("This image is too large for the desktop."))
+        #expect(lastMessage(store)?.delivery == .failed("This image is too large for the computer."))
     }
 
     @Test func aShortRetryAfterIsWaitedOut() async {

@@ -95,7 +95,7 @@ struct CompanionDesktopChips: View {
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
-        .accessibilityHint(value == .all ? "Shows every desktop" : "Shows this computer")
+        .accessibilityHint(value == .all ? "Shows every computer" : "Shows this computer")
         .accessibilityIdentifier(id)
     }
 }

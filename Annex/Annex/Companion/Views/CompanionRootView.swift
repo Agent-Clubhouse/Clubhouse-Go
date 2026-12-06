@@ -1718,7 +1718,7 @@ struct CompanionNeedsYouView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
                 } header: {
-                    Text(availability.unavailableHosts.contains(where: \.isConnecting) ? "Unavailable desktops" : "Offline")
+                    Text(availability.unavailableHosts.contains(where: \.isConnecting) ? "Unavailable computers" : "Offline")
                 }
             }
         }
@@ -1967,7 +1967,7 @@ struct CompanionHelperRequestActions: View {
         guard request.kind == .dispose, let dispose = request.dispose else { return nil }
         if !dispose.canDispose {
             return dispose.checkError == nil
-                ? "This phone can't see what disposing would lose. Decline, or answer on the desktop."
+                ? "This device can't see what disposing would lose. Decline, or answer on the computer."
                 : "Clubhouse can’t dispose of a helper it couldn’t check, even if you’re sure nothing would be lost."
         }
         if dispose.workAtRisk { return "Dispose anyway deletes this work. To keep it, commit and push from \(request.helperName) first." }
@@ -2136,7 +2136,7 @@ struct CompanionSearchView: View {
                 }
                 if agents.isEmpty {
                     ContentUnavailableView("No agents", systemImage: "sparkles",
-                                           description: Text(store.hosts.isEmpty ? "Pair a desktop to see its agents." : "No agents match this filter."))
+                                           description: Text(store.hosts.isEmpty ? "Pair a computer to see its agents." : "No agents match this filter."))
                         .listRowBackground(Color.clear)
                 }
             } else if agents.isEmpty && projects.isEmpty {

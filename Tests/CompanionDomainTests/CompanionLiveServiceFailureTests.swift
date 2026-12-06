@@ -76,10 +76,10 @@ import Testing
         await harness.transport.enqueue(.failed(message: nil))
         #expect(await serviceErrorText { try await send("f") } == "The command may have partially run. Refresh to check its result.")
         await harness.transport.enqueue(.thrown(.commandOutcomeUnknown(commandID: "g")))
-        #expect(await serviceErrorText { try await send("g") } == "The desktop may have received this command, but its reply was lost.")
+        #expect(await serviceErrorText { try await send("g") } == "The computer may have received this command, but its reply was lost.")
         // A disconnect before the command left is a plain refusal the user can retry.
         await harness.transport.enqueue(.thrown(.disconnected))
-        #expect(await serviceErrorText { try await send("h") } == "The desktop is offline. Reconnect to continue.")
+        #expect(await serviceErrorText { try await send("h") } == "The computer is offline. Reconnect to continue.")
         #expect(await harness.transport.executed.count == 8)
     }
 
@@ -273,15 +273,15 @@ import Testing
         let service = harness.service, target = harness.target, project = harness.project
 
         await harness.transport.failRead("agentSettings", .rejected(status: 404, code: "agent_not_found"))
-        #expect(await serviceErrorText { _ = try await service.settings(for: target) } == "This agent is no longer on the desktop.")
+        #expect(await serviceErrorText { _ = try await service.settings(for: target) } == "This agent is no longer on the computer.")
         await harness.transport.setRead("agentSettings", .object(["settings": .object([:])]))
         #expect(await serviceErrorText { _ = try await service.settings(for: target) }
                 == "The desktop sent settings this phone can't read. Updating the desktop may help.")
         await harness.transport.failRead("agentSettings", .disconnected)
-        #expect(await serviceErrorText { _ = try await service.settings(for: target) } == "The desktop is offline. Reconnect to continue.")
+        #expect(await serviceErrorText { _ = try await service.settings(for: target) } == "The computer is offline. Reconnect to continue.")
 
         await harness.transport.failRead("createOptions", .rejected(status: 404, code: "project_not_found"))
-        #expect(await serviceErrorText { _ = try await service.createOptions(for: project) } == "This project is no longer on the desktop.")
+        #expect(await serviceErrorText { _ = try await service.createOptions(for: project) } == "This project is no longer on the computer.")
         await harness.transport.failRead("createOptions", .rejected(status: 404, code: nil))
         #expect(await serviceErrorText { _ = try await service.createOptions(for: project) } == "Desktop request failed (404).")
         await harness.transport.setRead("createOptions", .object([:]))
@@ -308,18 +308,18 @@ import Testing
         let file = CompanionChangedFile(path: "a.txt", originalPath: nil, code: "M", staged: false)
 
         await harness.transport.failRead("gitStatus", .rejected(status: 404, code: nil))
-        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "The desktop no longer has this project.")
+        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "The computer no longer has this project.")
         await harness.transport.failRead("gitStatus", .rejected(status: 500, code: "git_failed"))
-        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "The desktop couldn't read this project's changes.")
+        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "The computer couldn't read this project's changes.")
         await harness.transport.failRead("gitStatus", .unauthorized)
-        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "Pair this desktop again to restore access.")
+        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "Pair this computer again to restore access.")
         await harness.transport.setRead("gitStatus", .object(["branch": .string("main")]))
-        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "The desktop sent changes this phone can't read.")
+        #expect(await serviceErrorText { _ = try await service.changes(for: project) } == "The computer sent changes this device can't read.")
 
         await harness.transport.failRead("gitDiff", .responseTooLarge)
-        #expect(await serviceErrorText { _ = try await service.diff(of: file, in: project) } == "This file is too large to show on your phone.")
+        #expect(await serviceErrorText { _ = try await service.diff(of: file, in: project) } == "This file is too large to show on your device.")
         await harness.transport.setRead("gitDiff", .object(["original": .string("a\n")]))
-        #expect(await serviceErrorText { _ = try await service.diff(of: file, in: project) } == "The desktop sent a diff this phone can't read.")
+        #expect(await serviceErrorText { _ = try await service.diff(of: file, in: project) } == "The computer sent a diff this device can't read.")
         await harness.transport.setRead("gitDiff", .object(["original": .string("a\n"), "modified": .string("a\nb\n")]))
         let diff = try await service.diff(of: file, in: project)
         #expect(diff.added == 1 && diff.removed == 0 && !diff.isDeleted)

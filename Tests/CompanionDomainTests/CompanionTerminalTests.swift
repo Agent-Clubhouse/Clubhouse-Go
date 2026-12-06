@@ -301,7 +301,7 @@ private func host(terminal: CompanionTerminalSupport?, connection: CompanionConn
     #expect(channel.opens == 2)
     session.apply(.opened(cwd: nil, snapshot: nil, cols: nil, rows: nil))
     #expect(session.state == .running)
-    #expect(unwrapped(session).contains("The desktop ended the previous shell and its programs when the connection dropped. This is a new shell."))
+    #expect(unwrapped(session).contains("The computer ended the previous shell and its programs when the connection dropped. This is a new shell."))
     session.apply(.exited(code: 2))
     #expect(session.state == .exited(code: 2))
     #expect(session.screen.plainText().contains("Process exited with code 2."))
@@ -466,7 +466,7 @@ private actor FakeTerminalTransport: AnnexTransporting {
     #expect(received.first == .opened(cwd: "/wt", snapshot: nil, cols: nil, rows: nil))
     #expect(received[1] == .output("$ "))
     #expect(received[2] == .inputRejected(CompanionTerminalSession.inputRefusedMessage))
-    #expect(received[3] == .failed("Too many terminals are open from this phone. Close one and try again."))
+    #expect(received[3] == .failed("Too many terminals are open from this device. Close one and try again."))
     await channel.resize(cols: 50, rows: 12)
     try? await channel.send("ls\r")
     #expect(await transport.sent.last == .input(id: "s1", data: "ls\r"))
@@ -620,7 +620,7 @@ func locallyStoppedInputShowsRefusalWithoutReconnect(code: String) async {
     let events = channel.events()
     await channel.open(cols: 80, rows: 24)
     await transport.push("error", .object(["op": .string("pty:input"), "agentId": .string("s1"), "message": .string("session_not_found")]))
-    #expect(await collect(events, count: 1) == [.failed("The desktop lost track of this terminal. Open it again.")])
+    #expect(await collect(events, count: 1) == [.failed("The computer lost track of this terminal. Open it again.")])
     await channel.close()
 }
 
@@ -711,7 +711,7 @@ private func spawns(_ frames: [AnnexTerminalFrame]) -> Int {
     #expect(sent == [.spawnShell(sessionID: "s1", projectID: "p", agentID: nil), .spawnShell(sessionID: "s1", projectID: "p", agentID: nil)],
             "The code pasted while away was dropped, and the shell was started again")
     let text = unwrapped(session)
-    #expect(text.contains("The desktop ended the previous shell and its programs when the connection dropped."))
+    #expect(text.contains("The computer ended the previous shell and its programs when the connection dropped."))
     #expect(text.contains("This is a new shell."))
     session.close()
 }
@@ -895,7 +895,7 @@ func aRefusedReattachSaysWhyAndNeverSpawns(payload: String, expected: CompanionT
     #expect(sent.filter { !isResize($0) } == [.spawnShell(sessionID: "s1", projectID: "p", agentID: nil), .spawnShell(sessionID: "s1", projectID: "p", agentID: nil)])
     #expect(!sent.contains(where: isReattach))
     let text = unwrapped(session)
-    #expect(text.contains("The desktop ended the previous shell and its programs when the connection dropped."))
+    #expect(text.contains("The computer ended the previous shell and its programs when the connection dropped."))
     #expect(text.contains("This is a new shell."))
     session.close()
 }

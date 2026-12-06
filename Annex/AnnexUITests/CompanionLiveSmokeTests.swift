@@ -116,7 +116,7 @@ final class CompanionLiveSmokeTests: XCTestCase {
         endSession.tap()
         XCTAssertTrue(app.staticTexts["End this session pairing?"].waitForExistence(timeout: 5),
                       "The scoped-revoke action must present its own confirmation")
-        XCTAssertFalse(app.buttons["Forget desktop"].exists,
+        XCTAssertFalse(app.buttons["Forget computer"].exists,
                        "Tapping revoke must not also activate a sibling List-row action")
         let confirmations = app.buttons.matching(identifier: "End session pairing")
         guard let confirmation = confirmations.allElementsBoundByIndex.first(where: { $0.isHittable }) else {

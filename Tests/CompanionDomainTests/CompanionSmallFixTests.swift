@@ -87,9 +87,9 @@ import Testing
 
     @Test func repeatedCodeUsesReadableFallbackAndPairingGuidanceWinsOverDesktopMessage() {
         let repeated = AnnexHTTPValidation.error(.init(status: 503, data: Data(#"{"error":"pending_overflow","message":"pending_overflow"}"#.utf8)))
-        #expect(CompanionLiveService.readableError(repeated) == "There are too many pending requests to show on your phone. Review them on the desktop, then refresh this conversation.")
+        #expect(CompanionLiveService.readableError(repeated) == "There are too many pending requests to show on your device. Review them on the computer, then refresh this conversation.")
         let pairing = AnnexHTTPValidation.error(.init(status: 409, data: Data(#"{"error":"persistent_pairing_requires_desktop","message":"Use desktop settings."}"#.utf8)))
-        #expect(CompanionLiveService.readableError(pairing) == "Remove this remembered pairing in the desktop's Annex settings. You can also forget its local access on this device.")
+        #expect(CompanionLiveService.readableError(pairing) == "Remove this remembered pairing in the computer's Annex settings. You can also forget its local access on this device.")
     }
 
     @Test func questionPreviewShowsDesktopOnlyCardsAndRefusesCommands() async throws {
@@ -109,7 +109,7 @@ import Testing
         defer { harness.stop() }
         await harness.transport.failRead("chat", .responseTooLarge)
         await harness.store.load(harness.target)
-        #expect(harness.store.conversation(for: harness.target).error == "The desktop sent more data than your phone can accept.")
+        #expect(harness.store.conversation(for: harness.target).error == "The computer sent more data than your device can accept.")
         #expect(CompanionLiveService.readableError(AnnexTransportError.rejected(status: 503, code: "unknown")) == "Desktop request failed (503): unknown.")
     }
 }

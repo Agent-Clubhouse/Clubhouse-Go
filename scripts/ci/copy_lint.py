@@ -7,7 +7,7 @@ import sys
 
 WORDS = re.compile(r'\b(desktops?|Mac|machines?|hosts?|phones?)\b', re.IGNORECASE)
 TECHNICAL = re.compile(r'(?:accessibilityIdentifier|systemName|ImageResource|Notification\.Name|forKey|setAttribute|attribute|\.string)\s*\(\s*$')
-ARGUMENT = re.compile(r'\b(?:id|identifier|forKey|systemImage|hostID|agentID|projectID|commandID|sessionID|epoch|code|type|kind|key|subsystem|category)\s*:\s*$')
+ARGUMENT = re.compile(r'\b(?:id|identifier|forKey|forHTTPHeaderField|systemImage|hostID|agentID|projectID|commandID|sessionID|epoch|code|type|kind|key|subsystem|category)\s*:\s*$')
 
 
 def literal_segments(source):
@@ -73,7 +73,7 @@ def technical(source, opening, ending):
     before, after = source[max(0, opening - 200):opening], source[ending:].lstrip()
     return (bool(TECHNICAL.search(before) or ARGUMENT.search(before))
             or before.rstrip().endswith('[') and after.startswith(']')
-            or after.startswith(':')
+            or after.startswith(':') and bool(re.search(r'(?:\[|,)\s*$', before))
             or bool(re.search(r'(?:==|!=|\bcase)\s*$', before))
             or bool(re.search(r'\bcase\s+\w+\s*=\s*$', before)))
 
@@ -85,18 +85,6 @@ def violations(source):
         for match in WORDS.finditer(source, begin, end):
             found.append((match.start(), match.end(), match.group()))
     return sorted(found)
-
-
-def migrate(source):
-    words = {'desktop': 'computer', 'desktops': 'computers', 'mac': 'computer',
-             'machine': 'computer', 'machines': 'computers', 'host': 'computer', 'hosts': 'computers',
-             'phone': 'device', 'phones': 'devices'}
-    for begin, end, word in reversed(violations(source)):
-        replacement = words[word.lower()]
-        if word.isupper(): replacement = replacement.upper()
-        elif word[0].isupper() and word.lower() != 'mac': replacement = replacement.capitalize()
-        source = source[:begin] + replacement + source[end:]
-    return source
 
 
 def sources(root):
@@ -111,19 +99,15 @@ def sources(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2])
-    parser.add_argument('--migrate', action='store_true', help='rewrite fixed copy; inspect the diff before committing')
     args = parser.parse_args()
     count = 0
     for path in sources(args.root):
         text = path.read_text()
-        if args.migrate:
-            path.write_text(migrate(text))
-        else:
-            for begin, _, word in violations(text):
-                line = text.count('\n', 0, begin) + 1
-                print(f'{path.relative_to(args.root)}:{line}: retired device word {word!r}: {text.splitlines()[line - 1].strip()}')
-                count += 1
-    if not args.migrate: print(f'Copy lint: {count} retired device words', file=sys.stderr)
+        for begin, _, word in violations(text):
+            line = text.count('\n', 0, begin) + 1
+            print(f'{path.relative_to(args.root)}:{line}: retired device word {word!r}: {text.splitlines()[line - 1].strip()}')
+            count += 1
+    print(f'Copy lint: {count} retired device words', file=sys.stderr)
     return bool(count)
 
 

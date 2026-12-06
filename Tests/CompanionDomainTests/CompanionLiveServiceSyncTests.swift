@@ -52,7 +52,7 @@ import Testing
         let harness = try await Harness.start()
         defer { harness.stop() }
         await harness.transport.finishEvents(throwing: error)
-        let expected = error.map(CompanionLiveService.readableError) ?? "The desktop is offline. Reconnect to continue."
+        let expected = error.map(CompanionLiveService.readableError) ?? "The computer is offline. Reconnect to continue."
         try await harness.waitUntil { harness.host?.connection == .failed(expected) }
         await harness.service.reconnect(hostID: Harness.hostID)
         try await harness.waitUntil { harness.host?.connection == .connected }
@@ -417,6 +417,6 @@ import Testing
         #expect(await refused(.rejected(status: 404, code: nil), .file("a.txt"))
                 == CompanionContentReference.unavailableLinkMessage(hostName: "Fixture"))
         #expect(await refused(.responseTooLarge, .file("a.txt")) == "This file is too large to preview on your phone. Open it on Fixture.")
-        #expect(await refused(.rateLimited(code: nil, retryAfterSeconds: 3), .file("a.txt")) == "The desktop is busy. Try again in a moment.")
+        #expect(await refused(.rateLimited(code: nil, retryAfterSeconds: 3), .file("a.txt")) == "The computer is busy. Try again in a moment.")
     }
 }

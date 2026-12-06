@@ -60,7 +60,7 @@ nonisolated enum CompanionMediaPreview {
             throw CompanionContentError.unavailable("Playback needs a complete file within the 8 MiB preview limit. Open it on your computer.")
         }
         let ext = (content.kind == "audio" ? audio : content.kind == "video" ? video : [:])[content.mimeType ?? ""]
-        guard let ext else { throw CompanionContentError.unavailable("This media type is not supported on this iPhone.") }
+        guard let ext else { throw CompanionContentError.unavailable("This media type is not supported on this device.") }
         return .init(bytes: bytes, fileExtension: ext)
     }
 }

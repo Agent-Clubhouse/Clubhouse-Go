@@ -405,7 +405,7 @@ extension CompanionNetworkTests {
         }
         // Like OK: the alert animates away and its binding acknowledges, then the launch result presents.
         let alert = try XCTUnwrap(presentedAlert)
-        XCTAssertEqual(alert.title, "Could not restore desktops")
+        XCTAssertEqual(alert.title, "Could not restore computers")
         alert.dismiss(animated: true)
         try await waitUntil { runtime.restoreError == nil && inbox.pending == nil }
         XCTAssertNil(runtime.restoredHostIDs)

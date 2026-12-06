@@ -299,7 +299,7 @@ private struct CompanionContentPage: View {
                     } else if let listing = content.zipListing {
                         CompanionZIPListingView(listing: listing)
                     } else if content.kind == "folder" {
-                        Text("This folder can't be listed on this iPhone. Open it on your computer.")
+                        Text("This folder can't be listed on this device. Open it on your computer.")
                     } else if content.tooLarge {
                         Text("This file exceeds a preview size or image-dimension limit. Open it on your computer.")
                     } else if let image {
@@ -335,7 +335,7 @@ private struct CompanionContentPage: View {
                             .accessibilityIdentifier("companion-media-player")
                         Text("Playback starts only when you press Play.").font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Text("This format cannot be previewed on this iPhone. Open it on your computer.")
+                        Text("This format cannot be previewed on this device. Open it on your computer.")
                     }
                     if loadedSource == source, !content.tooLarge, !content.truncated, content.bytes != nil,
                        image != nil || pdf != nil || content.kind == "image" && content.mimeType == "image/svg+xml" {
@@ -440,7 +440,7 @@ private struct CompanionContentPage: View {
                 // Only local, complete bytes. No playlists, external references or network fallback.
                 let asset = AVURLAsset(url: file, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
                 guard try await asset.load(.isPlayable) else {
-                    throw CompanionContentError.unavailable("This media codec can't be played on this iPhone. Open it on your computer.")
+                    throw CompanionContentError.unavailable("This media codec can't be played on this device. Open it on your computer.")
                 }
                 guard !Task.isCancelled, loadID == id else { clearPlayback(); return }
                 player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
@@ -471,7 +471,7 @@ struct CompanionPDFPreview: UIViewRepresentable {
     /// Nil when this response has no PDF to open: another kind, metadata only, or over the phone limit.
     static func document(for content: CompanionContent) throws -> PDFDocument? {
         guard let bytes = content.pdfBytes else { return nil }
-        guard let document = PDFDocument(data: bytes) else { throw CompanionServiceError.unavailable("This PDF can't be opened on this iPhone. Open it on your computer.") }
+        guard let document = PDFDocument(data: bytes) else { throw CompanionServiceError.unavailable("This PDF can't be opened on this device. Open it on your computer.") }
         // A locked document's properties can't be read until it's unlocked; the phone never asks for its password.
         guard !document.isLocked else { throw CompanionServiceError.unavailable("This PDF is password-protected. Open it on your computer.") }
         guard document.pageCount > 0 else { throw CompanionServiceError.unavailable("This PDF has no pages to preview.") }
