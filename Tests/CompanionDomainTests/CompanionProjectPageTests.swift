@@ -416,6 +416,19 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         #expect(service.sent.isEmpty)
     }
 
+    @Test func aWakeWithoutAConnectionPreservesTheDraftAndExplainsThatNothingWasSent() async {
+        let service = ProjectPageService()
+        let (store, target) = wakeStore(service)
+        let sleeper = store.agent(for: target)!
+        store.apply(.hosts([host([sleeper], connection: .offline)]))
+        store.setDraft("Original draft", for: target)
+        await store.wake(target, message: "Separate wake")
+        #expect(store.drafts[target] == "Original draft")
+        #expect(store.operationErrors[target]?.contains("Reconnect to your computer") == true)
+        #expect(service.sent.isEmpty)
+        #expect(service.historyReply == nil)
+    }
+
     @Test func changesNeedAConnectedDesktop() async throws {
         let service = ProjectPageService()
         let store = CompanionStore(service: service)
