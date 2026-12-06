@@ -344,7 +344,8 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         hosting.parent?.setNeedsStatusBarAppearanceUpdate()
     }
     private func updateHostedContent() {
-        guard let hosting else { return }
+        // Keep the prepared graph mounted until the first open; unrelated root reports must not unmount it.
+        guard presented || shown || working || warmedKey == nil, let hosting else { return }
         CompanionDispatcherMotionTrace.updateContent(self) { hosting.rootView = content }
     }
 
