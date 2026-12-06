@@ -11,9 +11,10 @@ import XCTest
         if XCUIDevice.shared.orientation != .portrait { XCUIDevice.shared.orientation = .portrait }
     }
 
-    private func application() -> XCUIApplication {
+    private func application(_ sample: String) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home", "--companion-preview-long-reply"]
+        app.launchArguments = ["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home", "--companion-preview-long-reply", "--dispatcher-motion-probe"]
+        app.launchEnvironment["GO_DISPATCHER_MOTION_CASE"] = sample
         return app
     }
 
@@ -58,13 +59,13 @@ import XCTest
     }
 
     func testDispatcherReferenceScreenshots() {
-        let app = application()
+        let app = application("reference")
         sample(app)
         cycle(app, screenshots: true)
     }
 
     func testWarmDispatcherOpenAndCloseMotion() {
-        let app = application()
+        let app = application("warm")
         sample(app)
         cycle(app) // Warm the retained hosting graph and its transcript outside measurement.
         let options = XCTMeasureOptions()
@@ -73,7 +74,7 @@ import XCTest
     }
 
     func testColdDispatcherOpenAndCloseMotion() {
-        let app = application()
+        let app = application("cold")
         let options = XCTMeasureOptions()
         options.iterationCount = 5
         options.invocationOptions = [.manuallyStart, .manuallyStop]
