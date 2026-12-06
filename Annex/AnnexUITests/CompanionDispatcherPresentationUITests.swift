@@ -15,6 +15,7 @@ import XCTest
         XCTAssertTrue(launch.wait(for: \.isHittable, toEqual: true, timeout: 5))
         assertMinimumTarget(launch, "Dispatcher launch")
         waitAndTap(launch, until: app.buttons["companion-dispatcher-close"])
+        XCTAssertTrue(app.buttons["companion-dispatcher-close"].wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertFalse(app.tabBars.firstMatch.isHittable, "The full-screen Dispatcher owns the bottom edge")
         XCTAssertTrue(element(app, "companion-composer").isHittable)
         assertMinimumTarget(app.buttons["companion-dispatcher-close"], "Close Dispatcher")
@@ -75,6 +76,28 @@ import XCTest
         XCTAssertFalse(app.tabBars.firstMatch.isHittable)
         waitAndTap(app.buttons["companion-dispatcher-close"], until: app.buttons["companion-dispatcher-launch"])
         XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
+    }
+
+    func testLauncherBadgeKeepsUnreadRepliesUntilTheirDispatcherIsViewed() {
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-multiple-dispatchers", "--companion-preview-named-dispatchers", "--companion-preview-dispatch-reports", "--companion-preview-start-home"], attempts: 1)
+        open(app)
+        for host in ["preview-studio", "preview-laptop"] {
+            let chip = app.buttons["dispatcher-desktop-" + host]
+            XCTAssertTrue(chip.isHittable); chip.tap()
+            XCTAssertTrue(chip.wait(for: \.isSelected, toEqual: true, timeout: 5))
+            let loaded = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Get the reconnect fix finished")).firstMatch
+            XCTAssertTrue(loaded.waitForExistence(timeout: 5), "Both retained conversations are loaded before the synthetic arrival")
+        }
+        app.buttons["dispatcher-preview-other-reply"].tap()
+        closeCompanionDispatcherIfPresented(in: app)
+        let launch = app.buttons["companion-dispatcher-launch"]
+        XCTAssertTrue(waitFor(launch, NSPredicate(format: "label == %@", "Dispatcher, 1 new"), timeout: 5))
+        capture(app, "Dispatcher launcher unread badge")
+        open(app)
+        app.buttons["dispatcher-desktop-preview-studio"].tap()
+        XCTAssertTrue(app.staticTexts["A cached reply from the other Dispatcher."].waitForExistence(timeout: 5))
+        closeCompanionDispatcherIfPresented(in: app)
+        XCTAssertTrue(waitFor(launch, NSPredicate(format: "label == %@", "Dispatcher"), timeout: 5), "Viewing that Dispatcher clears its unread badge")
     }
 
     func testReduceMotionPresentationAndColdLaunchRestoreTheDispatcherDraft() {

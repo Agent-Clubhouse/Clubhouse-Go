@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor final class CompanionDispatcherPresentationTests: XCTestCase {
     private struct StoreContent: View {
         let store: CompanionStore
+        let marker: DispatcherReleaseMarker?
         var body: some View { Text("Cached hosts: \(store.hosts.count)") }
     }
 
@@ -18,24 +19,28 @@ import SwiftUI
         defer { window.isHidden = true; window.rootViewController = nil }
         var store: CompanionStore? = CompanionStore(service: CompanionPreviewService())
         weak var releasedStore = store
-        owner.update(content: AnyView(StoreContent(store: store!)), presented: true, reduceMotion: true)
+        let released = expectation(description: "Retired SwiftUI content released")
+        var marker: DispatcherReleaseMarker? = DispatcherReleaseMarker { released.fulfill() }
+        owner.update(content: AnyView(StoreContent(store: store!, marker: marker)), presented: true, reduceMotion: true)
         await owner.settled()
-        let initial = try XCTUnwrap(owner.hosting)
-        XCTAssertTrue(initial.parent === root)
-        XCTAssertTrue(initial.view.accessibilityViewIsModal)
+        var initial: UIHostingController<AnyView>? = try XCTUnwrap(owner.hosting)
+        XCTAssertTrue(initial?.parent === root)
+        XCTAssertTrue(initial!.view.accessibilityViewIsModal)
         XCTAssertEqual(owner.transitionKind, "crossFade")
-        owner.update(content: AnyView(StoreContent(store: store!)), presented: false, reduceMotion: true)
+        owner.update(content: AnyView(StoreContent(store: store!, marker: marker)), presented: false, reduceMotion: true)
         await owner.settled()
-        XCTAssertTrue(initial.view.isHidden)
-        XCTAssertFalse(initial.view.accessibilityViewIsModal)
+        XCTAssertTrue(initial!.view.isHidden)
+        XCTAssertFalse(initial!.view.accessibilityViewIsModal)
         XCTAssertTrue(owner.hosting === initial, "Closing preserves the Dispatcher editor graph")
-        owner.update(content: AnyView(StoreContent(store: store!)), presented: true, reduceMotion: true)
+        owner.update(content: AnyView(StoreContent(store: store!, marker: marker)), presented: true, reduceMotion: true)
         await owner.settled()
         XCTAssertTrue(owner.hosting === initial)
-        store?.shutdown(); store = nil
+        store?.shutdown(); store = nil; marker = nil
         await owner.stop().value
         XCTAssertNil(owner.hosting)
-        XCTAssertNil(initial.parent)
+        XCTAssertNil(initial?.parent)
+        initial = nil
+        await fulfillment(of: [released], timeout: 5)
         XCTAssertNil(releasedStore, "Explicit retirement clears both cached content and hosting content")
     }
 
@@ -69,7 +74,7 @@ import SwiftUI
         root.view.addSubview(owner.anchor)
         defer { window.isHidden = true; window.rootViewController = nil }
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
-        await owner.settled()
+        await owner.scheduled?.value // Begin the drag while the opening animation is still active.
         let controller = try XCTUnwrap(owner.hosting)
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false, dismissalProgress: 0.4)
         await owner.settled()
@@ -81,6 +86,27 @@ import SwiftUI
         XCTAssertFalse(controller.view.isHidden)
         XCTAssertTrue(controller.view.accessibilityViewIsModal)
         XCTAssertTrue(controller.parent === root)
+        await owner.stop().value
+    }
+
+    func testSceneSuspensionSnapsAnInteractiveDragAndResumeKeepsTheEditorGraph() async throws {
+        let owner = CompanionDispatcherPresentationOwner()
+        let root = UIViewController()
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
+        await owner.settled()
+        let controller = try XCTUnwrap(owner.hosting)
+        owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false, dismissalProgress: 0.4)
+        await owner.settled()
+        owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false, active: false)
+        XCTAssertEqual(controller.view.transform, .identity)
+        XCTAssertEqual(controller.view.alpha, 1)
+        owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
+        await owner.settled()
+        XCTAssertTrue(owner.hosting === controller && controller.view.accessibilityViewIsModal)
         await owner.stop().value
     }
 
@@ -117,4 +143,10 @@ import SwiftUI
         guard let animator, animator.state == .active else { return }
         await withCheckedContinuation { continuation in animator.addCompletion { _ in continuation.resume() } }
     }
+}
+
+private nonisolated final class DispatcherReleaseMarker: @unchecked Sendable {
+    private let released: @Sendable () -> Void
+    init(_ released: @escaping @Sendable () -> Void) { self.released = released }
+    deinit { released() }
 }

@@ -6,7 +6,7 @@ struct CompanionDispatcherDismissalSurface<Content: View>: View {
     let canDismiss: Bool
     let close: @MainActor () -> Void
     @ViewBuilder var content: () -> Content
-    @GestureState private var drag: CompanionDispatcherDismissal?
+    @GestureState private var drag: CompanionDispatcherDismissal? = nil
 
     var body: some View {
         GeometryReader { geometry in

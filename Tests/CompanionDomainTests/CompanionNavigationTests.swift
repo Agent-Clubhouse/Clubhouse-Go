@@ -167,10 +167,11 @@ import ClubhouseTransport
         #expect(navigation.tab == .search)
     }
 
-    @Test func severalDesktopsHaveOneTabAndRememberTheLastUsed() throws {
+    @Test func severalDesktopsShareOneLauncherAndRememberTheLastUsed() throws {
         var navigation = CompanionNavigation(lastTab: .dispatcher, lastHostID: "b")
         navigation.update(hosts: [host("a"), host("b")])
-        #expect(navigation.tabs.filter { $0 == .dispatcher }.count == 1)
+        #expect(navigation.tabs == [.home, .needsYou, .search] && navigation.hasDispatcher)
+        #expect(navigation.dispatcherDesktops.count == 2)
         #expect(navigation.dispatcherHostID == "b")
         navigation.chooseDispatcher(hostID: "a")
         #expect(navigation.visibleAgent?.hostID == "a")

@@ -19,8 +19,16 @@ struct CompanionRootView: View {
         let desktops: [CompanionDispatcherDesktop]
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var dispatcherPresentationReady = false
     @State private var dispatcherDismissalProgress: CGFloat = 0
+    @State private var dispatcherPresentationGeneration: UInt64 = 0
+    private struct DispatcherPresentationID: Hashable {
+        let store: ObjectIdentifier
+        let generation: UInt64
+    }
     @State private var dispatcherLaunchPrompt: DispatcherLaunchPrompt?
     @State private var dispatcherLaunchChoice: String?
     @State private var externalLaunchDismissal = false
@@ -108,13 +116,17 @@ struct CompanionRootView: View {
             if navigation.hasDispatcher {
                 CompanionDispatcherPresentation(content: AnyView(rootActions(dispatcherContent)),
                     presented: navigation.isDispatcherPresented, reduceMotion: reduceMotion,
-                    ready: dispatcherPresentationReady, dismissalProgress: dispatcherDismissalProgress)
-                    .id(navigation.dispatcherDesktops.map(\.id).sorted())
+                    ready: dispatcherPresentationReady, active: scenePhase == .active, dismissalProgress: dispatcherDismissalProgress)
+                    .id(DispatcherPresentationID(store: ObjectIdentifier(store), generation: dispatcherPresentationGeneration))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
             }
         }
         .onAppear { dispatcherPresentationReady = true }
+        .onChange(of: navigation.dispatcherDesktops.map(\.id).sorted()) { previous, next in
+            if !Set(previous).isSubset(of: Set(next)) { dispatcherPresentationGeneration &+= 1 }
+        }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { dispatcherDismissalProgress = 0 } }
         .onChange(of: dispatcherReplyCache, initial: true) { _, _ in updateDispatcherReplies() }
         .onChange(of: dispatcherVisibleHostID) { _, _ in updateDispatcherReplies() }
         .onChange(of: dispatcherFollowsLatest) { _, _ in updateDispatcherReplies() }
@@ -131,7 +143,9 @@ struct CompanionRootView: View {
         .modifier(CompanionHelperStartAlerts(store: store))
         .task { store.start(); mirrorSelection() }
         .onChange(of: navigation.tab) { previous, next in
-            if previous == .dispatcher && next != .dispatcher { clearExternalLaunchPresentations(); dispatcherDismissalProgress = 0 }
+            if previous == .dispatcher && next != .dispatcher {
+                clearExternalLaunchPresentations(); dispatcherComposerFocus = nil; dispatcherDismissalProgress = 0
+            }
             mirrorSelection()
         }
         .onChange(of: navigation.visibleAgent) { _, _ in mirrorSelection() }
@@ -262,6 +276,10 @@ struct CompanionRootView: View {
 
     private func rootActions<Content: View>(_ content: Content) -> some View {
         content
+        .environment(\.scenePhase, scenePhase)
+        .environment(\.dynamicTypeSize, dynamicTypeSize)
+        .environment(\.layoutDirection, layoutDirection)
+        .environment(\.accessibilityReduceMotion, reduceMotion)
         .companionTheme(preferences.sharedTheme(hosts: store.hosts))
         .environment(\.companionHelperLabels, Dictionary(uniqueKeysWithValues: store.hosts.map { ($0.id, $0.helperRoutingLabels) }))
         .environment(\.companionOpenAgent) { target in open(target) }
@@ -276,7 +294,7 @@ struct CompanionRootView: View {
 
     private var dispatcherBadge: Int { store.dispatcherNeedsYouCount + navigation.dispatcherReplies.unreadHostIDs.count }
     private var dispatcherVisibleHostID: String? {
-        navigation.isDispatcherPresented && (navigation.paths[.dispatcher] ?? []).isEmpty ? navigation.dispatcherHostID : nil
+        scenePhase == .active && navigation.isDispatcherPresented && (navigation.paths[.dispatcher] ?? []).isEmpty ? navigation.dispatcherHostID : nil
     }
     private var dispatcherFollowsLatest: Bool {
         navigation.dispatcherTarget.map { store.readingBookmark(for: $0).followsLatest } ?? true
@@ -293,16 +311,21 @@ struct CompanionRootView: View {
     }
     private func closeDispatcher() { navigation.closeDispatcher(); dispatcherDismissalProgress = 0; mirrorSelection() }
     private var dispatcherContent: some View {
-        CompanionDispatcherDismissalSurface(progress: $dispatcherDismissalProgress,
+        let root = AnyView(dispatcherRoot)
+        return CompanionDispatcherDismissalSurface(progress: $dispatcherDismissalProgress,
             canDismiss: (navigation.paths[.dispatcher] ?? []).isEmpty, close: closeDispatcher) {
             stack(.dispatcher) {
-                CompanionDispatcherRootBody { AnyView(dispatcherRoot) }
+                CompanionDispatcherRootBody { root }
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
                             Button("Close Dispatcher", systemImage: "xmark", action: closeDispatcher)
-                                .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                                .labelStyle(.iconOnly).dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                                .buttonStyle(.plain).companionToolbarSecondary()
+                                .companionFloatingSurface(Circle(), interactive: true)
                                 .accessibilityIdentifier("companion-dispatcher-close")
                         }
+                        .sharedBackgroundVisibility(.hidden)
                     }
             }
         }
@@ -425,10 +448,12 @@ struct CompanionRootView: View {
         let isStreaming = navigation.dispatcherTarget.map { target in
             store.conversationChrome(for: target).hasStreamingAssistant
         } ?? false
+        let presented = navigation.isDispatcherPresented
+        let selectedHostID = navigation.dispatcherHostID
+        let isRoot = (navigation.paths[.dispatcher] ?? []).isEmpty
         let conversations = ZStack {
             ForEach(navigation.dispatcherDesktops) { desktop in
-                let visible = navigation.tab == .dispatcher && navigation.dispatcherHostID == desktop.id
-                    && (navigation.paths[.dispatcher] ?? []).isEmpty
+                let visible = presented && selectedHostID == desktop.id && isRoot
                 VStack(spacing: 0) {
                     if let target = desktop.target, let agent = store.agent(for: target) {
                         conversation(agent, visible: visible)
@@ -584,6 +609,9 @@ struct CompanionHomeView: View {
     @State private var arrangingEntries: [CompanionProjectEntry] = []
     @Environment(\.companionPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.companionTerminal) private var terminal
     @Environment(\.companionAgentSettings) private var agentSettings

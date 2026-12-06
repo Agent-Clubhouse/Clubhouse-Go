@@ -22,13 +22,13 @@ Lazy queue ownership removes repeated allocation/discard on SwiftUI root initial
 Its strong main-affine fields are one anchor UIView, a retained `UIHostingController<AnyView>`,
 its erased SwiftUI content and a native UIViewPropertyAnimator. The scheduled task captures the
 owner weakly and clears its handle before reconciliation; animation and completion callbacks also
-capture it weakly. The transition source is a weak UIView. Other fields are Bool, CGFloat, CGRect
-or a fixed diagnostic String. No callback factory or strong reference back to the owner is stored.
+capture it weakly. The transition source is a weak UIView. Other fields are Bool, CGFloat, CGRect, UInt64
+or a fixed diagnostic String. An animation generation fences stale completions after cancellation. No callback factory or strong reference back to the owner is stored.
 The nonisolated deinit transfers every strong UI field and the appearance flag into a real
 MainActor task. Retirement stops animation, balances appearance, removes child containment,
 clears the hosting root and releases the content there. Explicit dismantle uses the same transfer
 before clearing storage. Closing merely hides the retained graph and disables its hit/AX scope;
-known Dispatcher membership changes, sign-out and scene/root teardown dismantle the owner.
+known Dispatcher removals, store replacement, sign-out and scene/root teardown dismantle the owner. Additions preserve the existing editor graph.
 The exact storage surface and deinit body are registered; no ARC-only waiver is added.
 
 The DEBUG-only cold-launch proof optionally constructs `CompanionLocalDrafts` using a fixed

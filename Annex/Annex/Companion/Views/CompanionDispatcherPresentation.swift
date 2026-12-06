@@ -2,19 +2,20 @@ import SwiftUI
 import UIKit
 
 /// Native child containment leaves the app's existing sheet/alert presenter in charge.
-/// Membership identity changes dismantle this owner, retiring all removed-host editor graphs.
+/// Known removals and store identity changes dismantle this owner; additions keep existing editors.
 struct CompanionDispatcherPresentation: UIViewRepresentable {
     let content: AnyView
     let presented: Bool
     let reduceMotion: Bool
     let ready: Bool
+    let active: Bool
     let dismissalProgress: CGFloat
 
     func makeCoordinator() -> CompanionDispatcherPresentationOwner { CompanionDispatcherPresentationOwner() }
     func makeUIView(context: Context) -> UIView { context.coordinator.anchor }
     func updateUIView(_ view: UIView, context: Context) {
         guard ready else { return }
-        context.coordinator.update(content: content, presented: presented, reduceMotion: reduceMotion, dismissalProgress: dismissalProgress)
+        context.coordinator.update(content: content, presented: presented, reduceMotion: reduceMotion, dismissalProgress: dismissalProgress, active: active)
     }
     static func dismantleUIView(_ view: UIView, coordinator: CompanionDispatcherPresentationOwner) { coordinator.stop() }
 }
@@ -37,6 +38,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     private var lastProgress: CGFloat = 0
     private var sourceRect: CGRect = .zero
     private var appearanceInFlight = false
+    private var animationGeneration: UInt64 = 0
     private(set) var animator: UIViewPropertyAnimator?
     private(set) var scheduled: Task<Void, Never>?
     private weak var transitionSource: UIView?
@@ -44,16 +46,31 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     nonisolated deinit {
         // Keep UIKit/SwiftUI owners alive until a real MainActor task (#349), never isolated deinit.
         Task { @MainActor [anchor, hosting, content, animator, appearanceInFlight] in
-            CompanionDispatcherPresentationOwner.retire(hosting, animator: animator, finishAppearance: appearanceInFlight)
+            await CompanionDispatcherPresentationOwner.retire(hosting, animator: animator, finishAppearance: appearanceInFlight)
             withExtendedLifetime((anchor, hosting, content, animator)) {}
         }
     }
 
-    func update(content: AnyView, presented: Bool, reduceMotion: Bool, dismissalProgress: CGFloat = 0) {
+    func update(content: AnyView, presented: Bool, reduceMotion: Bool, dismissalProgress: CGFloat = 0, active: Bool = true) {
         guard !disposed else { return }
         self.content = content; self.presented = presented; self.reduceMotion = reduceMotion
         self.dismissalProgress = min(0.95, max(0, dismissalProgress))
-        hosting?.rootView = content
+        // Keep the currently visible graph through zoom-out; install the hidden snapshot after completion.
+        if presented || (!shown && !working) { hosting?.rootView = content }
+        if !active {
+            scheduled?.cancel(); scheduled = nil
+            cancelAnimation(); lastProgress = 0
+            if shown {
+                applyProgress(presented ? 0 : 1, in: anchor)
+                if !presented {
+                    shown = false; hosting?.view.isHidden = true
+                    anchor.isUserInteractionEnabled = false; anchor.accessibilityElementsHidden = true
+                    anchor.accessibilityViewIsModal = false; hosting?.view.accessibilityViewIsModal = false
+                    hosting?.rootView = content
+                }
+            }
+            return
+        }
         guard scheduled == nil else { return }
         scheduled = Task { @MainActor [weak self] in
             await Task.yield()
@@ -67,6 +84,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         guard !disposed else { return }
         guard let parent = parentController() ?? hosting?.parent else { return }
         if !presented && !shown {
+            hosting?.rootView = content
             cacheSource(in: anchor)
             return
         }
@@ -102,25 +120,30 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             appearanceInFlight = true
             applyProgress(1, in: anchor)
         } else if !appearing {
+            cacheSource(in: anchor) // Rotation/sidebar adaptation may have moved the return slot.
             hosting.view.endEditing(true)
             hosting.beginAppearanceTransition(false, animated: true)
             appearanceInFlight = true
         }
         anchor.accessibilityViewIsModal = appearing
+        hosting.view.isUserInteractionEnabled = false // The anchor shields the source until the native transition completes.
         hosting.view.accessibilityViewIsModal = appearing
         hosting.view.accessibilityElementsHidden = !appearing
         transitionKind = reduceMotion ? "crossFade" : "zoom"
         shown = appearing; working = true; lastProgress = 0
         let animation = UIViewPropertyAnimator(duration: reduceMotion ? 0.2 : 0.36, curve: .easeInOut)
         animator = animation
+        animationGeneration &+= 1
+        let generation = animationGeneration
         animation.addAnimations { [weak self] in
             guard let self else { return }
             self.applyProgress(appearing ? 0 : 1, in: self.anchor)
         }
         animation.addCompletion { [weak self, weak parent] _ in
-            guard let self, !self.disposed else { return }
+            guard let self, !self.disposed, self.animationGeneration == generation else { return }
             self.animator = nil; self.working = false
             self.finishAppearance()
+            self.hosting?.view.isUserInteractionEnabled = self.shown
             if !self.shown {
                 self.hosting?.view.isHidden = true
                 self.anchor.isUserInteractionEnabled = false; self.anchor.accessibilityElementsHidden = true
@@ -147,7 +170,10 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         view.alpha = 1 - progress
     }
     private func cancelAnimation() {
-        animator?.stopAnimation(true); animator = nil; working = false
+        animationGeneration &+= 1
+        if let animator, animator.state == .active { animator.stopAnimation(true) }
+        animator = nil; working = false
+        hosting?.view.isUserInteractionEnabled = shown
         finishAppearance()
     }
     private func finishAppearance() {
@@ -172,7 +198,10 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         sourceRect = source.convert(source.bounds, to: container)
     }
     func sourceView() -> UIView? {
-        func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
+        func descendants(_ view: UIView) -> [UIView] {
+            guard view !== anchor else { return [] } // A pushed helper's own header is never the return source.
+            return [view] + view.subviews.flatMap(descendants)
+        }
         if let root = parentController()?.viewIfLoaded ?? anchor.window?.rootViewController?.viewIfLoaded {
             let views = descendants(root)
             for identifier in ["companion-chat-dispatcher", "companion-dispatcher-launch"] {
@@ -188,21 +217,32 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     }
 
     @discardableResult func stop() -> Task<Void, Never> {
-        disposed = true; scheduled?.cancel(); scheduled = nil
+        disposed = true; animationGeneration &+= 1; scheduled?.cancel(); scheduled = nil
         let retired = hosting, retiredAnimator = animator, retainedContent = content
         let retiringAppearance = appearanceInFlight
         appearanceInFlight = false
         anchor.isUserInteractionEnabled = false; anchor.accessibilityElementsHidden = true; anchor.accessibilityViewIsModal = false
         hosting = nil; animator = nil; content = AnyView(EmptyView()); transitionSource = nil
         return Task { @MainActor in
-            CompanionDispatcherPresentationOwner.retire(retired, animator: retiredAnimator, finishAppearance: retiringAppearance)
+            await CompanionDispatcherPresentationOwner.retire(retired, animator: retiredAnimator, finishAppearance: retiringAppearance)
             withExtendedLifetime((retired, retiredAnimator, retainedContent)) {}
         }
     }
-    private static func retire(_ controller: UIHostingController<AnyView>?, animator: UIViewPropertyAnimator?, finishAppearance: Bool) {
-        animator?.stopAnimation(true)
+    private static func retire(_ controller: UIHostingController<AnyView>?, animator: UIViewPropertyAnimator?, finishAppearance: Bool) async {
+        if let animator, animator.state == .active { animator.stopAnimation(true) }
         guard let controller else { return }
         if finishAppearance { controller.endAppearanceTransition() }
+        // Await the actual sheet transition before dismissing it; removal cannot strand a child-owned presenter.
+        if let sheet = controller.presentedViewController {
+            if (sheet.isBeingPresented || sheet.isBeingDismissed), let transition = sheet.transitionCoordinator {
+                await withCheckedContinuation { continuation in
+                    _ = transition.animate(alongsideTransition: nil) { _ in continuation.resume() }
+                }
+            }
+            if controller.presentedViewController != nil {
+                await withCheckedContinuation { continuation in controller.dismiss(animated: false) { continuation.resume() } }
+            }
+        }
         controller.viewIfLoaded?.endEditing(true)
         controller.willMove(toParent: nil)
         controller.viewIfLoaded?.removeFromSuperview()
