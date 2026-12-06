@@ -1,12 +1,13 @@
 # Required Linux package tests and the Mac remainder
 
 CI builds byte-identical whole files listed in `scope.json`: 75 Domain files,
-30 Transport files and 22 Adapter files. UIKit-gated fixtures and Darwin-only
+29 Transport files and 22 Adapter files. UIKit-gated fixtures and Darwin-only
 localized presentation methods provide no Linux runtime coverage. The selected
-64 Domain and 20 Transport test/helper files contain 710 test declarations;
+64 Domain and 19 Transport test/helper files contain 708 test declarations;
 the receipt records actual discovery and execution, including parameterized cases.
 The closure includes the real Store, projector, markdown, decoding and value logic.
-It does not claim that the Darwin root package builds on Linux.
+It does not claim that the Darwin root package builds on Linux. Bonjour discovery
+and its real NetService tests stay on Mac; Linux Foundation has no NetService.
 
 Data declarations are separated from image ingestion and pinned transport. The
 client-info cache uses the same OSAllocatedUnfairLock on Darwin and an NSLock on
