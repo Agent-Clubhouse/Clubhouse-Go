@@ -210,7 +210,7 @@ struct CompanionRootView: View {
             }
             .badge(store.needsYouCount)
             Tab("Search", systemImage: "magnifyingglass", value: CompanionTab.search) {
-                stack(.search) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents, agentSort: preferences.projectSort) }
+                stack(.search) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents) }
                     .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
             }
             if navigation.hasDispatcher {
@@ -2105,8 +2105,6 @@ struct CompanionGrantRequestActions: View {
 struct CompanionSearchView: View {
     @Bindable var store: CompanionStore
     var recentAgents: [CompanionTarget] = []
-    /// Projects' agents follow the Home sort.
-    var agentSort: CompanionProjectSort = .recent
     @State private var query = ""
     @State private var filter: CompanionAgentFilter = .all
     @Environment(\.companionPalette) private var palette
@@ -2152,10 +2150,7 @@ struct CompanionSearchView: View {
             if !projects.isEmpty {
                 Section("Projects") {
                     ForEach(projects) { entry in
-                        NavigationLink {
-                            CompanionProjectAgentsView(entry: entry, agents: CompanionAgentOrdering.ordered(entry.project.agents, sort: agentSort,
-                                                                                                            lastActivity: store.lastActivity(of:)))
-                        } label: {
+                        NavigationLink(value: CompanionRoute.project(entry.id)) {
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(entry.project.name)
@@ -2182,22 +2177,5 @@ struct CompanionSearchView: View {
         .accessibilityIdentifier(identifier)
         .opacity(host?.connection.canOperate == false ? 0.5 : 1)
         .listRowBackground(CompanionCardBackground())
-    }
-}
-
-struct CompanionProjectAgentsView: View {
-    let entry: CompanionProjectEntry
-    var agents: [CompanionAgent]
-    var body: some View {
-        List {
-            ForEach(agents) { agent in
-                NavigationLink(value: agent.id) {
-                    CompanionAgentListRow(agent: agent, hostTag: entry.isLinked ? entry.members.first { $0.host.id == agent.id.hostID }?.host.name : nil)
-                }
-                    .listRowBackground(CompanionCardBackground())
-            }
-        }
-        .companionListStyle()
-        .navigationTitle(entry.project.name)
     }
 }
