@@ -5,7 +5,7 @@ import CryptoKit
 import Crypto
 #endif
 
-nonisolated public struct AnnexPairingIdentity: Sendable {
+nonisolated public struct AnnexPairingIdentity {
     /// Ephemeral by default. Applications may supply a separately approved key.
     private let privateKey: Curve25519.Signing.PrivateKey
     public init() { privateKey = Curve25519.Signing.PrivateKey() }
@@ -24,3 +24,11 @@ nonisolated public struct AnnexPairingIdentity: Sendable {
         return SHA256.hash(data: bytes).prefix(fingerprintByteCount).map { String(format: "%02x", $0) }.joined(separator: ":")
     }
 }
+
+#if canImport(CryptoKit)
+nonisolated extension AnnexPairingIdentity: Sendable {}
+#else
+// swift-crypto 3.10.0 wraps an immutable OpenSSL key value without declaring Sendable;
+// AnnexPairingIdentity stores only immutable state and never mutates privateKey after init.
+nonisolated extension AnnexPairingIdentity: @unchecked Sendable {}
+#endif
