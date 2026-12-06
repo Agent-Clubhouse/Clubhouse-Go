@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import re
 
-TEST_ROOTS = ('Tests/CompanionDomainTests', 'Tests/ClubhouseTransportTests', 'Annex/AnnexTests', 'Annex/AnnexUITests')
+TEST_ROOTS = ('Tests/CompanionDomainTests', 'Tests/ClubhouseTransportTests', 'Tests/FramebriarAdoption', 'Annex/AnnexTests', 'Annex/AnnexUITests')
 FIXTURE_ROOTS = ('Tests/Fixtures', 'Tests/ClubhouseTransportTests/Fixtures')
 TOKENS = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"([^"\\]*(?:\\.[^"\\]*)*)"')
 
