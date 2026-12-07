@@ -402,7 +402,15 @@ struct CompanionAppRoot: View {
                                     suppressed: showPairing || runtime.restoreError != nil || runtime.isRestoring,
                                     captureScreen: shakeAttachesScreenshot)
             .overlay(alignment: .top) {
-                if runtime.isRestoring { ProgressView("Restoring computers…").padding(.horizontal, 18).padding(.vertical, 12).glassEffect(.regular, in: .capsule).padding() }
+                // Cached computers, or a cached Dispatcher on the visible Dispatch tab, already show their own state;
+                // over them the capsule only covers the screen title (#1010).
+                if CompanionRestoreNotice.shows(isRestoring: runtime.isRestoring, hasHosts: !runtime.store.hosts.isEmpty,
+                                                tab: runtime.preferences.lastTab,
+                                                hasCachedDispatcher: runtime.isRestoring && runtime.preferences.dispatcherDesktops?.isEmpty == false) {
+                    ProgressView("Restoring computers…")
+                        .padding(.horizontal, 18).padding(.vertical, 12).glassEffect(.regular, in: .capsule).padding()
+                        .accessibilityIdentifier("restoring-computers")
+                }
             }
             .alert("Could not restore computers", isPresented: Binding(get: { runtime.restoreError != nil }, set: { if !$0 { runtime.acknowledgeRestoreError() } })) {
                 Button("OK", action: runtime.acknowledgeRestoreError)
