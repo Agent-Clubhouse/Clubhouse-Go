@@ -115,9 +115,15 @@ import CryptoKit
         receipt.name = "Release Safari \(action) return native observation window"; receipt.lifetime = .keepAlways; add(receipt)
     }
     func testReleaseTallReportKeepsScrollPositionInSandboxAndBrowser() {
+        checkTallReport("e-tall-report.html", pageDrivenReset: false)
+    }
+    func testReleasePageCodeCanResetSandboxAndBrowser() {
+        checkTallReport("f-page-reset-control.html", pageDrivenReset: true)
+    }
+    private func checkTallReport(_ name: String, pageDrivenReset: Bool) {
         for browserMode in [false, true] {
             let app = openDemoAgent()
-            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", "e-tall-report.html", "Preview of e-tall-report.html")).firstMatch
+            let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", name, "Preview of " + name)).firstMatch
             reveal(chip, app: app, direction: .down); XCTAssertTrue(chip.isHittable); chip.tap()
             XCTAssertTrue(app.webViews.firstMatch.staticTexts["Tall sample report"].waitForExistence(timeout: 15))
             if browserMode {
@@ -138,10 +144,17 @@ import CryptoKit
             let section = Int(anchor.label.replacingOccurrences(of: "Section ", with: "")) ?? 0
             XCTAssertGreaterThanOrEqual(section, 3, "Scroll more than two screens")
             let before = anchor.frame.minY
+            if pageDrivenReset { page.buttons["Start page refresh"].tap() }
             let idle = XCTNSPredicateExpectation(predicate: NSPredicate(value: false), object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 6), .timedOut)
-            XCTAssertTrue(anchor.isHittable, "The same scrolled section stays visible")
-            XCTAssertEqual(anchor.frame.minY, before, accuracy: 120, "Scrolling must not reload the page or reset its offset")
+            if pageDrivenReset {
+                XCTAssertTrue(page.staticTexts["Section 1"].waitForExistence(timeout: 5))
+                XCTAssertTrue(page.staticTexts["Section 1"].isHittable, "The page's own redraw clamps its scroll offset")
+                XCTAssertFalse(anchor.isHittable)
+            } else {
+                XCTAssertTrue(anchor.isHittable, "The same scrolled section stays visible")
+                XCTAssertEqual(anchor.frame.minY, before, accuracy: 120, "Scrolling must not reload the page or reset its offset")
+            }
             let evidence = XCTAttachment(screenshot: app.screenshot()); evidence.name = browserMode ? "Tall browser after three screens" : "Tall sandbox after three screens"; evidence.lifetime = .keepAlways; add(evidence)
             print("HTML_SCROLL mode=\(browserMode ? "browser" : "sandbox") section=\(section) beforeY=\(before) afterY=\(anchor.frame.minY)")
             app.terminate()

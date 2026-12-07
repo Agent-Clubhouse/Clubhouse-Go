@@ -828,7 +828,7 @@ import ClubhouseTransport
             .message(.init(id: "agent-6", role: .assistant, text: Self.longReply, timestamp: Date().addingTimeInterval(-10)))
         ] : []) + (target == Self.target ? [
             .message(.init(id: "sample-html-reports", role: .assistant,
-                text: "Sample reports: `a-cdn-chart.html`, `b-web-font-image.html`, `c-inline-report.html`, `d-agent-dashboard.html`, `e-tall-report.html`."))
+                text: "Sample reports: `a-cdn-chart.html`, `b-web-font-image.html`, `c-inline-report.html`, `d-agent-dashboard.html`, `e-tall-report.html`, `f-page-reset-control.html`."))
         ] : []) + [
             // Two waiting approvals show "1 of 2"; "Always allow" is a secondary action, confirmed first.
             .approval(.init(id: "approval-1", toolName: "Bash", summary: "Build the iOS application to verify the updated conversation layout.", title: "Run xcodebuild",
