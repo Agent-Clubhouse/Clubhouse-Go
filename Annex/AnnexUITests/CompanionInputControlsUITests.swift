@@ -50,22 +50,31 @@ import XCTest
         }
         visit(try app.snapshot()); return result
     }
-    private func imageOutside(_ largest: Bool) throws {
+    private func imageInside(_ largest: Bool) throws {
         let app = open(largest)
         let editor = element(app, "companion-composer")
-        editor.tap(); editor.typeText("Keep this draft")
+        editor.tap()
+        let draftText = "Keep this draft\nSecond line wrapping across the full width of the composer without overlapping the photo button"
+        editor.typeText(draftText)
         requireVisibleKeyboard(app, for: editor)
         capture(app, largest ? "SE AX XXXL keyboard" : "SE default keyboard")
         let state = try geometry(app)
         let card = try XCTUnwrap(state.frames["companion-composer-card-bounds"])
         let attach = try XCTUnwrap(state.frames["companion-attach"])
+        let editorFrame = try XCTUnwrap(state.frames["companion-composer"])
+        let controls = try XCTUnwrap(state.frames["companion-level-menu"])
         XCTAssertLessThanOrEqual(card.width, 343.5, "Exercise SE-class width")
-        XCTAssertLessThanOrEqual(attach.maxX + 6, card.minX, "Image attachment is outside the text/composer lens")
-        XCTAssertFalse(card.intersects(attach), "No image control inside the text box")
-        for id in ["companion-level-menu", "companion-attach", "companion-interrupt", "companion-send", "companion-dismiss-keyboard"] {
+        XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(attach), "Image attachment sits inside the full-width composer card")
+        XCTAssertGreaterThanOrEqual(attach.minX - card.minX, 5, "Image attachment clears the card's leading edge")
+        XCTAssertLessThanOrEqual(attach.minX - card.minX, 12, "Image attachment is left-justified inside the composer card")
+        XCTAssertLessThanOrEqual(attach.maxX, controls.minX + 1, "Image attachment sits to the left of chat controls without overlap")
+        XCTAssertLessThanOrEqual(editorFrame.maxY, attach.minY + 1, "Typed text stays above the action row and never overlaps the photo button")
+        XCTAssertGreaterThanOrEqual(editorFrame.width, card.width * 0.85, "Text box keeps the full composer width")
+        for id in ["companion-attach", "companion-level-menu", "companion-interrupt", "companion-send", "companion-dismiss-keyboard"] {
             let rect = try XCTUnwrap(state.frames[id])
             XCTAssertGreaterThanOrEqual(rect.width, 43.5, id)
             XCTAssertGreaterThanOrEqual(rect.height, 43.5, id)
+            XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(rect), "\(id) stays inside the full-width card")
         }
         XCTAssertEqual(state.counts["companion-composer"], 1)
         XCTAssertEqual(state.values["companion-chat-controls-bounds"], "High", "Only effort, not context size, is visible beside the circle")
@@ -77,8 +86,8 @@ import XCTest
         XCTAssertTrue(editor.debugDescription.contains("Keyboard Focused"), "Adding the sample image preserves native editing focus")
         capture(app, largest ? "SE AX XXXL attached draft" : "SE attached draft")
     }
-    func testImageControlOutsideComposerAtSEWidth() throws { try imageOutside(false) }
-    func testImageControlOutsideComposerAtSEWidthAXXXXL() throws { try imageOutside(true) }
+    func testImageControlInsideComposerAtSEWidth() throws { try imageInside(false) }
+    func testImageControlInsideComposerAtSEWidthAXXXXL() throws { try imageInside(true) }
 
     func testContextWindowSizeRemovedFromVisibleInputCaption() {
         let app = open()
