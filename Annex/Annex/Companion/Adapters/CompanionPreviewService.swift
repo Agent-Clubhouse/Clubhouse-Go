@@ -524,8 +524,7 @@ import ClubhouseTransport
                                      kind: .read, location: "Tests/Fixture\(index).swift"))
             }
             if showsReadingScenario {
-                continuation?.yield(.upsert(Self.target, .message(.init(id: "reading-live", role: .assistant,
-                    text: String(repeating: "Streaming preview reply. ", count: step + (showsLongReply ? 100 : 0)), isStreaming: true)), sequence: nil))
+                continuation?.yield(.textDelta(Self.target, messageID: "reading-live", text: "Streaming preview reply. ", sequence: nil))
             }
             for tool in updates {
                 guard case .enqueued = continuation?.yield(.upsert(Self.target, .tool(tool), sequence: nil)) else { return }
@@ -795,7 +794,9 @@ import ClubhouseTransport
                 text: "Reading marker \($0).\n\nA stable preview paragraph for testing history, keyboard and streaming position.")) } + [
                     .tool(.init(id: "reading-failure", name: "Preview command", summary: "swift test", output: (1...12).map { "Failure output line \($0)" }.joined(separator: "\n") + "\nPreview error: build failed", state: .failed, exitCode: 2)),
                     .message(.init(id: "reading-helper", role: .assistant, text: "Preview helper streamed update.", isStreaming: true, subagentID: "preview-helper"))
-                ])
+                ] + (streamsUpdates && showsLongReply ? [
+                    .message(.init(id: "reading-live", role: .assistant, text: String(repeating: "Streaming preview reply. ", count: 100), isStreaming: true))
+                ] : []))
             #if DEBUG
             // Separate archive-activation proof only; recording fixtures and normal preview keep their original history.
             if ProcessInfo.processInfo.arguments.contains("--companion-reading-equality-archive") {

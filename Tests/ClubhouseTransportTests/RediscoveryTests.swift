@@ -98,42 +98,52 @@ private func tailnet() throws -> AnnexEndpoint { try .advertised(host: "100.81.2
     #expect(try lan().sameAddress(as: AnnexEndpoint(host: "192.168.1.26", port: 57696, route: .manual)))
 }
 
-@Test func raceTakesTheFirstAnsweringRouteWhenHomeIsUnreachable() async throws {
-    let clock = ContinuousClock()
-    let start = clock.now
-    let best = await AnnexRediscovery.firstAnswering(try remembered("192.168.1.26"), routes: [try lan(), try tailnet()], timeout: .seconds(30)) { endpoint in
-        // Away from home: the LAN address never answers, Tailscale does quickly.
-        if endpoint.route == .localNetwork { try await Task.sleep(for: .seconds(30)) }
-        return pin
+@Test(.timeLimit(.minutes(1))) func raceTakesTheFirstAnsweringRouteWhenHomeIsUnreachable() async throws {
+    let manual = AnnexManualClock()
+    let host = try remembered("192.168.1.26")
+    let routes = [try lan(), try tailnet()]
+    let race = Task {
+        await AnnexRediscovery.firstAnswering(host, routes: routes, grace: .milliseconds(300), timeout: .seconds(30), clock: manual.clock) { endpoint in
+            // Away from home: the LAN address never answers, Tailscale does immediately.
+            if endpoint.route == .localNetwork { try await manual.clock.sleep(.seconds(30)) }
+            return pin
+        }
     }
+    // Three sleeps are registered: the dead LAN probe (30 s), the overall timeout (30 s), and
+    // the grace timer (300 ms) started once Tailscale answers.
+    await manual.waitForSleepers(3)
+    manual.advance(by: .milliseconds(300))
+    let best = await race.value
     #expect(best?.host == "100.81.200.13")
-    // Well under the 30 s timeout and the dead route's 30 s sleep: proves it didn't wait for either,
-    // with headroom for loaded CI runners (which measured up to 5 s against the old 4 s bound).
-    withKnownIssue("Wall-clock elapsed check intermittently exceeds 20 s on loaded CI runners (#986)", isIntermittent: true) {
-        #expect(clock.now - start < .seconds(20), "Must not wait for the dead home address")
-    }
+    #expect(manual.sleeperCount == 0, "Winning after grace must cancel the dead LAN probe and the 30 s timeout")
 }
 
-@Test func racePrefersTheEarlierRouteWhenBothAnswerWithinGrace() async throws {
-    let best = await AnnexRediscovery.firstAnswering(try remembered("192.168.1.26"), routes: [try lan(), try tailnet()]) { endpoint in
-        // At home Tailscale may answer a moment sooner; the LAN route is still preferred.
-        if endpoint.route == .localNetwork { try await Task.sleep(for: .milliseconds(80)) }
-        return pin
+@Test(.timeLimit(.minutes(1))) func racePrefersTheEarlierRouteWhenBothAnswerWithinGrace() async throws {
+    let manual = AnnexManualClock()
+    let host = try remembered("192.168.1.26")
+    let routes = [try lan(), try tailnet()]
+    let race = Task {
+        await AnnexRediscovery.firstAnswering(host, routes: routes, grace: .milliseconds(300), timeout: .seconds(30), clock: manual.clock) { endpoint in
+            // At home Tailscale may answer a moment sooner; the LAN route is still preferred.
+            if endpoint.route == .localNetwork { try await manual.clock.sleep(.milliseconds(80)) }
+            return pin
+        }
     }
+    await manual.waitForSleepers(3)
+    manual.advance(by: .milliseconds(80))
+    let best = await race.value
     #expect(best?.host == "192.168.1.26")
+    #expect(manual.sleeperCount == 0)
 }
 
-@Test func raceRejectsRoutesServingAnotherCertificateAndEndsWhenAllFail() async throws {
-    let clock = ContinuousClock()
-    let start = clock.now
-    let none = await AnnexRediscovery.firstAnswering(try remembered(), routes: [try lan(), try tailnet()], timeout: .seconds(30)) { endpoint in
+@Test(.timeLimit(.minutes(1))) func raceRejectsRoutesServingAnotherCertificateAndEndsWhenAllFail() async throws {
+    let manual = AnnexManualClock()
+    let none = await AnnexRediscovery.firstAnswering(try remembered(), routes: [try lan(), try tailnet()], timeout: .seconds(30), clock: manual.clock) { endpoint in
         if endpoint.route == .tailscale { return impostorPin }
         throw AnnexTransportError.disconnected
     }
     #expect(none == nil)
-    withKnownIssue("Wall-clock elapsed check intermittently exceeds 20 s on loaded CI runners (#985)", isIntermittent: true) {
-        #expect(clock.now - start < .seconds(20), "All probes failed, so it must not wait for the 30 s timeout")
-    }
+    #expect(manual.sleeperCount == 0, "All probes failed, so it must end immediately and cancel the 30 s timeout without advancing the clock")
 }
 
 @Test func pairingsSavedBeforeRoutesStillLoad() async throws {
