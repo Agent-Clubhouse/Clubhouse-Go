@@ -100,6 +100,7 @@ private actor LiveTestTransport: AnnexTransporting {
             }
             return projects
         case .agents:
+            agentsReads += 1
             return .array(catalogAgents)
         case .agentState:
             agentStateReads += 1
@@ -130,6 +131,7 @@ private actor LiveTestTransport: AnnexTransporting {
         }
     }
     private(set) var diffReads: [String] = []
+    private(set) var agentsReads = 0
     func execute(_ command: AnnexCommand) throws -> AnnexCommandReceipt {
         executedIDs.append(command.commandID)
         executedKinds.append(command.type)
@@ -245,6 +247,34 @@ private actor LiveTestTransport: AnnexTransporting {
         #expect(sent.kind == .helperApprove(requestID: "hdispose_1", force: true))
         try await waitUntil { store.hosts.first?.helperRequests.isEmpty == true }
         #expect(store.needsYouCount == 0)
+    }
+
+    /// Working helpers send status continuously. Each status event used to re-read every project's agents, so the
+    /// passes ran back to back and the event queue overflowed. A burst now costs one leading and one trailing pass
+    /// per interval, and the status itself shows without waiting for either.
+    @Test func aBurstOfStatusEventsRefreshesTheCatalogOncePerInterval() async throws {
+        let transport = LiveTestTransport()
+        await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("running")]))
+        let (service, store) = try await setup(transport)
+        defer { store.stop(); service.remove(hostID: target.hostID) }
+        service.statusRefreshInterval = .seconds(1)
+        try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target) != nil }
+        let before = await transport.agentsReads
+        let started = ContinuousClock.now
+        for index in 0..<200 {
+            await transport.emit(.message(.init(type: "agent:status", payload: .object([
+                "id": .string("agent"), "status": .string(index.isMultiple(of: 2) ? "running" : "idle")]))))
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        let burst = ContinuousClock.now - started
+        let intervals = Int((burst / .seconds(1)).rounded(.up))
+        try await Task.sleep(for: .milliseconds(1_300))
+        let reads = await transport.agentsReads - before
+        print("STATUS_BURST_AGENT_READS events=200 burst=\(burst) reads=\(reads)")
+        #expect(await transport.subscriptionCount == 1, "The burst never overflowed the event stream")
+        #expect(reads >= 1)
+        #expect(reads <= intervals + 2, "At most one leading pass and one per interval: \(reads) in \(burst)")
+        #expect(store.agent(for: target)?.status == .working, "The trailing pass reads the catalog's status")
     }
 
     @Test(arguments: ["waiting_input", "waiting_permission"])

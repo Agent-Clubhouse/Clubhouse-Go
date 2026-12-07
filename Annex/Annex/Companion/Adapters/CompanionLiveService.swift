@@ -24,6 +24,12 @@ import ClubhouseTransport
     private var eventGenerations: [String: UUID] = [:]
     private var refreshTasks: [String: Task<Void, Never>] = [:]
     private var refreshAgain: Set<String> = []
+    /// Status-only events refresh the catalog at most once per `statusRefreshInterval` per host: the first one at once,
+    /// the rest of a burst in one trailing pass. Working helpers send status continuously, and refreshing the whole
+    /// catalog for each one kept passes running back to back and overflowed the event queue.
+    var statusRefreshInterval: Duration = .seconds(3)
+    private var lastStatusRefresh: [String: ContinuousClock.Instant] = [:]
+    private var trailingStatusRefresh: [String: Task<Void, Never>] = [:]
     /// Renewed each time a host starts synchronizing. A refresh marks history readable only for the token it began
     /// with, so an older pass that finishes after a newer resync cannot reopen chat reads for the newer one.
     private var historyReadTokens: [String: UUID] = [:]
@@ -1338,6 +1344,28 @@ import ClubhouseTransport
     private func cancelRefresh(hostID: String) {
         refreshTasks.removeValue(forKey: hostID)?.cancel()
         refreshAgain.remove(hostID)
+        trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
+        lastStatusRefresh.removeValue(forKey: hostID)
+    }
+
+    /// A status-only event's catalog refresh, throttled (see `statusRefreshInterval`). Structural events keep
+    /// `scheduleRefresh`.
+    private func scheduleStatusRefresh(hostID: String) {
+        guard trailingStatusRefresh[hostID] == nil else { return }
+        let now = ContinuousClock.now
+        guard let last = lastStatusRefresh[hostID], now < last + statusRefreshInterval else {
+            lastStatusRefresh[hostID] = now
+            scheduleRefresh(hostID: hostID)
+            return
+        }
+        let due = last + statusRefreshInterval
+        trailingStatusRefresh[hostID] = Task { [weak self] in
+            try? await Task.sleep(until: due, clock: .continuous)
+            guard !Task.isCancelled, let self else { return }
+            self.trailingStatusRefresh.removeValue(forKey: hostID)
+            self.lastStatusRefresh[hostID] = .now
+            self.scheduleRefresh(hostID: hostID)
+        }
     }
 
     private func subscribe(to transport: any AnnexTransporting, hostID: String) async -> UUID? {
@@ -1740,8 +1768,11 @@ import ClubhouseTransport
                     } else if !pendingInteraction || (status != .working && status != .idle) {
                         projections[target]?.status = status
                     }
+                    // Show the new status now; the throttled catalog refresh fills in the rest of the row.
+                    if applyEventStatus(status, target: target) { emitHosts() }
                 }
-                scheduleRefresh(hostID: hostID)
+                // A completion can change more than the status (a quick agent's exit), so it refreshes at once.
+                if envelope.type == "agent:completed" { scheduleRefresh(hostID: hostID) } else { scheduleStatusRefresh(hostID: hostID) }
             case "agent:deleted": scheduleRefresh(hostID: hostID)
             case "dispatcher:changed":
                 applyDispatcherChange(enabled: payload["enabled"].boolValue == true,
@@ -2321,6 +2352,17 @@ import ClubhouseTransport
         let changed = updateAgent(target, projection: projection)
         emit(projection.liveUpdate(for: event, target: target, previousSessionID: oldSession))
         if changed { emitHosts() }
+    }
+    /// A status event's status on the cached row, as the next catalog read would set it.
+    private func applyEventStatus(_ status: CompanionAgentStatus, target: CompanionTarget) -> Bool {
+        if let projection = projections[target] { return updateAgent(target, projection: projection) }
+        guard status != .sleeping, var agent = hosts[target.hostID]?.agent(for: target), agent.status != status else { return false }
+        agent.status = status
+        if hosts[target.hostID]?.dispatcher?.agent?.id == target { hosts[target.hostID]?.dispatcher?.agent = agent; return true }
+        guard let projectIndex = hosts[target.hostID]?.projects.firstIndex(where: { $0.id == target.projectID }),
+              let agentIndex = hosts[target.hostID]?.projects[projectIndex].agents.firstIndex(where: { $0.id == target }) else { return false }
+        hosts[target.hostID]?.projects[projectIndex].agents[agentIndex] = agent
+        return true
     }
     @discardableResult private func updateAgent(_ target: CompanionTarget, projection: CompanionChatProjector) -> Bool {
         guard var agent = hosts[target.hostID]?.agent(for: target) else { return false }
