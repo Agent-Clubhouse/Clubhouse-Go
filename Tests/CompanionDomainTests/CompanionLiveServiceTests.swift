@@ -277,6 +277,58 @@ private actor LiveTestTransport: AnnexTransporting {
         #expect(store.agent(for: target)?.status == .working, "The trailing pass reads the catalog's status")
     }
 
+    /// Status-only events update rows without a catalog read. For random status sequences across several agents,
+    /// the rows they leave must equal what a full catalog refresh then reads: no drift between the two paths.
+    @Test(arguments: [1, 2, 3, 4, 5, 6, 7, 8] as [UInt64])
+    func statusOnlyUpdatesMatchAFullRefresh(seed: UInt64) async throws {
+        var rng = SeededGenerator(seed: seed)
+        let ids = ["a0", "a1", "a2", "a3"]
+        let rawStatuses = ["running", "idle", "sleeping", "waking", "error", "stopped", "spawning"]
+        let detailed: [AnnexJSON?] = [nil, .object(["state": .string("idle"), "message": .string("Thinking")]),
+                                      .object(["state": .string("idle")]),
+                                      .object(["state": .string("needs_permission"), "message": .string("Allow?")]),
+                                      .object(["state": .string("needs_permission"), "toolName": .string("AskUserQuestion")]),
+                                      .object(["state": .string("tool_error")])]
+        func row(_ id: String, _ status: String, _ detail: AnnexJSON?) -> AnnexJSON {
+            var fields: [String: AnnexJSON] = ["id": .string(id), "name": .string(id.uppercased()), "status": .string(status)]
+            if let detail { fields["detailedStatus"] = detail }
+            return .object(fields)
+        }
+        var rows = Dictionary(uniqueKeysWithValues: ids.map { ($0, row($0, "idle", nil)) })
+        let transport = LiveTestTransport()
+        await transport.setCatalogAgents(ids.map { rows[$0]! })
+        let (service, store) = try await setup(transport)
+        defer { store.stop(); service.remove(hostID: target.hostID) }
+        // No trailing pass during the sequence: only the leading one, which reads the first change.
+        service.statusRefreshInterval = .seconds(600)
+        try await waitUntil { store.hosts.first?.connection == .connected && store.hosts.first?.allAgents.count == ids.count }
+        var expected: [String: CompanionAgentStatus] = [:]
+        for _ in 0..<24 {
+            let id = ids.randomElement(using: &rng)!, status = rawStatuses.randomElement(using: &rng)!
+            let detail = detailed.randomElement(using: &rng)!
+            rows[id] = row(id, status, detail)
+            await transport.setCatalogAgents(ids.map { rows[$0]! })
+            var payload: [String: AnnexJSON] = ["id": .string(id), "status": .string(status)]
+            if let detail { payload["detailedStatus"] = detail }
+            await transport.emit(.message(.init(type: "agent:status", payload: .object(payload))))
+            expected[id] = CompanionChatProjector.status(status, detailed: detail)
+            try await Task.sleep(for: .milliseconds(3))
+        }
+        func statuses(_ host: CompanionHost?) -> [String: CompanionAgentStatus] {
+            Dictionary(uniqueKeysWithValues: (host?.allAgents ?? []).map { ($0.id.agentID, $0.status) })
+        }
+        try await waitUntil { expected.allSatisfy { statuses(store.hosts.first)[$0.key] == $0.value } }
+        let updated = try #require(store.hosts.first)
+        // A structural event forces a full catalog read of the same rows.
+        let reads = await transport.agentsReads
+        await transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
+        try await waitUntil { await transport.agentsReads > reads }
+        try await Task.sleep(for: .milliseconds(50))
+        let refreshed = try #require(store.hosts.first)
+        #expect(statuses(updated) == statuses(refreshed), "seed \(seed)")
+        #expect(updated.allAgents == refreshed.allAgents, "seed \(seed): the whole row matches a full refresh")
+    }
+
     @Test(arguments: ["waiting_input", "waiting_permission"])
     func coarseRunningStatusCannotHidePendingInteraction(state: String) async throws {
         let transport = LiveTestTransport()
@@ -829,5 +881,18 @@ extension CompanionLiveServiceTests {
         _ = try await service.history(for: target)
         _ = try await service.send(.init(target: target, text: "Review this change", clientCommandID: "first-message", isSteering: false, wakeChoice: choice))
         #expect(await transport.executedCommands.map(\.kind) == [.start(agentID: "agent", message: "Review this change", resume: resume)])
+    }
+}
+
+/// SplitMix64, so a property test's sequences are reproducible from their seed.
+private struct SeededGenerator: RandomNumberGenerator {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E3779B97F4A7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
     }
 }

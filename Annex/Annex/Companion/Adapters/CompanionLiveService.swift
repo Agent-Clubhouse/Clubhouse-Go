@@ -1769,10 +1769,12 @@ import ClubhouseTransport
                         projections[target]?.status = status
                     }
                     // Show the new status now; the throttled catalog refresh fills in the rest of the row.
-                    if applyEventStatus(status, target: target) { emitHosts() }
+                    if applyEventStatus(status, raw: payload["status"]?.string, detailed: payload["detailedStatus"], target: target) { emitHosts() }
                 }
-                // A completion can change more than the status (a quick agent's exit), so it refreshes at once.
-                if envelope.type == "agent:completed" { scheduleRefresh(hostID: hostID) } else { scheduleStatusRefresh(hostID: hostID) }
+                // A completion can change more than the status (a quick agent's exit), and an agent not yet in the
+                // catalog has no row to update: both refresh at once.
+                let known = payload["id"]?.string.flatMap { target(agentID: $0, hostID: hostID) } != nil
+                if envelope.type == "agent:completed" || !known { scheduleRefresh(hostID: hostID) } else { scheduleStatusRefresh(hostID: hostID) }
             case "agent:deleted": scheduleRefresh(hostID: hostID)
             case "dispatcher:changed":
                 applyDispatcherChange(enabled: payload["enabled"].boolValue == true,
@@ -2278,14 +2280,7 @@ import ClubhouseTransport
                                    turnStartedAt: projection?.turnStartedAt, contextUsage: projection?.contextUsage)
         Self.applyIdentity(value, icon: icon, to: &agent)
         if !isQuick { agent.savedModel = value["model"]?.string }
-        if !isQuick {
-            switch value["status"]?.string {
-            case "sleeping": agent.isSleepingOnDesktop = true
-            case "running", "waking", "spawning", "starting", "stopping": agent.isSleepingOnDesktop = false
-            default: agent.isSleepingOnDesktop = nil
-            }
-        }
-        agent.detail = Self.detail(from: detailed)
+        Self.applyLifecycle(value["status"]?.string, detailed: detailed, to: &agent)
         if case .bool(let has)? = value["hasSession"] { agent.hasSession = has }
         agent.branch = value["branch"]?.string
         agent.orchestrator = value["orchestrator"]?.string
@@ -2316,6 +2311,17 @@ import ClubhouseTransport
         agent.orchestration = CompanionOrchestration(json: value["orchestration"])
     }
     /// The desktop's `detailedStatus`, or nil when it sends none.
+    /// The desktop lifecycle fields a catalog row and an `agent:status` event both carry, applied the same way.
+    nonisolated static func applyLifecycle(_ status: String?, detailed: AnnexJSON?, to agent: inout CompanionAgent) {
+        if !agent.isQuick {
+            switch status {
+            case "sleeping": agent.isSleepingOnDesktop = true
+            case "running", "waking", "spawning", "starting", "stopping": agent.isSleepingOnDesktop = false
+            default: agent.isSleepingOnDesktop = nil
+            }
+        }
+        agent.detail = detail(from: detailed)
+    }
     nonisolated static func detail(from value: AnnexJSON?) -> CompanionAgentDetail? {
         guard let value, case .object = value else { return nil }
         return .init(state: value["state"]?.string, message: value["message"]?.string, toolName: value["toolName"]?.string,
@@ -2354,13 +2360,16 @@ import ClubhouseTransport
         if changed { emitHosts() }
     }
     /// A status event's status on the cached row, as the next catalog read would set it.
-    private func applyEventStatus(_ status: CompanionAgentStatus, target: CompanionTarget) -> Bool {
-        if let projection = projections[target] { return updateAgent(target, projection: projection) }
-        guard status != .sleeping, var agent = hosts[target.hostID]?.agent(for: target), agent.status != status else { return false }
-        agent.status = status
+    private func applyEventStatus(_ status: CompanionAgentStatus, raw: String?, detailed: AnnexJSON?, target: CompanionTarget) -> Bool {
+        let projected = projections[target].map { updateAgent(target, projection: $0) } ?? false
+        guard var agent = hosts[target.hostID]?.agent(for: target) else { return projected }
+        let previous = agent
+        if projections[target] == nil { agent.status = status }
+        Self.applyLifecycle(raw, detailed: detailed, to: &agent)
+        guard agent != previous else { return projected }
         if hosts[target.hostID]?.dispatcher?.agent?.id == target { hosts[target.hostID]?.dispatcher?.agent = agent; return true }
         guard let projectIndex = hosts[target.hostID]?.projects.firstIndex(where: { $0.id == target.projectID }),
-              let agentIndex = hosts[target.hostID]?.projects[projectIndex].agents.firstIndex(where: { $0.id == target }) else { return false }
+              let agentIndex = hosts[target.hostID]?.projects[projectIndex].agents.firstIndex(where: { $0.id == target }) else { return projected }
         hosts[target.hostID]?.projects[projectIndex].agents[agentIndex] = agent
         return true
     }
