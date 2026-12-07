@@ -104,6 +104,27 @@ import XCTest
         }
     }
 
+    /// #554: after landscape and back, portrait lays the long name out from portrait's own sides. A landscape inset
+    /// latched into portrait's span would leave the name much narrower than before the rotation.
+    func testLongIdentityKeepsItsWidthAfterRotatingBack() {
+        let app = launch(["--companion-header-long-name", "--companion-header-pushed"])
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        let identity = app.buttons["companion-chat-header"]
+        XCTAssertTrue(identity.waitForExistence(timeout: 10))
+        let before = identity.frame
+        capture(app, "long name portrait before rotation")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(waitFor(app.windows.firstMatch, NSPredicate { _, _ in app.windows.firstMatch.frame.width > app.windows.firstMatch.frame.height }, timeout: 5))
+        XCTAssertTrue(waitFor(identity, NSPredicate { _, _ in identity.frame.width > before.width }, timeout: 5), "Landscape gives the name more room")
+        capture(app, "long name landscape")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(waitFor(app.windows.firstMatch, NSPredicate { _, _ in app.windows.firstMatch.frame.width < app.windows.firstMatch.frame.height }, timeout: 5))
+        XCTAssertTrue(waitFor(identity, NSPredicate { _, _ in abs(identity.frame.width - before.width) <= 1 }, timeout: 5),
+                      "Portrait again: \(identity.frame.width)pt, was \(before.width)pt")
+        XCTAssertEqual(identity.frame.midX, app.frame.midX, accuracy: 1)
+        capture(app, "long name portrait after rotation")
+    }
+
     func testLongIdentityCentersWithAndWithoutBackAtAccessibilitySizes() {
         for pushed in [false, true] {
             for largeText in [false, true] {
