@@ -82,4 +82,11 @@ import WebKit
         throw CompanionServiceError.unavailable("Read-only local diagnosis")
     }
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
+    func respond(to approvalID: String, optionID: String, target: CompanionTarget, clientCommandID: String) async throws {
+        throw CompanionServiceError.unavailable("Read-only local diagnosis")
+    }
+    func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt {
+        throw CompanionServiceError.unavailable("Read-only local diagnosis")
+    }
+    func reconnect(hostID: String) async {}
 }
