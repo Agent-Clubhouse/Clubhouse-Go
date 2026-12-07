@@ -225,7 +225,7 @@ import ClubhouseTransport
         try await pair(host: host, pin: pin, names: CompanionPairingNames(deviceName: preferences.pairingAlias, desktopName: name), remember: remember)
     }
     private func pair(host: TrustedAnnexHost, pin: String, names: CompanionPairingNames, routes: [AnnexEndpoint] = [], remember: Bool, confirmation: AnnexPairingConfirmation? = nil, invitationID: UUID? = nil) async throws {
-        let registration = try await registry.pair(host: host, pin: pin, alias: names.alias, label: names.desktopLabel, routes: routes,
+        var registration = try await registry.pair(host: host, pin: pin, alias: names.alias, label: names.desktopLabel, routes: routes,
                                                    persistence: remember ? .persistent : .sessionOnly, confirmation: confirmation)
         try confirmation?.check(host)
         try Task.checkCancellation()
@@ -233,7 +233,7 @@ import ClubhouseTransport
             guard pairingInvitation?.id == invitationID else { throw CancellationError() }
             try confirmation.complete(host)
             pairingInvitation = nil
-            try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: confirmation)
+            registration = try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: confirmation)
         }
         store.invalidateFileStatsForPairing(hostID: host.hostID, inProgress: true)
         defer { store.invalidateFileStatsForPairing(hostID: host.hostID) }
