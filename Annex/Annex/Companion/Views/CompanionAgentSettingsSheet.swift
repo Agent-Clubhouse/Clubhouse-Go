@@ -459,13 +459,10 @@ struct CompanionAgentSettingsForm: View {
             }
         }
 
-        if let feature = store.host(for: target)?.helperRouting, feature.modes.contains("auto"), feature.scopes.contains("agent") {
+        if let feature = store.host(for: target)?.helperRouting, feature.modes.contains("auto"), feature.scopes.contains("agent"),
+           let effective = settings.orchestration?.autoHelpersEffective {
             Section("Helpers") {
-                NavigationLink("Auto provider and plan limits") { CompanionHelperPresetsView(store: store, hostID: target.hostID, agentID: target.agentID) }
-                    .accessibilityIdentifier("agent-settings-helper-auto")
-                if let effective = settings.orchestration?.autoHelpersEffective {
-                    LabeledContent("Auto provider effective", value: effective ? "On" : "Off")
-                }
+                LabeledContent("Auto provider effective", value: effective ? "On" : "Off")
             }
         }
         if isDispatcher {

@@ -103,10 +103,28 @@ import Testing
     /// that host's next resync or reconnect reloads it.
     @Test func aRefusalWhileOnlyTheCatalogRefreshFailedIsShownWithoutReread() async throws {
         let (h, earlier) = try await Self.startOnEarlierRun()
-        await h.io.override("/api/v1/projects", status: 500, body: .object(["error": .string("catalog_failed")]))
+        // Keep the earlier page on the chat route while the reconnect's selection reload completes, and pause the
+        // catalog read until that reload finishes so no retired reconnect read is still in flight when we arm `hold`
+        // and take the read baseline (same race as `DeadConnectionHistoryDeferralTests.failCatalogRefresh`, #728).
+        let earlierPage = h.page(reply: "Earlier run reply.", session: "sess_dispatch_earlier")
+        await h.io.override(h.fixture.chatPath, status: 200, body: earlierPage)
+        await h.io.hold("/api/v1/projects")
         await h.io.socket?.close()
-        for _ in 0..<6 where h.host?.catalogRefreshFailed != true { await h.advance(1); try? await h.wait("catalog failed", steps: 200) { h.host?.catalogRefreshFailed == true } }
+        try await h.wait("reconnecting") { h.host?.connection == .reconnecting }
+        for _ in 0..<6 where !(await h.io.isHeld("/api/v1/projects")) {
+            await h.advance(1)
+            _ = try? await h.wait("projects held", steps: 200) { await h.io.isHeld("/api/v1/projects") }
+        }
+        try await h.wait("projects held") { await h.io.isHeld("/api/v1/projects") }
+        try await h.wait("reconnect reload finished") {
+            let c = h.conversation
+            return h.host?.connection == .synchronizing && h.host?.canReadHistory == true && c.isLoaded && !c.isLoading && !c.requiresResync
+        }
+        await h.io.clearOverride(h.fixture.chatPath)
+        await h.io.release("/api/v1/projects", status: 500, body: .object(["error": .string("catalog_failed")]))
+        try await h.wait("catalog failed") { h.host?.catalogRefreshFailed == true }
         #expect(h.host?.catalogRefreshFailed == true && h.host?.canReadHistory == false)
+        #expect(h.conversation.items == earlier)
         let reads0 = await h.chatReads()
         await h.io.hold(h.fixture.chatPath)
         let refresh = Task { await h.store.load(h.target, force: true) }
@@ -116,10 +134,7 @@ import Testing
         await h.settle(150)
         let c = h.conversation
         let rereads = await h.chatReads() - reads0
-        // Quarantined (#728): a reconnect read can land inside the window on CI runners. Still runs and reports.
-        withKnownIssue("Intermittent extra reconnect read on CI runners (#728)", isIntermittent: true) {
-            #expect(rereads == 1, "no re-read while the desktop can't serve history")
-        }
+        #expect(rereads == 1, "no re-read while the desktop can't serve history")
         #expect(c.error == Self.refusalText && c.requiresResync && !c.isLoading && c.items == earlier)
         await h.stop()
     }

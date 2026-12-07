@@ -1,103 +1,6 @@
 import SwiftUI
 import ClubhouseTransport
 
-/// Only the scope on this page is changed. The desktop supplies effective policy and all blocking reasons.
-struct CompanionHelperAutoSection: View {
-    @Bindable var store: CompanionStore
-    @Bindable var screen: CompanionHelperPresetsScreen
-    let hostID: String
-    let projectID: String?
-    let agentID: String?
-    let policy: CompanionHelperAuto
-    private var scopeID: String { agentID != nil ? "agent" : projectID != nil ? "project" : "app" }
-    private var host: CompanionHost? { store.hosts.first { $0.id == hostID } }
-    private var choices: [CompanionHelperAuto.Value] {
-        guard let scope = policy.scopes[scopeID] else { return [] }
-        switch scopeID {
-        case "app": return [.enabled(true), .enabled(false)]
-        case "agent": return [.enabled(true), .enabled(false), .inherit]
-        default: return scope.choices
-        }
-    }
-    private var canEdit: Bool {
-        host?.connection.canOperate == true && !screen.saving && policy.scopes[scopeID]?.editable == true
-            && host?.helperRouting?.scopes.contains(scopeID) == true
-            && (scopeID == "agent" ? host?.canEditSettings == true && host?.canOrchestrate == true : host?.canEditHelperPresets == true)
-    }
-    var body: some View {
-        Section("Auto provider") {
-            LabeledContent("Effective", value: policy.effective ? "On" : "Off").accessibilityIdentifier("helper-auto-effective")
-            Text(policy.sourceText(labels: screen.settings?.labels ?? [:])).accessibilityIdentifier("helper-auto-source")
-            if let reason = policy.reasonText(labels: screen.settings?.labels ?? [:]) {
-                Text(reason).accessibilityIdentifier("helper-auto-reason")
-            }
-            if let page = screen.settings, let capability = host?.helperRouting {
-                ForEach((capability.autoCandidates ?? page.providers.filter { $0.value.autoCandidate }.keys.sorted()), id: \.self) { id in
-                    LabeledContent(host?.providers.first { $0.id == id }?.name ?? id,
-                                   value: page.autoCandidateText(id, capability: capability))
-                        .accessibilityIdentifier("helper-auto-candidate-\(id)")
-                }
-                if scopeID == "app", capability.copilotAuto == true, let copilotAuto = page.copilotAuto {
-                    Toggle("Allow Copilot as a last resort", isOn: Binding(get: { copilotAuto }, set: { value in
-                        if value != copilotAuto { CompanionUIActions.record(.toggleHelperFallback, on: .helperPresets) }
-                        Task {
-                            await screen.save { revision in
-                                try await store.updateHelperRouting(.init(revision: revision, copilotAuto: value), hostID: hostID)
-                            }
-                        }
-                    }))
-                    .disabled(!canEdit)
-                    .accessibilityIdentifier("helper-auto-copilot")
-                    Text("Copilot’s plan usage is unknown. Auto uses it only when no provider with readable plan usage is eligible.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            // No persona row: personas were retired (Clubhouse #2901), so that scope never says anything.
-            ForEach(["app", "project", "agent"], id: \.self) { id in
-                if let scope = policy.scopes[id] {
-                    LabeledContent(id.capitalized, value: valueText(scope.value, scope: id))
-                        .accessibilityIdentifier("helper-auto-scope-\(id)")
-                }
-            }
-            if policy.scopes[scopeID]?.editable == true {
-                ForEach(choices, id: \.self) { value in
-                    Button(valueText(value, scope: scopeID)) { change(value) }
-                        .disabled(!canEdit || value == policy.scopes[scopeID]?.value)
-                        .accessibilityIdentifier("helper-auto-change-\(choiceID(value))")
-                }
-            }
-        }
-    }
-    private func choiceID(_ value: CompanionHelperAuto.Value) -> String {
-        switch value { case .enabled(true): "on"; case .enabled(false), .off: "off"; case .inherit: "inherit" }
-    }
-    private func valueText(_ value: CompanionHelperAuto.Value, scope: String) -> String {
-        switch value {
-        case .enabled(let on): on ? "On" : "Off"
-        case .off: "Off"
-        case .inherit: scope == "agent" ? "Follow app" : "No override"
-        }
-    }
-    private func change(_ value: CompanionHelperAuto.Value) {
-        guard canEdit else { return }
-        CompanionUIActions.record(.toggleHelpers, on: .helperPresets)
-        Task {
-            await screen.save { revision in
-                if let agentID, let target = host?.allAgents.first(where: { $0.id.agentID == agentID })?.id {
-                    let field: CompanionOrchestrationChange.Field<Bool>
-                    switch value { case .enabled(let on): field = .set(on); case .inherit: field = .clear; case .off: field = .set(false) }
-                    _ = try await store.updateSettings(.init(orchestration: .init(autoHelpers: field)), target: target)
-                    // agent.update has agent settings, not a scoped routing page. Read the authoritative outcome once.
-                    return try await store.helperRouting(hostID: hostID, agentID: agentID)
-                }
-                let wireValue: AnnexHelperRoutingUpdate.AutoValue
-                switch value { case .enabled(let on): wireValue = .enabled(on); case .off: wireValue = .off; case .inherit: wireValue = .inherit }
-                return try await store.updateHelperRouting(.init(revision: revision, scope: scopeID, projectId: projectID, auto: wireValue), hostID: hostID)
-            }
-        }
-    }
-}
-
 /// A reading's age uses the desktop clock plus continuous elapsed time, including time the phone was suspended.
 struct CompanionQuotaView: View {
     let quota: CompanionHelperQuota
@@ -242,5 +145,15 @@ struct CompanionHelperStartAlerts: ViewModifier {
             } message: {
                 Text(store.helperStartWarning.map { "At approval: \($0.message)\n\($0.knownAtText)" } ?? "")
             }
+    }
+}
+
+private struct CompanionHelperLabelsKey: EnvironmentKey {
+    static let defaultValue: [String: CompanionHelperRouting.Labels] = [:]
+}
+extension EnvironmentValues {
+    var companionHelperLabels: [String: CompanionHelperRouting.Labels] {
+        get { self[CompanionHelperLabelsKey.self] }
+        set { self[CompanionHelperLabelsKey.self] = newValue }
     }
 }

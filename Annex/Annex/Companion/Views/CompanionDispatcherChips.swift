@@ -127,6 +127,10 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
         }
         .toolbar {
             // One leading item whose content changes, so expanding or collapsing never adds or removes a bar item.
+            // Keep the leading slot's width identical between expanded Settings and the collapsed avatar stack so
+            // the centered identity header never shifts horizontally when chips collapse or expand (#529).
+            let otherCount = min(3, max(0, desktops.count - 1))
+            let leadingWidth = max(44, CGFloat(otherCount > 0 ? 28 + (otherCount - 1) * 18 : 44))
             ToolbarItem(placement: .topBarLeading) {
                 if desktops.count > 1 && collapsed {
                     Menu {
@@ -153,14 +157,22 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
                                         }
                                     }
                             }
-                        }.frame(minWidth: 44, minHeight: 44)
+                        }.frame(width: leadingWidth, height: 44)
                     }
                     .accessibilityLabel("Switch Dispatcher")
                     .accessibilityValue(replies.isEmpty ? "" : "New replies")
                     .accessibilityIdentifier("dispatcher-desktop-switcher")
                 } else {
-                    // Home's own Settings control.
-                    settingsButton.companionToolbarSecondary()
+                    // Use a custom label view sized to match the collapsed Menu's extra 8pt iOS 26 toolbar
+                    // bar-button chrome so the centered identity header stays fixed across chip collapse (#529).
+                    Button(action: openSettings) {
+                        Image(systemName: "gearshape")
+                            .frame(width: leadingWidth + (desktops.count > 1 ? 8 : 0), height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Settings")
+                    .accessibilityIdentifier("dispatcher-settings")
+                    .companionToolbarSecondary()
                 }
             }
         }

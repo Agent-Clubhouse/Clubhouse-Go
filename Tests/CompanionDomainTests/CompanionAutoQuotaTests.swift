@@ -116,34 +116,6 @@ import Testing
             #expect(await h.transport.executed.count == 1)
         }
     }
-    @Test func scopedStaleWriteKeepsProjectOffAndNeverRetriesNullClear() async throws {
-        let caps = try ContractFixtures.body("capabilities.json")
-        let item = try #require(ContractFixtures.cases("commands/helperRouting.update.json").first { $0["name"]?.string == "helper_routing_stale (project scope, fresh values for that project)" })
-        let request = try #require(item["request"]).decode(AnnexHelperRoutingUpdate.self)
-        let receipt = try #require(item["response"]?["body"]).decode(AnnexCommandReceipt.self)
-        let page = try #require(ContractFixtures.json("helper-routing.json")["project"]?["response"]?["body"])
-        let h = try await LiveServiceHarness.start { transport in
-            await transport.setEpoch(caps["epoch"]?.string ?? "")
-            await transport.setCommands(caps["commands"].arrayValue.compactMap(\.string))
-            await transport.setFeature("helperRouting", caps["helperRouting"] ?? .null)
-            await transport.setRead("helperRouting", page)
-        }
-        defer { h.stop() }
-        let screen = CompanionHelperPresetsScreen()
-        await screen.load { try await h.store.helperRouting(hostID: LiveServiceHarness.hostID, projectID: request.projectId) }
-        await h.transport.enqueue(.receipt(receipt))
-        let reads = await h.transport.readRoutes.count
-        await screen.save { _ in try await h.store.updateHelperRouting(request, hostID: LiveServiceHarness.hostID) }
-        #expect(request.auto == .inherit)
-        #expect(screen.settings?.auto?.scopes["project"]?.value == .off)
-        #expect(screen.settings?.auto?.effective == false && screen.settings?.revision == receipt.revision)
-        #expect(screen.error == receipt.error?.message)
-        #expect(await h.transport.executed.count == 1)
-        #expect(await h.transport.readRoutes.count == reads)
-        let receivedAt = screen.receivedAt
-        await screen.save { _ in throw CompanionServiceError.unavailable("Offline") }
-        #expect(screen.receivedAt == receivedAt, "A failed save cannot make an old quota reading look fresh")
-    }
 
     @Test func previewShowsLockedScopesAndHistoricalWarningsWithoutChangingPolicyLocally() async throws {
         let app = CompanionPreviewService.autoQuotaPage(projectID: nil, agentID: nil)
@@ -192,7 +164,7 @@ import Testing
         #expect(caps.helperRouting?.skipped?.contains("cooling_down") == true)
     }
 
-    @Test func unadvertisedAutoModeAndScopesCannotWrite() async throws {
+    @Test func unadvertisedAutoModeCannotWriteAgentOrchestrationOverride() async throws {
         let caps = try ContractFixtures.body("capabilities.json")
         guard case .object(var feature)? = caps["helperRouting"] else { Issue.record("Missing routing capability"); return }
         feature["modes"] = .array([.string("preset")]); feature["scopes"] = .array([.string("app")])
@@ -203,45 +175,31 @@ import Testing
             await transport.setRead("helperRouting", page)
         }
         defer { h.stop() }
-        #expect(await serviceErrorText { _ = try await h.store.updateHelperRouting(.init(revision: "r", auto: .enabled(true)), hostID: LiveServiceHarness.hostID) } != nil)
-        #expect(await serviceErrorText { _ = try await h.store.updateHelperRouting(.init(revision: "r", scope: "project", projectId: "project", auto: .off), hostID: LiveServiceHarness.hostID) } != nil)
         #expect(await serviceErrorText { _ = try await h.service.updateSettings(.init(orchestration: .init(autoHelpers: .clear)), target: h.target, clientCommandID: "c") } != nil)
         #expect(await h.transport.executed.isEmpty)
     }
 
-    @Test func newerRevisionReadAndHumanSaveSupersedeAnOlderQuotaRead() async throws {
+    @Test func newerRevisionReadSupersedesAnOlderQuotaRead() async throws {
         let original = try CompanionHelperRouting(json: #require(ContractFixtures.json("helper-routing.json")["bare"]?["response"]?["body"]))
         var fresh = original; fresh.revision = "newer-policy"
-        for saveWins in [false, true] {
-            let screen = CompanionHelperPresetsScreen()
-            await screen.load { original }
-            let started = AsyncStream<Void>.makeStream()
-            var finishOldRead: CheckedContinuation<CompanionHelperRouting, Never>?
-            let older = Task {
-                await screen.load {
-                    await withCheckedContinuation { continuation in
-                        finishOldRead = continuation
-                        started.continuation.yield(())
-                    }
+        let screen = CompanionHelperPresetsScreen()
+        await screen.load { original }
+        let started = AsyncStream<Void>.makeStream()
+        var finishOldRead: CheckedContinuation<CompanionHelperRouting, Never>?
+        let older = Task {
+            await screen.load {
+                await withCheckedContinuation { continuation in
+                    finishOldRead = continuation
+                    started.continuation.yield(())
                 }
             }
-            for await _ in started.stream { break }
-            if saveWins {
-                var writes = 0
-                await screen.save { revision in
-                    #expect(revision == original.revision)
-                    writes += 1
-                    return fresh
-                }
-                #expect(writes == 1, "A periodic quota read must not swallow a human save")
-            } else {
-                await screen.load { fresh }
-            }
-            finishOldRead?.resume(returning: original)
-            await older.value
-            #expect(screen.settings?.revision == fresh.revision, "An older response cannot undo a new policy or a save")
-            #expect(screen.error == nil)
         }
+        for await _ in started.stream { break }
+        await screen.load { fresh }
+        finishOldRead?.resume(returning: original)
+        await older.value
+        #expect(screen.settings?.revision == fresh.revision, "An older response cannot undo a newer read")
+        #expect(screen.error == nil)
     }
 
 }

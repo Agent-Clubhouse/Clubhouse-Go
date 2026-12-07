@@ -14,6 +14,54 @@ import CryptoKit
         app.buttons["companion-html-info"].tap()
         XCTAssertTrue(app.staticTexts["companion-html-remote-disabled"].waitForExistence(timeout: 5))
     }
+    private func safeChatBand(in app: XCUIApplication) -> (top: CGFloat, bottom: CGFloat) {
+        let navMaxY = app.navigationBars.firstMatch.exists ? app.navigationBars.firstMatch.frame.maxY : 0
+        let composer = app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch
+        let composerMinY = composer.exists ? composer.frame.minY : app.frame.maxY
+        return (navMaxY + 12, composerMinY - 12)
+    }
+    private func revealChatChip(_ chip: XCUIElement, in app: XCUIApplication) -> Bool {
+        // Conversations open at the latest message (#959), so earlier HTML cards sit above the viewport
+        // and cards near the bottom can be partially covered by the floating composer while still isHittable.
+        func unobstructed(_ band: (top: CGFloat, bottom: CGFloat)) -> Bool {
+            guard chip.exists && chip.isHittable else { return false }
+            let frame = chip.frame
+            guard !frame.isEmpty else { return false }
+            return min(frame.maxY, band.bottom) - max(frame.minY, band.top) >= 44
+                && frame.midY >= band.top && frame.midY <= band.bottom
+        }
+        for _ in 0..<12 {
+            let band = safeChatBand(in: app)
+            if unobstructed(band) { return true }
+            let center = (band.top + band.bottom) / 2
+            let dy: CGFloat
+            if chip.exists && !chip.frame.isEmpty {
+                dy = max(-220, min(220, center - chip.frame.midY))
+            } else {
+                dy = 200
+            }
+            guard abs(dy) >= 8 else { break }
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)))
+        }
+        let band = safeChatBand(in: app)
+        return chip.exists && chip.isHittable && min(chip.frame.maxY, band.bottom) - max(chip.frame.minY, band.top) >= 44
+    }
+    private func tapChatChip(_ chip: XCUIElement, until expected: XCUIElement, in app: XCUIApplication) {
+        let band = safeChatBand(in: app)
+        let frame = chip.frame
+        let visibleTop = max(frame.minY, band.top)
+        let visibleBottom = min(frame.maxY, band.bottom)
+        if visibleBottom - visibleTop >= 24 {
+            let point = CGPoint(x: frame.midX, y: (visibleTop + visibleBottom) / 2)
+            for _ in 0..<3 {
+                if expected.exists { return }
+                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
+                if expected.waitForExistence(timeout: 10) { return }
+            }
+        }
+        waitAndTap(chip, until: expected)
+    }
     private func capture(_ app: XCUIApplication, name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
@@ -23,15 +71,15 @@ import CryptoKit
                       ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
             let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-html-chat", "--companion-preview-html-sandbox"] + extra, attempts: 1)
             let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
-            XCTAssertTrue(river.waitForExistence(timeout: 15)); XCTAssertTrue(scrollTo(river, in: app))
+            XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app))
             waitAndTap(river, until: app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch)
             let card = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label CONTAINS %@", "c-inline-report.html")).firstMatch
-            XCTAssertTrue(card.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(card, in: app))
+            XCTAssertTrue(card.waitForExistence(timeout: 10)); XCTAssertTrue(revealChatChip(card, in: app))
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Preview of c-inline-report.html"), object: card)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
             XCTAssertGreaterThanOrEqual(card.frame.height, 44)
             capture(app, name: "Rendered HTML card \(extra.joined(separator: " "))")
-            waitAndTap(card, until: app.segmentedControls["companion-html-mode"])
+            tapChatChip(card, until: app.segmentedControls["companion-html-mode"], in: app)
             XCTAssertTrue(app.webViews.firstMatch.staticTexts["Self-contained report"].waitForExistence(timeout: 10))
             app.terminate()
         }
@@ -41,11 +89,11 @@ import CryptoKit
         for extra in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
             let app = launchApp(["--companion-preview", "--companion-preview-content-acceptance", "--companion-preview-html-chat", "--companion-preview-html-sandbox"] + extra, attempts: 1)
             let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
-            XCTAssertTrue(river.waitForExistence(timeout: 15)); XCTAssertTrue(scrollTo(river, in: app))
+            XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app))
             waitAndTap(river, until: app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch)
             let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label CONTAINS %@", "c-inline-report.html")).firstMatch
-            XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(chip, in: app))
-            waitAndTap(chip, until: app.navigationBars["c-inline-report.html"])
+            XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(revealChatChip(chip, in: app))
+            tapChatChip(chip, until: app.navigationBars["c-inline-report.html"], in: app)
             let page = app.webViews.firstMatch
             XCTAssertTrue(page.waitForExistence(timeout: 10))
             XCTAssertTrue(page.staticTexts["Self-contained report"].waitForExistence(timeout: 15))
@@ -79,8 +127,8 @@ import CryptoKit
         ]
         for (name, digest) in files {
             let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", name, "Preview of " + name)).firstMatch
-            XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(chip, in: app))
-            waitAndTap(chip, until: app.navigationBars[name])
+            XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(revealChatChip(chip, in: app))
+            tapChatChip(chip, until: app.navigationBars[name], in: app)
             let headings = ["a-cdn-chart.html": "Quarterly chart", "b-web-font-image.html": "A page with a web font and an image", "c-inline-report.html": "Self-contained report", "d-agent-dashboard.html": "Operations dashboard"]
             XCTAssertTrue(app.webViews.firstMatch.staticTexts[headings[name]!].waitForExistence(timeout: 10))
             showInformation(app)

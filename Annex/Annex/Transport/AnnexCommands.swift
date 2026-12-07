@@ -35,7 +35,6 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case setLevel(agentID: String, sessionID: String, level: String)
         /// Turns the desktop's app-wide Dispatcher on or off (`dispatcher` v1). Turning it on needs the experimental flag.
         case setDispatcherEnabled(Bool)
-        case updateHelperRouting(AnnexHelperRoutingUpdate)
         /// Settings > Dispatcher (`dispatcher.settings` v1). The two resets carry the confirmation the settings route gave
         /// for that action, and are never retried with a new one: the person confirms again.
         case updateDispatcher(AnnexDispatcherUpdate)
@@ -79,7 +78,7 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case .handoff(let agent, _): agent
         case .update(let update): update.agentID
         case .spawn, .create, .groupCreate, .setProjectPinned, .setProjectInactive, .clearFinishedQuick, .helperApprove, .helperDecline,
-             .setDispatcherEnabled, .updateHelperRouting, .updateDispatcher, .setDispatcherModels, .clearDispatcherChat, .forgetDispatcherEverything,
+             .setDispatcherEnabled, .updateDispatcher, .setDispatcherModels, .clearDispatcherChat, .forgetDispatcherEverything,
              .answerGrant, .requestAppUpdate, .checkAppUpdate, .cancelAppUpdate:
             nil
         }
@@ -109,7 +108,6 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
         case .dismissFinishedQuick: "quick.dismiss"
         case .clearFinishedQuick: "quick.clear"
         case .setDispatcherEnabled: "dispatcher.setEnabled"
-        case .updateHelperRouting: "helperRouting.update"
         case .updateDispatcher: "dispatcher.update"
         case .setDispatcherModels: "dispatcher.setModels"
         case .clearDispatcherChat: "dispatcher.clearChat"
@@ -236,9 +234,6 @@ nonisolated public struct AnnexCommand: Sendable, Equatable {
             v["projectId"] = .string(project); v["agentId"] = .string(agent)
         case .clearFinishedQuick(let project): v["projectId"] = .string(project)
         case .setDispatcherEnabled(let enabled): v["enabled"] = .bool(enabled)
-        case .updateHelperRouting(let update):
-            guard !update.revision.isEmpty, update.cells?.isEmpty == false || update.reset != nil || update.auto != nil || update.copilotAuto != nil else { throw AnnexTransportError.malformedResponse }
-            v.merge(update.fields) { _, new in new }
         case .updateDispatcher(let update):
             guard update.isValid else { throw AnnexTransportError.malformedResponse }
             v.merge(update.fields) { _, new in new }
@@ -628,7 +623,6 @@ nonisolated public struct AnnexCapabilities: Decodable, Sendable {
     public let contextWindow: Feature?
     public let helperRouting: HelperRouting?
     public var supportsHelperRouting: Bool { helperRouting?.version == 1 }
-    public var supportsHelperRoutingUpdate: Bool { supportsHelperRouting && helperRouting?.canUpdate == true && commands.contains("helperRouting.update") }
     public var supportsContextWindow: Bool { commands.contains("agent.update") && contextWindow?.version == 1 }
     public var supportsOrchestration: Bool { commands.contains("agent.update") && (orchestration?.version ?? 0) >= 1 }
     public var supportsPersistentApprovals: Bool { commands.contains("chat.permission") && (permissions?.version ?? 0) >= 1 && permissions?.persistentApprovals == true }
