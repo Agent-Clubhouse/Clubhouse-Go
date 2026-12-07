@@ -247,6 +247,9 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
                 firstLayoutSeconds = CompanionDispatcherMotionTrace.prepareLayout(self, view: hosting.view)
             }
             hasOpened = true
+            // The warm graph is protected only until it is consumed. Ordinary close must
+            // install the hidden snapshot so conversation tasks and its performance lease stop.
+            warmedKey = nil
             applyProgress(1, in: anchor)
         } else if !appearing {
             cacheSource(in: anchor) // Rotation/sidebar adaptation may have moved the return slot.
