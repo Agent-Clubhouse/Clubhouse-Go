@@ -368,9 +368,14 @@ struct CompanionConversationComposer: View {
         }
     }
 
+    private var showsDispatcherBehaviorControl: Bool {
+        dispatcherBehaviorScope != nil
+            && (store.canEditDispatcherSettings(hostID: target.hostID) || displayedBehavior != nil || behaviorLoading || behaviorError != nil)
+    }
+
     /// Keep configuration collapsed while reading as well as editing, independent of the running turn.
     @ViewBuilder private var chatControls: some View {
-        if agent.chatControls != nil || isAsleep {
+        if store.isDispatcher(target) ? showsDispatcherBehaviorControl : (agent.chatControls != nil || isAsleep) {
             let hasCurrentSettings = loadedModelSettingsKey == modelSettingsKey
             let receipt = modelSettingsIdentity == modelSettingsIdentityKey ? contextReceipt : nil
             let settings = receipt ?? (hasCurrentSettings ? modelSettings : nil)
@@ -498,9 +503,11 @@ struct CompanionConversationComposer: View {
     }
 
     private var canReadModelSettings: Bool {
+        // Dispatcher composer only exposes Behavior, not agent model/context controls.
+        guard !store.isDispatcher(target) else { return false }
         // Context belongs to the saved next-start settings, including while asleep and
         // before a live session has reported a model. This is a read, never a launch.
-        store.canEditSettings(target) && connection.canOperate
+        return store.canEditSettings(target) && connection.canOperate
     }
 
     private var modelSettingsIdentityKey: [String] {
