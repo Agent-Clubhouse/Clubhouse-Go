@@ -474,16 +474,19 @@ extension CompanionNetworkTests {
         let host = cachedHost(), target = try XCTUnwrap(host.dispatcher?.agent?.id)
         preferences.dispatcherDesktops = [try XCTUnwrap(CompanionDispatcherDesktop(host: host))]
         preferences.lastTab = .dispatcher; preferences.lastDispatcherHostID = host.id
-        func root(_ ids: Set<String>?, ready: Bool) -> CompanionRootView {
-            CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {},
-                              pairedHostIDs: ids, externalLaunchReady: ready)
+        // Like mountRuntime, a foreground-active scene: since #937 the Dispatcher is a root presentation that
+        // attaches only while the scene is active, and a bare hosting controller reports `.background`.
+        func root(_ ids: Set<String>?, ready: Bool) -> AnyView {
+            AnyView(CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {},
+                                      pairedHostIDs: ids, externalLaunchReady: ready)
+                .environment(\.scenePhase, .active))
         }
         let inbox = CompanionDispatcherLaunchInbox.shared
         if let pending = inbox.pending { inbox.consume(pending.id) }
         inbox.submit(.appIntent)
         let request = try XCTUnwrap(inbox.pending)
         let window = try mount(root(nil, ready: false)) { store.shutdown() }
-        let controller = try XCTUnwrap(window.rootViewController as? UIHostingController<CompanionRootView>)
+        let controller = try XCTUnwrap(window.rootViewController as? UIHostingController<AnyView>)
         try await waitUntil { store.selection == target }
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(preferences.lastTab, .dispatcher)
