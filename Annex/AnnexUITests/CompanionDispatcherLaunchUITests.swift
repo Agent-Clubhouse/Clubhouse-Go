@@ -56,13 +56,20 @@ import XCTest
         nativeAction()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
         let restoreError = app.alerts["Could not restore computers"]
-        let unexpectedRestoreFailure = restoreError.waitForExistence(timeout: 3)
-        if unexpectedRestoreFailure {
-            screenshot(app, "native-cold-unexpected-restore-error")
-            restoreError.buttons["OK"].tap()
-            XCTAssertTrue(restoreError.waitForNonExistence(timeout: 5))
+        let navBar = app.navigationBars["Message Dispatcher"]
+        var unexpectedRestoreFailure = false
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline && !navBar.exists {
+            if restoreError.exists {
+                unexpectedRestoreFailure = true
+                screenshot(app, "native-cold-unexpected-restore-error")
+                restoreError.buttons["OK"].tap()
+                XCTAssertTrue(restoreError.waitForNonExistence(timeout: 5))
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
-        XCTAssertTrue(app.navigationBars["Message Dispatcher"].waitForExistence(timeout: 20))
+        XCTAssertTrue(navBar.waitForExistence(timeout: 20))
         let guidance = app.descendants(matching: .any).matching(identifier: "dispatcher-launch-unavailable").firstMatch
         XCTAssertTrue(guidance.exists)
         XCTAssertFalse(app.keyboards.firstMatch.exists)

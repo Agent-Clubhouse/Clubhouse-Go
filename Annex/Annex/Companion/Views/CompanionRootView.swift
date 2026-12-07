@@ -197,6 +197,9 @@ struct CompanionRootView: View {
 
     private var tabContent: some View {
         TabView(selection: Binding(get: { navigation.baseTab }, set: {
+            // SwiftUI can write back the current baseTab during startup or dynamic Tab insertion;
+            // never let a no-op write-back dismiss a presented full-screen Dispatcher.
+            guard $0 == .dispatcher || $0 != navigation.baseTab else { return }
             if let action = navigation.selectFromTabBar($0) {
                 CompanionUIActions.record(action.control, on: action.screen)
             }
@@ -218,6 +221,7 @@ struct CompanionRootView: View {
             if navigation.hasDispatcher {
                 Tab(value: CompanionTab.dispatcher, role: .search) { Color.clear } label: {
                     Label("Dispatcher", systemImage: "point.3.connected.trianglepath.dotted")
+                        .accessibilityIdentifier("companion-dispatcher-launch")
                 }
                 .badge(dispatcherBadge)
                 .accessibilityLabel(Text(dispatcherBadge > 0 ? "Dispatcher, \(dispatcherBadge) new" : "Dispatcher"))

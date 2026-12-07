@@ -20,36 +20,48 @@ struct CompanionPreviewRoot: View {
                                                                                    showsKeyboardInteractions: ProcessInfo.processInfo.arguments.contains("--companion-preview-keyboard-interactions"),
                                                                                    showsHelperPresets: ProcessInfo.processInfo.arguments.contains("--companion-preview-helper-presets"),
                                                                                    showsAutoQuota: ProcessInfo.processInfo.arguments.contains("--companion-preview-auto-quota")), draftPersistence: Self.previewDrafts())
+    private static var didSeedDrafts = false
     private static func previewDrafts() -> CompanionLocalDrafts? {
         guard ProcessInfo.processInfo.arguments.contains("--companion-preview-persist-drafts") else { return nil }
         let suite = "companion-preview-dispatcher-drafts"
-        if !ProcessInfo.processInfo.arguments.contains("--companion-preview-keep-preferences") {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
+        if !didSeedDrafts {
+            didSeedDrafts = true
+            if !ProcessInfo.processInfo.arguments.contains("--companion-preview-keep-preferences") {
+                UserDefaults.standard.removePersistentDomain(forName: suite)
+            }
         }
         guard let defaults = UserDefaults(suiteName: suite) else { return nil }
         return CompanionLocalDrafts(defaults: defaults)
     }
 
+    private static var didSeedPreferences = false
     /// Fresh each launch, so pins and idle marks from an earlier run don't change what UI tests see.
-    @State private var preferences: CompanionPreferences = {
+    /// Guarded per process so `AnnexApp.body` re-evaluations (e.g. `scenePhase` changes) cannot wipe
+    /// persisted tabs or drafts written earlier in the same launch.
+    @State private var preferences: CompanionPreferences = Self.previewPreferences()
+    private static func previewPreferences() -> CompanionPreferences {
         let suite = ProcessInfo.processInfo.arguments.contains("--companion-preview-helper-tree") ? "companion-preview-tree" : "companion-preview"
-        if !ProcessInfo.processInfo.arguments.contains("--companion-preview-keep-preferences") {
+        let shouldSeed = !didSeedPreferences
+        didSeedPreferences = true
+        if shouldSeed && !ProcessInfo.processInfo.arguments.contains("--companion-preview-keep-preferences") {
             UserDefaults.standard.removePersistentDomain(forName: suite)
         }
         let defaults = UserDefaults(suiteName: suite) ?? .standard
-        if ProcessInfo.processInfo.arguments.contains("--companion-preview-start-agents") {
+        if shouldSeed && ProcessInfo.processInfo.arguments.contains("--companion-preview-start-agents") {
             defaults.set("agents", forKey: "companion.lastTab")
         }
         let preferences = CompanionPreferences(defaults: defaults)
-        if ProcessInfo.processInfo.arguments.contains("--companion-preview-search-recents") {
-            for (project, agent) in [("clubhouse", "juniper"), ("website", "maple"), ("clubhouse", "cedar")] {
-                preferences.recordOpenedAgent(.init(hostID: "preview-studio", projectID: project, agentID: agent))
+        if shouldSeed {
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-search-recents") {
+                for (project, agent) in [("clubhouse", "juniper"), ("website", "maple"), ("clubhouse", "cedar")] {
+                    preferences.recordOpenedAgent(.init(hostID: "preview-studio", projectID: project, agentID: agent))
+                }
             }
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-start-dispatch") { preferences.lastTab = .dispatcher }
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-start-home") { preferences.lastTab = .home }
         }
-        if ProcessInfo.processInfo.arguments.contains("--companion-preview-start-dispatch") { preferences.lastTab = .dispatcher }
-        if ProcessInfo.processInfo.arguments.contains("--companion-preview-start-home") { preferences.lastTab = .home }
         return preferences
-    }()
+    }
     /// `--companion-preview-feedback`: an enrolled in-memory feedback client, for the Send feedback menu items.
     @State private var feedback: CompanionFeedbackPresenter? = ProcessInfo.processInfo.arguments.contains("--companion-preview-feedback")
         ? CompanionFeedbackPresenter(model: FramebriarShakePreview.fixtureModel(enrolled: true).0) : nil
