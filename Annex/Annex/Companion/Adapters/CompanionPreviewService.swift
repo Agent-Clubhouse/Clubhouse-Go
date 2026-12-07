@@ -912,6 +912,12 @@ import ClubhouseTransport
         #if DEBUG && canImport(UIKit)
         if CompanionUnicodeFocusFixture.enabled { throw CompanionUnicodeFocusFixture.requestError(request.text) }
         #endif
+        #if DEBUG
+        if CompanionTurnCycleFixture.enabled {
+            await CompanionTurnCycleFixture.shared.hold()
+            return CompanionCommandReceipt(clientCommandID: request.clientCommandID, agentTarget: request.target)
+        }
+        #endif
         throw CompanionServiceError.unavailable("Preview only. Pair a desktop to send messages.")
     }
     /// The desktop's advertised limits, so the attach button shows. Uploads are kept on the phone; the send then fails as above.
@@ -1772,6 +1778,29 @@ extension CompanionPreviewService {
         try requireRemoteFixture(target.hostID)
         guard let result = previewHandoffResults[clientCommandID] else { throw CompanionServiceError.uncertain("The original sample handoff is unavailable.") }
         return result
+    }
+}
+#endif
+
+#if DEBUG
+/// The header fixture's held send (#555): a sent message stays Sending until the fixture's next step lets it through.
+actor CompanionTurnCycleFixture {
+    static let shared = CompanionTurnCycleFixture()
+    nonisolated static var enabled: Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        return arguments.contains("--companion-preview") && arguments.contains("--companion-preview-header-fixture")
+            && arguments.contains("--companion-header-turn-cycle")
+    }
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+    func hold() async {
+        guard !released else { return }
+        await withCheckedContinuation { held.append($0) }
+    }
+    func release() {
+        released = true
+        held.forEach { $0.resume() }
+        held = []
     }
 }
 #endif

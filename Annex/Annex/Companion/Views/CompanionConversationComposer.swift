@@ -1017,11 +1017,14 @@ struct CompanionActivityFloorReporter: View {
 
 struct CompanionFooterActivityVisibility<Content: View>: View {
     let status: CompanionAgentStatus
+    /// Whether the footer is holding the line's room. Held room follows the same space policy as Working, so a
+    /// footer without room for the line never shows it in one state and drops it in the next.
+    var reserving = false
     @ViewBuilder var content: Content
     @Environment(\.companionWorkingActivityVisible) private var showsWorkingActivity
     var body: some View {
         VStack(spacing: 0) {
-            if status != .working || showsWorkingActivity { content }
+            if (status != .working && !reserving) || showsWorkingActivity { content }
         }
     }
 }

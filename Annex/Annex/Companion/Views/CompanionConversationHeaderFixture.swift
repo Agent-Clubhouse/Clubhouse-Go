@@ -14,6 +14,7 @@ struct CompanionConversationHeaderFixture: View {
     @State private var ready = false
     @State private var imageVersion = 0
     @State private var activityStep = 0
+    @State private var turnStep = 0
     @State private var reflowRecorder = CompanionHeaderReflowRecorder()
     /// The feedback screenshot path's own render of the window, shown over it for comparison.
     @State private var feedbackCapture: UIImage?
@@ -101,42 +102,7 @@ struct CompanionConversationHeaderFixture: View {
                 } else { conversation }
             }
             .toolbar {
-                if arguments.contains("--companion-header-activity-transitions") {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { advanceActivity() } label: { Image(systemName: "forward.end") }
-                            .accessibilityLabel("Next activity fixture state")
-                            .accessibilityValue(String(activityStep))
-                            .accessibilityIdentifier("activity-fixture-next")
-                    }
-                } else if !pushed && !arguments.contains("--companion-header-no-leading") {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Menu {
-                            Button(imageVersion == 0 ? "Use custom profile image" : "Update profile image") {
-                                Task { await updateImage() }
-                            }
-                            .accessibilityIdentifier("header-fixture-image")
-                            Button("Require conversation refresh") {
-                                store.apply(.resyncRequired(hostID: target.hostID))
-                            }
-                            .accessibilityIdentifier("header-fixture-refresh")
-                            Button("Show feedback capture") {
-                                let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                                    .flatMap(\.windows).first(where: \.isKeyWindow)
-                                feedbackCapture = window.flatMap(CompanionFeedbackPresenter.freeze).map { UIImage(cgImage: $0) }
-                            }
-                            .accessibilityIdentifier("header-fixture-feedback-capture")
-                            if arguments.contains("--companion-header-held-tail") {
-                                Button("Append held reply") {
-                                    store.apply(.upsert(target, .message(.init(id: "header-fixture-incoming", role: .assistant,
-                                        text: "Held incoming tail.")), sequence: nil))
-                                }
-                                .accessibilityIdentifier("header-fixture-append")
-                            }
-                        } label: { Label("Header fixture", systemImage: "photo") }
-                        .accessibilityValue("Synthetic profile image version \(imageVersion)")
-                        .accessibilityIdentifier("header-fixture-menu")
-                    }
-                }
+                if CompanionTurnCycleFixture.enabled { turnToolbarItem } else { fixtureToolbar }
             }
         }
         .environment(\.headerReflowRecorder, recordsHeaderReflow ? reflowRecorder : nil)
@@ -170,7 +136,7 @@ struct CompanionConversationHeaderFixture: View {
                 // Contrast evidence needs a complete visible word even at SE width.
                 // Long-name truncation remains covered by the separate layout cases.
                 : arguments.contains("--companion-header-contrast-evidence") ? "Header" : "Header worker"
-            agent.status = arguments.contains("--companion-header-idle") ? .idle : .working
+            agent.status = arguments.contains("--companion-header-idle") || CompanionTurnCycleFixture.enabled ? .idle : .working
             if let glassScenario {
                 agent.status = glassScenario == "working" || glassScenario == "pending" ? .working : .idle
                 if glassScenario == "sleeping" || glassScenario == "ready" {
@@ -266,6 +232,54 @@ struct CompanionConversationHeaderFixture: View {
         }
     }
 
+    private var turnToolbarItem: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button { Task { await advanceTurn() } } label: { Image(systemName: "forward.end") }
+                .accessibilityLabel("Next turn fixture state")
+                .accessibilityValue(String(turnStep))
+                .accessibilityIdentifier("turn-fixture-next")
+        }
+    }
+
+    @ToolbarContentBuilder private var fixtureToolbar: some ToolbarContent {
+        if arguments.contains("--companion-header-activity-transitions") {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { advanceActivity() } label: { Image(systemName: "forward.end") }
+                    .accessibilityLabel("Next activity fixture state")
+                    .accessibilityValue(String(activityStep))
+                    .accessibilityIdentifier("activity-fixture-next")
+            }
+        } else if !pushed && !arguments.contains("--companion-header-no-leading") {
+            ToolbarItem(placement: .topBarLeading) {
+                Menu {
+                    Button(imageVersion == 0 ? "Use custom profile image" : "Update profile image") {
+                        Task { await updateImage() }
+                    }
+                    .accessibilityIdentifier("header-fixture-image")
+                    Button("Require conversation refresh") {
+                        store.apply(.resyncRequired(hostID: target.hostID))
+                    }
+                    .accessibilityIdentifier("header-fixture-refresh")
+                    Button("Show feedback capture") {
+                        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                            .flatMap(\.windows).first(where: \.isKeyWindow)
+                        feedbackCapture = window.flatMap(CompanionFeedbackPresenter.freeze).map { UIImage(cgImage: $0) }
+                    }
+                    .accessibilityIdentifier("header-fixture-feedback-capture")
+                    if arguments.contains("--companion-header-held-tail") {
+                        Button("Append held reply") {
+                            store.apply(.upsert(target, .message(.init(id: "header-fixture-incoming", role: .assistant,
+                                text: "Held incoming tail.")), sequence: nil))
+                        }
+                        .accessibilityIdentifier("header-fixture-append")
+                    }
+                } label: { Label("Header fixture", systemImage: "photo") }
+                .accessibilityValue("Synthetic profile image version \(imageVersion)")
+                .accessibilityIdentifier("header-fixture-menu")
+            }
+        }
+    }
+
     /// Explicit inputs through real store events, never a layout override or a repeating timer.
     private func advanceActivity() {
         guard activityStep < 6, var host = store.host(for: target),
@@ -281,6 +295,26 @@ struct CompanionConversationHeaderFixture: View {
                 summary: "Synthetic activity", state: activityStep.isMultiple(of: 2) ? .running : .completed)), sequence: nil))
         }
         store.apply(.hosts([host]))
+    }
+
+    /// #555's turn: a held send (Sending), then Working, then done (idle). Real store events, no layout override.
+    private func advanceTurn() async {
+        guard turnStep < 2, var host = store.host(for: target),
+              let project = host.projects.firstIndex(where: { $0.id == target.projectID }),
+              let index = host.projects[project].agents.firstIndex(where: { $0.id == target }) else { return }
+        turnStep += 1
+        if turnStep == 1 {
+            host.projects[project].agents[index].status = .working
+            host.projects[project].agents[index].turnStartedAt = .now
+            store.apply(.hosts([host]))
+            await CompanionTurnCycleFixture.shared.release()
+        } else {
+            // `--companion-header-turn-ends-sleeping`: the turn ends with the agent asleep (Wake bar), not idle.
+            host.projects[project].agents[index].status = arguments.contains("--companion-header-turn-ends-sleeping") ? .sleeping : .idle
+            if arguments.contains("--companion-header-turn-ends-sleeping") { host.projects[project].agents[index].capabilities.insert(.wake) }
+            host.projects[project].agents[index].turnStartedAt = nil
+            store.apply(.hosts([host]))
+        }
     }
 
     private func updateImage() async {
