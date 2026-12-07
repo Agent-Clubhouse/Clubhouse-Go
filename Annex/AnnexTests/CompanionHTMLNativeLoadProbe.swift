@@ -15,6 +15,7 @@ import WebKit
     private(set) var finishCount = 0
     private(set) var commitCount = 0
     private(set) var actionCount = 0
+    private(set) var terminationCount = 0
     private(set) var sourceFrame: WKFrameInfo?
     private(set) var maximumReadinessGap = Duration.zero
     private(set) var readinessTicks = 0
@@ -101,6 +102,7 @@ import WebKit
         coordinator.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        terminationCount += 1
         note("WebContent terminated"); coordinator.webViewWebContentProcessDidTerminate(webView)
     }
 }

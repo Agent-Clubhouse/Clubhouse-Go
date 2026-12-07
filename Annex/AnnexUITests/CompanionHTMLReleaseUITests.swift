@@ -160,6 +160,28 @@ import CryptoKit
             app.terminate()
         }
     }
+    /// Simulator-only observation after the host opens a private loopback page in Safari.
+    /// No page text or screenshots are attached; only positions and element counts are logged.
+    func testObserveLocalPrivateSafariScroll() throws {
+        guard ProcessInfo.processInfo.environment["GO_HTML_PRIVATE_BASE_URL"] != nil else {
+            throw XCTSkip("Requires local private Safari diagnosis")
+        }
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        safari.activate()
+        let page = safari.webViews.firstMatch
+        let ready = page.waitForExistence(timeout: 20)
+        if ready {
+            let first = page.staticTexts.element(boundBy: 0)
+            let initial = first.frame.minY
+            for step in 0..<24 {
+                page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).press(forDuration: 0.05,
+                    thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
+                print("PRIVATE_SAFARI step=\(step) anchorDelta=\(initial - first.frame.minY) viewport=\(page.frame.height) textCount=\(page.staticTexts.count)")
+            }
+        }
+        safari.terminate()
+        XCTAssertTrue(ready, "Private Safari measurement requires a real loaded page")
+    }
     private func openDemoAgent() -> XCUIApplication {
         continueAfterFailure = false
         executionTimeAllowance = 240
