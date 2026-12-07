@@ -749,11 +749,14 @@ private actor LiveTestTransport: AnnexTransporting {
         await transport.setHistory(snapshot("old", text: "Old"), hold: true)
         let loading = Task { try await service.history(for: target) }
         try await waitUntil { await transport.historyWaiting }
-        await transport.emit(chat(event("new", sequence: 1, text: "New")))
+        await transport.emit(chat(.object(["sessionId": .string("new"), "seq": .integer(1), "type": .string("session_started"), "data": .object([:])])))
+        await transport.emit(chat(event("new", sequence: 2, text: "New")))
         await transport.emit(.connection(.connecting))
         try await waitUntil { store.host(for: target)?.connection == .connecting }
         await transport.releaseHistory()
-        await #expect(throws: CompanionServiceError.self) { try await loading.value }
+        await #expect(throws: CompanionHistoryReadChanged.self) { try await loading.value }
+        try await waitUntil { store.conversation(for: target).sessionID == "new" }
+        #expect(!store.conversation(for: target).items.contains { $0.id == "message:Old" })
     }
 
     @Test func retryAfterCachedRejectionUsesNewLogicalCommandThroughLiveService() async throws {
