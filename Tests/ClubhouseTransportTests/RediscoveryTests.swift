@@ -98,7 +98,7 @@ private func tailnet() throws -> AnnexEndpoint { try .advertised(host: "100.81.2
     #expect(try lan().sameAddress(as: AnnexEndpoint(host: "192.168.1.26", port: 57696, route: .manual)))
 }
 
-@Test func raceTakesTheFirstAnsweringRouteWhenHomeIsUnreachable() async throws {
+@Test(.timeLimit(.minutes(1))) func raceTakesTheFirstAnsweringRouteWhenHomeIsUnreachable() async throws {
     let manual = AnnexManualClock()
     let host = try remembered("192.168.1.26")
     let routes = [try lan(), try tailnet()]
@@ -118,7 +118,7 @@ private func tailnet() throws -> AnnexEndpoint { try .advertised(host: "100.81.2
     #expect(manual.sleeperCount == 0, "Winning after grace must cancel the dead LAN probe and the 30 s timeout")
 }
 
-@Test func racePrefersTheEarlierRouteWhenBothAnswerWithinGrace() async throws {
+@Test(.timeLimit(.minutes(1))) func racePrefersTheEarlierRouteWhenBothAnswerWithinGrace() async throws {
     let manual = AnnexManualClock()
     let host = try remembered("192.168.1.26")
     let routes = [try lan(), try tailnet()]
@@ -136,7 +136,7 @@ private func tailnet() throws -> AnnexEndpoint { try .advertised(host: "100.81.2
     #expect(manual.sleeperCount == 0)
 }
 
-@Test func raceRejectsRoutesServingAnotherCertificateAndEndsWhenAllFail() async throws {
+@Test(.timeLimit(.minutes(1))) func raceRejectsRoutesServingAnotherCertificateAndEndsWhenAllFail() async throws {
     let manual = AnnexManualClock()
     let none = await AnnexRediscovery.firstAnswering(try remembered(), routes: [try lan(), try tailnet()], timeout: .seconds(30), clock: manual.clock) { endpoint in
         if endpoint.route == .tailscale { return impostorPin }

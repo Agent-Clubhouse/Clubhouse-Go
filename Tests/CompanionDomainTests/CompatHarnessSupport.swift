@@ -323,11 +323,18 @@ actor CompatIO: AnnexIO {
         }
         throw CompatError.timeout(label)
     }
-    /// Lets queued work run without moving the manual clock.
+    /// Lets queued work (including off-main transport/IO hops) settle without moving the manual clock.
+    /// `steps` sets the number of cooperative yields distributed across multiple short off-main sleep cycles.
     func settle(_ steps: Int = 60) async {
-        for _ in 0..<min(steps, 16) { await Task.yield() }
-        try? await Task.sleep(for: .milliseconds(5))
-        for _ in 0..<4 { await Task.yield() }
+        let totalYields = max(2, steps)
+        let cycles = max(2, min(totalYields / 30, 4))
+        let perCycle = max(1, totalYields / cycles)
+        for _ in 0..<cycles {
+            for _ in 0..<perCycle { await Task.yield() }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        for _ in 0..<perCycle { await Task.yield() }
+        sampler.sample()
     }
     func advance(_ seconds: Double) async {
         manual.advance(by: .milliseconds(Int(seconds * 1000)))
