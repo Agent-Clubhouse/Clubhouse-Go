@@ -227,7 +227,8 @@ import Testing
         let queue = CompanionDecisionQueue(delay: .seconds(60)) { decision in
             await store.respond(decision.presentation, option: decision.option)
         }
-        queue.schedule(.init(approval: approval, option: deny, target: target, agentName: "Agent", epoch: "before", sessionID: "before"))
+        let decision = CompanionDecisionQueue.Pending(approval: approval, option: deny, target: target, agentName: "Agent", epoch: "before", sessionID: "before")
+        queue.schedule(decision)
         if replacement == "epoch" {
             store.apply(.hosts([host { $0.controlEpoch = "after" }]))
         } else {
@@ -237,7 +238,7 @@ import Testing
                                   sessionID: replacement == "session" ? "after" : "before"))
         }
         let current = store.conversation(for: target).items
-        await queue.send(approval.id)
+        await queue.send(decision.id)
         #expect(service.responses.isEmpty)
         #expect(store.conversation(for: target).items == current)
         #expect(queue.pending.isEmpty)

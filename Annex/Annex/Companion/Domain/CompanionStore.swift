@@ -61,7 +61,23 @@ import Observation
     /// Home needs only decision values, not transcript text/sequence revisions. Update this
     /// projection at decision replacement/upsert/removal boundaries, never for stream chunks.
     private(set) var homeDecisionItems: [CompanionTarget: [CompanionTimelineItem]] = [:]
-    private(set) var pendingCommands: Set<CompanionTarget> = []
+    private var pendingCommandOwners: [CompanionTarget: UUID] = [:]
+    var pendingCommands: Set<CompanionTarget> { Set(pendingCommandOwners.keys) }
+
+    /// All target barriers are leases. A retired call can never release a replacement's barrier.
+    private func reserveCommand(_ target: CompanionTarget, owner: UUID = UUID()) -> UUID? {
+        guard !isShutDown, pendingCommandOwners[target] == nil else { return nil }
+        pendingCommandOwners[target] = owner
+        return owner
+    }
+    private func ownsCommand(_ target: CompanionTarget, owner: UUID) -> Bool {
+        !isShutDown && pendingCommandOwners[target] == owner
+    }
+    @discardableResult private func releaseCommand(_ target: CompanionTarget, owner: UUID) -> Bool {
+        guard pendingCommandOwners[target] == owner else { return false }
+        pendingCommandOwners[target] = nil
+        return true
+    }
     /// Catalogue cleanup can invalidate A and admit B for the same value target.
     /// Only the current reservation may release that target's pending membership.
     private struct SettingsMutationReservation {
@@ -296,6 +312,9 @@ import Observation
         appUpdateCheckAttempts.removeAll()
         appUpdateChecksAlreadyRunning.removeAll()
         decisionNotices.removeAll()
+        pendingCommandOwners.removeAll()
+        approvalResponseOwners.removeAll()
+        approvalAttempts.removeAll()
         grantAnswerAttempts.removeAll()
         grantRequestsInFlight.removeAll()
         grantRequestErrors.removeAll()
@@ -370,7 +389,7 @@ import Observation
 
     func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
     func canOperate(_ target: CompanionTarget) -> Bool {
-        !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversationChrome(for: target).requiresResync && !conversationChrome(for: target).isLoading
+        !isShutDown && !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversationChrome(for: target).requiresResync && !conversationChrome(for: target).isLoading
     }
     func canWake(_ target: CompanionTarget) -> Bool {
         return canOperate(target) && !pendingCommands.contains(target) && agent(for: target)?.capabilities.contains(.wake) == true
@@ -390,10 +409,17 @@ import Observation
         // From a row's menu the chat may not be read yet, and only its snapshot says whether waking is allowed.
         if !conversation(for: target).isLoaded { await load(target) }
         guard canWake(target) else { return }
-        pendingCommands.insert(target); operationErrors.removeValue(forKey: target)
-        defer { pendingCommands.remove(target) }
-        do { try await service.wake(target, resume: choice.resume, clientCommandID: UUID().uuidString); await load(target, force: true) }
-        catch { fail(error, for: target); await load(target, force: true) }
+        guard let commandOwner = reserveCommand(target) else { return }
+        operationErrors.removeValue(forKey: target)
+        defer { releaseCommand(target, owner: commandOwner) }
+        do {
+            try await service.wake(target, resume: choice.resume, clientCommandID: UUID().uuidString)
+            guard ownsCommand(target, owner: commandOwner) else { return }
+            await load(target, force: true)
+        } catch {
+            guard ownsCommand(target, owner: commandOwner) else { return }
+            fail(error, for: target); await load(target, force: true)
+        }
     }
     /// An archive supplies its own snapshot hints; it never updates or inherits the live conversation's policy.
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> {
@@ -884,10 +910,15 @@ import Observation
     /// A definite refusal can restore a draft. Unknown delivery must first be reconciled.
     private func submit(_ message: CompanionMessage, to target: CompanionTarget, wakeChoice: CompanionWakeChoice? = nil) async -> String? {
         guard var commandID = message.clientCommandID else { return nil }
-        pendingCommands.insert(target)
+        guard !isShutDown else { return nil }
+        guard let commandOwner = reserveCommand(target) else {
+            let detail = "Another command is already in progress. Try again when it finishes."
+            updateDelivery(commandID, target: target, delivery: .failed(detail))
+            return detail
+        }
         operationErrors[target] = nil
         updateDelivery(commandID, target: target, delivery: .sending)
-        defer { pendingCommands.remove(target) }
+        defer { releaseCommand(target, owner: commandOwner) }
         do {
             var request = sendRequests[commandID] ?? CompanionSendRequest(target: target, text: message.text, clientCommandID: commandID,
                                                                           isSteering: agent(for: target)?.status == .working && agent(for: target)?.capabilities.contains(.steer) == true,
@@ -895,12 +926,14 @@ import Observation
                                                                           wakeChoice: wakeChoice)
             // Every image goes up first; then one send names them all.
             if !message.images.isEmpty && request.attachmentIDs.isEmpty {
-                request.attachmentIDs = try await upload(message.images, commandID: commandID, target: target)
+                request.attachmentIDs = try await upload(message.images, commandID: commandID, target: target, owner: commandOwner)
+                guard ownsCommand(target, owner: commandOwner) else { return nil }
                 updateDelivery(commandID, target: target, delivery: .sending)
             }
             sendRequests[commandID] = request
             do { _ = try await service.send(request) }
             catch CompanionAttachmentError.attachmentUnavailable where !message.images.isEmpty {
+                guard ownsCommand(target, owner: commandOwner) else { return nil }
                 // The ids expired or the desktop restarted. The old command id is fingerprinted with the old ids,
                 // so upload again and send as a new command.
                 for image in message.images { uploadedAttachmentIDs.removeValue(forKey: image.id) }
@@ -909,17 +942,21 @@ import Observation
                 renameCommand(commandID, to: renewed, target: target)
                 commandID = renewed
                 request.clientCommandID = renewed
-                request.attachmentIDs = try await upload(message.images, commandID: renewed, target: target)
+                request.attachmentIDs = try await upload(message.images, commandID: renewed, target: target, owner: commandOwner)
+                guard ownsCommand(target, owner: commandOwner) else { return nil }
                 updateDelivery(renewed, target: target, delivery: .sending)
                 sendRequests[renewed] = request
                 _ = try await service.send(request)
             }
+            guard ownsCommand(target, owner: commandOwner) else { return nil }
             updateDelivery(commandID, target: target, delivery: .accepted)
         } catch let error as CompanionAttachmentError {
+            guard ownsCommand(target, owner: commandOwner) else { return nil }
             if error == .imagesNotSupported { imagesRefused[target] = conversation(for: target).sessionID ?? "" }
             updateDelivery(commandID, target: target, delivery: .failed(error.localizedDescription))
             return error.localizedDescription
         } catch let error as CompanionServiceError {
+            guard ownsCommand(target, owner: commandOwner) else { return nil }
             if case .uncertain(let detail) = error { updateDelivery(commandID, target: target, delivery: .uncertain(detail)) }
             else {
                 if case .wrongMachine = error { fail(error, for: target) }
@@ -927,15 +964,17 @@ import Observation
                 return error.localizedDescription
             }
         } catch {
+            guard ownsCommand(target, owner: commandOwner) else { return nil }
             updateDelivery(commandID, target: target, delivery: .uncertain(error.localizedDescription))
         }
         return nil
     }
 
     /// Uploads in order, reusing ids from an earlier try. Waits out a short `Retry-After` up to twice.
-    private func upload(_ images: [CompanionMessageImage], commandID: String, target: CompanionTarget) async throws -> [String] {
+    private func upload(_ images: [CompanionMessageImage], commandID: String, target: CompanionTarget, owner: UUID) async throws -> [String] {
         var ids: [String] = []
         for (index, image) in images.enumerated() {
+            guard ownsCommand(target, owner: owner) else { throw CancellationError() }
             updateDelivery(commandID, target: target, delivery: .uploading(completed: index, total: images.count))
             if let id = uploadedAttachmentIDs[image.id] { ids.append(id); continue }
             guard let bytes = image.local, let mimeType = image.mimeType else {
@@ -944,12 +983,15 @@ import Observation
             let attachment = CompanionImageAttachment(id: image.id, bytes: bytes, mimeType: mimeType, width: image.width ?? 0, height: image.height ?? 0)
             var waits = 0
             while true {
+                guard ownsCommand(target, owner: owner) else { throw CancellationError() }
                 do {
                     let id = try await service.upload(attachment, target: target)
+                    guard ownsCommand(target, owner: owner) else { throw CancellationError() }
                     uploadedAttachmentIDs[image.id] = id
                     ids.append(id)
                     break
                 } catch CompanionAttachmentError.rateLimited(let seconds) where waits < 2 && (seconds ?? 5) <= 30 {
+                    guard ownsCommand(target, owner: owner) else { throw CancellationError() }
                     waits += 1
                     try await clock.sleep(.seconds(max(1, seconds ?? 5)))
                 }
@@ -974,22 +1016,25 @@ import Observation
             && agent(for: target).map { !$0.isQuick && $0.isSleepingOnDesktop == false } == true
     }
     func sleepAgent(_ target: CompanionTarget) async {
-        guard canSleep(target) else { return }
+        guard canSleep(target), let commandOwner = reserveCommand(target) else { return }
         sleepRequests.insert(target)
         retiredSleepConfirmations.remove(target)
-        pendingCommands.insert(target); operationErrors[target] = nil
-        defer { pendingCommands.remove(target) }
+        operationErrors[target] = nil
+        defer { releaseCommand(target, owner: commandOwner) }
         do {
             if host(for: target)?.providerApplyV2?.isSupported == true {
                 let id = UUID().uuidString
                 confirmedSleepCommands[target] = id
                 try await service.sleepAndWait(target, clientCommandID: id)
+                guard ownsCommand(target, owner: commandOwner) else { return }
                 confirmedSleepCommands[target] = nil; sleepRequests.remove(target)
             } else {
                 try await service.sleepAgent(target, clientCommandID: UUID().uuidString)
             }
+            guard ownsCommand(target, owner: commandOwner) else { return }
             await refreshSleepState(target)
         } catch {
+            guard ownsCommand(target, owner: commandOwner) else { return }
             // A lost reply is not a refusal and must not unlock provider changes or a new start.
             if case CompanionServiceError.rejected = error { sleepRequests.remove(target); confirmedSleepCommands[target] = nil }
             if case CompanionServiceError.unavailable = error { sleepRequests.remove(target); confirmedSleepCommands[target] = nil }
@@ -1028,42 +1073,112 @@ import Observation
 
     func cancel(_ target: CompanionTarget) async {
         guard canOperate(target), !pendingCommands.contains(target), agent(for: target)?.capabilities.contains(.cancel) == true else { return }
-        pendingCommands.insert(target)
+        guard let commandOwner = reserveCommand(target) else { return }
         operationErrors[target] = nil
-        defer { pendingCommands.remove(target) }
+        defer { releaseCommand(target, owner: commandOwner) }
         do { try await service.cancel(target, clientCommandID: UUID().uuidString) }
-        catch { fail(error, for: target) }
+        catch {
+            guard ownsCommand(target, owner: commandOwner) else { return }
+            fail(error, for: target)
+        }
     }
 
-    func respond(_ approval: CompanionApproval, option: CompanionApprovalOption, target: CompanionTarget) async {
-        guard !isShutDown,
-              conversation(for: target).items.contains(.approval(approval)),
-              approval.eventReference.map({ $0.sessionID == conversation(for: target).sessionID }) ?? true else { return }
+    // A value-only witness shared by queued presentations and every direct/raw answer.
+    // Retain the last attempt while this chat exists: even a refused answer supersedes old intent.
+    private var approvalAttempts: [CompanionTarget: [String: UUID]] = [:]
+    private var approvalResponseOwners: [CompanionTarget: UUID] = [:]
+    // Lifetime tombstones: unlike request records, these are never cleared or reset.
+    // Checked increment refuses overflow instead of ever reusing a captured scope.
+    private var approvalScopeGenerations: [CompanionTarget: UInt64] = [:]
+    func approvalScopeGeneration(for target: CompanionTarget) -> UInt64 {
+        approvalScopeGenerations[target] ?? 0
+    }
+    // Per-host lifetime counter, bumped whenever a host that could operate stops being able to.
+    // Never cleared. Kept apart from scope generations, which would fence an in-flight answer's own completion.
+    private var approvalConnectionGenerations: [String: UInt64] = [:]
+    func approvalConnectionGeneration(hostID: String) -> UInt64 {
+        approvalConnectionGenerations[hostID] ?? 0
+    }
+    /// Refuses a captured answer whose host has lost its connection since capture, without a retry.
+    /// The reconnecting check runs first so an answer during reconnecting keeps that notice.
+    func approvalConnectionRefusal(_ presentation: CompanionDecisionPresentation, approval: CompanionApproval,
+                                   option: CompanionApprovalOption) -> CompanionDecisionResponseOutcome? {
+        guard !isShutDown else { return .notSent(.shutDown) }
+        let target = presentation.target
+        let label = "\(option.label) for \(agent(for: target)?.displayName ?? target.agentID)"
+        let action = CompanionDecisionNotice.Action.approval(approval.id)
+        if blockDecisionWhileReconnecting(action, hostID: target.hostID, target: target, label: label) { return .notSent(.reconnecting) }
+        guard presentation.connectionGeneration == approvalConnectionGeneration(hostID: target.hostID) else {
+            recordDecisionNotice(action, hostID: target.hostID, target: target, label: label,
+                                 detail: CompanionDecisionResponseOutcome.NotSentReason.reconnecting.detail, cause: .reconnecting)
+            return .notSent(.reconnecting)
+        }
+        return nil
+    }
+    func approvalAttemptID(_ decisionID: String, target: CompanionTarget) -> UUID? {
+        approvalAttempts[target]?[decisionID]
+    }
+
+    @discardableResult
+    func respond(_ approval: CompanionApproval, option: CompanionApprovalOption, target: CompanionTarget) async -> CompanionDecisionResponseOutcome {
+        guard !isShutDown else { return .notSent(.shutDown) }
+        guard conversation(for: target).items.contains(.approval(approval)),
+              approval.eventReference.map({ $0.sessionID == conversation(for: target).sessionID }) ?? true else {
+            if approvalAlreadyHandled(approval, target: target) { return .notSent(.alreadyHandled) }
+            return approvalResponseNotSent(.requestChanged, approval: approval, option: option, target: target)
+        }
         let action = CompanionDecisionNotice.Action.approval(approval.id)
         if blockDecisionWhileReconnecting(action, hostID: target.hostID, target: target,
-                                          label: "\(option.label) for \(agent(for: target)?.displayName ?? target.agentID)") { return }
-        guard canOperate(target), agent(for: target)?.capabilities.contains(.approve) == true,
-              !pendingCommands.contains(target), !approval.isExpired(at: Date()), approval.resolution == .pending, approval.options.contains(option),
-              (!option.allows || canApprove(approval, target: target)),
-              option.isAnswerable(persistentApprovals: canAnswerPersistentApprovals(target)) else { return }
+                                          label: "\(option.label) for \(agent(for: target)?.displayName ?? target.agentID)") { return .notSent(.reconnecting) }
+        guard agent(for: target)?.capabilities.contains(.approve) == true,
+              !approval.isExpired(at: Date()), approval.resolution == .pending, approval.options.contains(option),
+              option.isAnswerable(persistentApprovals: canAnswerPersistentApprovals(target)) else {
+            return approvalResponseNotSent(.unavailable, approval: approval, option: option, target: target)
+        }
+        if conversationChrome(for: target).isLoading {
+            return approvalResponseNotSent(.loadingHistory, approval: approval, option: option, target: target)
+        }
+        if conversationChrome(for: target).requiresResync {
+            return approvalResponseNotSent(.needsResync, approval: approval, option: option, target: target)
+        }
+        if pendingCommands.contains(target) {
+            return approvalResponseNotSent(.commandInFlight, approval: approval, option: option, target: target)
+        }
+        guard canOperate(target) else {
+            return approvalResponseNotSent(.unavailable, approval: approval, option: option, target: target)
+        }
+        guard !option.allows || canApprove(approval, target: target) else {
+            return approvalResponseNotSent(.reviewRequired, approval: approval, option: option, target: target)
+        }
+        let attemptID = UUID()
+        guard reserveCommand(target, owner: attemptID) != nil else {
+            return approvalResponseNotSent(.commandInFlight, approval: approval, option: option, target: target)
+        }
+        approvalAttempts[target, default: [:]]["approval:\(approval.id)"] = attemptID
         dismissDecisionNotice(hostID: target.hostID, action: action, target: target)
         var submitted = approval
         submitted.resolution = .submitting
         upsert(.approval(submitted), target: target)
-        pendingCommands.insert(target)
+        let owner = decisionPresentation(.approval(submitted), target: target)
+        approvalResponseOwners[target] = attemptID
         operationErrors[target] = nil
-        defer { pendingCommands.remove(target) }
+        defer {
+            if approvalResponseOwners[target] == attemptID {
+                approvalResponseOwners[target] = nil
+            }
+            releaseCommand(target, owner: attemptID)
+        }
         do {
             try await service.respond(to: approval.id, optionID: option.id, reviewedDigest: option.allows && fullReviews[target]?[approval.id]?.reference == approval.eventReference ? fullReviews[target]?[approval.id]?.digest : nil, target: target, clientCommandID: UUID().uuidString)
-            guard approvalIsSubmitting(approval.id, target: target) else { return }
+            guard ownsApprovalResponse(owner) else { return .attempted }
             submitted.resolution = option.allows ? .allowed : .denied
             upsert(.approval(submitted), target: target)
         } catch {
+            guard ownsApprovalResponse(owner) else { return .attempted }
             fullReviews[target]?[approval.id] = nil
             if option.allows, case CompanionServiceError.incompleteRepresentation = error {
                 fullReviewFailures[target, default: [:]][approval.id] = "Review the full request before allowing it, or review it on the computer."
             }
-            guard approvalIsSubmitting(approval.id, target: target) else { return }
             if case CompanionServiceError.rejected = error {
                 upsert(.approval(approval), target: target)
             } else if case CompanionServiceError.incompleteRepresentation = error {
@@ -1075,6 +1190,17 @@ import Observation
             }
             fail(error, for: target)
         }
+        return .attempted
+    }
+
+    /// Every refused preflight has a visible explanation; shutdown must not resurrect cleared store state.
+    func approvalResponseNotSent(_ reason: CompanionDecisionResponseOutcome.NotSentReason, approval: CompanionApproval,
+                                option: CompanionApprovalOption, target: CompanionTarget) -> CompanionDecisionResponseOutcome {
+        guard !isShutDown else { return .notSent(.shutDown) }
+        recordDecisionNotice(.approval(approval.id), hostID: target.hostID, target: target,
+                             label: "\(option.label) for \(agent(for: target)?.displayName ?? target.agentID)",
+                             detail: reason.detail, cause: .precondition)
+        return .notSent(reason)
     }
 
     func canApprove(_ approval: CompanionApproval, target: CompanionTarget) -> Bool {
@@ -1153,11 +1279,12 @@ import Observation
     }
     /// The change shows when the session's own event arrives. A refusal means the phone's view was stale, so read it again.
     private func runChatControl(_ target: CompanionTarget, _ command: (String) async throws -> Void) async {
-        pendingCommands.insert(target)
+        guard let commandOwner = reserveCommand(target) else { return }
         operationErrors[target] = nil
-        defer { pendingCommands.remove(target) }
+        defer { releaseCommand(target, owner: commandOwner) }
         do { try await command(UUID().uuidString) }
         catch {
+            guard ownsCommand(target, owner: commandOwner) else { return }
             fail(error, for: target)
             if case CompanionServiceError.uncertain = error { conversations[target, default: .init()].requiresResync = true }
             else if case CompanionServiceError.rejected = error { await load(target, force: true) }
@@ -1433,17 +1560,18 @@ import Observation
         dismissDecisionNotice(hostID: target.hostID, action: action, target: target)
         var submitted = question
         submitted.resolution = .submitting
+        guard let commandOwner = reserveCommand(target) else { return }
         upsert(.question(submitted), target: target)
-        pendingCommands.insert(target)
+        let owner = decisionPresentation(.question(submitted), target: target)
         operationErrors[target] = nil
-        defer { pendingCommands.remove(target) }
+        defer { releaseCommand(target, owner: commandOwner) }
         do {
             try await service.answer(question.id, answers: answers, target: target, clientCommandID: UUID().uuidString)
-            guard questionIsSubmitting(question.id, target: target) else { return }
+            guard ownsCommand(target, owner: commandOwner), currentDecision(for: owner) == owner.decision else { return }
             submitted.resolution = .answered
             upsert(.question(submitted), target: target)
         } catch {
-            guard questionIsSubmitting(question.id, target: target) else { return }
+            guard ownsCommand(target, owner: commandOwner), currentDecision(for: owner) == owner.decision else { return }
             if case CompanionServiceError.rejected = error { submitted.resolution = .pending }
             else {
                 submitted.resolution = .uncertain
@@ -1934,16 +2062,19 @@ import Observation
         guard dispatcherChatPrompt == prompt,
               let recovery = dispatcherRecovery(for: prompt.target),
               prompt.action == .interrupt ? recovery.canInterrupt : recovery.canStop else { return nil }
-        dispatcherChatPrompt = nil
         let claim = UUID()
+        guard reserveCommand(prompt.target, owner: claim) != nil else { return nil }
+        dispatcherChatPrompt = nil
         claimedDispatcherChatActions[claim] = prompt
-        pendingCommands.insert(prompt.target)
         return claim
     }
 
     func confirmDispatcherChatAction(_ claim: UUID) async {
         guard let prompt = claimedDispatcherChatActions.removeValue(forKey: claim) else { return }
-        pendingCommands.remove(prompt.target)
+        guard releaseCommand(prompt.target, owner: claim) else {
+            if !isShutDown { operationErrors[prompt.target] = "This chat changed. Review its current state before another action." }
+            return
+        }
         guard let recovery = dispatcherRecovery(for: prompt.target),
               host(for: prompt.target)?.controlEpoch == prompt.epoch,
               conversation(for: prompt.target).sessionID == prompt.sessionID,
@@ -1997,31 +2128,36 @@ import Observation
     func claimDispatcherRecoveryNewChat(_ prompt: CompanionDispatcherResetPrompt, target: CompanionTarget) -> UUID? {
         guard dispatcherResetPrompt == prompt, prompt.reset == .clearChat, prompt.hostID == target.hostID,
               dispatcherRecovery(for: target)?.canStartNewChat == true else { return nil }
-        dispatcherResetPrompt = nil
         let claim = UUID()
+        guard reserveCommand(target, owner: claim) != nil else { return nil }
+        dispatcherResetPrompt = nil
         claimedDispatcherNewChats[claim] = (prompt, target)
-        pendingCommands.insert(target)
         return claim
     }
 
     func confirmDispatcherRecoveryNewChat(_ claim: UUID) async {
         guard let (prompt, target) = claimedDispatcherNewChats.removeValue(forKey: claim) else { return }
-        pendingCommands.remove(target)
+        guard releaseCommand(target, owner: claim) else {
+            if !isShutDown { dispatcherResetNotices[target.hostID] = "This Dispatcher changed. Review its current state before starting a new chat." }
+            return
+        }
         guard dispatcherRecovery(for: target)?.canStartNewChat == true else {
             dispatcherResetNotices[target.hostID] = "This Dispatcher changed. Review its current state before starting a new chat."
             return
         }
-        pendingCommands.insert(target)
+        guard let commandOwner = reserveCommand(target) else { return }
         dispatcherResetting.insert(target.hostID)
-        defer { pendingCommands.remove(target); dispatcherResetting.remove(target.hostID) }
+        defer { releaseCommand(target, owner: commandOwner); dispatcherResetting.remove(target.hostID) }
         do {
             let outcome = try await service.resetDispatcher(prompt, clientCommandID: UUID().uuidString)
+            guard ownsCommand(target, owner: commandOwner) else { return }
             dispatcherResetNotices[target.hostID] = outcome.message
         } catch CompanionDispatcherSettingsError.stale(let fresh) {
-            guard isDispatcher(target), fresh.agentID == target.agentID else { return }
+            guard ownsCommand(target, owner: commandOwner), isDispatcher(target), fresh.agentID == target.agentID else { return }
             dispatcherResetPrompt = CompanionDispatcherResetPrompt(.clearChat, settings: fresh, hostID: target.hostID,
                 changed: CompanionDispatcherResetPrompt.changes(.clearChat, from: dispatcherSettings(hostID: target.hostID), to: fresh))
         } catch {
+            guard ownsCommand(target, owner: commandOwner) else { return }
             if case CompanionServiceError.uncertain = error { dispatcherRecoveryUnknown.insert(target) }
             dispatcherResetNotices[target.hostID] = error.localizedDescription
         }
@@ -2082,14 +2218,14 @@ import Observation
     private func reserveSettingsMutation(_ target: CompanionTarget) throws -> SettingsMutationReservation {
         guard !pendingCommands.contains(target), settingsMutationOwners[target] == nil else { throw CompanionServiceError.rejected(Self.mutationPending) }
         let reservation = SettingsMutationReservation(target: target, id: UUID())
+        guard reserveCommand(target, owner: reservation.id) != nil else { throw CompanionServiceError.rejected(Self.mutationPending) }
         settingsMutationOwners[target] = reservation.id
-        pendingCommands.insert(target)
         return reservation
     }
     private func releaseSettingsMutation(_ reservation: SettingsMutationReservation) {
         guard settingsMutationOwners[reservation.target] == reservation.id else { return }
         settingsMutationOwners[reservation.target] = nil
-        pendingCommands.remove(reservation.target)
+        releaseCommand(reservation.target, owner: reservation.id)
     }
     /// Reads the settings right before asking, so the confirmation is as fresh as it can be, then asks.
     func askDispatcherReset(_ reset: CompanionDispatcherReset, hostID: String) async {
@@ -2370,10 +2506,11 @@ import Observation
               conversation(for: target).items.contains(where: {
                   if case .message(let message) = $0 { return message.id == messageID && message.queueState == .queued }; return false
               }) else { return }
-        pendingCommands.insert(target)
-        defer { pendingCommands.remove(target) }
+        guard let commandOwner = reserveCommand(target) else { return }
+        defer { releaseCommand(target, owner: commandOwner) }
         do {
             let removed = try await service.removeQueued(messageID, target: target, clientCommandID: UUID().uuidString)
+            guard ownsCommand(target, owner: commandOwner) else { return }
             if removed {
                 var items = conversation(for: target).items
                 for index in items.indices {
@@ -2387,6 +2524,7 @@ import Observation
                 await load(target, force: true)
             }
         } catch {
+            guard ownsCommand(target, owner: commandOwner) else { return }
             fail(error, for: target)
             if case CompanionServiceError.rejected = error {} else {
                 conversations[target, default: .init()].requiresResync = true
@@ -2510,6 +2648,10 @@ import Observation
             appUpdateChecksAlreadyRunning = appUpdateChecksAlreadyRunning.filter { incomingIDs.contains($0.key) }
             appUpdateCheckErrors = appUpdateCheckErrors.filter { incomingIDs.contains($0.key) }
             reconcileAppUpdateAttempts(in: incoming)
+            for host in incoming where !host.connection.canOperate
+                && self.hosts.first(where: { $0.id == host.id })?.connection.canOperate == true {
+                approvalConnectionGenerations[host.id, default: 0] += 1
+            }
             for host in incoming where !host.connection.canOperate {
                 // History can publish a catalog before the socket is connected. That report
                 // does not invalidate its own read; only losing a connection that could serve history does.
@@ -2683,8 +2825,14 @@ import Observation
                 }
             }
         }
+        let removedHostTargets = hosts.filter { removedHosts.contains($0.id) }.flatMap { $0.allAgents.map(\.id) }
+        for target in gone.union(removedHostTargets) {
+            approvalScopeGenerations[target, default: 0] += 1
+        }
         for target in gone {
-            conversations[target] = nil; historyGenerations[target] = nil; pendingCommands.remove(target)
+            approvalAttempts[target] = nil
+            approvalResponseOwners[target] = nil
+            conversations[target] = nil; historyGenerations[target] = nil; pendingCommandOwners[target] = nil
             settingsMutationOwners[target] = nil
             if homeDecisionItems[target] != nil { homeDecisionItems[target] = nil }
             sleepRequests.remove(target); sleepRefreshes.remove(target)
@@ -2696,13 +2844,13 @@ import Observation
         }
     }
 
-    private func approvalIsSubmitting(_ id: String, target: CompanionTarget) -> Bool {
-        guard let item = conversation(for: target).items.first(where: { $0.id == "approval:\(id)" }), case .approval(let current) = item else { return false }
-        return current.resolution == .submitting
-    }
-    private func questionIsSubmitting(_ id: String, target: CompanionTarget) -> Bool {
-        guard let item = conversation(for: target).items.first(where: { $0.id == "question:\(id)" }), case .question(let current) = item else { return false }
-        return current.resolution == .submitting
+    /// Native completion belongs only to this attempt's exact submitting presentation.
+    private func ownsApprovalResponse(_ owner: CompanionDecisionPresentation) -> Bool {
+        guard !isShutDown, let attemptID = owner.attemptID else { return false }
+        return ownsCommand(owner.target, owner: attemptID)
+            && approvalResponseOwners[owner.target] == attemptID
+            && approvalAttemptID(owner.decision.id, target: owner.target) == attemptID
+            && currentDecision(for: owner) == owner.decision
     }
 
     private func accept(_ sequence: Int?, for target: CompanionTarget) -> Bool {
