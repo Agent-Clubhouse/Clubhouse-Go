@@ -4,15 +4,20 @@ import Foundation
 /// tests inject `AnnexManualClock` so timeouts and retry waits run without real sleeps.
 /// Explicitly `nonisolated` so targets compiled with default MainActor isolation never synthesize a
 /// MainActor-isolated struct thunk around `sleep` (which miscompiles 128-bit `Duration` arguments in Swift 6.2.0).
+/// `sleep` is explicitly `@concurrent`. Under approachable concurrency a bare async function type means
+/// `nonisolated(nonsending)`: the caller skips its own hop back and trusts the callee to return on the caller's actor.
+/// Xcode 26.5 compiled `AnnexManualClock.clock`'s closure as `@concurrent` and stored it in that field without a
+/// conversion thunk, so MainActor callers got a corrupted `Duration` and resumed off the main thread (#1019).
+/// With `@concurrent` every caller hops back to its own actor after the call.
 public nonisolated struct AnnexClock: Sendable {
     public let now: @Sendable () -> Date
-    public let sleep: @Sendable (Duration) async throws -> Void
+    public let sleep: @concurrent @Sendable (Duration) async throws -> Void
     public let monotonicNow: @Sendable () -> TimeInterval
-    public init(now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (Duration) async throws -> Void,
+    public init(now: @escaping @Sendable () -> Date, sleep: @escaping @concurrent @Sendable (Duration) async throws -> Void,
                 monotonicNow: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.now = now; self.sleep = sleep; self.monotonicNow = monotonicNow
     }
-    public static let live = AnnexClock(now: { Date() }, sleep: { try await Task.sleep(for: $0) })
+    public static let live = AnnexClock(now: { Date() }, sleep: { @concurrent in try await Task.sleep(for: $0) })
 }
 
 /// A clock that only moves when `advance(by:)` is called. Sleepers wake in deadline order once time
@@ -30,7 +35,7 @@ public nonisolated final class AnnexManualClock: @unchecked Sendable {
 
     public init(origin: Date = Date()) { self.origin = origin }
 
-    public var clock: AnnexClock { AnnexClock(now: { [self] in now }, sleep: { [self] in try await sleep(for: $0) },
+    public var clock: AnnexClock { AnnexClock(now: { [self] in now }, sleep: { @concurrent [self] in try await sleep(for: $0) },
                                                monotonicNow: { [self] in now.timeIntervalSinceReferenceDate }) }
 
     public var now: Date {
