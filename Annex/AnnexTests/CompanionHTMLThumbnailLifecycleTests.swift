@@ -224,9 +224,11 @@ import WebKit
         await withCheckedContinuation { held = $0 }
     }
     var presenter: CompanionContentPresenter {
-        .init(richContentAvailable: true, open: { _ in }, loadHTMLThumbnail: { reference, dark in
+        // Like CompanionContentView: each presenter's loads carry the revision its chip task is keyed by.
+        let revision = state.revision
+        return .init(richContentAvailable: true, open: { _ in }, loadHTMLThumbnail: { reference, dark in
             let result = await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
-                scope: "fixture", state: self.binding, isCurrent: { true }, read: {
+                scope: "fixture", state: self.binding, revision: revision, isCurrent: { true }, read: {
                     await self.hold(reference, duringRender: false)
                     return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
                 }, render: { _, _, _ in

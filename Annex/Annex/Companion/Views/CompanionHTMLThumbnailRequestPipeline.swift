@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor enum CompanionHTMLThumbnailRequestPipeline {
     static func load(reference: CompanionContentReference, dark: Bool, scope: AnyHashable?,
                      state: Binding<CompanionHTMLThumbnailState>,
+                     revision: Int? = nil,
                      isCurrent: @MainActor () -> Bool,
                      read: @MainActor () async -> CompanionContent?,
                      didRead: @MainActor (CompanionContent) -> Void = { _ in },
@@ -11,10 +12,25 @@ import SwiftUI
                          await CompanionHTMLThumbnail.render(path: $0, source: $1, dark: $2)
                      }) async -> Data? {
         // Scope changes publish task identity before any request acquires pending ownership.
-        guard let scope, isCurrent(), state.wrappedValue.accepts(scope) else { return nil }
+        // A request built for an earlier revision is already superseded by a replacement task: it must
+        // not take the lease, or its cancellation would strand the replacement (first scope activation).
+        guard let scope, isCurrent(), state.wrappedValue.accepts(scope),
+              revision.map({ $0 == state.wrappedValue.revision }) ?? true else { return nil }
         let key = reference.id + ":" + String(dark)
         if let result = state.wrappedValue.cached(key) { return result.snapshot }
-        guard let operation = state.wrappedValue.begin(key) else { return nil }
+        var lease = state.wrappedValue.begin(key)
+        // A superseded task can still hold this key's lease while its cancelled read unwinds. Returning nil
+        // here would strand the visible card: once that lease is abandoned nothing requests it again.
+        // Wait, bounded, for the lease to resolve, then reuse its result or take the lease.
+        let waitStarted = ContinuousClock.now
+        while lease == nil {
+            guard waitStarted.duration(to: .now) < .seconds(20) else { return nil }
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, isCurrent(), state.wrappedValue.accepts(scope) else { return nil }
+            if let result = state.wrappedValue.cached(key) { return result.snapshot }
+            lease = state.wrappedValue.begin(key)
+        }
+        guard let operation = lease else { return nil }
         defer { state.wrappedValue.abandon(operation) }
         let content = await read()
         guard !Task.isCancelled, isCurrent(), state.wrappedValue.owns(operation) else { return nil }

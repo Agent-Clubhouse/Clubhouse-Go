@@ -60,6 +60,8 @@ private struct CompanionContentPreviews: ViewModifier {
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
         let scope = store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID)
+        // Chip tasks are keyed by this presenter's htmlRevision; their loads carry the same revision.
+        let requestRevision = htmlState.revision
         content
             .companionMarkdownBlockPreviews()
             .environment(\.companionFullEventPresenter, .init(open: { fullEvent = $0 },
@@ -97,7 +99,7 @@ private struct CompanionContentPreviews: ViewModifier {
                     guard !renderOnly else { return nil }
                     let epoch = detailsEpoch
                     return await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
-                        scope: scope.map(AnyHashable.init), state: $htmlState,
+                        scope: scope.map(AnyHashable.init), state: $htmlState, revision: requestRevision,
                         isCurrent: {
                             epoch == detailsEpoch && store.richContentAvailable(for: target) &&
                             store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope
