@@ -169,10 +169,14 @@ import Vision
             try await Task.sleep(for: .milliseconds(150))
             let next = try XCTUnwrap(render(window).cgImage)
             readbacks += 1
-            let identical = try XCTUnwrap(BannerActionGeometry.identical(prepared, next), "Same-state renders must have identical dimensions")
+            // Settle on the same tolerance as the same-state gate below (no pixel channel differs by more than 8).
+            // Exact bytes are stricter than that gate: the fee5cd21 baseline's glass repaints with sub-threshold
+            // noise for seconds (identical=false with 0 differing pixels), which exhausted the settle bound.
+            let differing = try XCTUnwrap(BannerActionGeometry.differingPixelCount(prepared, next), "Same-state renders must have identical dimensions")
+            let identical = differing == 0
             if identical { stableReadbacks += 1 } else { stableReadbacks = 1; stableSince = .now }
             let elapsed = settleStarted.duration(to: .now).components
-            print("RETRY_PREPARATION \(appearance.rawValue) \(style) readback=\(readbacks) ms=\(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000) identical=\(identical)\(identical ? "" : " changedPixels=\(BannerActionGeometry.differingPixelCount(prepared, next).map(String.init) ?? "size mismatch")")")
+            print("RETRY_PREPARATION \(appearance.rawValue) \(style) readback=\(readbacks) ms=\(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000) identical=\(identical)\(identical ? "" : " changedPixels=\(differing)")")
             prepared = next
         }
         let settled = stableReadbacks >= settleReadbacks && stableSince.duration(to: .now) >= settleDuration
@@ -551,13 +555,6 @@ enum BannerActionGeometry {
             if exceeds(first, second, threshold) { count += 1 }
         }
         return count
-    }
-
-    /// Exactly the same sRGB bytes: stricter than any pixel threshold, and cheap enough to repeat.
-    static func identical(_ first: CGImage, _ second: CGImage) -> Bool? {
-        guard first.width == second.width, first.height == second.height,
-              let a = rgba(first), let b = rgba(second) else { return nil }
-        return sameBytes(a, b)
     }
 
     private static func sameBytes(_ a: [UInt8], _ b: [UInt8]) -> Bool {
