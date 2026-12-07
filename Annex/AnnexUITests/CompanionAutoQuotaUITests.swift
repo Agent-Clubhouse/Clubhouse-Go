@@ -8,6 +8,15 @@ import XCTest
     private func capture(_ app: XCUIApplication, _ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
+    private func descendantText(_ container: XCUIElement) -> String {
+        let texts = container.descendants(matching: .any).allElementsBoundByIndex.flatMap { element -> [String] in
+            var parts: [String] = []
+            if !element.label.isEmpty { parts.append(element.label) }
+            if let value = element.value as? String, !value.isEmpty { parts.append(value) }
+            return parts
+        }
+        return ([container.label] + texts).joined(separator: " | ")
+    }
     func testPlanLimitsFromSettingsGroupsMachinesAndKeepsUnknownHonest() {
         let app = launchApp(["--companion-preview", "--companion-preview-auto-quota"])
         let link = element(app, "settings-plan-limits")
@@ -15,24 +24,32 @@ import XCTest
         XCTAssertFalse(element(app, "helper-presets-preview-studio").exists, "Helper presets editor was removed from Settings")
         let weekly = element(app, "plan-limits-preview-studio-claude-code")
         waitAndTap(link, until: weekly)
-        capture(app, "Plan limits by desktop — weekly progress")
-        XCTAssertTrue(weekly.label.contains("Claude Code") && weekly.label.contains("41% used"), weekly.debugDescription)
-        XCTAssertTrue(weekly.label.contains("ago"))
-        XCTAssertFalse(weekly.label.contains("Read at"))
+        capture(app, "Plan limits by computer — weekly progress")
+        let studioBar = weekly.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
+        XCTAssertTrue(studioBar.waitForExistence(timeout: 5))
+        XCTAssertEqual(studioBar.value as? String, "59% remaining")
+        XCTAssertTrue(studioBar.label.contains("Weekly") && studioBar.label.contains("Resets"), studioBar.label)
+        let studioText = descendantText(weekly)
+        XCTAssertTrue(studioText.contains("Claude Code") && studioText.contains("as of "), studioText)
+        XCTAssertFalse(studioText.contains("Read at") || studioText.contains("% used"), studioText)
         let offline = element(app, "plan-limits-unavailable-preview-laptop")
         XCTAssertTrue(scrollUntilExists(offline, in: app) && scrollTo(offline, in: app))
         XCTAssertTrue(offline.label.contains("offline"))
         let work = element(app, "plan-limits-preview-work-claude-code")
         XCTAssertTrue(scrollUntilExists(work, in: app) && scrollTo(work, in: app))
-        XCTAssertTrue(work.label.contains("88% used") && work.label.contains("Limit getting low") && work.label.contains("Resets"))
-        XCTAssertFalse(work.label.contains("High use") || work.label.contains("Almost all used"))
+        let workBar = work.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
+        XCTAssertEqual(workBar.value as? String, "12% remaining")
+        let workText = descendantText(work)
+        XCTAssertTrue(workText.contains("Limit getting low") && workText.contains("Resets"), workText)
+        XCTAssertFalse(workText.contains("% used") || workText.contains("High use") || workText.contains("Almost all used"), workText)
         let unknown = element(app, "plan-limits-preview-work-codex-cli")
         XCTAssertTrue(scrollUntilExists(unknown, in: app) && scrollTo(unknown, in: app))
-        XCTAssertTrue(unknown.label.contains("Couldn’t check"))
-        XCTAssertFalse(unknown.label.contains("0% used"))
+        let unknownText = descendantText(unknown)
+        XCTAssertTrue(unknownText.contains("Couldn’t check") && unknownText.contains("unknown"), unknownText)
+        XCTAssertFalse(unknownText.contains("0% used") || unknownText.contains("0% remaining"), unknownText)
         let unsupported = element(app, "plan-limits-unavailable-preview-legacy")
         XCTAssertTrue(scrollUntilExists(unsupported, in: app) && scrollTo(unsupported, in: app))
-        capture(app, "Plan limits — separate accounts and unsupported desktop")
+        capture(app, "Plan limits — separate accounts and unsupported computer")
     }
     func testPlanLimitsWithAccessibilityTextSize() {
         let app = launchApp(["--companion-preview", "--companion-preview-auto-quota", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
@@ -41,7 +58,10 @@ import XCTest
         let weekly = element(app, "plan-limits-preview-studio-claude-code")
         waitAndTap(link, until: weekly)
         capture(app, "Plan limits — accessibility text size")
-        XCTAssertTrue(weekly.label.contains("41% used") && weekly.label.contains("Resets"), weekly.debugDescription)
+        let studioBar = weekly.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
+        XCTAssertTrue(studioBar.waitForExistence(timeout: 5))
+        XCTAssertEqual(studioBar.value as? String, "59% remaining")
+        XCTAssertTrue(studioBar.label.contains("Resets"), studioBar.label)
     }
 
     func testPlanLimitsIncludesGenericQuotaGroupsForCLIsWithoutPresets() {
@@ -50,14 +70,23 @@ import XCTest
         waitAndTap(app.buttons["Settings"], until: link)
         let antigravity = element(app, "plan-limits-preview-studio-antigravity-cli")
         waitAndTap(link, until: antigravity)
-        for text in ["Gemini Models", "Gemini limit (weekly)", "Daily limit (daily)", "Hourly limit (hourly)",
-                     "Other Models", "Other limit (rolling_moon)", "96% remaining", "75% remaining", "Unknown", "Resets", "Reset time unknown"] {
-            XCTAssertTrue(antigravity.label.contains(text), "Plan limits must retain \(text): \(antigravity.label)")
+        // Most-limiting group ("Other Models", 0% remaining) surfaces first; "Gemini Models" starts collapsed.
+        let collapsedText = descendantText(antigravity)
+        XCTAssertTrue(collapsedText.contains("Other Models") && collapsedText.contains("0% remaining") && collapsedText.contains("Resets"), collapsedText)
+        XCTAssertFalse(collapsedText.contains("Gemini Models"), "Non-limiting model groups should start collapsed")
+        let toggle = antigravity.buttons["quota-other-groups-toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        assertMinimumTarget(toggle, "Show other model groups", width: 0)
+        toggle.tap()
+        let expandedText = descendantText(antigravity)
+        for text in ["Gemini Models", "Weekly", "Daily", "Hourly", "96% remaining", "75% remaining", "unknown"] {
+            XCTAssertTrue(expandedText.contains(text), "Plan limits must retain \(text): \(expandedText)")
         }
         let missing = element(app, "plan-limits-preview-studio-unknown-cli")
         XCTAssertTrue(scrollUntilExists(missing, in: app) && scrollTo(missing, in: app))
-        XCTAssertTrue(missing.label.contains("Unknown"))
-        XCTAssertFalse(missing.label.contains("0%") || missing.label.contains("100%"))
+        let missingText = descendantText(missing)
+        XCTAssertTrue(missingText.contains("unknown"), missingText)
+        XCTAssertFalse(missingText.contains("0%") || missingText.contains("100%"), missingText)
     }
 
     func testHelperSettingsAndHeldStartShowTheirOwnRouting() {
@@ -106,5 +135,24 @@ import XCTest
         XCTAssertTrue(warning.label.contains("Warning when requested") && warning.label.contains("started on it anyway"))
         XCTAssertTrue(app.buttons.matching(identifier: "helper-request-approve").firstMatch.isEnabled)
         capture(app, "Request-time warning (preview)")
+    }
+
+    func testPlanLimitsAppearancesAndAccessibilityXXXL() {
+        let appearances: [(String, [String])] = [
+            ("plan-limits-light", ["--companion-preview-light"]),
+            ("plan-limits-dark", ["--companion-preview-dark"]),
+            ("plan-limits-ax-xxxl", ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]),
+        ]
+        for (name, flags) in appearances {
+            let app = launchApp(["--companion-preview", "--companion-preview-auto-quota", "--companion-preview-generic-quotas"] + flags, attempts: 1)
+            let settingsNav = app.navigationBars["Settings"]
+            waitAndTap(app.buttons["Settings"], until: settingsNav)
+            let link = element(app, "settings-plan-limits")
+            XCTAssertTrue(scrollUntilExists(link, in: app) && scrollTo(link, in: app), "Plan limits row must be reachable in Settings")
+            let first = element(app, "plan-limits-preview-studio-antigravity-cli")
+            waitAndTap(link, until: first)
+            capture(app, name)
+            app.terminate()
+        }
     }
 }

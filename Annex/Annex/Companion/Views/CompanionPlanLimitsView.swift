@@ -89,12 +89,12 @@ private struct CompanionPlanLimitsMachine: View {
                                 CompanionQuotaView(quota: quota, labels: page.labels, serverTime: page.serverTime, receivedAt: reading?.receivedAt, showsProgress: true, showsReadingDate: reading?.error != nil)
                             } else { Text("No dated reading available.").foregroundStyle(.secondary) }
                         } else {
-                            Text(page.label("quota", "unknown"))
-                            Text(page.label("unknown", "not_read")).font(.subheadline).foregroundStyle(.secondary)
+                            Text("unknown").font(.subheadline).foregroundStyle(.secondary)
+                            Text(page.label("unknown", "not_read")).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .padding(.vertical, 4)
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("plan-limits-\(group.id)-\(id)")
                 }
             } else if reading?.error == nil { ProgressView("Checking plan limits…") }

@@ -6,6 +6,7 @@ import Testing
 @MainActor struct CompanionGenericQuotaTests {
     private let locale = Locale(identifier: "en_US_POSIX")
     private let zone = TimeZone(secondsFromGMT: 0)!
+    private let now = Date(timeIntervalSince1970: 1_796_472_000) // 2026-12-05T12:00:00Z
 
     @Test func antigravityWithoutPresetsAndFutureCLIKeepEveryGroupAndWindow() throws {
         let page = try CompanionPreviewService.genericQuotaPage()
@@ -32,8 +33,9 @@ import Testing
             ])])))
             let b = try #require(q.buckets.first)
             #expect(b.reading.usedPercent == nil && b.reading.resetsAt == nil)
-            #expect(b.remainingText(locale: locale) == "Unknown")
-            #expect(b.resetText(locale: locale, timeZone: zone) == "Reset time unknown")
+            #expect(b.remainingFill(now: now) == nil)
+            #expect(b.remainingText(now: now) == "unknown")
+            #expect(b.resetText(now: now, locale: locale, timeZone: zone) == nil)
         }
         let q = try #require(CompanionHelperQuota(json: .object(["state": .string("known"), "buckets": .array([
             .object([:]), .null, .object(["group": .null, "bucket": .null, "window": .null, "usedPercent": .null, "resetsAt": .null])
@@ -42,7 +44,7 @@ import Testing
         #expect(q.bucketGroups.count == 1)
         for b in q.buckets {
             #expect(b.groupText == "Unknown group" && b.bucketText == "Unknown bucket" && b.windowText == "Unknown window")
-            #expect(b.remainingText(locale: locale) == "Unknown")
+            #expect(b.remainingText(now: now) == "unknown")
         }
         for buckets: AnnexJSON? in [nil, .null, .string("unreadable")] {
             var raw: [String: AnnexJSON] = ["state": .string("unknown")]
@@ -52,19 +54,163 @@ import Testing
         }
     }
 
-    @Test func onlyReportedPercentagesProduceRemainingAndResetFormatting() {
-        for (used, expected): (Double?, String) in [(nil, "Unknown"), (0, "100% remaining"), (100, "0% remaining"), (12.5, "87.5% remaining")] {
-            let b = CompanionHelperQuota.Bucket(group: "Group", bucket: "Bucket", window: "weekly",
-                reading: .init(usedPercent: used, resetsAt: Date(timeIntervalSince1970: 1_800_000_000)))
-            #expect(b.remainingText(locale: locale) == expected)
-            #expect(b.resetText(locale: locale, timeZone: zone).replacingOccurrences(of: "\u{202F}", with: " ") == "Resets Jan 15, 2027 at 8:00 AM")
+    @Test func remainingFormattingMatchesDesktopIncludingEdgeCases() {
+        let futureReset = now.addingTimeInterval(2 * CompanionQuotaBar.daySeconds)
+        let pastReset = now.addingTimeInterval(-1)
+
+        // Normal readings: rounded whole percent remaining.
+        let rounded = CompanionHelperQuota.Window(usedPercent: 61.6, resetsAt: futureReset)
+        #expect(rounded.remainingFill(now: now) == 38)
+        #expect(rounded.remainingText(now: now) == "38% remaining")
+
+        let zeroUsed = CompanionHelperQuota.Window(usedPercent: 0, resetsAt: futureReset)
+        #expect(zeroUsed.remainingFill(now: now) == 100)
+        #expect(zeroUsed.remainingText(now: now) == "100% remaining")
+
+        let fullUsed = CompanionHelperQuota.Window(usedPercent: 100, resetsAt: futureReset)
+        #expect(fullUsed.remainingFill(now: now) == 0)
+        #expect(fullUsed.remainingText(now: now) == "0% remaining")
+
+        // Limit reached: fill is 0, text is "Limit reached", even if usedPercent < 100 or nil.
+        let reachedWithPercent = CompanionHelperQuota.Window(usedPercent: 10, resetsAt: futureReset, limitReached: true)
+        #expect(reachedWithPercent.remainingFill(now: now) == 0)
+        #expect(reachedWithPercent.remainingText(now: now) == "Limit reached")
+
+        let reachedWithNil = CompanionHelperQuota.Window(usedPercent: nil, resetsAt: futureReset, limitReached: true)
+        #expect(reachedWithNil.remainingFill(now: now) == 0)
+        #expect(reachedWithNil.remainingText(now: now) == "Limit reached")
+
+        // Null / nonfinite: nil fill, "unknown" text (never 0%).
+        for bad in [nil, Double.nan, Double.infinity, -Double.infinity] {
+            let w = CompanionHelperQuota.Window(usedPercent: bad, resetsAt: futureReset)
+            #expect(w.remainingFill(now: now) == nil)
+            #expect(w.remainingText(now: now) == "unknown")
         }
-        for used in [-1.0, 101, .infinity, .nan] {
-            let invalid = CompanionHelperQuota.Bucket(reading: .init(usedPercent: used))
-            #expect(invalid.remainingPercent == nil && invalid.remainingText(locale: locale) == "Unknown")
-        }
+
+        // Above 100 and below 0 clamp to 0...100 rather than producing negative or >100 values.
+        let above100 = CompanionHelperQuota.Window(usedPercent: 105, resetsAt: futureReset)
+        #expect(above100.remainingFill(now: now) == 0)
+        #expect(above100.remainingText(now: now) == "0% remaining")
+
+        let wayAbove100 = CompanionHelperQuota.Window(usedPercent: 142.7, resetsAt: futureReset)
+        #expect(wayAbove100.remainingFill(now: now) == 0)
+        #expect(wayAbove100.remainingText(now: now) == "0% remaining")
+
+        let below0 = CompanionHelperQuota.Window(usedPercent: -5, resetsAt: futureReset)
+        #expect(below0.remainingFill(now: now) == 100)
+        #expect(below0.remainingText(now: now) == "100% remaining")
+
+        // Reset passed: reading is stale -> nil fill, "unknown" text, "Reset since this reading", even if limitReached.
+        let resetPassed = CompanionHelperQuota.Window(usedPercent: 41, resetsAt: pastReset)
+        #expect(resetPassed.hasReset(now: now))
+        #expect(resetPassed.remainingFill(now: now) == nil)
+        #expect(resetPassed.remainingText(now: now) == "unknown")
+        #expect(resetPassed.resetText(now: now, locale: locale, timeZone: zone) == "Reset since this reading")
+
+        let resetExactNow = CompanionHelperQuota.Window(usedPercent: 10, resetsAt: now, limitReached: true)
+        #expect(resetExactNow.hasReset(now: now))
+        #expect(resetExactNow.remainingFill(now: now) == nil)
+        #expect(resetExactNow.remainingText(now: now) == "unknown")
+        #expect(resetExactNow.resetText(now: now, locale: locale, timeZone: zone) == "Reset since this reading")
+
         let blank = CompanionHelperQuota.Bucket(group: " \n", bucket: "", window: "\t", reading: .init())
         #expect(blank.groupText == "Unknown group" && blank.bucketText == "Unknown bucket" && blank.windowText == "Unknown window")
+    }
+
+    @Test func resetTextIncludesDateOnlyWhenMoreThanAWeekAway() {
+        let soon = now.addingTimeInterval(2 * CompanionQuotaBar.daySeconds) // Mon Dec 7 12:00 UTC
+        let soonText = CompanionHelperQuota.Window(usedPercent: 20, resetsAt: soon).resetText(now: now, locale: locale, timeZone: zone)
+        #expect(soonText?.hasPrefix("Resets ") == true)
+        #expect(soonText?.contains("Mon") == true)
+        #expect(soonText?.contains("Dec") == false)
+
+        let far = now.addingTimeInterval(20 * CompanionQuotaBar.daySeconds) // Fri Dec 25 12:00 UTC
+        let farText = CompanionHelperQuota.Window(usedPercent: 20, resetsAt: far).resetText(now: now, locale: locale, timeZone: zone)
+        #expect(farText?.hasPrefix("Resets ") == true)
+        #expect(farText?.contains("Dec") == true)
+        #expect(farText?.contains("25") == true)
+
+        #expect(CompanionHelperQuota.Window(usedPercent: 20, resetsAt: nil).resetText(now: now, locale: locale, timeZone: zone) == nil)
+        #expect(CompanionHelperQuota.Window(usedPercent: 20, resetsAt: Date(timeIntervalSince1970: .infinity)).resetText(now: now, locale: locale, timeZone: zone) == nil)
+    }
+
+    @Test func asOfTextMatchesDesktopUnits() {
+        #expect(CompanionHelperQuota.asOfText(asOf: now.addingTimeInterval(5), now: now) == "as of just now")
+        #expect(CompanionHelperQuota.asOfText(asOf: now.addingTimeInterval(-30), now: now) == "as of just now")
+        #expect(CompanionHelperQuota.asOfText(asOf: now.addingTimeInterval(-150), now: now) == "as of 2m ago")
+        #expect(CompanionHelperQuota.asOfText(asOf: now.addingTimeInterval(-3 * CompanionQuotaBar.hourSeconds), now: now) == "as of 3h ago")
+        #expect(CompanionHelperQuota.asOfText(asOf: now.addingTimeInterval(-36 * CompanionQuotaBar.hourSeconds), now: now) == "as of 36h ago")
+        #expect(CompanionHelperQuota.asOfText(asOf: now.addingTimeInterval(-3 * CompanionQuotaBar.daySeconds), now: now) == "as of 3d ago")
+        #expect(CompanionHelperQuota.asOfText(asOf: nil, now: now) == nil)
+    }
+
+    @Test func pacePercentAndPaceRemainingMatchDesktop() throws {
+        let weeklyReset = now.addingTimeInterval(2 * CompanionQuotaBar.daySeconds)
+        let weekly = CompanionQuotaBar(key: "weekly", label: "Weekly", limitName: "weekly limit",
+                                       windowDuration: CompanionQuotaBar.weeklyWindowSeconds,
+                                       window: .init(usedPercent: 40, resetsAt: weeklyReset))
+        let elapsed = try #require(weekly.pacePercent(now: now))
+        #expect(abs(elapsed - (5.0 / 7.0) * 100) < 0.001)
+        let remainingPace = try #require(weekly.paceRemainingPercent(now: now))
+        #expect(abs(remainingPace - (2.0 / 7.0) * 100) < 0.001)
+        #expect(weekly.paceNote(now: now) == "Even pace would be 29% remaining by now")
+
+        let fiveHour = CompanionQuotaBar(key: "fiveHour", label: "5-hour", limitName: "5-hour limit",
+                                         windowDuration: CompanionQuotaBar.fiveHourWindowSeconds,
+                                         window: .init(usedPercent: 10, resetsAt: now.addingTimeInterval(4 * CompanionQuotaBar.hourSeconds)))
+        #expect(abs((try #require(fiveHour.pacePercent(now: now))) - 20) < 0.001)
+        #expect(fiveHour.paceNote(now: now) == "Even pace would be 80% remaining by now")
+
+        // Unknown duration, missing reset, reset passed, or before window began -> nil.
+        #expect(CompanionQuotaBar(key: "x", label: "Other", limitName: "limit", windowDuration: nil, window: .init(usedPercent: 10, resetsAt: weeklyReset)).pacePercent(now: now) == nil)
+        #expect(CompanionQuotaBar(key: "x", label: "Weekly", limitName: "weekly limit", windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: .init(usedPercent: 10, resetsAt: nil)).pacePercent(now: now) == nil)
+        #expect(weekly.pacePercent(now: weeklyReset) == nil)
+        #expect(fiveHour.pacePercent(now: now.addingTimeInterval(-2 * CompanionQuotaBar.hourSeconds)) == nil)
+    }
+
+    @Test func groupPlanBarsSurfacesMostLimitingGroupFirst() {
+        let futureReset = now.addingTimeInterval(2 * CompanionQuotaBar.daySeconds)
+        let bars = [
+            CompanionQuotaBar(key: "a-w", label: "Weekly", limitName: "weekly limit", group: "Gemini Models", windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: .init(usedPercent: 10, resetsAt: futureReset)),
+            CompanionQuotaBar(key: "a-5h", label: "5-hour", limitName: "5-hour limit", group: "Gemini Models", windowDuration: CompanionQuotaBar.fiveHourWindowSeconds, window: .init(usedPercent: 5, resetsAt: futureReset)),
+            CompanionQuotaBar(key: "b-w", label: "Weekly", limitName: "weekly limit", group: "Claude Models", windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: .init(usedPercent: 75, resetsAt: futureReset)),
+            CompanionQuotaBar(key: "b-5h", label: "5-hour", limitName: "5-hour limit", group: "Claude Models", windowDuration: CompanionQuotaBar.fiveHourWindowSeconds, window: .init(usedPercent: 40, resetsAt: futureReset)),
+            CompanionQuotaBar(key: "c-w", label: "Weekly", limitName: "weekly limit", group: "Flash Models", windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: .init(usedPercent: 20, resetsAt: futureReset)),
+        ]
+        let grouped = CompanionQuotaBar.groupPlanBars(bars, now: now)
+        #expect(grouped.ungrouped.isEmpty)
+        #expect(grouped.limiting?.group == "Claude Models")
+        #expect(grouped.limiting?.bars.map(\.key) == ["b-w", "b-5h"])
+        #expect(grouped.others.map(\.group) == ["Gemini Models", "Flash Models"])
+
+        // Limit reached (0% fill) beats 10% remaining.
+        let reached = CompanionQuotaBar.groupPlanBars([
+            CompanionQuotaBar(key: "a-w", label: "Weekly", limitName: "weekly limit", group: "Gemini Models", windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: .init(usedPercent: 90, resetsAt: futureReset)),
+            CompanionQuotaBar(key: "b-w", label: "Weekly", limitName: "weekly limit", group: "Claude Models", windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: .init(usedPercent: 10, resetsAt: futureReset, limitReached: true)),
+        ], now: now)
+        #expect(reached.limiting?.group == "Claude Models")
+        #expect(reached.others.map(\.group) == ["Gemini Models"])
+    }
+
+    @Test func planBarsOrderAndBucketDeduplicationMatchDesktop() {
+        let quota = CompanionHelperQuota(
+            state: "known",
+            weekly: .init(usedPercent: 40, resetsAt: nil),
+            fiveHour: .init(usedPercent: 10, resetsAt: nil, limitReached: true),
+            modelWindows: [.init(name: "opus", window: .init(usedPercent: 5, resetsAt: nil))]
+        )
+        let bars = quota.planBars
+        #expect(bars.map(\.label) == ["Weekly", "5-hour", "Weekly, Opus"])
+        #expect(bars.map(\.windowDuration) == [CompanionQuotaBar.weeklyWindowSeconds, CompanionQuotaBar.fiveHourWindowSeconds, CompanionQuotaBar.weeklyWindowSeconds])
+
+        let bucketQuota = CompanionHelperQuota(state: "known", buckets: [
+            .init(group: "Gemini Models", bucket: "Five Hour Limit", window: "5h", reading: .init(usedPercent: 2)),
+            .init(group: "Gemini Models", bucket: "Weekly Limit", window: "weekly", reading: .init(usedPercent: 4)),
+            .init(group: "Other Models", bucket: "First", window: "monthly", reading: .init(usedPercent: 25)),
+            .init(group: "Other Models", bucket: "Second", window: "monthly", reading: .init(usedPercent: 30)),
+        ])
+        let bucketBars = bucketQuota.planBars
+        #expect(bucketBars.map(\.label) == ["Weekly", "5-hour", "monthly, First", "monthly, Second"])
     }
 
     @Test func normalizedISOTimestampsKeepWholeAndFractionalSeconds() throws {
@@ -88,11 +234,11 @@ import Testing
             ])])
             let bucket = try #require(CompanionHelperQuota(json: raw)?.buckets.first)
             #expect(bucket.reading.resetsAt == nil)
-            #expect(bucket.remainingText(locale: locale) == "50% remaining")
-            #expect(bucket.resetText(locale: locale, timeZone: zone) == "Reset time unknown")
+            #expect(bucket.remainingText(now: now) == "50% remaining")
+            #expect(bucket.resetText(now: now, locale: locale, timeZone: zone) == nil)
         }
         let nonfinite = CompanionHelperQuota.Bucket(reading: .init(resetsAt: Date(timeIntervalSince1970: .infinity)))
-        #expect(nonfinite.resetText(locale: locale, timeZone: zone) == "Reset time unknown")
+        #expect(nonfinite.resetText(now: now, locale: locale, timeZone: zone) == nil)
     }
 
     @Test func unknownFieldsDuplicateNamesAndSavedDecisionsDoNotLoseBuckets() throws {
@@ -108,7 +254,7 @@ import Testing
         #expect(buckets.count == 2 && buckets.map(\.bucket) == ["Same", "Same"])
         let first = try #require(buckets.first)
         let second = try #require(buckets.dropFirst().first)
-        #expect(first.remainingText(locale: locale) == "90% remaining")
-        #expect(second.remainingText(locale: locale) == "Unknown")
+        #expect(first.remainingText(now: now) == "90% remaining")
+        #expect(second.remainingText(now: now) == "unknown")
     }
 }
