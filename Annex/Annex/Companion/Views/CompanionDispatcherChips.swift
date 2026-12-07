@@ -163,11 +163,11 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
                     .accessibilityValue(replies.isEmpty ? "" : "New replies")
                     .accessibilityIdentifier("dispatcher-desktop-switcher")
                 } else {
-                    // Use a custom label view so SwiftUI wraps expanded Settings in the same custom-view
-                    // UIBarButtonItem geometry as the collapsed avatar switcher (no horizontal header shift).
+                    // Use a custom label view sized to match the collapsed Menu's extra 8pt iOS 26 toolbar
+                    // bar-button chrome so the centered identity header stays fixed across chip collapse (#529).
                     Button(action: openSettings) {
                         Image(systemName: "gearshape")
-                            .frame(width: leadingWidth, height: 44)
+                            .frame(width: leadingWidth + (desktops.count > 1 ? 8 : 0), height: 44)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Settings")

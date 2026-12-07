@@ -177,15 +177,6 @@ import ClubhouseTransport
                 #endif
             }
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
-                hosts[0].dispatcherSettings?.models.byHand = true
-                hosts[0].dispatcherSettings?.behavior.setsModels = false
-                hosts[0].dispatcherSettings?.behavior.note = "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in."
-                hosts[0].dispatcherSettings?.behavior.choices = [
-                    .init(id: "light", label: "Light", description: "Doesn’t check in on its own. Keeps usage low."),
-                    .init(id: "standard", label: "Standard", description: "Checks in on your agents occasionally."),
-                    .init(id: "thorough", label: "Thorough", description: "Checks in on your agents frequently.")]
-            }
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-home-five-desktops") {
                 hosts += [
                     .init(id: "preview-office", name: "Office Mac", endpoint: "", connection: .connected, projects: []),
@@ -332,6 +323,15 @@ import ClubhouseTransport
                 }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-chosen-controller-name") {
                     hosts[0].dispatcherSettings?.identity.name = "Dispatcher controller"
+                }
+                if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
+                    hosts[0].dispatcherSettings?.models.byHand = true
+                    hosts[0].dispatcherSettings?.behavior.setsModels = false
+                    hosts[0].dispatcherSettings?.behavior.note = "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in."
+                    hosts[0].dispatcherSettings?.behavior.choices = [
+                        .init(id: "light", label: "Light", description: "Doesn’t check in on its own. Keeps usage low."),
+                        .init(id: "standard", label: "Standard", description: "Checks in on your agents occasionally."),
+                        .init(id: "thorough", label: "Thorough", description: "Checks in on your agents frequently.")]
                 }
                 #endif
             }
