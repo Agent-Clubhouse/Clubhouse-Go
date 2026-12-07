@@ -767,12 +767,22 @@ struct CompanionHomeView: View {
                 }
                 .listRowBackground(Color.clear)
             } else {
-                ForEach(scopedHosts.filter { $0.canLinkProjects && $0.projectLinksError != nil }) { host in
-                    Label(host.projectLinksError ?? "", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(Color(palette.warning))
-                }
-                ForEach(scopedHosts.filter(\.hasAppUpdateAffordance)) { host in
-                    CompanionAppUpdateLink(store: store, host: presentationHost(host))
+                // Notices get their own section and the card ground, so they're a rounded card like their
+                // neighbours. Sharing the summary/chip rows' section made them middle rows with square corners.
+                let linkErrorHosts = scopedHosts.filter { $0.canLinkProjects && $0.projectLinksError != nil }
+                let updateHosts = scopedHosts.filter(\.hasAppUpdateAffordance)
+                if !linkErrorHosts.isEmpty || !updateHosts.isEmpty {
+                    Section {
+                        ForEach(linkErrorHosts) { host in
+                            Label(host.projectLinksError ?? "", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(Color(palette.warning))
+                                .listRowBackground(CompanionCardBackground())
+                        }
+                        ForEach(updateHosts) { host in
+                            CompanionAppUpdateLink(store: store, host: presentationHost(host))
+                                .listRowBackground(CompanionCardBackground())
+                        }
+                    }
                 }
                 if CompanionConnectionNotice(hosts: scopedHosts).isVisible {
                     CompanionDesktopConnectionBanner(store: store, identifierPrefix: "home", presentationHosts: presentationHosts, capturedHosts: display?.hosts ?? contentValues?.hosts)
