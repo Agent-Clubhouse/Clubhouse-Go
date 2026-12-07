@@ -2759,9 +2759,14 @@ import ClubhouseTransport
         }
         let generation = eventGenerations[hostID]
         do {
-            let settings = try CompanionDispatcherSettings(json: try await transport(for: hostID).read(.dispatcherSettings))
+            let body = try await transport(for: hostID).read(.dispatcherSettings)
             try Task.checkCancellation()
             guard eventGenerations[hostID] == generation else { throw CancellationError() }
+            if body["error"]?.string == "dispatcher_off" {
+                rememberDispatcherSettings(nil, hostID: hostID)
+                throw CompanionDispatcherSettingsError.off(expectedState: body["forgetEverything"]?["expectedState"]?.string)
+            }
+            let settings = try CompanionDispatcherSettings(json: body)
             rememberDispatcherSettings(settings, hostID: hostID)
             return settings
         } catch AnnexTransportError.rejected(404, "dispatcher_off"?, _) {
@@ -2769,6 +2774,7 @@ import ClubhouseTransport
             throw CompanionServiceError.unavailable("The Dispatcher is turned off on the computer. Turn it on first.")
         }
         catch let error as CompanionServiceError { throw error }
+        catch let error as CompanionDispatcherSettingsError { throw error }
         catch is CancellationError { throw CancellationError() }
         catch { throw CompanionServiceError.unavailable(Self.agentReadError(error, subject: "Dispatcher settings")) }
     }

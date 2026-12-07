@@ -98,7 +98,7 @@ import Testing
         await store.confirmDispatcherReset(clear)
         #expect(store.dispatcherResetNotices[hostID] == "Its conversation started over.")
         await store.confirmDispatcherReset(clear)
-        #expect(store.dispatcherResetNotices[hostID] == "This changed since you were asked. Check again and confirm.")
+        #expect(store.dispatcherResetNotices[hostID] == "Its conversation started over.", "A consumed prompt is a local no-op; the service is not called again")
         await store.askDispatcherReset(.forgetEverything, hostID: hostID)
         let forget = try #require(store.dispatcherResetPrompt)
         #expect(forget.expectedState == "preview-forget-1")

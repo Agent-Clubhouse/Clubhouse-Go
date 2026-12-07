@@ -344,12 +344,17 @@ struct CompanionDispatcherSettingsSections: View {
             }
                 .disabled(resetting || settings.clearChat.expectedState == nil)
                 .accessibilityIdentifier("dispatcher-clear-chat")
-            Button("Forget everything", role: .destructive) {
-                CompanionUIActions.record(.forgetDispatcherMemory, on: .dispatcherSettings)
-                Task { await store.askDispatcherReset(.forgetEverything, hostID: hostID) }
-            }
-                .disabled(resetting || settings.forgetEverything.expectedState == nil)
+            if settings.canForgetEverything {
+                Button(role: .destructive) {
+                    CompanionUIActions.record(.forgetDispatcherMemory, on: .dispatcherSettings)
+                    Task { await store.askDispatcherReset(.forgetEverything, hostID: hostID) }
+                } label: {
+                    Text("Forget everything").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .disabled(resetting)
                 .accessibilityIdentifier("dispatcher-forget-everything")
+            }
             if resetting { ProgressView().frame(maxWidth: .infinity) }
             if let notice = store.dispatcherResetNotices[hostID] {
                 Text(notice).font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
@@ -363,7 +368,9 @@ struct CompanionDispatcherSettingsSections: View {
                presenting: prompt) { prompt in
             Button(prompt.reset.action, role: .destructive) {
                 CompanionUIActions.record(.confirm, on: .dispatcherSettings)
-                Task { await store.confirmDispatcherReset(prompt) }
+                if let claim = store.claimDispatcherReset(prompt) {
+                    Task { await store.confirmDispatcherReset(claim: claim) }
+                }
             }
             Button("Cancel", role: .cancel) {
                 CompanionUIActions.record(.cancel, on: .dispatcherSettings)

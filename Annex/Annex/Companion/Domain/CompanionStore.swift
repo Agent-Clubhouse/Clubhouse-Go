@@ -277,6 +277,7 @@ import Observation
 
     func shutdown() {
         isShutDown = true
+        cancelDispatcherReset(); claimedDispatcherResets.removeAll(); dispatcherResetting.removeAll()
         clearFileStatWork()
         stop()
         retiredSleepConfirmations.removeAll()
@@ -1579,9 +1580,9 @@ import Observation
     }
     /// Cross-entry mutation admission, independent of whether chat has loaded.
     /// Reading settings and reviewing held provider evidence keep their own authority.
-    private func hasRecoveryOrSettingsMutation(_ target: CompanionTarget) -> Bool {
+    private func hasRecoveryOrSettingsMutation(_ target: CompanionTarget, ignoringDispatcherReset: Bool = false) -> Bool {
         settingsMutationOwners[target] != nil || hasPendingExecutionPolicyUpdate(target) || dispatcherRecoveryUnknown.contains(target) || dispatcherRecoveryPreparing.contains(target)
-            || (isDispatcher(target) && (pendingCommands.contains(target) || dispatcherResetting.contains(target.hostID)))
+            || (isDispatcher(target) && (pendingCommands.contains(target) || (!ignoringDispatcherReset && dispatcherResetting.contains(target.hostID))))
     }
     private static let mutationPending = "The previous action is still pending or its outcome is unknown. Review it on the computer before making another change."
     func providerV2Flow(for target: CompanionTarget, requestedRuntime: String) -> CompanionProviderV2Flow {
@@ -1908,7 +1909,16 @@ import Observation
     // MARK: Settings > Dispatcher (#338)
 
     /// A Clear chat or Forget everything waiting on the person. Shown as its own confirmation.
-    var dispatcherResetPrompt: CompanionDispatcherResetPrompt?
+    private(set) var dispatcherResetPrompt: CompanionDispatcherResetPrompt?
+    private var dispatcherResetReadID = UUID()
+    private var dispatcherResetEpoch: String?
+    private struct DispatcherForgetToken: Hashable {
+        var hostID: String
+        var epoch: String?
+        var state: String
+    }
+    private var submittedDispatcherForgetTokens: Set<DispatcherForgetToken> = []
+    private var claimedDispatcherResets: [UUID: (prompt: CompanionDispatcherResetPrompt, epoch: String?)] = [:]
     /// Hosts with a reset on its way to the desktop.
     private(set) var dispatcherResetting: Set<String> = []
     /// What the last reset did, or why it didn't, per host.
@@ -2030,10 +2040,11 @@ import Observation
     /// The host offers Settings > Dispatcher and its Dispatcher is on.
     func canEditDispatcherSettings(hostID: String) -> Bool {
         !dispatcherRecoveryUnknown.contains(where: { $0.hostID == hostID }) && canReadDispatcherSettings(hostID: hostID)
+            && hosts.first(where: { $0.id == hostID })?.dispatcher?.enabled == true
     }
     private func canReadDispatcherSettings(hostID: String) -> Bool {
         guard let host = hosts.first(where: { $0.id == hostID }) else { return false }
-        return host.canEditDispatcherSettings && host.dispatcher?.enabled == true
+        return host.canEditDispatcherSettings && host.dispatcher != nil
     }
     /// The last settings the desktop sent, kept current by the service.
     func dispatcherSettings(hostID: String) -> CompanionDispatcherSettings? {
@@ -2062,11 +2073,14 @@ import Observation
             settingsRevisions[target] = UUID()
         }
     }
-    private func requireDispatcherConnection(_ hostID: String) throws {
-        guard canEditDispatcherSettings(hostID: hostID) else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
-        guard !dispatcherResetting.contains(hostID) else { throw CompanionServiceError.rejected(Self.mutationPending) }
+    private func requireDispatcherConnection(_ hostID: String, reset: CompanionDispatcherReset? = nil, ownsReset: Bool = false) throws {
+        guard !isShutDown else { throw CompanionServiceError.unavailable("This phone session has ended.") }
+        let offered = (reset == .forgetEverything ? canReadDispatcherSettings(hostID: hostID) : canEditDispatcherSettings(hostID: hostID))
+            && !dispatcherRecoveryUnknown.contains(where: { $0.hostID == hostID })
+        guard offered else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
+        guard ownsReset || !dispatcherResetting.contains(hostID) else { throw CompanionServiceError.rejected(Self.mutationPending) }
         if let target = hosts.first(where: { $0.id == hostID })?.dispatcher?.agent?.id {
-            guard !hasRecoveryOrSettingsMutation(target), !hasPendingProviderAction(target), !sleepRequests.contains(target) else {
+            guard !hasRecoveryOrSettingsMutation(target, ignoringDispatcherReset: ownsReset), !hasPendingProviderAction(target), !sleepRequests.contains(target) else {
                 throw CompanionServiceError.rejected(Self.mutationPending)
             }
         }
@@ -2091,42 +2105,100 @@ import Observation
         settingsMutationOwners[reservation.target] = nil
         pendingCommands.remove(reservation.target)
     }
-    /// Reads the settings right before asking, so the confirmation is as fresh as it can be, then asks.
+    /// Reads right before presenting a new phone review. Cancellation invalidates even an in-flight read.
     func askDispatcherReset(_ reset: CompanionDispatcherReset, hostID: String) async {
         guard !dispatcherResetting.contains(hostID) else { return }
+        let readID = UUID(); dispatcherResetReadID = readID
+        dispatcherResetPrompt = nil
+        let epoch = hosts.first(where: { $0.id == hostID })?.controlEpoch
         dispatcherResetNotices[hostID] = nil
         do {
-            try requireDispatcherConnection(hostID)
-            let settings = try await service.dispatcherSettings(hostID: hostID)
-            // A provider/recovery action may have taken ownership during this read.
-            try requireDispatcherConnection(hostID)
-            guard let prompt = CompanionDispatcherResetPrompt(reset, settings: settings, hostID: hostID) else {
+            try requireDispatcherConnection(hostID, reset: reset)
+            let prompt: CompanionDispatcherResetPrompt?
+            do {
+                let settings = try await service.dispatcherSettings(hostID: hostID)
+                prompt = CompanionDispatcherResetPrompt(reset, settings: settings, hostID: hostID)
+            } catch CompanionDispatcherSettingsError.off(let state) where reset == .forgetEverything {
+                prompt = CompanionDispatcherResetPrompt(forgetExpectedState: state, hostID: hostID)
+            }
+            guard !Task.isCancelled, dispatcherResetReadID == readID else { return }
+            try requireDispatcherConnection(hostID, reset: reset)
+            guard hosts.first(where: { $0.id == hostID })?.controlEpoch == epoch else {
+                throw CompanionServiceError.rejected("The desktop connection changed. Open the confirmation again.")
+            }
+            guard let prompt else {
                 dispatcherResetNotices[hostID] = "This computer didn't offer a confirmation for \(reset.action). Try again."
                 return
             }
+            guard !forgetTokenWasSubmitted(prompt, epoch: epoch) else {
+                dispatcherResetNotices[hostID] = Self.forgetAlreadySubmitted
+                return
+            }
+            dispatcherResetEpoch = epoch
             dispatcherResetPrompt = prompt
-        } catch { dispatcherResetNotices[hostID] = error.localizedDescription }
+        } catch {
+            if dispatcherResetReadID == readID { dispatcherResetNotices[hostID] = error.localizedDescription }
+        }
     }
-    func cancelDispatcherReset() { dispatcherResetPrompt = nil }
-    /// Sends the confirmed reset once. A stale confirmation did nothing: the person is asked again with what changed.
-    func confirmDispatcherReset(_ prompt: CompanionDispatcherResetPrompt) async {
-        let hostID = prompt.hostID
-        guard !dispatcherResetting.contains(hostID) else { return }
-        let asked = dispatcherSettings(hostID: hostID)
+    func cancelDispatcherReset() { dispatcherResetReadID = UUID(); dispatcherResetPrompt = nil }
+    private static let forgetAlreadySubmitted = "This confirmation was already submitted. It won't be sent again. Check the Dispatcher on the desktop before starting another action."
+    private func forgetTokenWasSubmitted(_ prompt: CompanionDispatcherResetPrompt, epoch: String?) -> Bool {
+        prompt.reset == .forgetEverything && submittedDispatcherForgetTokens.contains(.init(hostID: prompt.hostID, epoch: epoch, state: prompt.expectedState))
+    }
+    /// Claimed synchronously by the native alert button before SwiftUI dismisses the alert.
+    /// Neither a saved prompt, a canceled read nor a second tap can create another claim.
+    func claimDispatcherReset(_ prompt: CompanionDispatcherResetPrompt) -> UUID? {
+        guard dispatcherResetPrompt == prompt, !dispatcherResetting.contains(prompt.hostID) else { return nil }
+        let epoch = hosts.first(where: { $0.id == prompt.hostID })?.controlEpoch
+        cancelDispatcherReset()
         do {
-            try requireDispatcherConnection(hostID)
-            if dispatcherResetPrompt?.id == prompt.id { dispatcherResetPrompt = nil }
-            // Admit before reserving our own reset; no suspension separates these steps.
-            dispatcherResetting.insert(hostID)
-            defer { dispatcherResetting.remove(hostID) }
+            guard epoch == dispatcherResetEpoch else {
+                throw CompanionServiceError.rejected("The desktop connection changed. Open the confirmation again.")
+            }
+            try requireDispatcherConnection(prompt.hostID, reset: prompt.reset)
+            guard !forgetTokenWasSubmitted(prompt, epoch: epoch) else {
+                throw CompanionServiceError.rejected(Self.forgetAlreadySubmitted)
+            }
+            if prompt.reset == .forgetEverything {
+                submittedDispatcherForgetTokens.insert(.init(hostID: prompt.hostID, epoch: epoch, state: prompt.expectedState))
+            }
+            let claim = UUID()
+            claimedDispatcherResets[claim] = (prompt, epoch)
+            dispatcherResetting.insert(prompt.hostID)
+            return claim
+        } catch { dispatcherResetNotices[prompt.hostID] = error.localizedDescription; return nil }
+    }
+    func confirmDispatcherReset(_ prompt: CompanionDispatcherResetPrompt) async {
+        guard let claim = claimDispatcherReset(prompt) else { return }
+        await confirmDispatcherReset(claim: claim)
+    }
+    /// One consumed human claim, never a retry queue. Unknown outcomes and refusals require a new review.
+    func confirmDispatcherReset(claim: UUID) async {
+        guard let claimed = claimedDispatcherResets.removeValue(forKey: claim) else { return }
+        let prompt = claimed.prompt, hostID = claimed.prompt.hostID
+        let asked = dispatcherSettings(hostID: hostID)
+        defer { dispatcherResetting.remove(hostID) }
+        do {
+            guard hosts.first(where: { $0.id == hostID })?.controlEpoch == claimed.epoch else {
+                throw CompanionServiceError.rejected("The desktop connection changed. Open the confirmation again.")
+            }
+            try requireDispatcherConnection(hostID, reset: prompt.reset, ownsReset: true)
             let outcome = try await service.resetDispatcher(prompt, clientCommandID: UUID().uuidString)
             invalidateDispatcherSettings(hostID: hostID)
             dispatcherResetNotices[hostID] = outcome.message
         } catch CompanionDispatcherSettingsError.stale(let fresh) {
             let changed = CompanionDispatcherResetPrompt.changes(prompt.reset, from: asked, to: fresh)
-            if let again = CompanionDispatcherResetPrompt(prompt.reset, settings: fresh, hostID: hostID, changed: changed) {
-                dispatcherResetPrompt = again
+            if let again = CompanionDispatcherResetPrompt(prompt.reset, settings: fresh, hostID: hostID, changed: changed),
+               !forgetTokenWasSubmitted(again, epoch: claimed.epoch) {
+                dispatcherResetEpoch = claimed.epoch; dispatcherResetPrompt = again
             } else { dispatcherResetNotices[hostID] = changed }
+        } catch CompanionDispatcherSettingsError.off(let state) {
+            let changed = "The Dispatcher or its memory changed since you were asked. Check again and confirm."
+            if prompt.reset == .forgetEverything,
+               let again = CompanionDispatcherResetPrompt(forgetExpectedState: state, hostID: hostID, changed: changed),
+               !forgetTokenWasSubmitted(again, epoch: claimed.epoch) {
+                dispatcherResetEpoch = claimed.epoch; dispatcherResetPrompt = again
+            } else { dispatcherResetNotices[hostID] = CompanionDispatcherSettingsError.off(expectedState: nil).localizedDescription }
         } catch { dispatcherResetNotices[hostID] = error.localizedDescription }
     }
 

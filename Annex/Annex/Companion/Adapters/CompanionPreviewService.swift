@@ -1262,7 +1262,7 @@ import ClubhouseTransport
         continuation?.yield(.hosts(sentHosts))
     }
     func setDispatcher(enabled: Bool, hostID: String, clientCommandID: String) async throws {
-        guard showsAppUpdate, let index = sentHosts.firstIndex(where: { $0.id == hostID }) else { throw previewError }
+        guard showsAppUpdate || previewDispatcher != nil, let index = sentHosts.firstIndex(where: { $0.id == hostID }) else { throw previewError }
         sentHosts[index].dispatcher?.enabled = enabled
         continuation?.yield(.hosts(sentHosts))
     }
@@ -1601,6 +1601,9 @@ extension CompanionPreviewService {
         try CompanionComposerInputFixture.read()
         #endif
         guard let settings = previewDispatcher else { throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop) }
+        if sentHosts.first(where: { $0.id == hostID })?.dispatcher?.enabled == false {
+            throw CompanionDispatcherSettingsError.off(expectedState: settings.forgetEverything.expectedState)
+        }
         return settings
     }
     func updateDispatcher(_ update: AnnexDispatcherUpdate, hostID: String, clientCommandID: String) async throws -> CompanionDispatcherSettings {
