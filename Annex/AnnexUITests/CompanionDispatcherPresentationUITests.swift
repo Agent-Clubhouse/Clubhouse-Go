@@ -87,8 +87,9 @@ import XCTest
         capture(app, "Context sheet inside the full-screen Dispatcher")
         waitAndTap(app.buttons["Close"], untilGone: app.navigationBars["Context and limits"])
         XCTAssertTrue(element(app, "companion-composer").isHittable)
-        XCTAssertFalse(app.tabBars.firstMatch.isHittable)
-        waitAndTap(app.buttons["companion-dispatcher-close"], until: companionDispatcherLauncher(in: app))
+        XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable)
+        waitAndTap(app.buttons["companion-dispatcher-close"], untilGone: app.buttons["companion-dispatcher-close"])
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
     }
 
@@ -132,9 +133,11 @@ import XCTest
         XCTAssertTrue(element(app, "companion-composer").isHittable)
         XCTAssertFalse(app.tabBars.firstMatch.isHittable)
         capture(app, "Dispatcher owns the complete iPad or compact scene")
-        waitAndTap(app.buttons["companion-dispatcher-close"], until: launcher)
+        waitAndTap(app.buttons["companion-dispatcher-close"], untilGone: app.buttons["companion-dispatcher-close"])
+        let returnedLauncher = companionDispatcherLauncher(in: app)
+        XCTAssertTrue(returnedLauncher.waitForExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["Clubhouse"].isHittable)
-        XCTAssertTrue(launcher.isHittable)
+        XCTAssertTrue(returnedLauncher.isHittable)
     }
 
     func testReduceMotionPresentationAndColdLaunchRestoreTheDispatcherDraft() {

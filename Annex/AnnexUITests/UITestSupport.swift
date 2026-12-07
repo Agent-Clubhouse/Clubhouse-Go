@@ -24,8 +24,8 @@ class ReliableUITestCase: XCTestCase {
     func companionDispatcherLauncher(in app: XCUIApplication) -> XCUIElement {
         let scope = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.buttons : app.buttons
         return scope.matching(NSPredicate(
-            format: "identifier == %@ OR (identifier != %@ AND (label == %@ OR label BEGINSWITH %@))",
-            "companion-dispatcher-launch", "companion-chat-dispatcher", "Dispatcher", "Dispatcher, "
+            format: "identifier == %@ OR (identifier != %@ AND identifier != %@ AND (label == %@ OR label BEGINSWITH %@))",
+            "companion-dispatcher-launch", "companion-chat-dispatcher", "companion-chat-header", "Dispatcher", "Dispatcher, "
         )).firstMatch
     }
 
