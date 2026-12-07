@@ -41,6 +41,7 @@ struct CompanionConversationView: View, Equatable {
     @State private var composerDismissals = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.companionPalette) private var palette
     @Environment(\.companionOpenAgent) private var openAgent
     @Environment(\.companionAgentSettings) private var agentSettings
@@ -202,7 +203,7 @@ struct CompanionConversationView: View, Equatable {
                     VStack(spacing: 0) { otherAgentBanner }
                         .frame(maxWidth: .infinity)
                 }
-                .padding(.top, Self.headerPillClearance)
+                .padding(.top, verticalSizeClass == .compact ? 0 : Self.headerPillClearance)
             }
         }
         }
@@ -699,6 +700,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     @State private var shownEntries = CompanionTimelineWindow.pageSize
     @State private var renderedSnapshots = CompanionDeferredMarkdown.ScopedPresentation()
     @State private var renderIntent = CompanionStreamRenderIntent()
+    @State private var mountID = UUID()
+    @State private var hasInitializedMount = false
 
     init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, isVisibilityManaged: Bool, bookmark: CompanionReadingBookmark? = nil,
          decisionChatJump: CompanionDecisionChatJump?, entryCapabilities: CompanionCapabilities,
@@ -958,6 +961,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             // Full history can also reset the offset with unchanged estimated dimensions. Reject that preceding
             // generation's geometry/bookmark writes until this task restores the saved choice and issues its anchor.
             .task(id: CompanionReadingLayoutIdentity(revision: conversation.historyRevision, bookmark: ObjectIdentifier(readingBookmark))) {
+                CompanionReadingMountRegistry.active[ObjectIdentifier(viewport)] = mountID
                 #if DEBUG
                 traceOpening(.historyTask, firstEntryID: entries.first?.id)
                 #endif
@@ -965,6 +969,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 readingViewport.finishRestoration(.generation)
                 readingViewport.preserveBookmarkUntilUserAction = false
                 readingViewport.hasInitialized = false
+                hasInitializedMount = false
                 readingViewport.historyRevision = nil
                 readingViewport.gesture.end()
                 if let start = openingWindowStartID {
@@ -1003,6 +1008,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 }
                 readingViewport.historyRevision = revision
                 readingViewport.hasInitialized = true
+                hasInitializedMount = true
                 if readingViewport.restoration?.outcome != nil, let metrics = readingViewport.metrics {
                     saveReadingPosition(metrics)
                 }
@@ -1040,13 +1046,21 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 readingViewport.restoration = restoration
                 await restoreReadingPosition(saved, id: restoration.id)
             }
+            .onAppear {
+                CompanionReadingMountRegistry.active[ObjectIdentifier(viewport)] = mountID
+            }
             .onDisappear {
                 #if DEBUG
                 traceOpening(.unmounted, firstEntryID: entries.first?.id)
                 #endif
+                hasInitializedMount = false
                 // TabView can deliver an old disappear after the new transcript's frame preferences. A managed tab
                 // clears on the parent's visibility change instead, so that late callback cannot erase fresh geometry.
-                if !isVisibilityManaged { viewport.clearGeometry() }
+                // On a quick back-and-reopen push, fence against a stale disappear clearing the new mount's restoration.
+                if !isVisibilityManaged, CompanionReadingMountRegistry.active[ObjectIdentifier(viewport)] == mountID {
+                    CompanionReadingMountRegistry.active.removeValue(forKey: ObjectIdentifier(viewport))
+                    viewport.clearGeometry()
+                }
             }
 
         }
@@ -1072,7 +1086,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
               bottomInset: geometry.contentInsets.bottom)
     }
     private var canRecordReadingPosition: Bool {
-        readingViewport.acceptsGeometry(historyRevision: conversation.historyRevision, isLoaded: conversation.isLoaded)
+        hasInitializedMount && readingViewport.acceptsGeometry(historyRevision: conversation.historyRevision, isLoaded: conversation.isLoaded)
     }
     private func readingScrollPhaseChanged(from old: ScrollPhase, to phase: ScrollPhase, metrics: CompanionScrollMetrics) {
         #if DEBUG
@@ -1363,7 +1377,12 @@ private struct CompanionTranscriptLatest: View {
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 14)
             .frame(minWidth: 44, minHeight: 44)
-            .companionFloatingSurface(Capsule(), interactive: true)
+            .background {
+                Capsule().fill(.clear)
+                    .glassEffect(CompanionFloatingGlass.recipe(palette: palette, interactive: true), in: Capsule())
+            }
+            .contentShape(Capsule())
+            .environment(\.colorScheme, palette.isDark ? .dark : .light)
         }
         .buttonStyle(.plain)
         .foregroundStyle(Color(palette.label))
@@ -1372,6 +1391,12 @@ private struct CompanionTranscriptLatest: View {
         .accessibilityHint("Jumps to the end and follows new replies")
         .accessibilityIdentifier("companion-latest")
     }
+}
+
+/// Tracks the latest active transcript mount per shared `CompanionReadingViewport` so a stale
+/// `.onDisappear` after a fast back-and-reopen push cannot erase the fresh mount's restoration.
+@MainActor private enum CompanionReadingMountRegistry {
+    static var active: [ObjectIdentifier: UUID] = [:]
 }
 
 private struct CompanionRecoveryPresentationID: Hashable {

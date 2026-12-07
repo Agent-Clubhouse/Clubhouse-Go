@@ -34,6 +34,7 @@ struct CompanionReadingOpeningFixture: View {
                             if mounted, agents.indices.contains(selected) {
                                 // No identity on this parent: the transcript itself must separate target State.
                                 CompanionConversationView(store: store, agent: agents[selected], isVisible: visible)
+                                    .toolbar(.hidden, for: .tabBar)
                             } else { Text("Ready to open a chat").accessibilityIdentifier("reading-opening-unmounted") }
                         }
                         .navigationDestination(isPresented: $presentsDestination) {
