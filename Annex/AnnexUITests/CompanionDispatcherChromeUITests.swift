@@ -20,7 +20,8 @@ import XCTest
         // The ring's identifier distinguishes a known reading from unknown usage;
         // its native button label stays the same in both states.
         let controls = [("context", app.buttons["Context and plan limits"])]
-            + ["conversation-actions-menu", "companion-level-menu", "companion-attach", "companion-send"].map { ($0, element(app, $0)) }
+            + ["conversation-actions-menu", "companion-dispatcher-behavior-menu", "companion-attach", "companion-send"].map { ($0, element(app, $0)) }
+        XCTAssertFalse(app.buttons["companion-level-menu"].exists, "Dispatcher composer omits regular agent chat controls")
         for (id, control) in controls {
             XCTAssertTrue(control.exists && control.isHittable, id)
             XCTAssertTrue(app.frame.contains(control.frame), id)
@@ -35,7 +36,7 @@ import XCTest
 
     private func check(_ flags: [String], name: String) {
         let app = launchApp(["--companion-preview", "--companion-preview-context-window", "--companion-preview-dispatcher-chrome",
-                             "--companion-preview-dispatcher", "--companion-preview-start-dispatch",
+                             "--companion-preview-dispatcher", "--companion-preview-dispatcher-settings", "--companion-preview-start-dispatch",
                              "--companion-preview-multiple-dispatchers", "--companion-preview-named-dispatchers"] + flags,
                             attempts: 1)
         defer { app.terminate() }
