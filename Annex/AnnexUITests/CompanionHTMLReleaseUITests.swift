@@ -169,7 +169,7 @@ import CryptoKit
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         safari.activate()
         let page = safari.webViews.firstMatch
-        let ready = page.waitForExistence(timeout: 20)
+        let ready = page.waitForExistence(timeout: 20) && page.staticTexts.element(boundBy: 0).waitForExistence(timeout: 20)
         if ready {
             let first = page.staticTexts.element(boundBy: 0)
             let initial = first.frame.minY
