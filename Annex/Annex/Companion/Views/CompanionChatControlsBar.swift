@@ -94,14 +94,15 @@ struct CompanionChatControlsBar: View, Equatable {
                         // Keep the full spoken values on the 44pt menu target. Native text still scales;
                         // the shorter spelling wins when the full words don't fit at accessibility sizes.
                         ViewThatFits(in: .horizontal) {
-                            Text(valueSummary).fixedSize()
+                            Text(valueSummary).fixedSize(horizontal: true, vertical: false)
                             // Keep the effort/Behavior initial when AX text exhausts the row.
                             // Context values remain in the menu, never in the input caption.
                             Text(shortValueSummary).lineLimit(1).minimumScaleFactor(0.5)
                         }
                         .font(.caption2.weight(.medium)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.75)
                         .foregroundStyle(Color(palette.secondaryLabel))
-                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 104 : 84, alignment: .leading)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 104 : 84, maxHeight: 44, alignment: .leading)
                         .layoutPriority(-1)
                         .accessibilityHidden(true)
                         .accessibilityIdentifier("companion-chat-controls-summary")

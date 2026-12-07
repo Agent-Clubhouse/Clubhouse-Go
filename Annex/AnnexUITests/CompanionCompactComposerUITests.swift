@@ -87,11 +87,8 @@ import XCTest
         }
         XCTAssertTrue(pixelContains(region, composerRegion),
                       "\(state): the whole composer, approval and attachments fit: \(composerRegion) in \(region)", file: file, line: line)
-        // Image attachment now owns a separate 44pt column plus the 8pt gap.
-        // Retain the full-row ratio on the width available to the composer lens.
-        let imageColumn: CGFloat = layout["companion-attach"] == nil ? 0 : 52
-        XCTAssertGreaterThanOrEqual(editor.width, (layout.window.width - imageColumn) * 0.7,
-                                    "\(state): the draft keeps the available text row", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(editor.width, layout.window.width * 0.7,
+                                    "\(state): the draft keeps the full text row", file: file, line: line)
         var ids = ["companion-level-menu", "companion-send"]
         if layout["companion-attach"] != nil { ids.insert("companion-attach", at: 0) }
         if working { ids.insert("companion-interrupt", at: ids.count - 1) }
@@ -147,12 +144,13 @@ import XCTest
             XCTAssertLessThanOrEqual(pixelAligned(circle.maxY), pixelAligned(card.maxY - bottomInset),
                                      "\(state): circle clears the card bottom by \(bottomInset)pt", file: file, line: line)
         }
-        let leadingInset = options.minX - card.minX
+        let leading = layout["companion-attach"] ?? options
+        let leadingInset = leading.minX - card.minX
         let trailingInset = card.maxX - send.maxX
-        XCTAssertGreaterThanOrEqual(leadingInset, 6, "\(state): Options clears the card edge", file: file, line: line)
-        // The assistive keyboard action follows Send when present; otherwise the circles mirror each other.
+        XCTAssertGreaterThanOrEqual(leadingInset, 6, "\(state): Leading action clears the card edge", file: file, line: line)
+        // The assistive keyboard action follows Send when present; otherwise the leading and trailing controls mirror each other.
         if !dismissButton {
-            XCTAssertEqual(leadingInset, trailingInset, accuracy: 1, "\(state): equal Options/Send insets", file: file, line: line)
+            XCTAssertEqual(leadingInset, trailingInset, accuracy: 1, "\(state): equal leading/Send insets", file: file, line: line)
         }
         var previous: (id: String, frame: CGRect)?
         for id in ids {

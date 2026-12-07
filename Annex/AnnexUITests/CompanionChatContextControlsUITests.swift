@@ -151,11 +151,7 @@ import XCTest
             let frame = control.frame
             XCTAssertGreaterThanOrEqual(frame.width, 43.5)
             XCTAssertGreaterThanOrEqual(frame.height, 43.5)
-            if id == "companion-attach" {
-                XCTAssertLessThanOrEqual(frame.maxX + 6, card.minX, "Image attachment is outside the lens")
-            } else {
-                XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(frame), "\(id): \(frame) outside \(card)")
-            }
+            XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(frame), "\(id): \(frame) outside \(card)")
             if let previous { XCTAssertLessThanOrEqual(previous.maxX, frame.minX + 1, "Action targets must not overlap") }
             previous = frame
         }
