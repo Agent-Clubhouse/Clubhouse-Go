@@ -65,7 +65,9 @@ import Observation
         for problem in ["identity off centre", "identity overlaps actions", "identity overlaps the leading item", "actions past the right edge"] {
             XCTAssertTrue(broken.firstViolations.contains { $0.contains(problem) }, "Must detect \(problem)")
         }
-        let deadline = Date().addingTimeInterval(3)
+        // The baseline phase ends at 2 s only after 30 full samples; otherwise it observes for 6 s (#970).
+        // The identity is hidden after ~0.45 s, so allow the full 6 s bound plus scheduling margin.
+        let deadline = Date().addingTimeInterval(8)
         while recorder.completedPhases == 0, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertEqual(recorder.completedPhases, 1)
         let paused = report().phases[0].missing
