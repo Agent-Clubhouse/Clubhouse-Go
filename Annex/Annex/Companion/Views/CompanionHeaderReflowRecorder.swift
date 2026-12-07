@@ -164,7 +164,7 @@ import UIKit
         guard isRecording else { return }
         let phase = completedPhases
         let elapsed = now - beganAt
-        if elapsed >= (phase == 0 ? 2 : 6) {
+        if elapsed >= (phase == 0 ? 2 : 6), (phase > 0 || phases[phase].samples >= 30 || elapsed >= 6) {
             stop()
             isRecording = false
             completedPhases += 1
