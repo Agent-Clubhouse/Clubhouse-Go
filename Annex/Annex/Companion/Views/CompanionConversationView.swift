@@ -392,7 +392,8 @@ struct CompanionConversationView: View, Equatable {
                     }
                 }
                     .onChange(of: Self.inTurn(agent.status)) { wasInTurn, inTurn in
-                        activityGraceUntil = wasInTurn && !inTurn ? Date().addingTimeInterval(Self.activityGrace) : nil
+                        activityGraceUntil = wasInTurn && !inTurn && Self.holdsGrace(agent.status)
+                            ? Date().addingTimeInterval(Self.activityGrace) : nil
                     }
                     .task(id: activityGraceUntil) {
                         guard let until = activityGraceUntil else { return }
@@ -450,13 +451,24 @@ struct CompanionConversationView: View, Equatable {
 
     /// How long the activity line's room outlasts a turn. Replies usually come within this, so a back-and-forth
     /// never moves the composer; a chat left idle gives the line back.
-    static let activityGrace: TimeInterval = 60
+    static var activityGrace: TimeInterval {
+        #if DEBUG
+        // UI tests shorten the grace to watch it expire.
+        let prefix = "--companion-activity-grace="
+        if let raw = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(prefix) }),
+           let seconds = TimeInterval(raw.dropFirst(prefix.count)) { return seconds }
+        #endif
+        return 60
+    }
     static func inTurn(_ status: CompanionAgentStatus) -> Bool { [.working, .approval, .waiting].contains(status) }
     /// The line's room is kept during a turn, while a message is being sent (the turn is about to start), and for
     /// `activityGrace` after a turn ends. Idle chats otherwise reserve no line.
     private var reservesActivityLine: Bool {
-        Self.inTurn(agent.status) || store.pendingCommands.contains(target) || activityGraceUntil != nil
+        Self.inTurn(agent.status) || store.pendingCommands.contains(target)
+            || (activityGraceUntil != nil && Self.holdsGrace(agent.status))
     }
+    /// A sleeping agent shows the Wake bar; it holds no blank line above it.
+    static func holdsGrace(_ status: CompanionAgentStatus) -> Bool { status != .sleeping }
 
     /// A slim worker/activity footer stays above the composer; idle chats reserve no footer line.
     private var activityLine: some View {

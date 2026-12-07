@@ -119,6 +119,96 @@ import XCTest
         }
     }
 
+    /// #555: a whole turn (idle, sending, working, done) and the grace after it. The composer never moves, and the
+    /// transcript's last message stays put from the send through the end of the turn. After the (shortened) grace,
+    /// the held line's room is given back below the transcript, and the composer still doesn't move.
+    func testComposerStaysStillThroughATurnAndItsGrace() throws {
+        let grace: TimeInterval = 6
+        let app = launchApp(["--companion-preview", "--companion-preview-header-fixture", "--companion-header-turn-cycle",
+                             "--companion-header-dark", "--companion-activity-grace=\(Int(grace))"], attempts: 1)
+        let editor = app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        editor.typeText("Turn cycle ping")
+        let idle = try settledGeometry(app)
+        capture(app, geometry: idle, state: "turn idle")
+        let composer = try XCTUnwrap(idle.frames["companion-composer-region"])
+        XCTAssertNil(idle.frames["companion-chat-activity"], "An idle chat shows no activity line")
+
+        app.buttons["companion-send"].tap()
+        let sent = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Turn cycle ping")).firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 5))
+        let sending = try settledGeometry(app)
+        capture(app, geometry: sending, state: "turn sending")
+        let message = sent.frame
+        let keyboard = sending.keyboardTop
+
+        func check(_ state: String, messageStill: Bool) throws -> Geometry {
+            let current = try settledGeometry(app)
+            capture(app, geometry: current, state: "turn \(state)")
+            let region = try XCTUnwrap(current.frames["companion-composer-region"])
+            print("TURN_DELTA \(state) composerMinY=\(region.minY - composer.minY) messageMaxY=\(sent.frame.maxY - message.maxY)")
+            XCTAssertEqual(region.minY, composer.minY, accuracy: 1, "The composer stays put (\(state))")
+            XCTAssertEqual(current.keyboardTop ?? -1, keyboard ?? -1, accuracy: 1, "The keyboard stays as it was (\(state))")
+            if messageStill {
+                XCTAssertEqual(sent.frame.maxY, message.maxY, accuracy: 1, "The transcript doesn't move a line (\(state))")
+            }
+            return current
+        }
+        let next = app.buttons["turn-fixture-next"]
+        func advance(to step: Int) {
+            next.tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", String(step)), object: next)], timeout: 5), .completed)
+        }
+        advance(to: 1)
+        let working = try check("working", messageStill: true)
+        XCTAssertNotNil(working.frames["companion-chat-activity"], "Working shows the activity line")
+        advance(to: 2)
+        let doneAt = Date()
+        let done = try check("done", messageStill: true)
+        XCTAssertNil(done.frames["companion-chat-activity"], "A finished turn shows no activity text, only its held room")
+
+        // Past the grace: the composer still doesn't move; the transcript gets its line back.
+        let released = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in sent.frame.maxY > message.maxY + 4 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [released], timeout: grace + 10), .completed, "The held room is given back after the grace")
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(doneAt), grace - 1, "Not before the grace ends")
+        _ = try check("grace expired", messageStill: false)
+        app.terminate()
+    }
+
+    /// #555: a turn that ends with the agent asleep holds no blank line above the Wake bar, so nothing moves when
+    /// the (shortened) grace would have run out.
+    func testATurnEndingAsleepHoldsNoLine() throws {
+        let grace: TimeInterval = 4
+        let app = launchApp(["--companion-preview", "--companion-preview-header-fixture", "--companion-header-turn-cycle",
+                             "--companion-header-turn-ends-sleeping", "--companion-header-dark",
+                             "--companion-activity-grace=\(Int(grace))"], attempts: 1)
+        let editor = app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        editor.typeText("Sleep cycle ping")
+        app.buttons["companion-send"].tap()
+        let sent = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Sleep cycle ping")).firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 5))
+        let next = app.buttons["turn-fixture-next"]
+        for step in 1...2 {
+            next.tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", String(step)), object: next)], timeout: 5), .completed)
+        }
+        let asleep = try settledGeometry(app)
+        capture(app, geometry: asleep, state: "turn asleep")
+        let message = sent.frame
+        Thread.sleep(forTimeInterval: grace + 2)
+        let later = try settledGeometry(app)
+        capture(app, geometry: later, state: "turn asleep after grace")
+        print("TURN_DELTA asleep messageMaxY=\(sent.frame.maxY - message.maxY)")
+        XCTAssertEqual(sent.frame.maxY, message.maxY, accuracy: 1, "Nothing was held above the Wake bar, so nothing moves")
+        app.terminate()
+    }
+
     /// Image + one native editor line + fixed actions expose the SE AX floor. Requests add only
     /// their minimum Review target; without requests that height is zero and the line can fit.
     /// A fixed 20pt fixture inset keeps both expectations clear of the 8pt hysteresis band:
