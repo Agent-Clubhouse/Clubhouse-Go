@@ -1002,11 +1002,15 @@ private actor InvitationLatch {
 private actor InvitationStore: AnnexPairingStore {
     private var records: [String: Data] = [:]
     private var heldSave: String?
+    private var heldRemove: String?
+    private var saves: [String: Int] = [:]
     private var saveFails = false
     private var removalFails = false
     let entered = InvitationLatch()
     let resume = InvitationLatch()
     func holdSave(_ hostID: String) { heldSave = hostID }
+    func holdRemove(_ hostID: String) { heldRemove = hostID }
+    func saveCount(_ hostID: String) -> Int { saves[hostID, default: 0] }
     func setSaveFails(_ value: Bool) { saveFails = value }
     func setRemovalFails(_ value: Bool) { removalFails = value }
     func loadAll() throws -> [AnnexSavedPairing] { try records.values.map(AnnexSavedPairing.decode) }
@@ -1014,12 +1018,17 @@ private actor InvitationStore: AnnexPairingStore {
     func save(_ pairing: AnnexSavedPairing) async throws {
         if saveFails { throw AnnexTransportError.persistenceFailed(-1) }
         records[pairing.host.hostID] = try pairing.encoded()
+        saves[pairing.host.hostID, default: 0] += 1
         if heldSave == pairing.host.hostID {
             heldSave = nil
             await entered.release(); await resume.wait()
         }
     }
-    func remove(hostID: String) throws {
+    func remove(hostID: String) async throws {
+        if heldRemove == hostID {
+            heldRemove = nil
+            await entered.release(); await resume.wait()
+        }
         if removalFails { throw AnnexTransportError.persistenceFailed(-1) }
         records.removeValue(forKey: hostID)
     }
@@ -1174,15 +1183,87 @@ func cancelledRepairKeepsTheExistingPairing(persistence: AnnexTransportRegistry.
     #expect(try await store.record(host.hostID) == nil)
 }
 
-@Test func pendingDesktopDoesNotHoldTheNetworkOpen() async throws {
+@Test func pendingDesktopDoesNotHoldTheNetworkOpenAndLeavingCancelsIt() async throws {
     let store = InvitationStore()
     let (registry, _, _, host, _) = try await invitationNetwork(store)
     let a = try await member(desktopA.get(), isSelf: true)
-    try await registry.pair(host: host, pin: invitationPIN(), alias: "Sample phone", persistence: .persistent, confirmation: decision(host))
+    let pending = decision(host)
+    try await registry.pair(host: host, pin: invitationPIN(), alias: "Sample phone", persistence: .persistent, confirmation: pending)
     // Every approved desktop has refused: the phone leaves the network.
     try await registry.networkPeerNotPaired(hostID: a.fingerprint)
     #expect(await registry.all().isEmpty)
     #expect(try await store.loadAll().isEmpty)
+    // The pairing that would have joined the network it left is cancelled.
+    #expect(throws: AnnexTransportError.trustRequired) { try pending.complete(host) }
+    await #expect(throws: AnnexTransportError.trustRequired) {
+        try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: pending)
+    }
+    #expect(try await store.loadAll().isEmpty)
+}
+
+@Test func leavingTheNetworkKeepsAConfirmedPairingWithoutTheNetwork() async throws {
+    let store = InvitationStore()
+    let (registry, _, _, host, _) = try await invitationNetwork(store)
+    let a = try await member(desktopA.get(), isSelf: true)
+    let confirmed = decision(host)
+    try await registry.pair(host: host, pin: invitationPIN(), alias: "Sample phone", persistence: .persistent, confirmation: confirmed)
+    try confirmed.complete(host)
+    try await registry.networkPeerNotPaired(hostID: a.fingerprint)
+    let approved = try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: confirmed)
+    #expect(await registry.all().map(\.transportID) == [approved.transportID])
+    let record = try #require(try await store.record(host.hostID))
+    #expect(record.isApproved && record.network == nil)
+    #expect(try await store.record(a.fingerprint) == nil)
+}
+
+/// Desktops A and B, both approved members of the phone's network.
+private func twoDesktopNetwork(_ store: InvitationStore) async throws -> (AnnexTransportRegistry, NetworkIO, AnnexNetworkMember, AnnexNetworkMember) {
+    let (registry, oldIO, _, host, _) = try await invitationNetwork(store)
+    try await registry.pair(host: host, pin: invitationPIN(), alias: "Sample phone", persistence: .persistent)
+    return (registry, oldIO, try await member(desktopA.get(), isSelf: true), try await member(desktopB.get(), isSelf: true))
+}
+
+@Test func networkViewDuringRemovalNeverWritesTheRemovedRecord() async throws {
+    let store = InvitationStore()
+    let (registry, oldIO, a, b) = try await twoDesktopNetwork(store)
+    await store.holdRemove(a.fingerprint)
+    let removal = Task { try await registry.remove(hostID: a.fingerprint) }
+    await store.entered.wait()
+    let saves = await store.saveCount(a.fingerprint)
+    // B's view lists A; the desktop being removed is left alone.
+    try await registry.reconcileNetwork(snapshot([a, b]), from: b.fingerprint)
+    #expect(await store.saveCount(a.fingerprint) == saves)
+    await store.resume.release()
+    try await removal.value
+    #expect(try await store.record(a.fingerprint) == nil)
+    #expect(await registry.all().map(\.host.hostID) == [b.fingerprint])
+    let restored = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: store, pairingIO: { _, _ in oldIO })
+    #expect(try await restored.restoreSaved().map(\.host.hostID) == [b.fingerprint])
+}
+
+@Test func networkViewDuringARepairCommitLeavesThatDesktopAlone() async throws {
+    let store = InvitationStore()
+    let (registry, oldIO, a, b) = try await twoDesktopNetwork(store)
+    let existing = try #require(await registry.all().first { $0.host.hostID == a.fingerprint })
+    await oldIO.setServerPairing(.init(id: "desktop-repair", joinedAt: networkDate))
+    let repair = decision(existing.host)
+    try await registry.pair(host: existing.host, pin: invitationPIN(), alias: "Sample phone", persistence: .persistent, confirmation: repair)
+    try repair.complete(existing.host)
+    // Approval stops while sharing the new network state with B.
+    await store.holdSave(b.fingerprint)
+    let approval = Task { try await registry.approveInvitationPairing(hostID: a.fingerprint, confirmation: repair) }
+    await store.entered.wait()
+    let saves = await store.saveCount(a.fingerprint)
+    try await registry.reconcileNetwork(snapshot([a, b]), from: b.fingerprint)
+    #expect(await store.saveCount(a.fingerprint) == saves)
+    await store.resume.release()
+    let approved = try await approval.value
+    #expect(approved.transportID != existing.transportID)
+    #expect(await registry.all().contains { $0.transportID == approved.transportID })
+    let record = try #require(try await store.record(a.fingerprint))
+    #expect(record.invitation?.approved == true)
+    #expect(record.network?.serverPairing?.id == "desktop-repair")
+    #expect(record.network?.observations?[a.fingerprint]?.certFingerprint == existing.host.certificatePin.sha256)
 }
 
 @Test func unapprovedRecordsFromAnEarlierProcessAreRemovedOnRestore() async throws {
@@ -1196,6 +1277,9 @@ func cancelledRepairKeepsTheExistingPairing(persistence: AnnexTransportRegistry.
     // A failed removal leaves the record ignored; the next restore removes it.
     await store.setRemovalFails(true)
     let first = AnnexTransportRegistry(credentials: credentials, pairings: store, pairingIO: { _, _ in newIO })
+    await #expect(throws: AnnexTransportError.trustRequired) {
+        try await first.restore(host: host, alias: "Desktop", clientIdentity: leftover.identity)
+    }
     let loaded = try await first.restoreSaved()
     #expect(loaded.count == 1 && !loaded.contains { $0.host.hostID == host.hostID })
     #expect(try await store.record(host.hostID)?.isApproved == false)
