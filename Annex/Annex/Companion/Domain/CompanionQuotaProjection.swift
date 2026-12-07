@@ -20,6 +20,8 @@ nonisolated struct CompanionQuotaProjection: Sendable, Equatable {
 
     /// The newest reading has to be at least this recent for a rate to mean anything now (`PROJECTION_MAX_AGE_MS`).
     static let maximumAge: TimeInterval = 30 * 60
+    /// No real window is anywhere near this long; it keeps a hostile `earlyMs` from trapping the Int rounding in `earlyText`.
+    static let maximumEarly: TimeInterval = 10 * 365 * CompanionQuotaBar.daySeconds
 
     var lookback: Lookback
     /// When the newest reading behind the projection was made, on the computer's clock.
@@ -64,7 +66,7 @@ extension CompanionQuotaProjection {
               let outcome = json["outcome"]?.string else { return nil }
         switch outcome {
         case "runs_out":
-            guard let earlyMs = Self.number(json["earlyMs"]), earlyMs >= 0 else { return nil }
+            guard let earlyMs = Self.number(json["earlyMs"]), earlyMs >= 0, earlyMs / 1_000 <= Self.maximumEarly else { return nil }
             self.outcome = .runsOut(early: earlyMs / 1_000)
         case "left":
             // The computer sends a rounded whole percent; anything else is not one it could have said.

@@ -85,6 +85,9 @@ import Testing
             entry(#""outcome": "left", "leftPercent": 7"#, lookback: "7d"),
             entry(#""outcome": "runs_out""#),
             entry(#""outcome": "runs_out", "earlyMs": -1"#),
+            entry(#""outcome": "runs_out", "earlyMs": 1e25"#),
+            entry(#""outcome": "runs_out", "earlyMs": 9223372036854775807"#),
+            entry(#""outcome": "runs_out", "earlyMs": 315360000001"#),
             entry(#""outcome": "runs_out", "earlyMs": "60000""#),
             entry(#""outcome": "left", "leftPercent": 12.5"#),
             entry(#""outcome": "left", "leftPercent": 101"#),
@@ -105,6 +108,9 @@ import Testing
         }
         #expect(CompanionQuotaProjection.map(json: nil).isEmpty)
         #expect(CompanionQuotaProjection(json: .number(.nan)) == nil)
+        // The ceiling itself is still a projection, and words without trapping.
+        let ceiling = try #require(CompanionQuotaProjection(json: try json(entry(#""outcome": "runs_out", "earlyMs": 315360000000"#))))
+        #expect(ceiling.text(limitName: "weekly limit") == "At the last 2 hours’ rate, weekly limit reached ~3650 days early")
     }
 
     @Test func malformedProjectionsNeverCostTheProviderItsQuota() throws {

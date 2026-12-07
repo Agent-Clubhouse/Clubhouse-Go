@@ -69,7 +69,8 @@ struct CompanionQuotaBarView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(projections, id: \.self) { line in
+            // The computer may repeat a lookback or a sentence; keep every line, as it does, with unique IDs.
+            ForEach(Array(projections.enumerated()), id: \.offset) { _, line in
                 Text(line)
                     .font(.caption)
                     .foregroundStyle(.secondary)
