@@ -26,7 +26,9 @@ import SwiftUI
         while lease == nil {
             guard waitStarted.duration(to: .now) < .seconds(20) else { return nil }
             try? await Task.sleep(for: .milliseconds(50))
-            guard !Task.isCancelled, isCurrent(), state.wrappedValue.accepts(scope) else { return nil }
+            // invalidate() can release every lease and bump the revision before SwiftUI cancels this task.
+            guard !Task.isCancelled, isCurrent(), state.wrappedValue.accepts(scope),
+                  revision.map({ $0 == state.wrappedValue.revision }) ?? true else { return nil }
             if let result = state.wrappedValue.cached(key) { return result.snapshot }
             lease = state.wrappedValue.begin(key)
         }

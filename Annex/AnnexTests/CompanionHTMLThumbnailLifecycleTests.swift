@@ -88,6 +88,83 @@ import WebKit
             XCTAssertTrue(state.cached(reference.id + ":false")?.status == expected)
         }
     }
+    // Direct pipeline proofs for revision admission and lease contention (wait, reuse, takeover, cancel).
+    func testStaleRevisionIsRejectedAtEntryWithoutTakingTheLease() async {
+        let box = PipelineStateBox()
+        var reads = 0
+        let result = await box.load(revision: box.state.revision - 1, read: { reads += 1; return box.card })
+        XCTAssertNil(result)
+        XCTAssertEqual(reads, 0, "A superseded request must not read")
+        XCTAssertNotNil(box.state.begin(box.key), "A superseded request must not hold the lease")
+    }
+    func testWaiterReusesTheHoldersSnapshotWithExactlyOneRead() async throws {
+        let box = PipelineStateBox()
+        let gate = PipelineReadGate()
+        var reads = 0
+        let revision = box.state.revision
+        let holder = Task { await box.load(revision: revision, read: { reads += 1; await gate.hold(); return box.card }) }
+        try await gate.waitUntilHeld()
+        var waiterReads = 0
+        let waiter = Task { await box.load(revision: revision, read: { waiterReads += 1; return box.card }) }
+        try await Task.sleep(for: .milliseconds(150)) // The waiter is now refused and polling.
+        gate.release()
+        let held = await holder.value, waited = await waiter.value
+        XCTAssertEqual(held, Data([7]))
+        XCTAssertEqual(waited, Data([7]), "The waiter must reuse the holder's cached snapshot")
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(waiterReads, 0, "Contention must not cause a second read")
+    }
+    func testWaiterTakesOverAfterTheHolderIsCancelled() async throws {
+        let box = PipelineStateBox()
+        let gate = PipelineReadGate()
+        let revision = box.state.revision
+        let holder = Task { await box.load(revision: revision, read: { await gate.hold(); return box.card }) }
+        try await gate.waitUntilHeld()
+        var waiterReads = 0, renders = 0
+        let waiter = Task { await box.load(revision: revision, read: { waiterReads += 1; return box.card },
+                                           render: { renders += 1; return Data([9]) }) }
+        try await Task.sleep(for: .milliseconds(150))
+        holder.cancel()
+        gate.release()
+        let held = await holder.value, waited = await waiter.value
+        XCTAssertNil(held, "The cancelled holder publishes nothing")
+        XCTAssertEqual(waited, Data([9]), "The waiter must acquire the abandoned lease and render")
+        XCTAssertEqual(waiterReads, 1)
+        XCTAssertEqual(renders, 1)
+    }
+    func testCancellingAWaiterReturnsPromptly() async throws {
+        let box = PipelineStateBox()
+        let gate = PipelineReadGate()
+        let revision = box.state.revision
+        let holder = Task { await box.load(revision: revision, read: { await gate.hold(); return box.card }) }
+        defer { gate.release(); holder.cancel() }
+        try await gate.waitUntilHeld()
+        let waiter = Task { await box.load(revision: revision, read: { XCTFail("A cancelled waiter must not read"); return box.card }) }
+        try await Task.sleep(for: .milliseconds(150))
+        let cancelled = ContinuousClock.now
+        waiter.cancel()
+        let waited = await waiter.value
+        XCTAssertNil(waited)
+        XCTAssertLessThan(cancelled.duration(to: .now), .seconds(1), "Cancellation must not wait out the 20-second bound")
+    }
+    func testRevisionBumpDuringTheWaitExitsWithoutTakingTheNewLease() async throws {
+        let box = PipelineStateBox()
+        let gate = PipelineReadGate()
+        let revision = box.state.revision
+        let holder = Task { await box.load(revision: revision, read: { await gate.hold(); return box.card }) }
+        defer { gate.release(); holder.cancel() }
+        try await gate.waitUntilHeld()
+        var waiterReads = 0
+        let waiter = Task { await box.load(revision: revision, read: { waiterReads += 1; return box.card }) }
+        try await Task.sleep(for: .milliseconds(150))
+        // invalidate() releases every lease and bumps the revision. SwiftUI's cancellation of the old-revision
+        // task has not arrived yet, so the waiter must notice the revision itself.
+        box.state.invalidate([])
+        let waited = await waiter.value
+        XCTAssertNil(waited)
+        XCTAssertEqual(waiterReads, 0, "A superseded waiter must not start a duplicate read")
+        XCTAssertNotNil(box.state.begin(box.key), "A superseded waiter must not take the new revision's lease")
+    }
     func testTransientRenderFailureRetriesOnNextAppearanceWithoutImmediateRestart() async {
         var state = CompanionHTMLThumbnailState()
         state.activate("fixture")
@@ -200,6 +277,33 @@ import WebKit
         window.rootViewController = UIHostingController(rootView: ThumbnailRequestHarnessView(model: model, references: references))
         window.makeKeyAndVisible()
         return window
+    }
+}
+
+@MainActor private final class PipelineStateBox {
+    var state = CompanionHTMLThumbnailState()
+    let reference = CompanionContentReference.file("contended.html")
+    var key: String { reference.id + ":false" }
+    var card: CompanionContent { CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>") }
+    init() { state.activate("fixture") }
+    func load(revision: Int, read: @escaping @MainActor () async -> CompanionContent?,
+              render: @escaping @MainActor () async -> Data? = { Data([7]) }) async -> Data? {
+        await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: false, scope: "fixture",
+            state: Binding(get: { self.state }, set: { self.state = $0 }), revision: revision,
+            isCurrent: { true }, read: read, render: { _, _, _ in await render() })
+    }
+}
+
+/// Holds one read open until released; independent of SwiftUI and the network.
+@MainActor private final class PipelineReadGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var held = false
+    func hold() async { held = true; await withCheckedContinuation { continuation = $0 } }
+    func release() { let pending = continuation; continuation = nil; pending?.resume() }
+    func waitUntilHeld() async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !held, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(held, "The holder must take the lease and start its read")
     }
 }
 
