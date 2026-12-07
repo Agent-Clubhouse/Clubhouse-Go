@@ -89,6 +89,18 @@ import ClubhouseTransport
         owner.reconcile()
         XCTAssertTrue(owner.hosting === hosting)
         XCTAssertFalse(hosting.view.isHidden)
+        for _ in 0..<100 where owner.animator != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(owner.animator)
+        owner.update(content: AnyView(Color.clear), presented: false, reduceMotion: false)
+        owner.reconcile()
+        for _ in 0..<100 where owner.animator != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(owner.animator)
+        hosting.view.layoutIfNeeded()
+        func markerIsMounted(_ view: UIView) -> Bool {
+            view is DispatcherInitialLayoutMarkerView || view.subviews.contains(where: markerIsMounted)
+        }
+        XCTAssertFalse(markerIsMounted(hosting.view), "After the warm-up is consumed, closing must unmount the visible conversation and its tasks")
+        XCTAssertTrue(hosting.view.isHidden)
         await owner.stop().value
     }
 
