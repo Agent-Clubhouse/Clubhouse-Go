@@ -1,44 +1,6 @@
 import Foundation
 import Security
 
-nonisolated public struct AnnexHTTPResponse: Sendable {
-    public let status: Int
-    public let data: Data
-    /// Seconds from a `Retry-After` header, when the host sends one (429s).
-    public let retryAfter: Int?
-    public let contentType: String?
-    public let etag: String?
-    public var serverClient: AnnexPeerClientInfo? = nil
-    public init(status: Int, data: Data, retryAfter: Int? = nil, contentType: String? = nil, etag: String? = nil) { self.status = status; self.data = data; self.retryAfter = retryAfter; self.contentType = contentType; self.etag = etag }
-}
-
-nonisolated public protocol AnnexWebSocket: Sendable {
-    func receive() async throws -> Data
-    func send(_ data: Data) async throws
-    func ping() async throws
-    func close() async
-}
-
-/// Injection boundary for deterministic protocol tests. Implementations MUST
-/// honor TrustedAnnexHost before sending any credential or application bytes.
-nonisolated public protocol AnnexIO: Sendable {
-    func performFullEvent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse
-    func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse
-    func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket
-    func perform(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse
-}
-
-nonisolated public extension AnnexIO {
-    func performFullEvent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
-        try await perform(request, maximumBytes: min(AnnexFullEvent.maximumBytes, maximumBytes))
-    }
-    func perform(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
-        let result = try await perform(request)
-        guard result.data.count <= maximumBytes else { throw AnnexTransportError.responseTooLarge }
-        return result
-    }
-}
-
 /// A task lease outlives the socket wrapper when cancel is still completing.
 /// Releasing the caller's IO must not invalidate its session before the close frame is sent.
 nonisolated final class AnnexWebSocketOwnerLease: @unchecked Sendable {
@@ -134,16 +96,19 @@ nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDele
     /// responses are surfaced to the caller; credentials never follow redirects.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        socketOwner?.complete()
         #if DEBUG
+        // Publish the completion diagnostic after retiring the lease, so observers
+        // can check owner release without racing the remainder of this callback.
         if let socket = task as? URLSessionWebSocketTask {
             let trace = telemetry.begin(.websocket, parent: diagnostic)
             trace.event(.socketTaskCompleted)
             trace.number(.webSocketCloseCode, Double(socket.closeCode.rawValue))
+            trace.number(.webSocketTaskState, Double(socket.state.rawValue))
             if let error { trace.fail(error) }
             trace.end()
         }
         #endif
-        socketOwner?.complete()
     }
 }
 
@@ -191,6 +156,9 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
     public func perform(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         try await performBounded(request, limit: min(maximumResponseBytes, max(1, maximumBytes)))
     }
+    public func performContent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
+        try await performBounded(request, limit: min(maximumResponseBytes, max(1, maximumBytes)))
+    }
     public func performFullEvent(_ request: URLRequest, maximumBytes: Int) async throws -> AnnexHTTPResponse {
         try await performBounded(request, limit: min(AnnexFullEvent.maximumBytes, max(1, maximumBytes)), fullEvent: true)
     }
@@ -234,6 +202,9 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
             if http.statusCode >= 400 { diagnostic?.fail(http.statusCode >= 500 ? .server : http.statusCode == 401 ? .authentication : http.statusCode == 403 ? .forbidden : .rejected) }
             let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }.map { max(0, $0) }
             var result = AnnexHTTPResponse(status: http.statusCode, data: body, retryAfter: retryAfter, contentType: http.value(forHTTPHeaderField: "Content-Type"), etag: http.value(forHTTPHeaderField: "ETag"))
+            result.outputSequence = http.value(forHTTPHeaderField: "x-clubhouse-output-seq").flatMap(Int64.init)
+            result.ptyColumns = http.value(forHTTPHeaderField: "x-clubhouse-pty-cols").flatMap(Int.init)
+            result.ptyRows = http.value(forHTTPHeaderField: "x-clubhouse-pty-rows").flatMap(Int.init)
             if clientIdentity != nil { result.serverClient = AnnexPeerClientInfo.header(http.value(forHTTPHeaderField: "X-Clubhouse-Server")) }
             return result
 
@@ -324,11 +295,14 @@ nonisolated private final class URLSessionAnnexWebSocket: AnnexWebSocket, Sendab
     }
     func close() {
         #if DEBUG
-        telemetry.record(.websocket, event: .socketCancelStarted)
+        let trace = telemetry.begin(.websocket)
+        trace.event(.socketCancelStarted)
         #endif
         task.cancel(with: .goingAway, reason: nil)
         #if DEBUG
-        telemetry.record(.websocket, event: .socketCancelCompleted)
+        trace.event(.socketCancelCompleted)
+        trace.number(.webSocketTaskState, Double(task.state.rawValue))
+        trace.end()
         #endif
     }
 }

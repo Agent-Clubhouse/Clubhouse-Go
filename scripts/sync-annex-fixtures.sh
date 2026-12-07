@@ -8,9 +8,9 @@
 #
 # The desktop (Agent-Clubhouse/Clubhouse) writes them with `npm run fixtures:annex-mobile` from its real
 # annex-server code; see its docs/mobile-control-v1.md#contract-fixtures. SOURCE.json records the commit.
-# The contract tests (AnnexContract*Tests) decode every file, so a sync that changes them may need code changes.
-# Fixtures the desktop has retired but the phone still handles from older desktops are pinned separately in
-# Tests/Fixtures/AnnexContractLegacy/ (see its SOURCE.json); this script never touches them.
+# The contract tests require a dedicated reference for every selected file. Explicit exclusions are unimplemented
+# phone surfaces, not implicit exceptions: scripts/fixtures/annex-contract-exclusions.json records why they are absent.
+# Go supports the current desktop contract; only historical transcript data retains older formats.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -55,27 +55,33 @@ if [ ! -f "$SRC/$FIXTURES/index.json" ]; then
   exit 1
 fi
 
+# Apply the same explicit fixture selection to refresh and --check; newly added desktop files remain included.
+SELECTED="$WORK/selected"
+python3 scripts/fixtures/select-annex-contract.py "$SRC/$FIXTURES" "$SELECTED" \
+  scripts/fixtures/annex-contract-exclusions.json --excluded-output "$WORK/excluded.json"
+
 if [ "$CHECK" = 1 ]; then
   # Compare the files only: SOURCE.json names the commit they came from.
-  if diff -r -q -x SOURCE.json "$SRC/$FIXTURES" "$DEST" >"$WORK/diff.txt"; then
+  if diff -r -q -x SOURCE.json "$SELECTED" "$DEST" >"$WORK/diff.txt"; then
     echo "Annex contract fixtures match desktop $SOURCE_REF ($COMMIT)."
     exit 0
   fi
   echo "Annex contract fixtures differ from desktop $SOURCE_REF ($COMMIT):"
-  sed "s|$SRC/$FIXTURES|desktop|; s|$DEST|vendored|" "$WORK/diff.txt"
+  sed "s|$SELECTED|selected desktop|; s|$DEST|vendored|" "$WORK/diff.txt"
   echo "Run scripts/sync-annex-fixtures.sh, then swift test, and commit the result."
   exit 1
 fi
 
 rm -rf "$DEST"
 mkdir -p "$DEST"
-cp -R "$SRC/$FIXTURES/." "$DEST/"
-cat >"$DEST/SOURCE.json" <<EOF
-{
-  "commit": "$COMMIT",
-  "path": "$FIXTURES",
-  "ref": "$SOURCE_REF",
-  "repository": "Agent-Clubhouse/Clubhouse"
-}
-EOF
+cp -R "$SELECTED/." "$DEST/"
+python3 - "$DEST/SOURCE.json" "$COMMIT" "$FIXTURES" "$SOURCE_REF" "$WORK/excluded.json" <<'META'
+import json, sys
+path, commit, fixtures, ref, excluded = sys.argv[1:]
+source = {"commit": commit, "path": fixtures, "ref": ref, "repository": "Agent-Clubhouse/Clubhouse",
+          "excludedFiles": json.load(open(excluded))}
+with open(path, "w") as output:
+    json.dump(source, output, indent=2)
+    output.write("\n")
+META
 echo "Vendored $(find "$DEST" -name '*.json' ! -name SOURCE.json | wc -l | tr -d ' ') fixtures from desktop $SOURCE_REF ($COMMIT)."

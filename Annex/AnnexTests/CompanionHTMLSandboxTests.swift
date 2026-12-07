@@ -5,22 +5,13 @@ import WebKit
 @MainActor final class CompanionHTMLSandboxTests: XCTestCase {
     private var coordinator: CompanionHTMLSandbox.Coordinator?
     private var webView: WKWebView?
-    override func tearDown() { coordinator?.retire(); coordinator = nil; webView = nil; super.tearDown() }
-    /// Test-target-only observer; forwards native policy to the unchanged production coordinator.
-    @MainActor private final class NativeOriginProbe: NSObject, WKNavigationDelegate {
-        let downstream: CompanionHTMLSandbox.Coordinator
-        var origin: WKSecurityOrigin?
-        var frame: WKFrameInfo?
-        init(downstream: CompanionHTMLSandbox.Coordinator) { self.downstream = downstream }
-        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            origin = action.sourceFrame.securityOrigin; frame = action.sourceFrame
-            downstream.webView(webView, decidePolicyFor: action, decisionHandler: decisionHandler)
-        }
-    }
+    private var loadProbe: CompanionHTMLNativeLoadProbe?
+    override func tearDown() { coordinator?.retire(); coordinator = nil; webView = nil; loadProbe = nil; super.tearDown() }
     private func start(_ source: String, remote: Bool = false, stopped: @escaping @MainActor (String) -> Void = { _ in }) -> WKWebView {
         let coordinator = CompanionHTMLSandbox.Coordinator(stopped: stopped)
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator)
         self.coordinator = coordinator; webView = view
+        loadProbe = CompanionHTMLNativeLoadProbe(view: view, coordinator: coordinator)
         coordinator.update(source: source, remote: remote)
         return view
     }
@@ -44,7 +35,8 @@ import WebKit
     }
     func testRealRuleCompileFailureRetiresWithoutLoadingAnyDocument() async throws {
         var reason: String?
-        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason = $0 }, compileRules: { identifier, _ in
+        let stopped = expectation(description: "Native isolation configuration failure")
+        let coordinator = CompanionHTMLSandbox.Coordinator(stopped: { reason = $0; stopped.fulfill() }, compileRules: { identifier, _ in
             // Deliberately unsupported WebKit regex; exercise the real compiler failure path.
             try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: identifier,
                 encodedContentRuleList: #"[{"trigger":{"url-filter":"(data|blob):"},"action":{"type":"block"}}]"#)
@@ -52,8 +44,8 @@ import WebKit
         self.coordinator = coordinator
         let view = CompanionHTMLSandbox.makeWebView(coordinator: coordinator); self.webView = view
         coordinator.update(source: "<script>throw new Error('must never load')</script>", remote: true)
-        let unavailable = await waitUntil { coordinator.retired && reason != nil }
-        XCTAssertTrue(unavailable)
+        await fulfillment(of: [stopped], timeout: 15)
+        XCTAssertTrue(coordinator.retired && reason != nil)
         XCTAssertTrue(reason?.contains("isolation could not be configured") == true)
         XCTAssertTrue(reason?.contains("Source remains available") == true)
         XCTAssertFalse(coordinator.document.served)
@@ -65,8 +57,10 @@ import WebKit
     }
     func testRetiredViewKeepsHardeningAndIndependentNavigationDenial() async throws {
         let view = start("<p>Retirement fixture</p>")
-        let ready = await waitUntil { (try? await view.evaluateJavaScript("document.body?.textContent")) as? String == "Retirement fixture" }
-        XCTAssertTrue(ready)
+        let probe = try XCTUnwrap(loadProbe)
+        try await probe.waitForFinish()
+        let body = try await view.evaluateJavaScript("document.body?.textContent") as? String
+        XCTAssertEqual(body, "Retirement fixture")
         let original = view.url
         coordinator?.retire(); coordinator = nil // UIKit/test may still retain the actual view.
         XCTAssertEqual(view.configuration.userContentController.userScripts.count, 1)
@@ -90,8 +84,10 @@ import WebKit
         XCTAssertFalse(view.configuration.allowsPictureInPictureMediaPlayback)
         XCTAssertEqual(view.configuration.userContentController.userScripts.count, 1)
         XCTAssertFalse(view.configuration.userContentController.userScripts[0].isForMainFrameOnly)
-        let ready = await waitUntil { (try? await view.evaluateJavaScript("document.getElementById('result')?.textContent")) as? String == "Inline result: 42" }
-        XCTAssertTrue(ready, "The real WebKit engine must execute inline data scripts")
+        let probe = try XCTUnwrap(loadProbe)
+        try await probe.waitForFinish()
+        let rendered = try await view.evaluateJavaScript("document.getElementById('result')?.textContent") as? String
+        XCTAssertEqual(rendered, "Inline result: 42", "The real WebKit engine must execute inline data scripts")
         // Location.origin serializes the URL origin; the Window origin is the document security origin.
         // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-location-origin
         let origin = try await view.evaluateJavaScript("globalThis.origin")
@@ -113,16 +109,14 @@ import WebKit
         XCTAssertFalse(storedCookies.contains { $0.name == "probe" })
         let bridge = try await view.evaluateJavaScript("typeof window.webkit?.messageHandlers?.clubhouse")
         XCTAssertEqual(bridge as? String, "undefined")
-        let probe = NativeOriginProbe(downstream: try XCTUnwrap(coordinator))
-        view.navigationDelegate = probe
-        defer { view.navigationDelegate = coordinator }
+        let previousActions = probe.actionCount
         view.load(URLRequest(url: URL(string: "data:text/html,native-origin-probe-must-not-open")!))
-        let observed = await waitUntil { probe.origin != nil }
+        let observed = await waitUntil { probe.actionCount > previousActions }
         XCTAssertTrue(observed, "Collect source-frame origin from WebKit's native navigation metadata")
-        let nativeOrigin = try XCTUnwrap(probe.origin)
+        let nativeOrigin = try XCTUnwrap(probe.sourceFrame?.securityOrigin)
         XCTAssertEqual(nativeOrigin.host, "")
         XCTAssertEqual(nativeOrigin.protocol, "")
-        let frame = try XCTUnwrap(probe.frame)
+        let frame = try XCTUnwrap(probe.sourceFrame)
         for delegate in [try XCTUnwrap(coordinator) as any WKUIDelegate, CompanionHTMLSandbox.RetiredDelegate.shared as any WKUIDelegate] {
             var media: WKPermissionDecision?
             delegate.webView?(view, requestMediaCapturePermissionFor: nativeOrigin, initiatedByFrame: frame, type: .cameraAndMicrophone) { media = $0 }
@@ -141,13 +135,15 @@ import WebKit
             XCTAssertTrue(promptCompleted)
         }
     }
-    func testBusyLoopRetiresFromNativeWatchdogAndReleasesGuest() async {
+    func testBusyLoopRetiresFromNativeWatchdogAndReleasesGuest() async throws {
         for remote in [false, true] {
             let stopped = expectation(description: "Native watchdog retires the runaway view, remote=\(remote)")
             let started = Date()
             _ = start(CompanionHTMLTestFixtures.sources["busy-loop.html"]!, remote: remote) { reason in
                 XCTAssertTrue(reason.contains("5 seconds")); self.webView = nil; stopped.fulfill()
             }
+            let probe = try XCTUnwrap(loadProbe)
+            try await probe.waitForCommit(requireActive: false)
             await fulfillment(of: [stopped], timeout: 8)
             XCTAssertLessThan(Date().timeIntervalSince(started), 8)
             XCTAssertTrue(coordinator?.retired == true)
@@ -163,17 +159,20 @@ import WebKit
                 coordinator?.retire(); coordinator = nil; webView = nil
                 let source = try XCTUnwrap(CompanionHTMLTestFixtures.sources[name + ".html"])
                 let view = start(source, remote: remote) { reason in XCTFail("\(name), remote=\(remote): \(reason)") }
-                let served = await waitUntil { self.coordinator?.document.served == true }
-                XCTAssertTrue(served, "\(name) never reached the WebKit document handler")
+                let probe = try XCTUnwrap(loadProbe)
+                try await probe.waitForFinish()
+                XCTAssertTrue(coordinator?.document.served == true, "\(name) never reached the WebKit document handler")
                 try await Task.sleep(for: .milliseconds(600))
                 XCTAssertEqual(view.url, coordinator?.document.url, "\(name) navigated out of its admitted document")
                 XCTAssertFalse(coordinator?.retired == true, "\(name) unexpectedly retired its preview")
+                XCTAssertEqual(probe.finishCount, 1, "\(name) committed a subsequent document")
                 // Native URL/delegate state is checked here. Page data-* markers are never a security assertion.
             }
         }
     }
     func testFreshDataStoreAndNativeProcessLossRetainSourceReason() async throws {
         let first = start("<h1>First preview</h1>")
+        try await XCTUnwrap(loadProbe).waitForFinish()
         let firstStore = first.configuration.websiteDataStore
         // Native positive control: a synthetic cookie in the first ephemeral store must not enter a new store.
         let cookie = try XCTUnwrap(HTTPCookie(properties: [.domain: "cookie.html-preview-test.invalid", .path: "/", .name: "native-probe", .value: "synthetic"]))
@@ -187,6 +186,7 @@ import WebKit
         coordinator?.retire()
         var reason: String?
         let second = start("<h1>Second preview</h1>", stopped: { reason = $0 })
+        try await XCTUnwrap(loadProbe).waitForFinish()
         XCTAssertFalse(firstStore === second.configuration.websiteDataStore)
         let secondCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
             second.configuration.websiteDataStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
@@ -199,16 +199,26 @@ import WebKit
     }
 
     func testNativeNavigationGuardRejectsAllSubsequentLoads() async throws {
-        let view = start("<h1>Initial file</h1>")
-        let ready = await waitUntil { self.coordinator?.allowedInitial == nil && view.url != nil }
-        XCTAssertTrue(ready)
-        let original = view.url
+        var stopped: String?
+        let view = start("<h1>Initial file</h1>", stopped: { stopped = $0 })
+        let coordinator = try XCTUnwrap(self.coordinator)
+        let probe = try XCTUnwrap(loadProbe)
+        try await probe.waitForFinish()
+        let original = try XCTUnwrap(probe.finishedURL, "Stopped: \(stopped ?? "none")")
+        XCTAssertEqual(original, coordinator.document.url)
+        XCTAssertEqual(view.url, original)
+        XCTAssertNil(coordinator.allowedInitial)
+        XCTAssertFalse(coordinator.retired)
         _ = try? await view.evaluateJavaScript("location.href='data:text/html,escaped'")
         try? await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(view.url, original)
+        XCTAssertEqual(probe.finishCount, 1)
+        let scriptDenials = coordinator.deniedNavigations
         view.load(URLRequest(url: URL(string: "https://navigation.html-preview-test.invalid/never-opened")!))
-        let blocked = await waitUntil { (self.coordinator?.deniedNavigations ?? 0) > 0 }
-        XCTAssertTrue(blocked)
-        if coordinator?.retired != true { XCTAssertNotNil(view.uiDelegate) }
+        let blocked = await waitUntil { coordinator.deniedNavigations > scriptDenials }
+        XCTAssertTrue(blocked, "The direct load must receive its own native denial")
+        XCTAssertEqual(view.url, original)
+        XCTAssertEqual(probe.finishCount, 1)
+        if !coordinator.retired { XCTAssertNotNil(view.uiDelegate) }
     }
 }

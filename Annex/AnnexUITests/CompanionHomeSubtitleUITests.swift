@@ -46,7 +46,7 @@ import XCTest
             XCTAssertTrue(counts.waitForExistence(timeout: 15))
             capture(app, "Home subtitle \(name)")
             XCTAssertTrue(counts.label.contains("1 working") && counts.label.contains("1 needs you"))
-            XCTAssertTrue(counts.label.contains("3 of 5 desktops connected"))
+            XCTAssertTrue(counts.label.contains("3 of 5 computers connected"))
             XCTAssertGreaterThanOrEqual(counts.frame.minX, app.frame.minX)
             XCTAssertLessThanOrEqual(counts.frame.maxX, app.frame.maxX)
             XCTAssertGreaterThanOrEqual(counts.frame.minY, app.navigationBars["Clubhouse"].frame.maxY,
@@ -75,6 +75,6 @@ import XCTest
         app.terminate()
         app.launch()
         XCTAssertTrue(subtitle(app).waitForExistence(timeout: 15))
-        XCTAssertTrue(subtitle(app).label.contains("3 of 5 desktops connected"))
+        XCTAssertTrue(subtitle(app).label.contains("3 of 5 computers connected"))
     }
 }

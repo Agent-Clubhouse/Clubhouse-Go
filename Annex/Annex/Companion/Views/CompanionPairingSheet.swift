@@ -48,8 +48,8 @@ struct CompanionPairingSheet: View {
                 Section {
                     VStack(alignment: .leading, spacing: 12) {
                         Image(systemName: "desktopcomputer.and.arrow.down").font(.largeTitle).foregroundStyle(Color.accentColor)
-                        Text("Bring your desktop along").font(.title2.weight(.semibold))
-                        Text("Open Clubhouse on your desktop, then go to Settings → Annex to find its address, identity, and pairing PIN.")
+                        Text("Bring your computer along").font(.title2.weight(.semibold))
+                        Text("Open Clubhouse on your computer, then go to Settings → Annex to find its address, identity, and pairing PIN.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }.padding(.vertical, 12)
                 }.listRowBackground(Color.clear)
@@ -62,15 +62,15 @@ struct CompanionPairingSheet: View {
                     }
                     .buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large)
                 } footer: {
-                    Text("Clubhouse shows the code in Settings → Annex. You can also scan it with the iPhone Camera. Or pair manually below.")
+                    Text("Clubhouse shows the code in Settings → Annex. You can also scan it with the Camera app. Or pair manually below.")
                 }
                 .listRowBackground(Color.clear)
-                Section("Nearby desktops") {
+                Section("Nearby computers") {
                     if nearby.isEmpty {
-                        Label(discoveryError == nil ? "Looking for desktops on your network…" : "Nearby discovery is unavailable", systemImage: "antenna.radiowaves.left.and.right")
+                        Label(discoveryError == nil ? "Looking for computers on your network…" : "Nearby discovery is unavailable", systemImage: "antenna.radiowaves.left.and.right")
                             .font(.subheadline).foregroundStyle(.secondary)
                         if discoveryError != nil {
-                            Text("Discovery may be blocked by Local Network access or by this network. Check iOS Settings, or enter the desktop address and port below.")
+                            Text("Discovery may be blocked by Local Network access or by this network. Check iOS Settings, or enter the computer address and port below.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -100,67 +100,59 @@ struct CompanionPairingSheet: View {
                         }
                     }
                 }
-                Section("Desktop address") {
-                    TextField("IP address, hostname, or host:port", text: $address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).focused($focused, equals: .address)
+                Section("Computer address") {
+                    TextField("IP address, computer name, or address:port", text: $address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).focused($focused, equals: .address)
                     TextField("Port (unless included above)", text: $port).keyboardType(.numberPad)
-                    TextField("Desktop name on this phone (optional)", text: $name)
+                    TextField("Computer name on this device (optional)", text: $name)
                     Button {
                         CompanionUIActions.record(.inspectDesktop, on: .pairing)
                         Task { await inspect() }
                     } label: {
-                        if isInspecting { ProgressView("Reading desktop certificate…") }
-                        else { Label("Inspect desktop", systemImage: "checkmark.shield") }
+                        if isInspecting { ProgressView("Reading computer certificate…") }
+                        else { Label("Inspect computer", systemImage: "checkmark.shield") }
                     }.disabled((try? AnnexEndpoint.manual(address: address, port: port)) == nil || isInspecting)
                 }
                 Section {
-                    TextField("Desktop identity fingerprint", text: $identity, axis: .vertical)
+                    TextField("Computer identity fingerprint", text: $identity, axis: .vertical)
                         .font(.callout.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("TLS certificate fingerprint (SHA-256)", text: $certificate, axis: .vertical)
                         .font(.callout.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Toggle("These fingerprints match my desktop", isOn: Binding(get: { verified }, set: {
+                    Toggle("These fingerprints match my computer", isOn: Binding(get: { verified }, set: {
                         guard $0 != verified else { return }
                         CompanionUIActions.record(.trustDesktop, on: .pairing)
                         verified = $0
                     }))
-                } header: { Text("Verify your desktop") } footer: {
-                    Text("Compare both fingerprints with the values shown on the desktop. A network name alone does not prove its identity.")
+                } header: { Text("Verify your computer") } footer: {
+                    Text("Compare both fingerprints with the values shown on the computer. A network name alone does not prove its identity.")
                 }
                 Section {
                     CompanionDeviceNameField(preferences: runtime.preferences)
-                } header: { Text("This phone") } footer: { Text(CompanionDeviceNameField.footer) }
+                } header: { Text("This device") } footer: { Text(CompanionDeviceNameField.footer) }
                 Section {
                     SecureField("Pairing PIN", text: $pin).keyboardType(.numberPad).textContentType(.oneTimeCode).focused($focused, equals: .pin)
-                    Toggle("Remember this desktop", isOn: Binding(get: { remember }, set: {
+                    Toggle("Remember this computer", isOn: Binding(get: { remember }, set: {
                         guard $0 != remember else { return }
                         CompanionUIActions.record(.toggleRememberDesktop, on: .pairing)
                         remember = $0
                     }))
                 } header: { Text("Connect") } footer: {
-                    Text("Pairing lets this device control Clubhouse agents on your desktop. " + (remember ? "Remembering saves access in this device's Keychain and keeps this device paired on desktop." : "This device keeps access in memory until the app closes. End the pairing in Desktops & settings to revoke desktop session trust; otherwise it remains until desktop disconnect or Annex stops."))
+                    Text("Pairing lets this device control Clubhouse agents on your computer. " + (remember ? "Remembering saves access in this device's Keychain and keeps this device paired on computer." : "This device keeps access in memory until the app closes. End the pairing in Computers & settings to revoke computer session trust; otherwise it remains until computer disconnect or Annex stops."))
                 }
                 if let error { Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) } }
             }
             .scrollDismissesKeyboard(.interactively)
             .disabled(isPairing)
-            .navigationTitle("Pair a desktop")
+            .navigationTitle("Pair a computer")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", systemImage: "xmark") {
-                        CompanionUIActions.record(.cancel, on: .pairing)
-                        dismiss()
-                    }.companionToolbarClose().disabled(isPairing)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        CompanionUIActions.record(.pairDesktop, on: .pairing)
-                        Task { await pair() }
-                    } label: {
-                        if isPairing { ProgressView().accessibilityLabel("Pairing desktop") }
-                        else { Image(systemName: "checkmark").accessibilityLabel("Pair") }
-                    }.buttonStyle(.glassProminent).companionProminentLabel().disabled(!verified || (try? AnnexEndpoint.manual(address: address, port: port)) == nil || identity.isEmpty || certificate.isEmpty || pin.isEmpty || isPairing)
-                }
-            }
+            .companionSheetChrome(kind: .editing, dismissDisabled: isPairing, onDismiss: {
+                CompanionUIActions.record(.cancel, on: .pairing)
+                dismiss()
+            }, confirm: .init(title: "Pair",
+                enabled: verified && (try? AnnexEndpoint.manual(address: address, port: port)) != nil && !identity.isEmpty && !certificate.isEmpty && !pin.isEmpty && !isPairing,
+                busy: isPairing, busyLabel: "Pairing computer", action: {
+                    CompanionUIActions.record(.pairDesktop, on: .pairing)
+                    Task { await pair() }
+                }))
             .interactiveDismissDisabled(isPairing)
             .onChange(of: address) { _, _ in verified = false }
             .onChange(of: port) { _, _ in verified = false }
@@ -175,7 +167,7 @@ struct CompanionPairingSheet: View {
                     // Explicit simulator fixture only: never restore real sessions,
                     // browse the LAN, auto-verify, or print the fixture PIN.
                     address = "\(fixture.host):\(fixture.port)"; identity = fixture.hostID
-                    name = fixture.name ?? "Integration desktop"; pin = fixture.pin
+                    name = fixture.name ?? "Integration computer"; pin = fixture.pin
                     return
                 }
                 #endif
@@ -226,12 +218,12 @@ struct CompanionPairingSheet: View {
 struct CompanionDeviceNameField: View {
     @Bindable var preferences: CompanionPreferences
     @Environment(\.companionTelemetryScreen) private var screen
-    static let footer = "Your desktop shows this name while this phone is in control."
+    static let footer = "Your computer shows this name while this device is in control."
     var body: some View {
         TextField(preferences.systemDeviceName, text: $preferences.deviceName)
             .onSubmit { CompanionUIActions.record(.renamePhone, on: screen) }
             .autocorrectionDisabled()
-            .accessibilityLabel("This phone's name")
+            .accessibilityLabel("This device's name")
             .accessibilityIdentifier("companion.deviceName")
     }
 }

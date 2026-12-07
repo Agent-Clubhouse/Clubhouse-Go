@@ -22,6 +22,13 @@ actor ScriptedAnnexTransport: AnnexTransporting {
     private(set) var connectCount = 0
     private(set) var disconnectCount = 0
     private var connectErrors: [AnnexTransportError] = []
+    private var nextGroupRolePostError: AnnexTransportError?
+    private(set) var groupRolePosts: [(change: AnnexGroupRoleChange, epoch: String)] = []
+    func failNextGroupRolePost(_ error: AnnexTransportError) { nextGroupRolePostError = error }
+    func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws {
+        groupRolePosts.append((change, epoch))
+        if let error = nextGroupRolePostError { nextGroupRolePostError = nil; throw error }
+    }
 
     // An async actor initializer avoids the coverage compiler rejecting a synchronous
     // initializer as implicitly nonisolated when used by the resume-preemption fixtures.
@@ -41,6 +48,8 @@ actor ScriptedAnnexTransport: AnnexTransporting {
 
     // Other reads, keyed by route name (see `key(_:)`).
     private var reads: [String: Result<AnnexJSON, AnnexTransportError>] = [:]
+    private var nextReadErrors: [String: AnnexTransportError] = [:]
+    func failNextRead(_ route: String, _ error: AnnexTransportError) { nextReadErrors[route] = error }
     private var pauseNext: Set<String> = []
     private var paused: [String: CheckedContinuation<Void, Never>] = [:]
     func pauseNextRead(_ route: String) { pauseNext.insert(route) }
@@ -80,6 +89,14 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         continuation.resume(returning: receipt)
     }
     private(set) var executed: [AnnexCommand] = []
+    private(set) var bufferReads: [String] = []
+    func agentBuffer(agentID: String) throws -> AnnexAgentBuffer {
+        bufferReads.append(agentID)
+        if let error = nextReadErrors.removeValue(forKey: "agentBuffer") { throw error }
+        var response = AnnexHTTPResponse(status: 200, data: Data("Sample Antigravity terminal\r\n".utf8), contentType: "text/plain")
+        response.outputSequence = 7; response.ptyColumns = 80; response.ptyRows = 24
+        return try AnnexAgentBuffer(response: response)
+    }
     private var recoveryOutcomes: [Outcome] = []
     private(set) var recovered: [AnnexCommand] = []
     func enqueueRecovery(_ outcome: Outcome) { recoveryOutcomes.append(outcome) }
@@ -134,6 +151,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         case .capabilities: "capabilities"
         case .projects: "projects"
         case .agents: "agents"
+        case .agentState: "agentState"
         case .chat: "chat"
         case .chatSessions: "chatSessions"
         case .chatContent: "chatContent"
@@ -143,6 +161,10 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         case .agentSettings: "agentSettings"
         case .helperRouting: "helperRouting"
         case .dispatcherSettings: "dispatcherSettings"
+        case .handoffs: "handoffs"
+        case .handoffTargets: "handoffTargets"
+        case .groupRoles: "groupRoles"
+        case .groupRoleOutcome: "groupRoleOutcome"
         case .gitStatus: "gitStatus"
         case .gitDiff: "gitDiff"
         default: "other"
@@ -161,6 +183,13 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         return .object(caps)
     }
 
+    private(set) var contentReadLimits: [Int] = []
+    func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON {
+        contentReadLimits.append(maximumBytes)
+        let value = try await read(route)
+        guard try JSONEncoder().encode(value).count <= maximumBytes else { throw AnnexTransportError.responseTooLarge }
+        return value
+    }
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON {
         readRoutes.append(.init(route))
         if case .chat(let agent) = route { chatReads.append(agent) }
@@ -175,6 +204,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
             return projectAgents[id] ?? agents
         }
         let name = Self.key(route)
+        if let error = nextReadErrors.removeValue(forKey: name) { throw error }
         if pauseNext.remove(name) != nil {
             await withCheckedContinuation { paused[name] = $0 }
             if let held = heldValues.removeValue(forKey: name) { return held }
@@ -243,9 +273,12 @@ struct AnnexReadRouteRecord: Sendable, Equatable {
     var projectID: String?
     var agentID: String?
     var limit: Int?
+    var cursor: String?
     init(_ route: AnnexReadRoute) {
         name = ScriptedAnnexTransport.key(route)
         switch route {
+        case .handoffs(let agent, let cursor, _): agentID = agent; self.cursor = cursor
+        case .handoffTargets(let agent, _, _): agentID = agent
         case .chatContent(_, let ref, let path): mediaRef = ref; filePath = path
         case .chatLink(_, let link): href = link
         case .chatHistory(_, let session, _, let limit): sessionID = session; self.limit = limit
@@ -308,29 +341,38 @@ struct AnnexReadRouteRecord: Sendable, Equatable {
     /// It follows the service's own events, subscribed before the resync: the host goes synchronizing, then
     /// connected once the refresh has applied everything. Then it waits for the store to show that same host.
     /// Read counts or the store's view alone can't say this: the store may still show the connection from before.
-    func refreshCatalog(allowingFailure: Bool = false, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    func refreshCatalog(allowingFailure: Bool = false, timeout: Duration = .seconds(45), sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let events = service.events()
         await transport.emit(.resyncRequired(.reconnected))
-        let watcher = Task { @MainActor () -> CompanionHost? in
+        enum Outcome { case refreshed(CompanionHost), failed(String), timedOut }
+        let watcher = Task { @MainActor () -> Outcome in
             var synchronizing = false
             for await event in events {
                 guard case .hosts(let hosts) = event, let host = hosts.first(where: { $0.id == Self.hostID }) else { continue }
                 if host.connection == .synchronizing { synchronizing = true }
                 else if synchronizing {
-                    if host.connection == .connected { return host }
-                    if allowingFailure, case .failed = host.connection { return host }
+                    if host.connection == .connected { return .refreshed(host) }
+                    if case .failed(let message) = host.connection {
+                        return allowingFailure ? .refreshed(host) : .failed(message)
+                    }
                 }
             }
-            return nil
+            return .timedOut
         }
-        let timeout = Task { try await Task.sleep(for: .seconds(5)); watcher.cancel() }
-        let refreshed = await watcher.value
-        timeout.cancel()
-        guard let refreshed else {
+        let timer = Task { try await Task.sleep(for: timeout); watcher.cancel() }
+        let outcome = await watcher.value
+        timer.cancel()
+        switch outcome {
+        case .refreshed(let refreshed):
+            if host != refreshed { await Task.yield() }
+            try await waitUntil({ host == refreshed }, sourceLocation: sourceLocation)
+        case .failed(let message):
+            Issue.record("Catalog refresh failed unexpectedly: \(message)", sourceLocation: sourceLocation)
+            throw AnnexTransportError.disconnected
+        case .timedOut:
             Issue.record("Timed out waiting for the catalog refresh", sourceLocation: sourceLocation)
             throw AnnexTransportError.disconnected
         }
-        try await waitUntil({ host == refreshed }, sourceLocation: sourceLocation)
     }
 
     /// A chat snapshot for `session` with one assistant message, so commands have a session to address.

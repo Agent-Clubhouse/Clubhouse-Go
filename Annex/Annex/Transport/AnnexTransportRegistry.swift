@@ -398,9 +398,7 @@ public actor AnnexTransportRegistry {
         identities.removeValue(forKey: hostID)
         alternates.removeValue(forKey: hostID)
     }
-    public func disconnectAll() async {
-        for registration in registrations.values { await registration.transport.disconnect() }
-    }
+
 }
 
 extension AnnexTransportRegistry {

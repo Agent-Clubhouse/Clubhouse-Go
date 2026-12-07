@@ -39,6 +39,40 @@ nonisolated struct CompanionSlashToken: Sendable, Equatable {
     var query: String
 }
 
+/// One retained draft and caret, not one allocation/scan for every consumer in the view body.
+/// Plain values only; no editing handles or callbacks. See docs/isolated-deinit.md.
+@MainActor final class CompanionSlashTokenCache {
+    nonisolated deinit {}
+    enum Caret: Equatable {
+        case end
+        case selection(Range<String.Index>)
+        case unavailable
+    }
+    private var text: CompanionComposerText?
+    private var caret: Caret?
+    private var value: CompanionSlashToken?
+    private(set) var computationCount = 0
+
+    func token(in text: String, caret: Caret) -> CompanionSlashToken? {
+        let exact = CompanionComposerText(text: text)
+        if self.text == exact, self.caret == caret { return value }
+        self.text = exact
+        self.caret = caret
+        computationCount += 1
+        let offset: Int
+        switch caret {
+        case .end: offset = text.count
+        case .selection(let range):
+            guard range.isEmpty, range.lowerBound <= text.endIndex,
+                  let index = String.Index(range.lowerBound, within: text) else { value = nil; return nil }
+            offset = text.distance(from: text.startIndex, to: index)
+        case .unavailable: value = nil; return nil
+        }
+        value = CompanionSlashMenu.token(in: text, caret: offset)
+        return value
+    }
+}
+
 nonisolated enum CompanionSlashMenu {
     /// The desktop shows up to 8.
     static let limit = 8
@@ -82,21 +116,4 @@ nonisolated enum CompanionSlashMenu {
         !token.query.isEmpty && token.query != highlighted.name
     }
 
-    /// Return as the text view reports it: `new` is `old` with one newline typed into a `/word` the menu offers. When
-    /// Return picks, the newline is dropped and the highlighted command picked instead; otherwise nil, and it stays.
-    /// The caret is taken from where the newline went, since the text view may have moved it past the newline already.
-    static func pickOnReturn(old: String, new: String, commands: [CompanionSlashCommand], highlighted: Int,
-                             dismissedAt: Int?) -> (text: String, caret: Int)? {
-        let before = Array(old), after = Array(new)
-        guard after.count == before.count + 1 else { return nil }
-        var at = 0
-        while at < before.count, before[at] == after[at] { at += 1 }
-        guard after[at] == "\n", before[at...] == after[(at + 1)...],
-              let token = token(in: old, caret: at), token.start != dismissedAt else { return nil }
-        let offered = matches(commands, text: old, token: token)
-        guard !offered.isEmpty else { return nil }
-        let command = offered[min(max(highlighted, 0), offered.count - 1)]
-        guard returnPicks(token, highlighted: command) else { return nil }
-        return pick(command, text: old, token: token)
-    }
 }

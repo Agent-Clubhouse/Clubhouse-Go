@@ -7,7 +7,7 @@ import ClubhouseTransport
 extension CompanionChanges {
     init(json: AnnexJSON) throws {
         guard let hasGit = json["hasGit"]?.boolOrNil else {
-            throw CompanionServiceError.unavailable("The desktop sent changes this phone can't read.")
+            throw CompanionServiceError.unavailable("The computer sent changes this device can't read.")
         }
         isRepository = hasGit
         branch = json["branch"]?.string ?? ""

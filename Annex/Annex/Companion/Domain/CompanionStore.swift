@@ -30,14 +30,33 @@ import Observation
         return (eligible.first { $0.id == projectLinksSourceID } ?? eligible.first)?.projectLinks
     }
     /// The agent on screen. A conversation left stale by a resync reloads here, once its desktop can serve history.
-    var selection: CompanionTarget? { didSet { if selection != oldValue { reloadSelectionIfStale() } } }
+    var selection: CompanionTarget? {
+        didSet { if selection != oldValue { flushDrafts(); reloadSelectionIfStale() } }
+    }
     var drafts: [CompanionTarget: String] = [:] {
-        didSet { draftPersistence?.save(drafts) }
+        didSet { persistDraftChanges(from: oldValue) }
     }
     /// Images picked for each agent's next message. Kept for this session only, not across launches.
     var attachmentDrafts: [CompanionTarget: [CompanionImageAttachment]] = [:]
-    private(set) var conversations: [CompanionTarget: CompanionConversation] = [:] {
-        didSet { refreshFileStatContexts() }
+    @ObservationIgnored private(set) var conversations: [CompanionTarget: CompanionConversation] = [:] {
+        didSet { synchronizeConversationStates(); refreshFileStatContexts() }
+    }
+    @ObservationIgnored private var conversationStates: [CompanionTarget: CompanionConversationState] = [:]
+    @ObservationIgnored private var textOnlyConversationUpdate: (target: CompanionTarget, update: CompanionConversationState.TextUpdate)?
+
+    func conversationState(for target: CompanionTarget) -> CompanionConversationState {
+        if let state = conversationStates[target] { return state }
+        let state = CompanionConversationState(conversations[target])
+        conversationStates[target] = state
+        return state
+    }
+
+    func conversationChrome(for target: CompanionTarget) -> CompanionConversationChrome { conversationState(for: target).chrome }
+
+    private func synchronizeConversationStates() {
+        for (target, state) in conversationStates {
+            state.replace(with: conversations[target], textUpdate: target == textOnlyConversationUpdate?.target ? textOnlyConversationUpdate?.update : nil)
+        }
     }
     /// Home needs only decision values, not transcript text/sequence revisions. Update this
     /// projection at decision replacement/upsert/removal boundaries, never for stream chunks.
@@ -50,11 +69,11 @@ import Observation
         let id: UUID
     }
     private var settingsMutationOwners: [CompanionTarget: UUID] = [:]
-    /// A stop receipt only acknowledges the request. Keep mutations blocked until the desktop confirms sleep.
+    /// Keep mutations blocked until Sleep is confirmed or a retired confirmation is resolved by fresh catalog state.
     private(set) var sleepRequests: Set<CompanionTarget> = []
     private(set) var sleepRefreshes: Set<CompanionTarget> = []
     private var confirmedSleepCommands: [CompanionTarget: String] = [:]
-    private var providerFlows: [CompanionTarget: CompanionProviderFlow] = [:]
+    private var retiredSleepConfirmations: Set<CompanionTarget> = []
     private var providerV2Flows: [CompanionTarget: CompanionProviderV2Flow] = [:]
     private(set) var settingsRevisions: [CompanionTarget: UUID] = [:]
     /// Learned only from reads the user already requested; listing agents never fetches settings.
@@ -108,6 +127,9 @@ import Observation
     /// The durable agent just created from this phone, so its chat can offer "Wake with a message".
     var justCreated: CompanionTarget?
     var justCreatedContext: CompanionCreatedContext?
+    private struct PendingRemoteWorkflow { let commandID: String; let epoch: String }
+    private var pendingRemoteWorkflows: [CompanionRemoteWorkflow: PendingRemoteWorkflow] = [:]
+    private var remoteWorkflowOwners: [CompanionRemoteWorkflow: UUID] = [:]
     private struct PendingPolicyUpdate { let commandID: String; let epoch: String }
     private var pendingPolicyUpdates: [CompanionTarget: PendingPolicyUpdate] = [:]
     /// Quick agents that exited, until dismissed: each project's "Finished, waiting on you".
@@ -130,6 +152,11 @@ import Observation
     var fullReviewFailures: [CompanionTarget: [String: String]] = [:]
     @ObservationIgnored private let service: any CompanionService
     @ObservationIgnored private let draftPersistence: (any CompanionDraftPersistence)?
+    @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var draftSaveGeneration: UInt64 = 0
+    @ObservationIgnored private var draftsNeedSaving = false
+    @ObservationIgnored private var draftEditTarget: CompanionTarget?
+    @ObservationIgnored private var didRestoreDrafts = false
     @ObservationIgnored private let finishedPersistence: (any CompanionFinishedPersistence)?
     @ObservationIgnored private var listeningTask: Task<Void, Never>?
     private var isShutDown = false
@@ -157,6 +184,7 @@ import Observation
     /// Stable metadata projection: streaming text never republishes the preview environment.
     private(set) var fileStatContexts: [CompanionTarget: CompanionFileStatContext] = [:]
     private var confirmedFileStats: [CompanionFileStatScope: Set<String>] = [:]
+    private var fileStatRevisions: [CompanionFileStatScope: UInt64] = [:]
     private var fileStatTrust: [String: UUID] = [:]
     private var fileStatPairingsInFlight: Set<String> = []
     @ObservationIgnored private var fileStatWork: [CompanionFileStatScope: CompanionFileStatWork] = [:]
@@ -173,6 +201,7 @@ import Observation
         self.finishedPersistence = finishedPersistence
         self.drafts = draftPersistence?.load() ?? [:]
         self.finishedRuns = finishedPersistence?.load() ?? .init()
+        self.didRestoreDrafts = true
     }
 
     func start() {
@@ -186,23 +215,82 @@ import Observation
         }
     }
 
-    func stop() { listeningTask?.cancel(); listeningTask = nil }
+    /// Native edits identify their target, avoiding a scan of unrelated long drafts.
+    func setDraft(_ text: String?, for target: CompanionTarget) {
+        let previous = draftEditTarget
+        draftEditTarget = target
+        defer { draftEditTarget = previous }
+        drafts[target] = text
+    }
+
+    private func persistDraftChanges(from previous: [CompanionTarget: String]) {
+        // @Observable routes the initializer's assignment through the property observer too.
+        // Restoring a snapshot is a read, not a new edit to journal or debounce.
+        guard didRestoreDrafts, let draftPersistence else { return }
+        var changed = false
+        if let target = draftEditTarget {
+            if let before = previous[target], let after = drafts[target], before.utf8.elementsEqual(after.utf8) { return }
+            if previous[target] == nil, drafts[target] == nil { return }
+            draftPersistence.record(drafts[target], for: target)
+            changed = true
+        } else {
+            // Preserve the dictionary API for bulk replacement and DEBUG fixtures.
+            for (target, text) in drafts where previous[target]?.utf8.elementsEqual(text.utf8) != true {
+                draftPersistence.record(text, for: target)
+                changed = true
+            }
+            for target in previous.keys where drafts[target] == nil { draftPersistence.record(nil, for: target); changed = true }
+        }
+        if changed { scheduleDraftSave() }
+    }
+
+    /// Journal every edit immediately; encode the whole dictionary only after a pause.
+    private func scheduleDraftSave() {
+        guard draftPersistence != nil else { return }
+        draftsNeedSaving = true
+        draftSaveTask?.cancel()
+        draftSaveGeneration &+= 1
+        let generation = draftSaveGeneration
+        let clock = clock
+        draftSaveTask = Task { [weak self] in
+            do {
+                try Task.checkCancellation()
+                try await clock.sleep(.milliseconds(500))
+            } catch { return }
+            guard !Task.isCancelled, let self, self.draftSaveGeneration == generation else { return }
+            self.flushDrafts()
+        }
+    }
+
+    /// Synchronous durability boundary: backgrounding, leaving a chat, sending, or stopping.
+    /// Read the current dictionary here so a canceled timer can never write an older draft.
+    func flushDrafts() {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        draftSaveGeneration &+= 1
+        guard draftsNeedSaving else { return }
+        draftsNeedSaving = false
+        draftPersistence?.save(drafts)
+    }
+
+    func stop() { flushDrafts(); listeningTask?.cancel(); listeningTask = nil }
 
     func shutdown() {
         isShutDown = true
         clearFileStatWork()
         stop()
+        retiredSleepConfirmations.removeAll()
         projectAccessDefaults.removeAll()
         agentAccessDefaults.removeAll()
         accessDefaultGenerations.removeAll()
         pendingLinkedProjectStates.removeAll()
         linkedProjectStateSources.removeAll()
-        providerFlows.removeAll()
         providerV2Flows.removeAll()
         appUpdateAttempts.removeAll()
         appUpdateInFlight.removeAll()
         appUpdateErrors.removeAll()
         pendingPolicyUpdates.removeAll()
+        pendingRemoteWorkflows.removeAll(); remoteWorkflowOwners.removeAll()
         appUpdateChecksInFlight.removeAll()
         appUpdateCheckErrors.removeAll()
         appUpdateCheckAttempts.removeAll()
@@ -224,6 +312,13 @@ import Observation
         }
     }
 
+    func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer {
+        guard !isShutDown, host(for: target)?.connection.canOperate == true,
+              agent(for: target)?.executionMode == "pty" else {
+            throw CompanionServiceError.unavailable("Reconnect to the agent's terminal on your computer.")
+        }
+        return try await service.agentBuffer(for: target)
+    }
     func sessions(for target: CompanionTarget) async throws -> [CompanionSessionSummary] { try await service.sessions(for: target) }
     func archive(for target: CompanionTarget, sessionID: String) throws -> CompanionArchiveTranscript {
         CompanionArchiveTranscript(reader: try service.archive(for: target, sessionID: sessionID))
@@ -273,12 +368,11 @@ import Observation
         let expansion = CompanionTranscriptExpansion(); transcriptExpansions[key] = expansion; return expansion
     }
 
-    func conversation(for target: CompanionTarget) -> CompanionConversation { conversations[target] ?? .init() }
+    func conversation(for target: CompanionTarget) -> CompanionConversation { conversationState(for: target).snapshot }
     func canOperate(_ target: CompanionTarget) -> Bool {
-        !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversation(for: target).requiresResync && !conversation(for: target).isLoading
+        !dispatcherRecoveryUnknown.contains(target) && !hasPendingExecutionPolicyUpdate(target) && settingsMutationOwners[target] == nil && !sleepRequests.contains(target) && !hasPendingProviderAction(target) && host(for: target)?.connection.canOperate == true && !conversationChrome(for: target).requiresResync && !conversationChrome(for: target).isLoading
     }
     func canWake(_ target: CompanionTarget) -> Bool {
-        if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return false }
         return canOperate(target) && !pendingCommands.contains(target) && agent(for: target)?.capabilities.contains(.wake) == true
     }
     /// The ways to wake this agent: Wake & Resume only when it has a session to resume, and Start New Session.
@@ -288,10 +382,9 @@ import Observation
     /// A sleeping durable agent on a connected desktop, which a long-press can offer to wake before its chat is read.
     func mayWake(_ target: CompanionTarget) -> Bool {
         guard !sleepRequests.contains(target), !hasPendingProviderAction(target), !hasPendingExecutionPolicyUpdate(target) else { return false }
-        if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return false }
         guard let agent = agent(for: target), !agent.isQuick, agent.status == .sleeping || agent.status == .stopped else { return false }
         return host(for: target)?.connection.canOperate == true && !pendingCommands.contains(target)
-            && (!conversation(for: target).isLoaded || agent.capabilities.contains(.wake))
+            && (!conversationChrome(for: target).isLoaded || agent.capabilities.contains(.wake))
     }
     func wake(_ target: CompanionTarget, _ choice: CompanionWakeChoice = .wake) async {
         // From a row's menu the chat may not be read yet, and only its snapshot says whether waking is allowed.
@@ -358,9 +451,19 @@ import Observation
         guard let scope, validFileStatScope(scope) else { return [] }
         return confirmedFileStats[scope] ?? []
     }
+    func fileStatRevision(in scope: CompanionFileStatScope?) -> UInt64 {
+        guard let scope, validFileStatScope(scope) else { return 0 }
+        return fileStatRevisions[scope] ?? 0
+    }
+    #if DEBUG
+    func fileStatRequestsAreIdle(in scope: CompanionFileStatScope) -> Bool {
+        fileStatWork[scope]?.requests.isEmpty != false
+    }
+    #endif
     func retireFileStatScope(_ scope: CompanionFileStatScope) {
-        fileStatWork.removeValue(forKey: scope)?.worker?.cancel()
+        if let work = fileStatWork.removeValue(forKey: scope) { work.worker?.cancel(); work.queuedWorker?.cancel() }
         if confirmedFileStats[scope] != nil { confirmedFileStats[scope] = nil }
+        if fileStatRevisions[scope] != nil { fileStatRevisions[scope] = nil }
     }
     /// Visible-row leases share one bounded worker. Cached returns have no debounce or writes.
     func requestFileStats(_ paths: [String], in scope: CompanionFileStatScope) async {
@@ -379,60 +482,145 @@ import Observation
         let lease = UUID()
         fileStatWork[scope]?.lastUsed = fileStatClock
         fileStatWork[scope]?.requests[lease] = paths
-        if fileStatWork[scope]?.worker == nil {
-            let generation = fileStatWork[scope]!.generation
-            fileStatWork[scope]?.worker = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-                await self?.performFileStats(in: scope, generation: generation)
-            }
-        }
-        let worker = fileStatWork[scope]?.worker
+        scheduleFileStats(in: scope)
         await withTaskCancellationHandler {
-            await worker?.value
+            // A generation event can queue one new demand while this lease is
+            // mounted. Join that demand too; replies themselves schedule nothing.
+            while fileStatWork[scope]?.requests[lease] != nil,
+                  let worker = fileStatWork[scope]?.queuedWorker ?? fileStatWork[scope]?.worker {
+                await worker.value
+                if Task.isCancelled { break }
+            }
         } onCancel: { [self] in
-            // Capture the Sendable actor reference, not a shared mutable weak-capture slot.
             Task { @MainActor [weak self] in self?.releaseFileStatLease(lease, in: scope) }
         }
         releaseFileStatLease(lease, in: scope)
+    }
+    private func advanceFileStats(for target: CompanionTarget) {
+        for scope in Array(fileStatWork.keys) where scope.target == target && scope.sessionID == conversation(for: target).sessionID {
+            fileStatWork[scope]?.cache.advanceRevision()
+            fileStatRevisions[scope] = fileStatWork[scope]?.cache.revision
+            scheduleFileStats(in: scope)
+        }
+    }
+    private func scheduleFileStats(in scope: CompanionFileStatScope) {
+        guard let work = fileStatWork[scope], !work.requests.isEmpty, work.queuedWorker == nil else { return }
+        if work.worker != nil && work.workerRevision == work.cache.revision { return }
+        let previous = work.worker
+        let generation = work.generation
+        let clock = clock
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            do { try await clock.sleep(.milliseconds(150)) } catch { return }
+            guard let self, self.fileStatWork[scope]?.generation == generation,
+                  let queued = self.fileStatWork[scope]?.queuedWorker else { return }
+            self.fileStatWork[scope]?.worker = queued
+            self.fileStatWork[scope]?.queuedWorker = nil
+            self.fileStatWork[scope]?.workerID = id
+            let revision = self.fileStatWork[scope]!.cache.revision
+            self.fileStatWork[scope]?.workerRevision = revision
+            await self.performFileStats(in: scope, generation: generation, workerID: id, revision: revision)
+        }
+        fileStatWork[scope]?.queuedWorker = task
+    }
+    private static func filePaths(in items: [CompanionTimelineItem], completed: Bool) -> Set<String> {
+        Set(items.flatMap { item -> [String] in
+            guard case .tool(let tool) = item,
+                  completed ? tool.state == .completed : tool.state == .running else { return [] }
+            return CompanionContentReference.references(in: item).flatMap { reference -> [String] in
+                guard case .file = reference else { return [] }
+                return reference.statPaths()
+            }
+        })
+    }
+    /// Live rich-event timelines also contain appends and tool progress; neither
+    /// replaces the observations against which an in-flight stat was admitted.
+    static func replacesFileStatContent(_ previous: [CompanionTimelineItem], with incoming: [CompanionTimelineItem]) -> Bool {
+        let next = Dictionary(incoming.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+        for old in previous {
+            guard let new = next[old.id] else { return true }
+            switch (old, new) {
+            case (.message(let before), .message(let after)):
+                if !after.text.hasPrefix(before.text) || !before.images.allSatisfy({ after.images.contains($0) }) { return true }
+            default: break
+            }
+        }
+        return false
+    }
+    private func reconcileFileStatsAfterHistory(_ previous: [CompanionTimelineItem], target: CompanionTarget, replacement: Bool = true) {
+        let items = conversation(for: target).items
+        if replacement || Self.fileStatToolsChanged(previous, items) { advanceFileStats(for: target) }
+    }
+    private static func fileStatToolsChanged(_ previous: [CompanionTimelineItem], _ next: [CompanionTimelineItem]) -> Bool {
+        let old = Dictionary(previous.compactMap { item -> (String, CompanionTool)? in
+            guard case .tool(let tool) = item else { return nil }; return (tool.id, tool)
+        }, uniquingKeysWith: { _, newer in newer })
+        for item in next {
+            guard case .tool(let tool) = item else { continue }
+            if tool.state == .completed && old[tool.id]?.state != .completed { return true }
+            if tool.state == .running {
+                let before = old[tool.id].map { Self.filePaths(in: [.tool($0)], completed: false) } ?? []
+                if before != Self.filePaths(in: [item], completed: false) { return true }
+            }
+        }
+        return false
     }
     private func releaseFileStatLease(_ lease: UUID, in scope: CompanionFileStatScope) {
         guard fileStatWork[scope]?.requests.removeValue(forKey: lease) != nil else { return }
         if fileStatWork[scope]?.requests.isEmpty == true {
             fileStatWork[scope]?.worker?.cancel()
+            fileStatWork[scope]?.queuedWorker?.cancel()
             fileStatWork[scope]?.worker = nil
+            fileStatWork[scope]?.queuedWorker = nil
+            fileStatWork[scope]?.workerID = nil
+            fileStatWork[scope]?.workerRevision = nil
             if var work = fileStatWork[scope] {
                 work.cache.cancel(generation: work.generation)
                 work.generation = work.cache.begin()
                 fileStatWork[scope] = work
+                if (fileStatRevisions[scope] ?? 0) != work.cache.revision { fileStatRevisions[scope] = work.cache.revision }
             }
         }
     }
-    private func performFileStats(in scope: CompanionFileStatScope, generation: UUID) async {
+    private func performFileStats(in scope: CompanionFileStatScope, generation: UUID, workerID: UUID, revision: UInt64) async {
         defer {
-            if fileStatWork[scope]?.generation == generation { fileStatWork[scope]?.worker = nil }
+            if fileStatWork[scope]?.workerID == workerID {
+                fileStatWork[scope]?.worker = nil
+                fileStatWork[scope]?.workerID = nil
+                fileStatWork[scope]?.workerRevision = nil
+            }
         }
         while !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation {
             let paths = fileStatWork[scope]?.requests.values.flatMap { $0 } ?? []
-            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation) ?? []
-            guard !batch.isEmpty else { return }
+            let now = clock.monotonicNow()
+            let batch = fileStatWork[scope]?.cache.nextBatch(paths, generation: generation, revision: revision, now: now) ?? []
+            if batch.isEmpty {
+                guard let deadline = fileStatWork[scope]?.cache.nextAdmissionDeadline(paths, revision: revision, now: now) else { return }
+                do { try await clock.sleep(.seconds(max(0.001, deadline - now))) } catch { return }
+                continue
+            }
+            let authority = fileStatWork[scope]?.cache.authority(for: batch) ?? [:]
             let confirmed: Set<String>
             do { confirmed = try await service.statFiles(batch, target: scope.target) }
             catch { confirmed = [] } // unavailable remains plain text, without retry storms
             guard !Task.isCancelled, validFileStatScope(scope), fileStatWork[scope]?.generation == generation else { return }
-            fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation)
+            fileStatWork[scope]?.cache.complete(batch, confirmed: confirmed, generation: generation, authority: authority)
             let next = fileStatWork[scope]?.cache.confirmedPaths ?? []
             if (confirmedFileStats[scope] ?? []) != next { confirmedFileStats[scope] = next }
         }
     }
-    func content(_ reference: CompanionContentReference, target: CompanionTarget, contentRoots archiveRoots: CompanionContentRoots? = nil) async throws -> CompanionContent {
+    /// Speculative file reads can preflight desktop size and bound the JSON response. Ordinary
+    /// human-opened previews omit the limit and retain their established per-kind bounds.
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, contentRoots archiveRoots: CompanionContentRoots? = nil, maximumFileBytes: Int? = nil) async throws -> CompanionContent {
         if case .localImage(let id) = reference {
             // The phone's own copy of an image it sent: no desktop setting or connection needed.
             guard let image = messageImage(id: id, target: target), let local = image.local else {
-                throw CompanionServiceError.unavailable("This image is no longer on your phone.")
+                throw CompanionServiceError.unavailable("This image is no longer on your device.")
             }
             return .init(kind: "image", name: image.name ?? "Image", mimeType: image.mimeType, bytes: local.data)
         }
-        guard let host = host(for: target), host.connection.canOperate else { throw CompanionServiceError.unavailable("Reconnect to your desktop to view this content.") }
+        guard let host = host(for: target), host.connection.canOperate else { throw CompanionServiceError.unavailable("Reconnect to your computer to view this content.") }
         guard host.richContentAvailable == true else {
             throw CompanionServiceError.unavailable(richContentUnavailableMessage(for: target))
         }
@@ -441,34 +629,37 @@ import Observation
         }
         let reference = reference.markdownLineTarget?.reference ?? reference
         switch reference {
-        case .link(let href): return try await linkContent(href, target: target)
-        // A code-span path resolves like a link, so a folder lists and a missing file says so. A desktop
-        // without the route still reads files through `/content`, as before.
-        case .file(let path) where host.canResolveLinks: return try await linkContent(path, target: target)
-        default: return try await service.content(reference, target: target)
+        case .link(let href): return try await linkContent(href, target: target, maximumFileBytes: maximumFileBytes)
+        // Preserve the current resolver requirement for every code-span file path.
+        case .file(let path): return try await linkContent(path, target: target, maximumFileBytes: maximumFileBytes)
+        default:
+            if let maximumFileBytes { return try await service.content(reference, target: target, maximumBytes: maximumFileBytes) }
+            return try await service.content(reference, target: target)
         }
     }
     /// A chat link, a code-span path, or an entry of a folder the desktop listed, resolved on the desktop first (`chatLinks` v1).
     /// Entries skip the conversation's path hints: the desktop listed them and still authorizes every read.
-    func linkContent(_ href: String, target: CompanionTarget) async throws -> CompanionContent {
-        guard let host = host(for: target), host.connection.canOperate else { throw CompanionServiceError.unavailable("Reconnect to your desktop to view this content.") }
+    func linkContent(_ href: String, target: CompanionTarget, maximumFileBytes: Int? = nil) async throws -> CompanionContent {
+        guard let host = host(for: target), host.connection.canOperate else { throw CompanionServiceError.unavailable("Reconnect to your computer to view this content.") }
         guard host.richContentAvailable == true else {
             throw CompanionServiceError.unavailable(richContentUnavailableMessage(for: target))
         }
         guard host.canResolveLinks else { throw CompanionServiceError.unavailable(CompanionContentReference.linksNeedUpdate) }
-        return try await CompanionContentReference.open(link: href, hostName: host.name, resolve: { try await service.resolveLink($0, target: target) },
-                                                        load: { try await service.content($0, target: target) })
+        return try await CompanionContentReference.open(link: href, hostName: host.name, maximumFileBytes: maximumFileBytes, resolve: { try await service.resolveLink($0, target: target) },
+                                                        load: { reference in
+            if let maximumFileBytes { return try await service.content(reference, target: target, maximumBytes: maximumFileBytes) }
+            return try await service.content(reference, target: target)
+        })
     }
     func richContentAvailable(for target: CompanionTarget) -> Bool { host(for: target)?.richContentAvailable == true }
     func richContentUnavailableMessage(for target: CompanionTarget) -> String {
         let host = host(for: target)
-        return CompanionContentReference.richContentUnavailableMessage(hostName: host?.name ?? "your desktop", enabled: host?.richContentAvailable)
+        return CompanionContentReference.richContentUnavailableMessage(hostName: host?.name ?? "your computer", enabled: host?.richContentAvailable)
     }
     func contentRoots(for target: CompanionTarget) -> CompanionContentRoots {
         fileStatContexts[target]?.roots ?? .init()
     }
     func canSend(_ target: CompanionTarget) -> Bool {
-        if isDispatcher(target), let off = host(for: target)?.dispatcher?.mcpOff, !off.allows("chat.send") { return false }
         guard canOperate(target), !pendingCommands.contains(target), let agent = agent(for: target) else { return false }
         return agent.status == .working ? !agent.capabilities.intersection([.steer, .queue]).isEmpty : agent.capabilities.contains(.chat)
     }
@@ -476,7 +667,7 @@ import Observation
     /// Limits for the attach button. It shows only when the desktop takes uploads and the agent's live session takes images.
     func attachmentLimits(for target: CompanionTarget) -> CompanionAttachmentLimits? {
         guard let limits = host(for: target)?.attachments, agent(for: target)?.capabilities.contains(.images) == true,
-              imagesRefused[target] != (conversation(for: target).sessionID ?? "") else { return nil }
+              imagesRefused[target] != (conversationChrome(for: target).sessionID ?? "") else { return nil }
         return limits
     }
     func addAttachments(_ images: [CompanionImageAttachment], to target: CompanionTarget) {
@@ -581,6 +772,7 @@ import Observation
             var history = try await service.history(for: target)
             guard historyGenerations[target] == generation else { return }
             var current = conversation(for: target)
+            let previousItems = current.items
             if current.sessionID != history.sessionID { clearFullReviews(target) }
             contentRoots[target] = history.contentRoots
             if let capabilities = history.capabilities { setCapabilities(capabilities, for: target) }
@@ -614,6 +806,7 @@ import Observation
             }
             current.historyRevision = UUID()
             conversations[target] = current
+            reconcileFileStatsAfterHistory(previousItems, target: target)
             refreshHomeDecisionItems(current.items, for: target)
             reconcileDecisionNotices(authoritativeTarget: replacesHistory ? target : nil)
         } catch {
@@ -656,7 +849,8 @@ import Observation
                                        timestamp: Date(), delivery: .sending, clientCommandID: commandID,
                                        images: attachments.map { .init(id: $0.id, mimeType: $0.mimeType, width: $0.width, height: $0.height, local: $0.bytes) })
         conversations[target, default: .init()].items.append(.message(message))
-        drafts[target] = ""
+        setDraft("", for: target)
+        flushDrafts()
         attachmentDrafts[target] = nil
         let dispatcher = isDispatcher(target)
         let sleeping = agent(for: target).map { $0.capabilities.contains(.wake) && ($0.status == .sleeping || $0.status == .stopped) } == true
@@ -664,7 +858,8 @@ import Observation
         if let refusal = await submit(message, to: target, wakeChoice: firstMessageChoice), dispatcher || sleeping || wakeChoice != nil {
             // A session can end after the button was enabled, including while a send is in flight.
             // Keep newer typing; a definitive refusal restores the submitted draft for editing.
-            if (drafts[target] ?? "").isEmpty { drafts[target] = draft }
+            if (drafts[target] ?? "").isEmpty { setDraft(draft, for: target) }
+            flushDrafts()
             let current = attachmentDrafts[target] ?? []
             let restored = Set(attachments.map(\.id))
             attachmentDrafts[target] = attachments + current.filter { !restored.contains($0.id) }
@@ -744,7 +939,7 @@ import Observation
             updateDelivery(commandID, target: target, delivery: .uploading(completed: index, total: images.count))
             if let id = uploadedAttachmentIDs[image.id] { ids.append(id); continue }
             guard let bytes = image.local, let mimeType = image.mimeType else {
-                throw CompanionServiceError.rejected("This image is no longer on your phone. Pick it again.")
+                throw CompanionServiceError.rejected("This image is no longer on your device. Pick it again.")
             }
             let attachment = CompanionImageAttachment(id: image.id, bytes: bytes, mimeType: mimeType, width: image.width ?? 0, height: image.height ?? 0)
             var waits = 0
@@ -774,28 +969,18 @@ import Observation
         conversations[target, default: .init()].items = items
     }
 
-    func canSleepDispatcher(_ target: CompanionTarget) -> Bool {
-        isDispatcher(target) && canOperate(target) && !pendingCommands.contains(target)
-            && host(for: target)?.dispatcher?.mcpOff?.allows("agent.stop") == true
-    }
-    func sleepDispatcher(_ target: CompanionTarget) async {
-        guard canSleepDispatcher(target) else { return }
-        await sleepAgent(target)
-    }
     func canSleep(_ target: CompanionTarget) -> Bool {
-        if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil { return canSleepDispatcher(target) }
         return canOperate(target) && !pendingCommands.contains(target) && host(for: target)?.canStopAgents == true
             && agent(for: target).map { !$0.isQuick && $0.isSleepingOnDesktop == false } == true
     }
     func sleepAgent(_ target: CompanionTarget) async {
         guard canSleep(target) else { return }
         sleepRequests.insert(target)
+        retiredSleepConfirmations.remove(target)
         pendingCommands.insert(target); operationErrors[target] = nil
         defer { pendingCommands.remove(target) }
         do {
-            if isDispatcher(target), host(for: target)?.dispatcher?.mcpOff != nil {
-                try await service.sleepDispatcher(target, clientCommandID: UUID().uuidString)
-            } else if host(for: target)?.canControlProvider == true {
+            if host(for: target)?.providerApplyV2?.isSupported == true {
                 let id = UUID().uuidString
                 confirmedSleepCommands[target] = id
                 try await service.sleepAndWait(target, clientCommandID: id)
@@ -815,13 +1000,29 @@ import Observation
         guard !sleepRefreshes.contains(target), host(for: target)?.connection.canOperate == true else { return }
         sleepRefreshes.insert(target)
         defer { sleepRefreshes.remove(target) }
-        do {
-            if let id = confirmedSleepCommands[target] {
+        if let id = confirmedSleepCommands[target] {
+            do {
                 try await service.sleepAndWait(target, clientCommandID: id)
                 confirmedSleepCommands[target] = nil; sleepRequests.remove(target); operationErrors[target] = nil
             }
-            try await service.refreshSleepState(target)
+            catch is CompanionSleepConfirmationExpired {
+                confirmedSleepCommands[target] = nil
+                retiredSleepConfirmations.insert(target)
+                // A fresh, connected catalog must resolve whether Sleep actually happened.
+                do { try await service.refreshSleepState(target) }
+                catch { fail(error, for: target) }
+                return
+            }
+            catch {
+                // Only this command's definite refusal can retire its pending stop.
+                if case CompanionServiceError.rejected = error { sleepRequests.remove(target); confirmedSleepCommands[target] = nil }
+                if case CompanionServiceError.unavailable = error { sleepRequests.remove(target); confirmedSleepCommands[target] = nil }
+                fail(error, for: target)
+                return
+            }
         }
+        do { try await service.refreshSleepState(target) }
+        // A failed catalog read says nothing about whether an acknowledged stop completed.
         catch { fail(error, for: target) }
     }
 
@@ -835,7 +1036,9 @@ import Observation
     }
 
     func respond(_ approval: CompanionApproval, option: CompanionApprovalOption, target: CompanionTarget) async {
-        guard !isShutDown else { return }
+        guard !isShutDown,
+              conversation(for: target).items.contains(.approval(approval)),
+              approval.eventReference.map({ $0.sessionID == conversation(for: target).sessionID }) ?? true else { return }
         let action = CompanionDecisionNotice.Action.approval(approval.id)
         if blockDecisionWhileReconnecting(action, hostID: target.hostID, target: target,
                                           label: "\(option.label) for \(agent(for: target)?.displayName ?? target.agentID)") { return }
@@ -858,7 +1061,7 @@ import Observation
         } catch {
             fullReviews[target]?[approval.id] = nil
             if option.allows, case CompanionServiceError.incompleteRepresentation = error {
-                fullReviewFailures[target, default: [:]][approval.id] = "Review the full request before allowing it, or review it on the desktop."
+                fullReviewFailures[target, default: [:]][approval.id] = "Review the full request before allowing it, or review it on the computer."
             }
             guard approvalIsSubmitting(approval.id, target: target) else { return }
             if case CompanionServiceError.rejected = error {
@@ -896,12 +1099,12 @@ import Observation
         return fullReviewFailures[target]?[approval.id] ?? fullFetchFailures[target]?[approval.id] ?? "Incomplete request. Review the full request before allowing it, or deny it here."
     }
     func fetchFullEvent(_ reference: CompanionEventReference, target: CompanionTarget) async throws -> AnnexFullEvent {
-        guard canOperate(target) else { throw CompanionServiceError.rejected("Reconnect to the desktop, then review this event again.") }
+        guard canOperate(target) else { throw CompanionServiceError.rejected("Reconnect to the computer, then review this event again.") }
         let id = reference.event["type"]?.string == "permission_request" ? reference.event["data"]?["requestId"]?.string : nil
         if let id { fullReviews[target]?[id] = nil; fetchedReviews[target]?[id] = nil }
         do {
             let full = try await service.fullEvent(reference, target: target)
-            guard canOperate(target) else { throw CompanionServiceError.rejected("Reconnect to the desktop, then review this event again.") }
+            guard canOperate(target) else { throw CompanionServiceError.rejected("Reconnect to the computer, then review this event again.") }
             if let id { fetchedReviews[target, default: [:]][id] = .init(reference: reference, digest: full.digest) }
             return full
         } catch {
@@ -934,6 +1137,11 @@ import Observation
     func setModel(_ model: String, effort: CompanionEffortChoice?, target: CompanionTarget) async {
         guard canChangeChatControls(target), let controls = agent(for: target)?.chatControls else { return }
         let switching = model != controls.model
+        // The Dispatcher owns models/effort through Behavior. A model switch may
+        // still be offered by its CLI, but must never pin a provider effort.
+        let dispatcher = isDispatcher(target)
+        guard !dispatcher || switching else { return }
+        let effort = dispatcher ? nil : effort
         guard switching ? controls.showsModelMenu && controls.models.contains(where: { $0.id == model }) : effort != nil && controls.showsEffortMenu,
               effort != .providerDefault || controls.effortDefault else { return }
         await runChatControl(target) { try await service.setModel(model, effort: effort, target: target, clientCommandID: $0) }
@@ -964,9 +1172,8 @@ import Observation
 
     func canApprove(_ request: CompanionHelperRequest) -> Bool {
         canAnswer(request) && request.canApprove
-            && (request.kind != .start || agent(for: request.agentTarget)?.orchestration?.mcpReportOnly != true)
+
     }
-    func isMCPReportOnly(_ target: CompanionTarget) -> Bool { agent(for: target)?.orchestration?.mcpReportOnly == true }
 
     /// Approve or decline a helper request, as the desktop's Needs you does. Approving a dispose with work at risk is
     /// the desktop's "Dispose anyway"; one whose checks couldn't run can only be declined.
@@ -1053,11 +1260,11 @@ import Observation
     func checkAppUpdate(hostID: String) async {
         guard !isShutDown else { return }
         guard let host = hosts.first(where: { $0.id == hostID }), host.canCheckAppUpdate else {
-            appUpdateCheckErrors[hostID] = "This desktop cannot check for updates from your phone."
+            appUpdateCheckErrors[hostID] = "This computer cannot check for updates from your device."
             return
         }
         guard host.connection.canOperate else {
-            appUpdateCheckErrors[hostID] = "Checking was blocked while reconnecting. Check again after the desktop reconnects."
+            appUpdateCheckErrors[hostID] = "Checking was blocked while reconnecting. Check again after the computer reconnects."
             return
         }
         guard !appUpdateChecksInFlight.contains(hostID), !isAlreadyCheckingAppUpdate(hostID: hostID) else {
@@ -1140,7 +1347,7 @@ import Observation
     }
     private func recordUpdateDecisionNotice(_ action: CompanionDecisionNotice.Action, hostID: String, detail: String,
                                             cause: CompanionDecisionNotice.Cause = .precondition) {
-        let hostName = hosts.first { $0.id == hostID }?.name ?? "desktop"
+        let hostName = hosts.first { $0.id == hostID }?.name ?? "computer"
         let label = action == .requestUpdate ? "Request update on \(hostName)" : "Cancel update request on \(hostName)"
         recordDecisionNotice(action, hostID: hostID, label: label, detail: detail, cause: cause)
     }
@@ -1151,7 +1358,7 @@ import Observation
             return nil
         }
         guard let host = hosts.first(where: { $0.id == hostID }), host.canUpdateApp else {
-            recordUpdateDecisionNotice(action, hostID: hostID, detail: "is unavailable because this desktop cannot apply updates from your phone.")
+            recordUpdateDecisionNotice(action, hostID: hostID, detail: "is unavailable because this computer cannot apply updates from your device.")
             return nil
         }
         guard !appUpdateInFlight.contains(hostID) else {
@@ -1216,7 +1423,7 @@ import Observation
     }
 
     func answer(_ question: CompanionQuestion, answers: [String: CompanionAnswer], target: CompanionTarget) async {
-        guard !isShutDown else { return }
+        guard !isShutDown, conversation(for: target).items.contains(.question(question)) else { return }
         let action = CompanionDecisionNotice.Action.question(question.id)
         if blockDecisionWhileReconnecting(action, hostID: target.hostID, target: target,
                                           label: "Answer for \(agent(for: target)?.displayName ?? target.agentID)") { return }
@@ -1260,11 +1467,16 @@ import Observation
         }
     }
 
-    func spawn(project: CompanionProjectTarget, prompt: String, provider: String?, model: String?) async -> Bool {
+    func spawn(project: CompanionProjectTarget, prompt: String, provider: String?, model: String?, contractVersion: Int? = nil, access: CompanionPermissionLevel? = nil, parentAgentID: String? = nil) async -> Bool {
         guard !spawnInProgress, uncertainSpawnRequest == nil, let host = hosts.first(where: { $0.id == project.hostID }), host.connection.canOperate, host.canSpawn,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if let parentAgentID {
+            guard host.projects.first(where: { $0.id == project.projectID })?.agents.contains(where: {
+                $0.id.agentID == parentAgentID && !$0.isQuick && !$0.isDispatcher
+            }) == true else { return false }
+        }
         return await dispatchSpawn(.init(project: project, prompt: prompt, provider: provider,
-                                         model: model, clientCommandID: UUID().uuidString))
+            model: model, clientCommandID: UUID().uuidString, contractVersion: contractVersion, access: access, parentAgentID: parentAgentID))
     }
 
     /// Explicitly checks/re-dispatches the same idempotent request. The transport
@@ -1363,7 +1575,7 @@ import Observation
     /// Settings are offered for durable agents on desktops that support them.
     func canEditSettings(_ target: CompanionTarget) -> Bool {
         host(for: target)?.canEditSettings == true && agent(for: target).map { !$0.isQuick } == true
-            && !(isDispatcher(target) && host(for: target)?.dispatcher?.mcpOff != nil)
+
     }
     /// Cross-entry mutation admission, independent of whether chat has loaded.
     /// Reading settings and reviewing held provider evidence keep their own authority.
@@ -1371,20 +1583,7 @@ import Observation
         settingsMutationOwners[target] != nil || hasPendingExecutionPolicyUpdate(target) || dispatcherRecoveryUnknown.contains(target) || dispatcherRecoveryPreparing.contains(target)
             || (isDispatcher(target) && (pendingCommands.contains(target) || dispatcherResetting.contains(target.hostID)))
     }
-    private static let mutationPending = "The previous action is still pending or its outcome is unknown. Review it on the desktop before making another change."
-    func providerFlow(for target: CompanionTarget) -> CompanionProviderFlow {
-        if let flow = providerFlows[target] { return flow }
-        let flow = CompanionProviderFlow(target: target, service: service) { [weak self] in
-            guard let self else { return false }
-            return self.canEditSettings(target) && self.host(for: target)?.canControlProvider == true
-                && !self.hasRecoveryOrSettingsMutation(target)
-                && self.host(for: target)?.providerV2Advertised != true && self.providerV2Flows[target]?.blocksMutations != true
-                && self.host(for: target)?.connection.canOperate == true && !self.sleepRequests.contains(target)
-                && !self.pendingCommands.contains(target) && self.agent(for: target)?.isSleepingOnDesktop == true
-        }
-        providerFlows[target] = flow
-        return flow
-    }
+    private static let mutationPending = "The previous action is still pending or its outcome is unknown. Review it on the computer before making another change."
     func providerV2Flow(for target: CompanionTarget, requestedRuntime: String) -> CompanionProviderV2Flow {
         if let flow = providerV2Flows[target] { flow.updateRequestedRuntime(requestedRuntime); return flow }
         let flow = CompanionProviderV2Flow(target: target, service: service, requestedRuntime: requestedRuntime, canRequest: { [weak self] in
@@ -1393,28 +1592,20 @@ import Observation
                 && !self.hasRecoveryOrSettingsMutation(target)
                 && self.host(for: target)?.connection.canOperate == true && !self.sleepRequests.contains(target)
                 && !self.pendingCommands.contains(target) && self.agent(for: target)?.isSleepingOnDesktop == true
-                && self.providerFlows[target]?.blocksMutations != true
         }, startAdvertised: { [weak self] in self?.host(for: target)?.providerStartV2?.isSupported == true })
         providerV2Flows[target] = flow
         return flow
     }
     func hasPendingProviderV2Action(_ target: CompanionTarget) -> Bool { providerV2Flows[target]?.blocksMutations == true }
-    func hasPendingLegacyProviderAction(_ target: CompanionTarget) -> Bool { providerFlows[target]?.blocksMutations == true }
     func hasPendingProviderAction(_ target: CompanionTarget) -> Bool {
-        providerFlows[target]?.blocksMutations == true || providerV2Flows[target]?.blocksMutations == true
+        providerV2Flows[target]?.blocksMutations == true
     }
     func helperRouting(hostID: String, projectID: String? = nil, agentID: String? = nil) async throws -> CompanionHelperRouting {
-        guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else { throw CompanionServiceError.unavailable("Connect to the desktop to read helper presets.") }
+        guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else { throw CompanionServiceError.unavailable("Connect to the computer to read plan limits.") }
         return try await service.helperRouting(hostID: hostID, projectID: projectID, agentID: agentID)
     }
-    func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String) async throws -> CompanionHelperRouting {
-        guard let host = hosts.first(where: { $0.id == hostID }), host.connection.canOperate, host.canEditHelperPresets else {
-            throw CompanionServiceError.unavailable("Connect to a desktop that offers helper preset changes.")
-        }
-        return try await service.updateHelperRouting(update, hostID: hostID, clientCommandID: UUID().uuidString)
-    }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
-        guard canEditSettings(target) else { throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to change agent settings from your phone.") }
+        guard canEditSettings(target) else { throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.") }
         let generation = accessDefaultReadGeneration(hostID: target.hostID)
         let settings = try await service.settings(for: target)
         if let host = accessDefaultHost(hostID: target.hostID, generation: generation), host.agent(for: target) != nil {
@@ -1427,7 +1618,7 @@ import Observation
     /// the target before reading its current catalog and sleep state.
     func setChatContextWindow(_ selection: String?, target: CompanionTarget) async throws -> CompanionAgentSettings {
         guard host(for: target)?.canSetContextWindow == true else {
-            throw CompanionServiceError.unavailable("This desktop does not offer context setting changes from the phone.")
+            throw CompanionServiceError.unavailable("This computer does not offer context setting changes from the device.")
         }
         return try await updateSettings(.init(contextWindow: selection.map(CompanionSettingsChange.Clearable.set) ?? .clear),
                                         target: target, contextFromChat: true)
@@ -1443,10 +1634,10 @@ import Observation
                                 contextFromChat: Bool) async throws -> CompanionAgentSettings {
         guard !hasRecoveryOrSettingsMutation(target), !pendingCommands.contains(target) else { throw CompanionServiceError.rejected(Self.mutationPending) }
         guard !sleepRequests.contains(target), !hasPendingProviderAction(target) else {
-            throw CompanionServiceError.rejected("Wait for the desktop to confirm that the agent is asleep.")
+            throw CompanionServiceError.rejected("Wait for the computer to confirm that the agent is asleep.")
         }
         guard canEditSettings(target), host(for: target)?.connection.canOperate == true else {
-            throw CompanionServiceError.unavailable("Reconnect to your desktop to change this agent's settings.")
+            throw CompanionServiceError.unavailable("Reconnect to your computer to change this agent's settings.")
         }
         // The service may read current settings before sending a same-provider edit.
         // Reserve this target across that suspension; a rejected writer never owns/removes it.
@@ -1455,7 +1646,7 @@ import Observation
         let generation = accessDefaultReadGeneration(hostID: target.hostID)
         if change.sandbox != nil || change.approvalPolicy != nil {
             guard let epoch = change.executionPolicyEpoch, host(for: target)?.controlEpoch == epoch else {
-                throw CompanionServiceError.rejected("Read the original desktop settings before changing execution policy.")
+                throw CompanionServiceError.rejected("Read the original computer settings before changing execution policy.")
             }
             let id = UUID().uuidString
             pendingPolicyUpdates[target] = PendingPolicyUpdate(commandID: id, epoch: epoch)
@@ -1477,7 +1668,7 @@ import Observation
                 throw CompanionServiceError.rejected(Self.mutationPending)
             }
             guard host(for: target)?.connection.canOperate == true, agent(for: target) != nil else {
-                throw CompanionServiceError.unavailable("Reconnect to the desktop to change context.")
+                throw CompanionServiceError.unavailable("Reconnect to the computer to change context.")
             }
             let selection: String?
             switch change.contextWindow {
@@ -1486,7 +1677,7 @@ import Observation
             case .none: throw CompanionServiceError.rejected("No context choice was supplied.")
             }
             guard let context = current.contextWindow else {
-                throw CompanionServiceError.rejected("This desktop does not report a saved context setting.")
+                throw CompanionServiceError.rejected("This computer does not report a saved context setting.")
             }
             // The desktop owns editability per target. Dispatcher advertises always;
             // regular agents advertise sleeping. Recheck the live catalog as well as
@@ -1532,15 +1723,106 @@ import Observation
         return saved
     }
 
+    func pendingRemoteWorkflowScopes(hostID: String) -> [CompanionRemoteWorkflow] {
+        pendingRemoteWorkflows.keys.filter { $0.hostID == hostID }.sorted { String(describing: $0) < String(describing: $1) }
+    }
+    func hasPendingRemoteWorkflow(_ scope: CompanionRemoteWorkflow) -> Bool { pendingRemoteWorkflows[scope] != nil }
+    func isRemoteWorkflowBusy(_ scope: CompanionRemoteWorkflow) -> Bool { remoteWorkflowOwners[scope] != nil }
+
+    func handoffs(for target: CompanionTarget, cursor: String? = nil) async throws -> CompanionHandoffListRead {
+        guard !isShutDown else { throw CompanionServiceError.unavailable("This device session has ended.") }
+        return try await service.handoffs(for: target, cursor: cursor)
+    }
+    func handoffTargets(for target: CompanionTarget, responseID: String? = nil) async throws -> CompanionHandoffChoicesRead {
+        guard !isShutDown else { throw CompanionServiceError.unavailable("This device session has ended.") }
+        return try await service.handoffTargets(for: target, responseID: responseID)
+    }
+    func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead {
+        guard !isShutDown else { throw CompanionServiceError.unavailable("This device session has ended.") }
+        return try await service.groupRoles(for: target)
+    }
+    func performHandoff(_ intent: AnnexHandoffIntent, target: CompanionTarget, list: CompanionHandoffListRead?, choices: CompanionHandoffChoicesRead?) async throws -> CompanionHandoffToolResult {
+        try await submitRemoteWorkflow(.handoff(target), settled: { _ in true }) { id in
+            try await service.performHandoff(intent, target: target, list: list, choices: choices, clientCommandID: id)
+        }
+    }
+    func checkHandoff(_ target: CompanionTarget) async throws -> CompanionHandoffToolResult {
+        try await checkRemoteWorkflow(.handoff(target), settled: { _ in true }) { id in
+            try await service.checkHandoff(target, clientCommandID: id)
+        }
+    }
+    func createGroup(_ request: AnnexGroupCreate, hostID: String) async throws -> CompanionGroupCreateResult {
+        try await submitRemoteWorkflow(.groupCreate(hostID), settled: { _ in true }) { id in
+            try await service.createGroup(request, hostID: hostID, clientCommandID: id)
+        }
+    }
+    func checkGroupCreate(hostID: String) async throws -> CompanionGroupCreateResult {
+        try await checkRemoteWorkflow(.groupCreate(hostID), settled: { _ in true }) { id in
+            try await service.checkGroupCreate(hostID: hostID, clientCommandID: id)
+        }
+    }
+    func changeGroupRole(_ role: AnnexGroupRoleChange.Role, mode: AnnexGroupRoleChange.Mode, agentID: String, using read: CompanionGroupRoleRead) async throws -> CompanionGroupRoleResult {
+        try await submitRemoteWorkflow(.groupRole(read.target), settled: { $0.outcome.state == .settled && $0.outcome.applied != nil }) { id in
+            try await service.changeGroupRole(.init(operation: id, groupID: read.target.groupID, agentID: agentID, role: role, mode: mode, revision: read.view.revision), using: read)
+        }
+    }
+    func checkGroupRole(_ target: CompanionGroupTarget) async throws -> CompanionGroupRoleResult {
+        try await checkRemoteWorkflow(.groupRole(target), settled: { $0.outcome.state == .settled && $0.outcome.applied != nil }) { id in
+            try await service.checkGroupRole(target, operation: id)
+        }
+    }
+
+    private func submitRemoteWorkflow<Result>(_ scope: CompanionRemoteWorkflow, settled: (Result) -> Bool,
+                                              operation: @MainActor (String) async throws -> Result) async throws -> Result {
+        guard pendingRemoteWorkflows[scope] == nil, remoteWorkflowOwners[scope] == nil else {
+            throw CompanionServiceError.uncertain("Check the original request before saving another one.")
+        }
+        guard !isShutDown, let host = hosts.first(where: { $0.id == scope.hostID }), host.connection.canOperate,
+              let epoch = host.controlEpoch else { throw CompanionServiceError.unavailable("Reconnect to the paired computer before saving.") }
+        let pending = PendingRemoteWorkflow(commandID: UUID().uuidString.lowercased(), epoch: epoch)
+        pendingRemoteWorkflows[scope] = pending
+        return try await runRemoteWorkflow(scope, pending: pending, settled: settled, operation: operation)
+    }
+
+    private func checkRemoteWorkflow<Result>(_ scope: CompanionRemoteWorkflow, settled: (Result) -> Bool,
+                                             operation: @MainActor (String) async throws -> Result) async throws -> Result {
+        guard !isShutDown, remoteWorkflowOwners[scope] == nil, let pending = pendingRemoteWorkflows[scope],
+              let host = hosts.first(where: { $0.id == scope.hostID }), host.connection.canOperate,
+              host.controlEpoch == pending.epoch else {
+            throw CompanionServiceError.uncertain("Reconnect to the original computer to check this request. If it restarted, review the result there.")
+        }
+        return try await runRemoteWorkflow(scope, pending: pending, settled: settled, operation: operation)
+    }
+
+    private func runRemoteWorkflow<Result>(_ scope: CompanionRemoteWorkflow, pending: PendingRemoteWorkflow, settled: (Result) -> Bool,
+                                           operation: @MainActor (String) async throws -> Result) async throws -> Result {
+        let owner = UUID()
+        remoteWorkflowOwners[scope] = owner
+        defer { if remoteWorkflowOwners[scope] == owner { remoteWorkflowOwners[scope] = nil } }
+        do {
+            let result = try await operation(pending.commandID)
+            guard !isShutDown, pendingRemoteWorkflows[scope]?.commandID == pending.commandID,
+                  hosts.first(where: { $0.id == scope.hostID })?.controlEpoch == pending.epoch else {
+                throw CompanionServiceError.uncertain("The original computer changed while checking this request. Review its result there.")
+            }
+            if settled(result) { pendingRemoteWorkflows[scope] = nil }
+            return result
+        } catch {
+            if case CompanionServiceError.uncertain = error { /* Preserve only the original GET recovery intent. */ }
+            else if pendingRemoteWorkflows[scope]?.commandID == pending.commandID { pendingRemoteWorkflows[scope] = nil }
+            throw error
+        }
+    }
+
     func hasPendingExecutionPolicyUpdate(_ target: CompanionTarget) -> Bool { pendingPolicyUpdates[target] != nil }
 
     func checkExecutionPolicyUpdate(_ target: CompanionTarget) async throws -> CompanionAgentSettings {
         guard let pending = pendingPolicyUpdates[target], canEditSettings(target),
               host(for: target)?.connection.canOperate == true else {
-            throw CompanionServiceError.uncertain("Reconnect to the original desktop to check this policy request.")
+            throw CompanionServiceError.uncertain("Reconnect to the original computer to check this policy request.")
         }
         guard host(for: target)?.controlEpoch == pending.epoch else {
-            throw CompanionServiceError.rejected("The original desktop restarted. Check its policy there before making a fresh edit.")
+            throw CompanionServiceError.rejected("The original computer restarted. Check its policy there before making a fresh edit.")
         }
         let reservation = try reserveSettingsMutation(target)
         defer { releaseSettingsMutation(reservation) }
@@ -1614,7 +1896,7 @@ import Observation
     /// Turns a desktop's Dispatcher on or off. Its row appears or goes when the desktop's snapshot follows.
     func setDispatcher(enabled: Bool, hostID: String) async {
         guard let host = hosts.first(where: { $0.id == hostID }), let dispatcher = host.dispatcher, !dispatcherSwitching.contains(hostID) else { return }
-        guard host.connection.canOperate else { dispatcherErrors[hostID] = "Reconnect to your desktop to change the Dispatcher."; return }
+        guard host.connection.canOperate else { dispatcherErrors[hostID] = "Reconnect to your computer to change the Dispatcher."; return }
         if enabled, let blocker = dispatcher.turnOnBlocker { dispatcherErrors[hostID] = blocker; return }
         dispatcherSwitching.insert(hostID)
         dispatcherErrors[hostID] = nil
@@ -1677,13 +1959,13 @@ import Observation
 
     func dispatcherRecovery(for target: CompanionTarget) -> CompanionDispatcherRecovery? {
         guard !isShutDown, let host = host(for: target), host.isDispatcher(target), let agent = agent(for: target) else { return nil }
-        let ready = canOperate(target) && host.dispatcher?.enabled == true && host.dispatcher?.mcpOff == nil
+        let ready = canOperate(target) && host.dispatcher?.enabled == true
             && !pendingCommands.contains(target) && !dispatcherResetting.contains(host.id)
             && !dispatcherRecoveryPreparing.contains(target)
         let reason: String?
         if dispatcherRecoveryUnknown.contains(target) { reason = CompanionDispatcherRecovery.unknownReset }
         else if !host.connection.canOperate { reason = "Reconnect to \(host.name) before controlling this chat." }
-        else if host.dispatcher?.enabled != true || host.dispatcher?.mcpOff != nil { reason = "This Dispatcher isn't available for chat recovery on \(host.name)." }
+        else if host.dispatcher?.enabled != true { reason = "This Dispatcher isn't available for chat recovery on \(host.name)." }
         else if !ready { reason = "Wait for the current action and conversation refresh to finish." }
         else { reason = nil }
         let hasSession = conversation(for: target).sessionID?.isEmpty == false && host.controlEpoch?.isEmpty == false
@@ -1751,7 +2033,7 @@ import Observation
     }
     private func canReadDispatcherSettings(hostID: String) -> Bool {
         guard let host = hosts.first(where: { $0.id == hostID }) else { return false }
-        return host.canEditDispatcherSettings && host.dispatcher?.enabled == true && host.dispatcher?.mcpOff == nil
+        return host.canEditDispatcherSettings && host.dispatcher?.enabled == true
     }
     /// The last settings the desktop sent, kept current by the service.
     func dispatcherSettings(hostID: String) -> CompanionDispatcherSettings? {
@@ -1789,7 +2071,7 @@ import Observation
             }
         }
         guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else {
-            throw CompanionServiceError.unavailable("Reconnect to your desktop to change the Dispatcher.")
+            throw CompanionServiceError.unavailable("Reconnect to your computer to change the Dispatcher.")
         }
     }
     private func reserveDispatcherSettingsMutation(_ hostID: String) throws -> SettingsMutationReservation? {
@@ -1819,7 +2101,7 @@ import Observation
             // A provider/recovery action may have taken ownership during this read.
             try requireDispatcherConnection(hostID)
             guard let prompt = CompanionDispatcherResetPrompt(reset, settings: settings, hostID: hostID) else {
-                dispatcherResetNotices[hostID] = "This desktop didn't offer a confirmation for \(reset.action). Try again."
+                dispatcherResetNotices[hostID] = "This computer didn't offer a confirmation for \(reset.action). Try again."
                 return
             }
             dispatcherResetPrompt = prompt
@@ -1880,7 +2162,7 @@ import Observation
                                 send: (String) async throws -> [CompanionFinishedRun], local: (inout CompanionFinishedRuns) -> Void) async {
         guard sharesFinished(project) else { local(&finishedRuns); return }
         guard hosts.first(where: { $0.id == project.hostID })?.connection.canOperate == true else {
-            finishedError = "Reconnect to your desktop to change its finished list."
+            finishedError = "Reconnect to your computer to change its finished list."
             return
         }
         finishedError = nil
@@ -1909,23 +2191,23 @@ import Observation
     func wake(_ target: CompanionTarget, message: String, choice: CompanionWakeChoice? = nil) async {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, host(for: target)?.connection.canOperate == true else { return }
-        drafts[target] = text
+        setDraft(text, for: target)
         if let choice { wakeMessageChoices[target] = choice }
         selection = target
         await load(target)
         if canSend(target) { await sendDraft(to: target, wakeChoice: choice ?? firstMessageChoice(for: target)) }
-        else if operationErrors[target] == nil { operationErrors[target] = "\(agent(for: target)?.name ?? "This agent") can't be woken from your phone. Your message is in its composer." }
+        else if operationErrors[target] == nil { operationErrors[target] = "\(agent(for: target)?.name ?? "This agent") can't be woken from your device. Your message is in its composer." }
     }
 
     func changes(for project: CompanionProjectTarget) async throws -> CompanionChanges {
         guard hosts.first(where: { $0.id == project.hostID })?.connection.canOperate == true else {
-            throw CompanionServiceError.unavailable("Reconnect to your desktop to see its changes.")
+            throw CompanionServiceError.unavailable("Reconnect to your computer to see its changes.")
         }
         return try await service.changes(for: project)
     }
     func diff(of file: CompanionChangedFile, in project: CompanionProjectTarget) async throws -> CompanionFileDiff {
         guard hosts.first(where: { $0.id == project.hostID })?.connection.canOperate == true else {
-            throw CompanionServiceError.unavailable("Reconnect to your desktop to see this file's changes.")
+            throw CompanionServiceError.unavailable("Reconnect to your computer to see this file's changes.")
         }
         return try await service.diff(of: file, in: project)
     }
@@ -2040,7 +2322,7 @@ import Observation
                                     send: (String) async throws -> CompanionProjectState) async {
         guard let current = sharedProjectState(project) else { return }
         guard host(for: .init(hostID: project.hostID, projectID: project.projectID, agentID: ""))?.connection.canOperate == true else {
-            projectStateError = "Reconnect to your desktop to change this project."
+            projectStateError = "Reconnect to your computer to change this project."
             return
         }
         projectStateError = nil
@@ -2075,7 +2357,7 @@ import Observation
                 }
                 conversations[target, default: .init()].items = items
             } else {
-                operationErrors[target] = "This message has already left the desktop queue. Refreshing its status."
+                operationErrors[target] = "This message has already left the computer queue. Refreshing its status."
                 await load(target, force: true)
             }
         } catch {
@@ -2107,6 +2389,12 @@ import Observation
 
     func apply(_ event: CompanionEvent) {
         guard !isShutDown else { return }
+        switch event {
+        case .textDelta(let target, let id, _, _): textOnlyConversationUpdate = (target, .delta(id))
+        case .streamFinished(let target, let id, _): textOnlyConversationUpdate = (target, .finished(id))
+        default: break
+        }
+        defer { textOnlyConversationUpdate = nil }
         AnnexTelemetry.shared.measurePerformance(.storeApply) {
             let assistant: (CompanionTarget, String)? = switch event {
             case .upsert(let target, .message(let message), _) where message.role == .assistant: (target, message.id)
@@ -2118,8 +2406,14 @@ import Observation
             default: nil
             }
             let previousRevision = (assistant ?? tool).flatMap { conversations[$0.0]?.itemsRevision }
+            let statToolChange: CompanionTarget? = {
+                guard case .upsert(let target, .tool(let incoming), _) = event,
+                      Self.fileStatToolsChanged(conversation(for: target).items, [.tool(incoming)]) else { return nil }
+                return target
+            }()
             let selectedHostBefore: CompanionHost?? = if case .hosts = event { .some(selection.flatMap(host(for:))) } else { nil }
             applyEvent(event)
+            if let target = statToolChange { advanceFileStats(for: target) }
             if case .some(let before) = selectedHostBefore, let after = selection.flatMap(host(for:)),
                (after.canReadHistory && before?.canReadHistory != true) || (after.connection.canOperate && before?.connection.canOperate != true) {
                 reloadSelectionIfStale()
@@ -2171,6 +2465,9 @@ import Observation
                     grantAnswerAttempts = grantAnswerAttempts.filter { !$0.key.hasPrefix(prefix) }
                     grantRequestErrors = grantRequestErrors.filter { !$0.key.hasPrefix(prefix) }
                     appUpdateErrors[host.id] = nil
+                    // A new epoch resolves the retired stop through its current catalog.
+                    retiredSleepConfirmations.formUnion(confirmedSleepCommands.keys.filter { $0.hostID == host.id })
+                    confirmedSleepCommands = confirmedSleepCommands.filter { $0.key.hostID != host.id }
                 }
                 let previous = hosts.first { $0.id == host.id }
                 if previous?.controlEpoch != host.controlEpoch || !host.canCheckAppUpdate {
@@ -2218,10 +2515,16 @@ import Observation
             for target in sleepRequests {
                 guard confirmedSleepCommands[target] == nil else { continue }
                 guard let host = host(for: target), host.connection.canOperate else { continue }
-                let confirmed: Bool
-                if isDispatcher(target), let off = host.dispatcher?.mcpOff { confirmed = !off.running }
-                else { confirmed = agent(for: target)?.isSleepingOnDesktop == true }
-                if confirmed { sleepRequests.remove(target); operationErrors[target] = nil }
+                let sleeping: Bool?
+                sleeping = agent(for: target)?.isSleepingOnDesktop
+                if sleeping == true {
+                    sleepRequests.remove(target); operationErrors[target] = nil
+                    retiredSleepConfirmations.remove(target)
+                } else if sleeping == false, host.controlEpoch?.isEmpty == false,
+                          retiredSleepConfirmations.remove(target) != nil {
+                    sleepRequests.remove(target)
+                    operationErrors[target] = "Sleep didn't complete; check the computer."
+                }
             }
             var runs = finishedRuns
             if runs.observe(hosts, now: Date()) { finishedRuns = runs }
@@ -2251,7 +2554,10 @@ import Observation
                 }
                 return item
             }
+            let previousItems = conversation(for: target).items
             conversations[target, default: .init()].items = merged + local
+            reconcileFileStatsAfterHistory(previousItems, target: target,
+                replacement: replacesTimeline || Self.replacesFileStatContent(previousItems, with: merged + local))
             refreshHomeDecisionItems(merged + local, for: target)
             conversations[target, default: .init()].historyRevision = UUID()
             conversations[target, default: .init()].lastSequence = sequence
@@ -2271,26 +2577,18 @@ import Observation
             }
         case .upsert(let target, let item, let sequence):
             guard accept(sequence, for: target) else { return }
+            let replacedMessage: Bool
+            if case .message = item {
+                replacedMessage = Self.replacesFileStatContent(conversation(for: target).items.filter { $0.id == item.id }, with: [item])
+            } else { replacedMessage = false }
             upsert(item, target: target)
+            if replacedMessage { advanceFileStats(for: target) }
         case .textDelta(let target, let messageID, let text, let sequence):
             guard accept(sequence, for: target) else { return }
-            var items = conversation(for: target).items
-            if let index = items.firstIndex(where: { $0.id == "message:\(messageID)" }), case .message(var message) = items[index] {
-                message.text += text
-                message.isStreaming = true
-                items[index] = .message(message)
-            } else {
-                items.append(.message(.init(id: messageID, role: .assistant, text: text, isStreaming: true)))
-            }
-            conversations[target, default: .init()].items = items
+            conversations[target, default: .init()].appendTextDelta(messageID: messageID, text: text)
         case .streamFinished(let target, let messageID, let sequence):
             guard accept(sequence, for: target) else { return }
-            var items = conversation(for: target).items
-            if let index = items.firstIndex(where: { $0.id == "message:\(messageID)" }), case .message(var message) = items[index] {
-                message.isStreaming = false
-                items[index] = .message(message)
-                conversations[target, default: .init()].items = items
-            }
+            conversations[target]?.finishStream(messageID: messageID)
         }
     }
 
@@ -2337,6 +2635,8 @@ import Observation
         var gone: Set<CompanionTarget> = []
         if !removedHosts.isEmpty {
             pendingPolicyUpdates = pendingPolicyUpdates.filter { !removedHosts.contains($0.key.hostID) }
+            pendingRemoteWorkflows = pendingRemoteWorkflows.filter { !removedHosts.contains($0.key.hostID) }
+            remoteWorkflowOwners = remoteWorkflowOwners.filter { !removedHosts.contains($0.key.hostID) }
             gone.formUnion(conversations.keys.filter { removedHosts.contains($0.hostID) })
             gone.formUnion(pendingCommands.filter { removedHosts.contains($0.hostID) })
             gone.formUnion(settingsRevisions.keys.filter { removedHosts.contains($0.hostID) })
@@ -2346,8 +2646,7 @@ import Observation
             let listed = Set(current.allAgents.map(\.id))
             for agent in previous.allAgents where !listed.contains(agent.id) {
                 if previous.isDispatcher(agent.id) {
-                    if current.dispatcher?.mcpOff != nil { continue }
-                    if current.dispatcher?.enabled == false || current.dispatcher?.flagOn == false ||
+                    if current.dispatcher?.enabled == false ||
                         current.dispatcher?.liveAgent != nil || (current.dispatcher == nil && current.hasLoadedCatalog) {
                         gone.insert(agent.id)
                     }
@@ -2364,7 +2663,7 @@ import Observation
             if homeDecisionItems[target] != nil { homeDecisionItems[target] = nil }
             sleepRequests.remove(target); sleepRefreshes.remove(target)
             confirmedSleepCommands[target] = nil
-            providerFlows[target] = nil
+            retiredSleepConfirmations.remove(target)
             // A reconnect/catalog omission cannot erase an unresolved v2 action.
             if providerV2Flows[target]?.blocksMutations != true { providerV2Flows[target] = nil }
             settingsRevisions[target] = nil
@@ -2422,9 +2721,7 @@ import Observation
         // Assistant text cannot reconcile optimistic user sends or carry phone-local images. Mutate in place,
         // avoiding a full-array copy and scans of unrelated history for every chunk.
         if case .message(let message) = incoming, message.role == .assistant {
-            if let index = conversations[target]?.items.lastIndex(where: { $0.id == incoming.id }) {
-                conversations[target]?.items[index] = incoming
-            } else { conversations[target, default: .init()].items.append(incoming) }
+            conversations[target, default: .init()].upsertAssistant(message)
             return
         }
         var items = conversation(for: target).items

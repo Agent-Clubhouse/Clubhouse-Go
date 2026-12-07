@@ -17,7 +17,7 @@ struct CompanionProjectInfoSheet: View {
                             LabeledContent("Project", value: entry.project.name)
                             if entry.isLinked {
                                 let count = Set(entry.members.map { $0.host.id }).count
-                                Text("\(count) linked desktop\(count == 1 ? "" : "s")")
+                                Text("\(count) linked computer\(count == 1 ? "" : "s")")
                                     .foregroundStyle(Color(palette.secondaryLabel))
                             }
                         }
@@ -25,24 +25,20 @@ struct CompanionProjectInfoSheet: View {
                         ForEach(entry.members) { member in
                             CompanionProjectInfoMemberSection(store: store, member: member, title: entry.label(for: member))
                         }
-                        Section {} footer: { Text("Change these project settings on your desktop.") }
+                        Section {} footer: { Text("Change these project settings on your computer.") }
                     }
                     .companionListStyle()
                 } else {
                     ContentUnavailableView("Project unavailable", systemImage: "folder",
-                                           description: Text("This project is no longer in the desktop catalog."))
+                                           description: Text("This project is no longer in the computer catalog."))
                 }
             }
             .navigationTitle("Project info")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done", systemImage: "xmark") {
-                        AnnexTelemetry.shared.recordAction(screen: .projectInfo, control: .done)
-                        dismiss()
-                    }.companionToolbarClose()
-                }
-            }
+            .companionSheetChrome(kind: .readOnly, size: .compact, onDismiss: {
+                AnnexTelemetry.shared.recordAction(screen: .projectInfo, control: .done)
+                dismiss()
+            })
         }
         .accessibilityIdentifier("project-info-sheet")
     }
@@ -132,11 +128,11 @@ struct CompanionProjectInfoRows: View {
                 Text(error).foregroundStyle(Color(palette.warning))
                 Button("Try again", action: retry)
             } else if !member.host.connection.canOperate {
-                Text("Connect to this desktop to read its project defaults.").foregroundStyle(Color(palette.secondaryLabel))
+                Text("Connect to this computer to read its project defaults.").foregroundStyle(Color(palette.secondaryLabel))
             } else if !member.host.canCreateDurable {
-                Text("This desktop doesn't offer project defaults to the phone.").foregroundStyle(Color(palette.secondaryLabel))
+                Text("This computer doesn't offer project defaults to the device.").foregroundStyle(Color(palette.secondaryLabel))
             } else if (member.project.path?.isEmpty ?? true), defaults?.access == nil, defaults?.mcpServers == nil {
-                Text("No project details were supplied by this desktop.").foregroundStyle(Color(palette.secondaryLabel))
+                Text("No project details were supplied by this computer.").foregroundStyle(Color(palette.secondaryLabel))
             }
         }
         .listRowBackground(CompanionCardBackground())

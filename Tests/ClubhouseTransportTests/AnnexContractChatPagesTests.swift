@@ -79,23 +79,24 @@ import Testing
         let source = try JSONDecoder().decode(AnnexJSON.self, from: Data(contentsOf: root.appendingPathComponent("SOURCE.json")))
         let syncedSource = try AnnexContract.json("SOURCE.json")
         #expect(source["commit"]?.string == "8bd00f0cf2f40d75af153c49b8e4485726eaeee9")
-        #expect(syncedSource["commit"]?.string == "e96e643d9cb66cf656215793f16cf776f9735cca")
+        #expect(syncedSource["commit"]?.string == "3d00d9edfef89e709eadb9aa3f1a0583b05fffa6")
         guard case .object(let hashes)? = source["files"] else {
             Issue.record("Missing icon fixture hashes")
             return
         }
         #expect(hashes.count == 6)
         for (file, hash) in hashes {
-            let pinned = try Data(contentsOf: root.appendingPathComponent(file))
             let synced = try AnnexContract.data(file)
-            #expect(SHA256.hash(data: pinned).map { String(format: "%02x", $0) }.joined() == hash.string)
             if file == "capabilities.json" {
+                let pinned = try Data(contentsOf: root.appendingPathComponent(file))
+                #expect(SHA256.hash(data: pinned).map { String(format: "%02x", $0) }.joined() == hash.string)
                 let old = try JSONDecoder().decode(AnnexJSON.self, from: pinned)
                 let current = try JSONDecoder().decode(AnnexJSON.self, from: synced)
                 let icons = try #require(old["response"]?["body"]?["iconRefs"])
                 #expect(current["response"]?["body"]?["iconRefs"] == icons)
             } else {
-                #expect(synced == pinned, "\(file) changed from the pinned icon contract")
+                #expect(SHA256.hash(data: synced).map { String(format: "%02x", $0) }.joined() == hash.string,
+                        "\(file) must retain the independently pinned bytes without a second copy")
             }
         }
     }

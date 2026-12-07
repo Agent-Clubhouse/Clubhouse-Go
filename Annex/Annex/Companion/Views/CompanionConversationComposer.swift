@@ -23,6 +23,7 @@ struct CompanionConversationComposer: View {
     let agent: CompanionAgent
     let memory: CompanionComposerMemory
     let focusRequests: Int
+    var isPrewarming = false
     @FocusState private var composerFocused: Bool
     @State private var composerSelection: TextSelection?
     /// A restored String.Index is meaningful only in the exact draft that produced it.
@@ -30,6 +31,7 @@ struct CompanionConversationComposer: View {
     @State private var selectionRestoration: CompanionComposerPasteHook.SelectionRestoration?
     @State private var slashHighlight = 0
     @State private var slashDismissedAt: Int?
+    @State private var slashTokenCache = CompanionSlashTokenCache()
     @Binding var confirmCancel: Bool
     let dismissals: Int
     @State private var showRefreshing = false
@@ -44,6 +46,13 @@ struct CompanionConversationComposer: View {
     @State private var modelSettingsIdentity: [String]?
     @State private var modelSettingsScopeGeneration = UUID()
     @State private var modelSettingsReadGeneration = UUID()
+    @State private var behavior: CompanionDispatcherSettings.Behavior?
+    @State private var behaviorScope: [String]?
+    @State private var behaviorGeneration = UUID()
+    @State private var behaviorLoading = false
+    @State private var behaviorSaving = false
+    @State private var behaviorError: String?
+    @State private var behaviorRetry = 0
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControlEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -58,7 +67,7 @@ struct CompanionConversationComposer: View {
     @ScaledMetric(relativeTo: .body) private var composerLineHeight: CGFloat = 24
 
     private var target: CompanionTarget { agent.id }
-    private var conversation: CompanionConversation { store.conversation(for: target) }
+    private var conversation: CompanionConversationChrome { store.conversationChrome(for: target) }
     private var connection: CompanionConnection { store.host(for: target)?.connection ?? .offline }
     private var isAsleep: Bool { agent.capabilities.contains(.wake) && (agent.status == .sleeping || agent.status == .stopped) }
     private var attachmentLimits: CompanionAttachmentLimits? { store.attachmentLimits(for: target) }
@@ -68,13 +77,13 @@ struct CompanionConversationComposer: View {
     }
     private var sendEnabled: Bool { store.canSend(target) && hasMessage }
     private var draft: Binding<String> {
-        Binding(get: { store.drafts[target] ?? "" }, set: { store.drafts[target] = $0 })
+        Binding(get: { store.drafts[target] ?? "" }, set: { store.setDraft($0, for: target) })
     }
     /// Text edits, including undo/redo, always preserve their literal text. Return completion is an input action.
     private var composerText: Binding<String> {
         Binding(get: { draft.wrappedValue }, set: { text in
             // SwiftUI can invoke the setter twice with the same value for one native edit.
-            if text != draft.wrappedValue { CompanionChatPerformance.edit(target: target, messageCount: conversation.items.count) }
+            if text != draft.wrappedValue { CompanionChatPerformance.edit(target: target, messageCount: conversation.itemCount) }
             #if DEBUG
             if CompanionImagePaste.tracesPreviewTyping {
                 print("COMPOSER_BINDING length=\(text.utf16.count) focused=\(composerFocused)")
@@ -98,7 +107,13 @@ struct CompanionConversationComposer: View {
     }
 
     var body: some View {
-        composerLayout {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordChrome?(.composer, target)
+        #endif
+        let caretToken = caretSlashToken
+        let matches = slashMatches(for: composerFocused ? caretToken : nil)
+        let layout = composerLayout(showsSlashMenu: !matches.isEmpty)
+        layout {
             if isAsleep {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(agent.hasSession == false ? "\(agent.name) is sleeping. Start a new session, or send a message to start one."
@@ -108,8 +123,8 @@ struct CompanionConversationComposer: View {
                         get: { store.wakeMessageChoices[target] }, set: { store.wakeMessageChoices[target] = $0 }))
                         .disabled(store.pendingCommands.contains(target))
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { CompanionWakeButtons(store: store, target: target, onGlass: true) }
-                        VStack(alignment: .leading, spacing: 8) { CompanionWakeButtons(store: store, target: target, onGlass: true) }
+                        HStack(spacing: 8) { CompanionWakeButtons(store: store, target: target) }
+                        VStack(alignment: .leading, spacing: 8) { CompanionWakeButtons(store: store, target: target) }
                     }
                 }
                 .padding(12)
@@ -117,103 +132,104 @@ struct CompanionConversationComposer: View {
                 .accessibilityElement(children: .contain)
             }
             CompanionAttachmentStrip(store: store, target: target)
-            if !slashMatches.isEmpty {
-                CompanionSlashMenuView(commands: slashMatches, highlighted: min(slashHighlight, slashMatches.count - 1), pick: pickSlashCommand)
+            if !matches.isEmpty {
+                CompanionSlashMenuView(commands: matches, highlighted: min(slashHighlight, matches.count - 1), pick: pickSlashCommand)
                     .layoutValue(key: CompanionComposerFlexibleHeight.self, value: true)
             }
-            HStack(alignment: .bottom, spacing: 4) {
-                inputRowLayout {
-                    HStack(alignment: .bottom, spacing: 6) {
-                        // The theme's secondary label keeps the prompt at 4.5:1 on the composer card; the system placeholder
-                        // colour followed a light trait on the dark card (1.13:1).
-                        TextField(composerPlaceholder, text: composerText, selection: editingSelection,
-                                  prompt: Text(composerPlaceholder).foregroundStyle(Color(palette.secondaryLabel)), axis: .vertical)
-                            // Leave room for attachments and actions above a narrow keyboard. The native field
-                            // scrolls to the caret; every line remains in the draft at its normal text size.
-                            .lineLimit(1...(dynamicTypeSize.isAccessibilitySize ? (composerFocused ? 1 : 3) : 8))
-                            // Size to the text view's own line height. Otherwise one line is laid out ~1.7pt shorter
-                            // than its content (20.33 vs 22pt at Large), and the text bobs as it scrolls to the caret.
-                            // A grant footer instead offers a bounded height so Review and the actions stay visible.
-                            .fixedSize(horizontal: false, vertical: !fitsGrantFooter)
-                            .padding(.vertical, (compactHeight ? 6 : 12) - actionInsetFromEditor / 2).padding(.horizontal, 16)
-                            // The draft keeps the full text row as it grows; actions stay in their own row below.
-                            .frame(minHeight: composerRowHeight - actionInsetFromEditor)
-                            .focused($composerFocused)
-                            .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Steering message" : "Queued message") : "Message")
-                            .accessibilityHint("Runs on your desktop. With a hardware keyboard, Return sends, Shift Return inserts a new line, and Command Return also sends.")
-                            .accessibilityIdentifier("companion-composer")
-                            // Pasted or dropped images join the attachments; text pastes as usual. Added after the
-                            // accessibility modifiers so the hook doesn't appear as a second composer element.
-                            .background(composerInputHook.accessibilityHidden(true))
-                            .onKeyPress(keys: [.upArrow, .downArrow, .tab, .escape], phases: .down, action: slashKey)
+            inputRowLayout {
+                HStack(alignment: .bottom, spacing: 6) {
+                    // The theme's secondary label keeps the prompt at 4.5:1 on the composer card; the system placeholder
+                    // colour followed a light trait on the dark card (1.13:1).
+                    TextField(composerPlaceholder, text: composerText, selection: editingSelection,
+                              prompt: Text(composerPlaceholder).foregroundStyle(Color(palette.secondaryLabel)), axis: .vertical)
+                        // Leave room for attachments and actions above a narrow keyboard. The native field
+                        // scrolls to the caret; every line remains in the draft at its normal text size.
+                        .lineLimit(1...(dynamicTypeSize.isAccessibilitySize ? (composerFocused ? 1 : 3) : 8))
+                        // Size to the text view's own line height. Otherwise one line is laid out ~1.7pt shorter
+                        // than its content (20.33 vs 22pt at Large), and the text bobs as it scrolls to the caret.
+                        // A grant footer instead offers a bounded height so Review and the actions stay visible.
+                        .fixedSize(horizontal: false, vertical: !fitsGrantFooter)
+                        .padding(.vertical, (compactHeight ? 6 : 12) - actionInsetFromEditor / 2).padding(.horizontal, 16)
+                        // The draft keeps the full text row as it grows; actions stay in their own row below.
+                        .frame(minHeight: composerRowHeight - actionInsetFromEditor)
+                        .focused($composerFocused)
+                        .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Steering message" : "Queued message") : "Message")
+                        .accessibilityHint("Runs on your computer. With a hardware keyboard, Return sends, Shift Return inserts a new line, and Command Return also sends.")
+                        .accessibilityIdentifier("companion-composer")
+                        // Pasted or dropped images join the attachments; text pastes as usual. Added after the
+                        // accessibility modifiers so the hook doesn't appear as a second composer element.
+                        .background(composerInputHook.accessibilityHidden(true))
+                        .onKeyPress(keys: [.upArrow, .downArrow, .tab, .escape], phases: .down, action: slashKey)
+                }
+                .frame(maxWidth: .infinity)
+                HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 2 : 6) {
+                    if let limits = attachmentLimits {
+                        // Small, left-justified inside the full-width composer card, below the text row
+                        // so typed text, placeholder, and multi-line wrapping never overlap or crowd it.
+                        CompanionAttachButton(store: store, target: target, limits: limits)
+                            .frame(height: actionRowHeight)
                     }
-                    .frame(maxWidth: .infinity)
-                    HStack(alignment: .bottom, spacing: 6) {
-                        chatControls.frame(height: actionRowHeight)
-                        if let limits = attachmentLimits {
-                            CompanionAttachButton(store: store, target: target, limits: limits).frame(height: actionRowHeight)
-                        }
-                        Spacer(minLength: 0)
-                        HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 0 : 6) {
-                            if agent.status == .working {
-                                // Interrupt remains a separate confirmed action beside Send, never a replacement for it.
-                                Button { confirmCancel = true } label: {
-                                    Image(systemName: "stop.fill").font(.system(size: 18, weight: .semibold))
-                                }
-                                .buttonStyle(CompanionComposerActionButtonStyle(isInterrupt: true))
-                                .frame(minWidth: 44, maxWidth: dynamicTypeSize.isAccessibilitySize ? 44 : nil, minHeight: 44)
-                                .contentShape(.circle)
-                                .disabled(!store.canOperate(target) || !agent.capabilities.contains(.cancel) || store.pendingCommands.contains(target))
-                                .accessibilityLabel("Interrupt")
-                                .accessibilityHint("Asks before interrupting the current turn. Keeps your draft.")
-                                .accessibilityIdentifier("companion-interrupt")
-                                .frame(height: actionRowHeight)
+                    chatControls.frame(height: actionRowHeight)
+                    Spacer(minLength: 0)
+                    HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 0 : 6) {
+                        if agent.status == .working {
+                            // Interrupt remains a separate confirmed action beside Send, never a replacement for it.
+                            Button { confirmCancel = true } label: {
+                                Image(systemName: "stop.fill").font(.system(size: 18, weight: .semibold))
                             }
-                            Button(action: sendMessage) {
-                                Image(systemName: agent.status == .working ? "arrow.turn.up.right" : "arrow.up")
-                                    .font(.system(size: 20, weight: .bold))
-                                    .frame(width: 30, height: 30)
-                            }
-                            .buttonStyle(CompanionComposerActionButtonStyle())
-                            // Keep Send's 44pt circle and shared row inset at every text size.
-                            .frame(width: 44, height: 44)
+                            .buttonStyle(CompanionComposerActionButtonStyle(isInterrupt: true))
+                            .frame(minWidth: 44, maxWidth: dynamicTypeSize.isAccessibilitySize ? 44 : nil, minHeight: 44)
                             .contentShape(.circle)
-                            .disabled(!sendEnabled)
-                            .keyboardShortcut(.return, modifiers: .command)
-                            .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Send steering message" : "Queue message") : "Send message")
-                            .accessibilityHint(conversation.isLoading ? "Refreshing the conversation. You can send in a moment." : sendOutcomeHint)
-                            .accessibilityIdentifier("companion-send")
+                            .disabled(!store.canOperate(target) || !agent.capabilities.contains(.cancel) || store.pendingCommands.contains(target))
+                            .accessibilityLabel("Interrupt")
+                            .accessibilityHint("Asks before interrupting the current turn. Keeps your draft.")
+                            .accessibilityIdentifier("companion-interrupt")
                             .frame(height: actionRowHeight)
                         }
-                        keyboardDismissButton
+                        Button(action: sendMessage) {
+                            Image(systemName: agent.status == .working ? "arrow.turn.up.right" : "arrow.up")
+                                .font(.system(size: 20, weight: .bold))
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(CompanionComposerActionButtonStyle())
+                        // Keep Send's 44pt circle and shared row inset at every text size.
+                        .frame(width: 44, height: 44)
+                        .contentShape(.circle)
+                        .disabled(!sendEnabled)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Send steering message" : "Queue message") : "Send message")
+                        .accessibilityHint(conversation.isLoading ? "Refreshing the conversation. You can send in a moment." : sendOutcomeHint)
+                        .accessibilityIdentifier("companion-send")
+                        .frame(height: actionRowHeight)
                     }
-                    // Equal insets for Options and Send; keep glass away from the card's
-                    // bottom corners even when accessibility text uses the compact row.
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, actionBottomInset)
+                    keyboardDismissButton
                 }
-                // One native lens for the draft and actions. Its palette-owned appearance keeps
-                // the field and keyboard dark with a dark theme, without layering glass controls.
-                .companionFloatingSurface()
-                #if DEBUG
-                // The native editor/region AX frames omit padding. Expose the actual glass-card
-                // bounds only to UI tests so edge clearance is measured, not inferred from text.
-                .background {
-                    if ProcessInfo.processInfo.arguments.contains("--ui-testing-fast") {
-                        Color.clear
-                            .allowsHitTesting(false)
-                            .accessibilityElement()
-                            .accessibilityLabel("Composer card bounds")
-                            .accessibilityValue(compactHeight && !dynamicTypeSize.isAccessibilitySize ? "Compact" : "Regular")
-                            .accessibilityIdentifier("companion-composer-card-bounds")
-                    }
+                // Equal insets for leading action and Send; keep glass away from the card's
+                // bottom corners even when accessibility text uses the compact row.
+                .padding(.horizontal, 6)
+                .padding(.bottom, actionBottomInset)
+            }
+            // One native lens for the draft and actions. Its palette-owned appearance keeps
+            // the field and keyboard dark with a dark theme, without layering glass controls.
+            .companionFloatingSurface()
+            #if DEBUG
+            // The native editor/region AX frames omit padding. Expose the actual glass-card
+            // bounds only to UI tests so edge clearance is measured, not inferred from text.
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing-fast") {
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .accessibilityElement()
+                        .accessibilityLabel("Composer card bounds")
+                        .accessibilityValue(compactHeight && !dynamicTypeSize.isAccessibilitySize ? "Compact" : "Regular")
+                        .accessibilityIdentifier("companion-composer-card-bounds")
                 }
-                #endif
-                // Images dragged in on iPad join the attachments like pasted ones.
-                .onDrop(of: CompanionPastedImages.acceptedTypes, isTargeted: nil) { providers in
-                    Task { _ = await pasteImages(providers) }
-                    return true
-                }
+            }
+            #endif
+            // Images dragged in on iPad join the attachments like pasted ones.
+            .onDrop(of: CompanionPastedImages.acceptedTypes, isTargeted: nil) { providers in
+                Task { _ = await pasteImages(providers) }
+                return true
             }
             composerCaption
         }
@@ -252,6 +268,7 @@ struct CompanionConversationComposer: View {
             memory.selectionDraft = nil
         }
         .onDisappear {
+            store.flushDrafts()
             #if DEBUG
             CompanionComposerFocusProbe.record?(.disappeared, target, composerFocused)
             #endif
@@ -295,10 +312,10 @@ struct CompanionConversationComposer: View {
             }
             composerFocused = false
         }
-        .onChange(of: caretSlashToken?.start) { _, start in if start != slashDismissedAt { slashDismissedAt = nil } }
-        .onChange(of: slashMatches.map(\.name)) { slashHighlight = 0 }
+        .onChange(of: caretToken?.start) { _, start in if start != slashDismissedAt { slashDismissedAt = nil } }
+        .onChange(of: matches.map(\.name)) { slashHighlight = 0 }
         .onChange(of: draft.wrappedValue) { selectionRestoration = nil }
-        .onChange(of: restoredSelectionDraft == nil ? nil : Array(draft.wrappedValue.utf8)) { _, _ in
+        .onChange(of: restoredSelectionDraft == nil ? nil : CompanionComposerText(text: draft.wrappedValue)) { _, _ in
             guard let restoredSelectionDraft, !restoredSelectionDraft.utf8.elementsEqual(draft.wrappedValue.utf8) else { return }
             composerSelection = TextSelection(insertionPoint: draft.wrappedValue.endIndex)
             self.restoredSelectionDraft = nil
@@ -309,7 +326,7 @@ struct CompanionConversationComposer: View {
             guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
             showRefreshing = true
         }
-        .layoutValue(key: CompanionComposerFlexibleHeight.self, value: !slashMatches.isEmpty || fitsGrantFooter)
+        .layoutValue(key: CompanionComposerFlexibleHeight.self, value: !matches.isEmpty || fitsGrantFooter)
     }
 
     /// Keep the full-width draft above one action row at every text size and focus state.
@@ -319,8 +336,8 @@ struct CompanionConversationComposer: View {
         AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
     }
 
-    private var composerLayout: AnyLayout {
-        slashMatches.isEmpty
+    private func composerLayout(showsSlashMenu: Bool) -> AnyLayout {
+        !showsSlashMenu
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: compactHeight ? 8 : 10))
             : AnyLayout(CompanionComposerLayout(spacing: compactHeight ? 8 : 10))
     }
@@ -349,9 +366,14 @@ struct CompanionConversationComposer: View {
         }
     }
 
+    private var showsDispatcherBehaviorControl: Bool {
+        dispatcherBehaviorScope != nil
+            && (store.canEditDispatcherSettings(hostID: target.hostID) || displayedBehavior != nil || behaviorLoading || behaviorError != nil)
+    }
+
     /// Keep configuration collapsed while reading as well as editing, independent of the running turn.
     @ViewBuilder private var chatControls: some View {
-        if agent.chatControls != nil || isAsleep {
+        if store.isDispatcher(target) ? showsDispatcherBehaviorControl : (agent.chatControls != nil || isAsleep) {
             let hasCurrentSettings = loadedModelSettingsKey == modelSettingsKey
             let receipt = modelSettingsIdentity == modelSettingsIdentityKey ? contextReceipt : nil
             let settings = receipt ?? (hasCurrentSettings ? modelSettings : nil)
@@ -359,6 +381,11 @@ struct CompanionConversationComposer: View {
                 enabled: store.canChangeChatControls(target) && !isAsleep && !savingContext,
                 setLevel: { level in Task { await store.setLevel(level, target: target) } },
                 setModel: { model, effort in Task { await store.setModel(model, effort: effort, target: target) } },
+                controlTarget: target, isDispatcher: store.isDispatcher(target),
+                dispatcherBehavior: displayedBehavior, canSetBehavior: canSetBehavior,
+                behaviorLoading: behaviorLoading, behaviorError: behaviorScope == dispatcherBehaviorScope ? behaviorError : nil,
+                setBehavior: { value in Task { await saveBehavior(value) } },
+                retryBehavior: { behaviorRetry += 1 },
                 compact: true, availableHeight: permissionMenuAvailableHeight,
                 keyboardVisible: permissionMenuKeyboardVisible, requestLevel: { pendingLevel = $0 },
                 modelDifference: agent.modelDifference(from: settings),
@@ -374,9 +401,16 @@ struct CompanionConversationComposer: View {
                 contextError: contextSaveError ?? (hasCurrentSettings ? savedModelError : nil),
                 setContext: { value in Task { await saveContext(value) } })
                 .equatable()
-                .task(id: modelSettingsKey) { await loadModelSettings() }
+                .task(id: isPrewarming ? nil : modelSettingsKey) { if !isPrewarming { await loadModelSettings() } }
+                .task(id: isPrewarming ? nil : behaviorReadKey) { if !isPrewarming { await loadBehavior() } }
                 #if DEBUG
                 .background {
+                    if CompanionComposerInputFixture.enabled {
+                        Color.clear.allowsHitTesting(false).accessibilityElement()
+                            .accessibilityLabel("Sample input command evidence")
+                            .accessibilityValue("refresh failures: \(CompanionComposerInputFixture.refreshFailures); \(CompanionComposerInputFixture.commandJSON)")
+                            .accessibilityIdentifier("companion-input-command-evidence")
+                    }
                     if CompanionChatContextFixture.enabled {
                         Color.clear.allowsHitTesting(false).accessibilityElement()
                             .accessibilityLabel("Sample context command evidence")
@@ -388,10 +422,90 @@ struct CompanionConversationComposer: View {
         }
     }
 
+    private var dispatcherBehaviorScope: [String]? {
+        guard store.isDispatcher(target), let host = store.host(for: target),
+              host.dispatcher?.agent?.id == target else { return nil }
+        return [target.hostID, target.projectID, target.agentID, host.controlEpoch ?? "", host.connection.label,
+                String(store.canEditDispatcherSettings(hostID: target.hostID))]
+    }
+
+    private struct BehaviorReadKey: Equatable {
+        var scope: [String]?
+        var cached: CompanionDispatcherSettings.Behavior?
+        var retry: Int
+    }
+    private var behaviorReadKey: BehaviorReadKey {
+        .init(scope: dispatcherBehaviorScope, cached: store.dispatcherSettings(hostID: target.hostID)?.behavior, retry: behaviorRetry)
+    }
+    private var displayedBehavior: CompanionDispatcherSettings.Behavior? {
+        guard dispatcherBehaviorScope != nil else { return nil }
+        return behaviorScope == dispatcherBehaviorScope ? behavior : store.dispatcherSettings(hostID: target.hostID)?.behavior
+    }
+    private var canSetBehavior: Bool {
+        dispatcherBehaviorScope != nil && connection.canOperate && store.canEditDispatcherSettings(hostID: target.hostID)
+            && displayedBehavior?.editable == true && !behaviorLoading && !behaviorSaving && !store.pendingCommands.contains(target)
+    }
+
+    private func loadBehavior() async {
+        let scope = dispatcherBehaviorScope
+        if behaviorScope != scope {
+            behaviorScope = scope
+            behaviorGeneration = UUID()
+            behavior = scope == nil ? nil : store.dispatcherSettings(hostID: target.hostID)?.behavior
+            behaviorError = nil
+            behaviorLoading = false
+            behaviorSaving = false
+        }
+        guard scope != nil, !behaviorSaving, connection.canOperate,
+              store.canEditDispatcherSettings(hostID: target.hostID) else { return }
+        let generation = UUID()
+        behaviorGeneration = generation
+        behaviorLoading = true
+        defer { if behaviorGeneration == generation { behaviorLoading = false } }
+        do {
+            let settings = try await store.loadDispatcherSettings(hostID: target.hostID)
+            guard !Task.isCancelled, dispatcherBehaviorScope == scope, behaviorGeneration == generation,
+                  settings.agentID == target.agentID else { return }
+            behavior = settings.behavior
+            behaviorError = nil
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled, dispatcherBehaviorScope == scope, behaviorGeneration == generation else { return }
+            // Never replace a confirmed value with a failed refresh's error.
+            if behavior == nil { behaviorError = error.localizedDescription }
+        }
+    }
+
+    private func saveBehavior(_ value: String) async {
+        guard canSetBehavior, let current = displayedBehavior, current.value != value,
+              current.choices.contains(where: { $0.id == value }), let scope = dispatcherBehaviorScope else { return }
+        let generation = UUID()
+        behaviorGeneration = generation
+        behaviorSaving = true
+        behaviorError = nil
+        defer {
+            if behaviorGeneration == generation { behaviorSaving = false }
+        }
+        do {
+            let receipt = try await store.updateDispatcher(AnnexDispatcherUpdate(behavior: value), hostID: target.hostID)
+            guard dispatcherBehaviorScope == scope, behaviorGeneration == generation, receipt.agentID == target.agentID else { return }
+            behavior = receipt.behavior
+            behaviorScope = scope
+            behaviorSaving = false
+            // Reconcile later, retaining the authoritative receipt if this read fails.
+            behaviorRetry += 1
+        } catch {
+            guard dispatcherBehaviorScope == scope, behaviorGeneration == generation else { return }
+            behaviorError = error.localizedDescription
+        }
+    }
+
     private var canReadModelSettings: Bool {
+        // Dispatcher composer only exposes Behavior, not agent model/context controls.
+        guard !store.isDispatcher(target) else { return false }
         // Context belongs to the saved next-start settings, including while asleep and
         // before a live session has reported a model. This is a read, never a launch.
-        store.canEditSettings(target) && connection.canOperate
+        return store.canEditSettings(target) && connection.canOperate
     }
 
     private var modelSettingsIdentityKey: [String] {
@@ -558,22 +672,24 @@ struct CompanionConversationComposer: View {
     private var caretSlashToken: CompanionSlashToken? {
         guard let commands = agent.slashCommands, !commands.isEmpty else { return nil }
         let text = draft.wrappedValue
-        var caret = text.count
+        let caret: CompanionSlashTokenCache.Caret
         if case .selection(let range)? = composerSelection?.indices {
-            guard range.isEmpty, range.lowerBound <= text.endIndex, let index = String.Index(range.lowerBound, within: text) else { return nil }
-            caret = text.distance(from: text.startIndex, to: index)
-        } else if composerSelection != nil { return nil }
-        return CompanionSlashMenu.token(in: text, caret: caret)
+            caret = .selection(range)
+        } else { caret = composerSelection == nil ? .end : .unavailable }
+        return slashTokenCache.token(in: text, caret: caret)
     }
 
-    private var slashMatches: [CompanionSlashCommand] {
-        guard let token = slashToken, token.start != slashDismissedAt, let commands = agent.slashCommands else { return [] }
+    private var slashMatches: [CompanionSlashCommand] { slashMatches(for: slashToken) }
+
+    private func slashMatches(for token: CompanionSlashToken?) -> [CompanionSlashCommand] {
+        guard let token, token.start != slashDismissedAt, let commands = agent.slashCommands else { return [] }
         return CompanionSlashMenu.matches(commands, text: draft.wrappedValue, token: token)
     }
 
     private var returnSlashCommand: CompanionSlashCommand? {
-        guard let token = slashToken, !slashMatches.isEmpty else { return nil }
-        let command = slashMatches[min(slashHighlight, slashMatches.count - 1)]
+        let matches = slashMatches
+        guard let token = slashToken, !matches.isEmpty else { return nil }
+        let command = matches[min(slashHighlight, matches.count - 1)]
         return CompanionSlashMenu.returnPicks(token, highlighted: command) ? command : nil
     }
 
@@ -637,7 +753,7 @@ struct CompanionConversationComposer: View {
     }
 
     /// Only for a transcript already on screen: a first load has its own indicator in the transcript.
-    private var isShowingRefresh: Bool { showRefreshing && conversation.isLoading && !conversation.items.isEmpty }
+    private var isShowingRefresh: Bool { showRefreshing && conversation.isLoading && conversation.itemCount > 0 }
 
     private var composerCaptionText: String? {
         if !connection.canOperate { return "Draft saved while you reconnect" }
@@ -647,7 +763,7 @@ struct CompanionConversationComposer: View {
         }
         if conversation.isLoading { return nil }
         if !store.canSend(target) && connection.canOperate && !store.pendingCommands.contains(target) && !conversation.requiresResync {
-            return "This desktop does not support chat control for this agent yet."
+            return "This computer does not support chat control for this agent yet."
         }
         return defaultCaption
     }
@@ -757,8 +873,8 @@ struct CompanionComposerApprovalReviewSheet: View {
         guard let selection, selection.target == target else { return nil }
         if let presentation = selection.presentation,
            store.host(for: target)?.controlEpoch != presentation.epoch
-            || store.conversation(for: target).sessionID != presentation.sessionID { return nil }
-        return store.conversation(for: target).items.lazy.compactMap { item -> CompanionApproval? in
+            || store.conversationChrome(for: target).sessionID != presentation.sessionID { return nil }
+        return store.conversationChrome(for: target).decisionItems.lazy.compactMap { item -> CompanionApproval? in
             if case .approval(let approval) = item, approval.id == selection.approvalID { return approval }
             return nil
         }.first
@@ -768,8 +884,8 @@ struct CompanionComposerApprovalReviewSheet: View {
         guard let selection, selection.target == target else { return nil }
         if let presentation = selection.presentation {
             guard store.host(for: target)?.controlEpoch == presentation.epoch,
-                  store.conversation(for: target).sessionID == presentation.sessionID else { return nil }
-            return store.conversation(for: target).items.compactMap { item -> CompanionPendingDecision? in
+                  store.conversationChrome(for: target).sessionID == presentation.sessionID else { return nil }
+            return store.conversationChrome(for: target).decisionItems.compactMap { item -> CompanionPendingDecision? in
                 switch item {
                 case .approval(let approval): .approval(approval)
                 case .question(let question): .question(question)
@@ -782,7 +898,7 @@ struct CompanionComposerApprovalReviewSheet: View {
 
     func queuePosition(at date: Date) -> String? {
         guard let approval = currentApproval else { return nil }
-        return CompanionChatActivity.queuePosition(of: approval, in: store.conversation(for: target).items, at: date)
+        return CompanionChatActivity.queuePosition(of: approval, in: store.conversationChrome(for: target).decisionItems, at: date)
     }
 
     var canRespond: Bool {

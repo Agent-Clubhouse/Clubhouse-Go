@@ -46,7 +46,7 @@ private actor FailingTerminalTransport: AnnexTransporting {
     @Test(arguments: [
         (AnnexTransportError.unsupportedCapability("terminal"), CompanionTerminalChannelEvent.failed(CompanionTerminalAvailability.updateDesktop)),
         (.disconnected, .connectionLost),
-        (.rateLimited(code: nil, retryAfterSeconds: nil), .failed("The desktop is busy. Try again in a moment.")),
+        (.rateLimited(code: nil, retryAfterSeconds: nil), .failed("The computer is busy. Try again in a moment.")),
     ])
     func aShellThatCantBeRequestedSaysWhy(error: AnnexTransportError, expected: CompanionTerminalChannelEvent) async {
         let transport = FailingTerminalTransport()

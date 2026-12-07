@@ -1,5 +1,9 @@
+#if canImport(AnnexTestSupport)
+import AnnexTestSupport
+#endif
 import Foundation
 import Testing
+import ClubhouseTransport
 @testable import CompanionDomain
 
 @MainActor private final class TestCompanionService: CompanionService {
@@ -27,12 +31,16 @@ import Testing
     var slept: [CompanionTarget] = []
     var sleepError: CompanionServiceError?
     var sleepRefreshCount = 0
+    var sleepRefreshError: CompanionServiceError?
     var settingsWrites = 0
     func sleepAgent(_ target: CompanionTarget, clientCommandID: String) async throws {
         slept.append(target)
         if let sleepError { throw sleepError }
     }
-    func refreshSleepState(_ target: CompanionTarget) async throws { sleepRefreshCount += 1 }
+    func refreshSleepState(_ target: CompanionTarget) async throws {
+        sleepRefreshCount += 1
+        if let sleepRefreshError { throw sleepRefreshError }
+    }
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
         settingsWrites += 1
         throw CompanionServiceError.rejected("Fixture refuses settings")
@@ -113,6 +121,39 @@ import Testing
         store.apply(.hosts([desktop]))
         #expect(!store.sleepRequests.contains(target) && store.canWake(target))
         #expect(store.drafts[target] == "Keep this draft" && service.sent.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func aFailedCatalogReadAfterAcknowledgedSleepKeepsTheDraftLocked(unavailable: Bool) async {
+        let service = TestCompanionService()
+        service.sleepRefreshError = unavailable ? .unavailable("Catalog unavailable") : .rejected("Catalog refused")
+        service.historyValue = .init(items: [], lastSequence: 0, sessionID: "fixture")
+        let store = makeStore(service: service)
+        defer { store.shutdown() }
+        var desktop = host(id: target.hostID)
+        desktop.controlEpoch = "epoch"
+        desktop.canStopAgents = true
+        desktop.projects[0].agents[0].status = .idle
+        desktop.projects[0].agents[0].isSleepingOnDesktop = false
+        store.apply(.hosts([desktop]))
+        await store.load(target)
+        store.drafts[target] = "Keep draft"
+        #expect(store.canSend(target))
+        await store.sleepAgent(target)
+        // Even a subsequent connected-but-awake report does not retire this ordinary stop.
+        store.apply(.hosts([desktop]))
+        #expect(store.sleepRequests.contains(target))
+        #expect(!store.canSend(target))
+        #expect(store.operationErrors[target] == (unavailable ? "Catalog unavailable" : "Catalog refused"))
+        await store.sendDraft(to: target)
+        await store.refreshSleepState(target)
+        #expect(store.sleepRequests.contains(target) && !store.canSend(target))
+        #expect(store.drafts[target] == "Keep draft" && service.sent.isEmpty)
+        #expect(service.slept == [target], "A failed read never retries the stop")
+        service.sleepRefreshError = nil
+        desktop.projects[0].agents[0].isSleepingOnDesktop = true
+        store.apply(.hosts([desktop]))
+        #expect(!store.sleepRequests.contains(target), "A real sleeping catalog still resolves the ordinary stop")
     }
 
     @Test(arguments: [false, true]) func sleepRefusalUnlocksButUnknownDeliveryStaysPending(uncertain: Bool) async {
@@ -426,9 +467,11 @@ import Testing
         store.apply(.hosts([host(id: "host-a")]))
         #expect(store.drafts[target] == "Saved across launch")
         store.drafts[target] = "Updated draft"
-        #expect(persistence.values[target] == "Updated draft")
+        #expect(persistence.values[target] == "Updated draft", "Every edit has an immediate recovery record")
+        #expect(persistence.saveCount == 0, "Whole-dictionary compaction waits for a pause or checkpoint")
         await store.sendDraft(to: target)
         #expect(persistence.values[target] == "")
+        #expect(persistence.saveCount == 1, "Sending synchronously persists the cleared draft")
     }
 
     @Test func queuedFollowUpWorksWithoutSteeringCapability() async {
@@ -761,11 +804,107 @@ import Testing
 
 @MainActor private final class TestDraftPersistence: CompanionDraftPersistence {
     var values: [CompanionTarget: String] = [:]
+    var saveCount = 0
+    var recordCount = 0
     func load() -> [CompanionTarget: String] { values }
-    func save(_ drafts: [CompanionTarget: String]) { values = drafts }
+    func record(_ text: String?, for target: CompanionTarget) { recordCount += 1; values[target] = text }
+    func save(_ drafts: [CompanionTarget: String]) { saveCount += 1; values = drafts }
 }
 
 extension CompanionStoreTests {
+    @Test func restoringSavedDraftsDoesNotWriteOrScheduleACompaction() async {
+        let persistence = TestDraftPersistence()
+        persistence.values[target] = "A"
+        persistence.values[.init(hostID: "host", projectID: "project", agentID: "other")] = "e\u{301}"
+        let clock = AnnexManualClock()
+        let store = CompanionStore(service: TestCompanionService(), draftPersistence: persistence, clock: clock.clock)
+        defer { store.stop() }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(persistence.recordCount == 0 && persistence.saveCount == 0)
+        #expect(clock.sleeperCount == 0, "Restoration must not schedule a timer")
+        store.setDraft("AB", for: target)
+        #expect(persistence.recordCount == 1)
+        let restored = CompanionStore(service: TestCompanionService(), draftPersistence: persistence, clock: clock.clock)
+        defer { restored.stop() }
+        #expect(restored.drafts[target] == "AB")
+        #expect(persistence.recordCount == 1, "A second reader must not rewrite either saved target")
+        #expect(persistence.saveCount == 0)
+    }
+
+    @Test func fiftyKeystrokesSaveOnceAfterTheLastPause() async {
+        let persistence = TestDraftPersistence()
+        let clock = AnnexManualClock()
+        let store = CompanionStore(service: TestCompanionService(), draftPersistence: persistence, clock: clock.clock)
+        defer { store.stop() }
+        for count in 1...50 {
+            store.setDraft(String(repeating: "🙂", count: count), for: target)
+            await clock.waitForSleepers()
+            clock.advance(by: .milliseconds(10))
+        }
+        #expect(persistence.saveCount == 0)
+        #expect(persistence.recordCount == 50, "Recovery never waits for compaction")
+        clock.advance(by: .milliseconds(489))
+        for _ in 0..<10 { await Task.yield() }
+        #expect(persistence.saveCount == 0)
+        clock.advance(by: .milliseconds(1))
+        for _ in 0..<100 where persistence.saveCount == 0 { await Task.yield() }
+        #expect(persistence.saveCount == 1)
+        #expect(persistence.values[target] == String(repeating: "🙂", count: 50))
+        store.flushDrafts()
+        #expect(persistence.saveCount == 1, "A clean checkpoint must not encode again")
+    }
+
+    @Test func backgroundCheckpointPersistsExactLatestDraftAndCancelsTheTimer() async {
+        let persistence = TestDraftPersistence()
+        let clock = AnnexManualClock()
+        let store = CompanionStore(service: TestCompanionService(), draftPersistence: persistence, clock: clock.clock)
+        defer { store.stop() }
+        let exact = "e\u{301} 👩🏽‍💻\n/plan trailing  "
+        store.drafts[target] = exact
+        await clock.waitForSleepers()
+        store.flushDrafts() // CompanionAppRoot's synchronous background checkpoint.
+        #expect(persistence.saveCount == 1)
+        let restored = CompanionStore(service: TestCompanionService(), draftPersistence: persistence)
+        defer { restored.stop() }
+        #expect(restored.drafts[target]?.utf8.elementsEqual(exact.utf8) == true)
+        clock.advance(by: .seconds(1))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(persistence.saveCount == 1, "A canceled timer cannot overwrite the checkpoint")
+    }
+
+    @Test func leavingChatAndStoppingFlushAllDirtyDrafts() {
+        let persistence = TestDraftPersistence()
+        let store = CompanionStore(service: TestCompanionService(), draftPersistence: persistence)
+        store.selection = target
+        store.drafts[target] = "First chat"
+        store.selection = nil
+        #expect(persistence.values[target] == "First chat")
+        store.drafts[target] = "Last edit"
+        store.stop()
+        #expect(persistence.values[target] == "Last edit")
+        #expect(persistence.saveCount == 2)
+    }
+
+    @Test func refusedWakePersistsNewerTypingInsteadOfTheSubmittedDraft() async {
+        let persistence = TestDraftPersistence()
+        let service = TestCompanionService(); service.shouldSuspendSend = true
+        let store = CompanionStore(service: service, draftPersistence: persistence)
+        defer { store.stop() }
+        var desktop = host(id: target.hostID)
+        desktop.projects[0].agents[0].status = .sleeping
+        desktop.projects[0].agents[0].capabilities = [.chat, .wake]
+        store.apply(.hosts([desktop]))
+        store.drafts[target] = "First message"
+        let sending = Task { await store.sendDraft(to: target, wakeChoice: .resume) }
+        while service.sendGate == nil { await Task.yield() }
+        #expect(persistence.values[target] == "")
+        store.drafts[target] = "New e\u{301} typing"
+        service.sendGate?.resume(throwing: CompanionServiceError.rejected("Wake refused"))
+        await sending.value
+        #expect(persistence.values[target]?.utf8.elementsEqual("New e\u{301} typing".utf8) == true)
+        #expect(persistence.saveCount == 2)
+    }
+
     @Test func aRefusedFirstMessageRestoresTheDraftAndRetainsItsSessionChoiceForRetry() async throws {
         let service = TestCompanionService(); service.sendResult = .rejected
         let store = makeStore(service: service)

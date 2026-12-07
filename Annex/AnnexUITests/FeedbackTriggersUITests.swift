@@ -186,6 +186,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
     @MainActor private func checkRenewalInSettings(expected: String, flags: [String] = [], largeText: Bool = false) throws {
         let app = launchApp(["--feedback-renewal-ui-testing", "--companion-root-ui-testing"] + flags
             + (largeText ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []),
+            allowance: largeText ? 360 : 240,
             attempts: 1)
         defer { app.terminate() }
         let evidence = app.descendants(matching: .any).matching(identifier: "feedback-renewal-evidence").firstMatch
@@ -267,14 +268,15 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
             XCTAssertTrue(scrollTo(send, in: app, maxSwipes: 6)); send.tap()
             XCTAssertTrue(app.textViews["framebriar-notes"].waitForExistence(timeout: 5))
             if failed {
-                XCTAssertFalse(app.images["framebriar-attachment"].exists)
+                materializeFeedbackAttachmentRegion(in: app)
+                XCTAssertFalse(app.descendants(matching: .any)["framebriar-attachment"].exists)
                 let add = app.buttons["Add screenshot"]
                 XCTAssertTrue(scrollTo(add, in: app, maxSwipes: 4)); add.tap()
                 let photos = app.navigationBars["Photos"]
                 XCTAssertTrue(photos.waitForExistence(timeout: 20)); photos.buttons["Cancel"].tap()
                 XCTAssertTrue(app.staticTexts["framebriar-screenshot-unavailable"].exists)
             } else {
-                XCTAssertTrue(app.images["framebriar-attachment"].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.descendants(matching: .any)["framebriar-attachment"].waitForExistence(timeout: 5))
                 XCTAssertTrue(app.buttons["Replace screenshot"].exists)
             }
             app.buttons["Cancel"].tap()
@@ -313,7 +315,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         confirmation.buttons["Clear queued feedback"].tap()
         try revealFeedbackRow(app.staticTexts["feedback-queue-status"], in: app, title: "Fixture settings")
         XCTAssertTrue(app.staticTexts["feedback-queue-status"].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
+        app.navigationBars["Fixture settings"].buttons["fixture-settings-close"].tap()
         XCTAssertTrue(app.staticTexts["fixture-counters"].label.contains("Queued: 0 · Network: 0"))
     }
 
@@ -405,7 +407,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         try revealFeedbackRow(result, in: app, title: "Fixture settings")
         XCTAssertEqual(result.label, "2 will send with this enrollment. They aren't confirmed sent yet.")
         XCTAssertFalse(summary.exists)
-        app.buttons["Done"].tap()
+        app.navigationBars["Fixture settings"].buttons["fixture-settings-close"].tap()
         XCTAssertTrue(app.staticTexts["fixture-counters"].label.hasPrefix("Queued: 2"), "Offline release queues; it isn't delivery")
 
         app.terminate()
@@ -421,7 +423,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         clearConfirmation.buttons["Clear held reports"].tap()
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         XCTAssertEqual(result.label, "2 cleared from this device. They weren't sent.")
-        app.buttons["Done"].tap()
+        app.navigationBars["Fixture settings"].buttons["fixture-settings-close"].tap()
         XCTAssertTrue(app.staticTexts["fixture-counters"].label.contains("Queued: 0 · Network: 0"))
     }
 
@@ -432,7 +434,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         XCTAssertTrue(app.navigationBars["Send feedback"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.navigationBars["Fixture settings"].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
+        app.navigationBars["Fixture settings"].buttons["fixture-settings-close"].tap()
         XCTAssertTrue(app.staticTexts["fixture-counters"].label.contains("Queued: 0 · Network: 0"))
     }
 
@@ -448,7 +450,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         XCTAssertEqual(prompt.label, "Send feedback with this screenshot?")
         prompt.tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.images["framebriar-attachment"].waitForExistence(timeout: 5), "The screen is pre-attached for review")
+        XCTAssertTrue(app.descendants(matching: .any)["framebriar-attachment"].waitForExistence(timeout: 5), "The screen is pre-attached for review")
         XCTAssertFalse(app.buttons["Submit reviewed feedback"].exists, "Opening never submits")
         app.buttons["Cancel"].tap()
         XCTAssertTrue(screenshot.waitForExistence(timeout: 5))
@@ -492,7 +494,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         expectation(for: NSPredicate(format: "value == %@", "0"), evaluatedWith: toggle)
         waitForExpectations(timeout: 5)
-        app.buttons["Done"].tap()
+        app.navigationBars["Fixture settings"].buttons["fixture-settings-close"].tap()
         let screenshot = app.buttons["fixture-screenshot"]
         XCTAssertTrue(screenshot.waitForExistence(timeout: 5))
         scrollTo(screenshot, in: app, maxSwipes: 3)
@@ -528,7 +530,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         XCTAssertTrue(scrollTo(send, in: app, maxSwipes: 6))
         send.tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "Settings opens the feedback form")
-        XCTAssertTrue(app.images["framebriar-attachment"].exists, "The underlying screen starts attached for review")
+        XCTAssertTrue(app.descendants(matching: .any)["framebriar-attachment"].exists, "The underlying screen starts attached for review")
         app.buttons["Cancel"].tap()
         XCTAssertFalse(composer.waitForExistence(timeout: 2))
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
@@ -542,7 +544,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         waitAndTap(actions, until: app.buttons["Send feedback"], timeout: 5)
         app.buttons["Send feedback"].tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "The chat ⋯ menu opens the feedback form")
-        XCTAssertTrue(app.images["framebriar-attachment"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["framebriar-attachment"].exists)
         app.buttons["Cancel"].tap()
         XCTAssertTrue(actions.waitForExistence(timeout: 5))
     }

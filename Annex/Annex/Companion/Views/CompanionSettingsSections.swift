@@ -17,7 +17,7 @@ struct CompanionSettingsSections: View {
     var endSession: (CompanionHost) -> Void = { _ in }
 
     var body: some View {
-        Section("Desktops") {
+        Section("Computers") {
             ForEach(store.hosts) { host in
                 NavigationLink {
                     CompanionSettingsDesktopPage(store: store, hostID: host.id,
@@ -35,21 +35,20 @@ struct CompanionSettingsSections: View {
                 CompanionUIActions.record(.connectDesktop, on: .settings)
                 pair()
             } label: {
-                CompanionSettingsRowLabel("Pair another desktop", symbol: "plus", tone: .accent)
+                CompanionSettingsRowLabel("Pair another computer", symbol: "plus", tone: .accent)
             }.accessibilityIdentifier("settings-pair-desktop")
         }
         Section("Agents") {
             CompanionPlanLimitsLink(store: store, settingsRows: true)
-            CompanionHelperPresetLinks(store: store, settingsRows: true)
             let hosts = store.hosts.filter { $0.dispatcher != nil }
             ForEach(hosts) { host in
                 CompanionDispatcherSwitch(store: store, hostID: host.id,
                     label: hosts.count > 1 || store.hosts.count > 1 ? "\(host.dispatcherDisplayName) on \(host.name)" : nil,
                     settingsRow: true)
             }
-            if store.hosts.isEmpty { Text("Pair a desktop to manage agents.").foregroundStyle(.secondary) }
+            if store.hosts.isEmpty { Text("Pair a computer to manage agents.").foregroundStyle(.secondary) }
         }
-        Section("This phone") {
+        Section(CompanionDeviceKind.current.sectionTitle) {
             if !CompanionHTMLConsentStore.shared.grants.isEmpty {
                 NavigationLink { CompanionHTMLPermissionSettings() } label: {
                     CompanionSettingsRowLabel("HTML remote permissions", symbol: "network", tone: .secondary)
@@ -66,11 +65,11 @@ struct CompanionSettingsSections: View {
                     Section {
                         CompanionDeviceNameField(preferences: preferences)
                     } footer: {
-                        Text(CompanionDeviceNameField.footer + " Desktops paired before a change keep the old name until you pair again.")
+                        Text(CompanionDeviceNameField.footer + " Computers paired before a change keep the old name until you pair again.")
                     }
-                }.navigationTitle("Name on desktops").navigationBarTitleDisplayMode(.inline)
+                }.navigationTitle("Name on computers").navigationBarTitleDisplayMode(.inline)
             } label: {
-                CompanionSettingsRowLabel("Name on desktops", symbol: "iphone", tone: .secondary,
+                CompanionSettingsRowLabel("Name on computers", symbol: "iphone", tone: .secondary,
                     value: preferences.deviceName.isEmpty ? preferences.systemDeviceName : preferences.deviceName)
             }.accessibilityIdentifier("settings-phone-name")
         }
@@ -83,7 +82,7 @@ struct CompanionSettingsSections: View {
                 Form {
                     Section {
                         Label("Direct connection", systemImage: "network")
-                        Text("Connect over the same local network or a direct Tailscale address. Your agents keep running on your desktop when you leave the app.")
+                        Text("Connect over the same local network or a direct Tailscale address. Your agents keep running on your computer when you leave the app.")
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }.navigationTitle("Direct connection").navigationBarTitleDisplayMode(.inline)
@@ -110,7 +109,7 @@ private struct CompanionIdleProjectSettings: View {
                 }.pickerStyle(.inline)
             } footer: {
                 let shared = store.hosts.filter(\.sharesProjectState).map(\.name)
-                Text("Unpinned projects with no running agent and no activity for this long fold into one idle section. Kept on this phone."
+                Text("Unpinned projects with no running agent and no activity for this long fold into one idle section. Kept on this device."
                     + (shared.isEmpty ? "" : " \(shared.formatted(.list(type: .and))) \(shared.count == 1 ? "shares its" : "share their") pins and idle projects, and \(shared.count == 1 ? "uses its" : "use their") own setting."))
             }
         }.navigationTitle("Fold idle projects").navigationBarTitleDisplayMode(.inline)
@@ -139,8 +138,15 @@ private struct CompanionSettingsDesktopPage: View {
                     if case .failed(let message) = host.connection {
                         Text(message).font(.subheadline).foregroundStyle(.secondary)
                     }
-                    Text(isSessionOnly ? "Session-only pairing" : "Remembered desktop")
+                    Text(isSessionOnly ? "Session-only pairing" : "Remembered computer")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                if host.canCreateGroups || host.canManageGroupRoles || !store.pendingRemoteWorkflowScopes(hostID: hostID).isEmpty {
+                    Section {
+                        NavigationLink { CompanionGroupProjectsPage(store: store, hostID: hostID) } label: {
+                            CompanionSettingsRowLabel("Group projects and requests", symbol: "person.3")
+                        }.accessibilityIdentifier("settings-group-projects")
+                    }
                 }
                 Section { CompanionAppUpdateLink(store: store, host: host, settingsRow: true) }
                 CompanionDesktopConnectionActions(host: host, isSessionOnly: isSessionOnly,
@@ -150,11 +156,11 @@ private struct CompanionSettingsDesktopPage: View {
                         .accessibilityIdentifier("settings-desktop-version")
                 }
             } else {
-                ContentUnavailableView("Desktop removed", systemImage: "desktopcomputer")
+                ContentUnavailableView("Computer removed", systemImage: "desktopcomputer")
             }
         }
         .disabled(removing)
-        .navigationTitle(host?.name ?? "Desktop")
+        .navigationTitle(host?.name ?? "Computer")
         .navigationBarTitleDisplayMode(.inline)
         .companionTelemetryScreen(.desktopSettings)
         .accessibilityIdentifier("settings-desktop-page")

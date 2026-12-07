@@ -283,3 +283,15 @@ import Vision
         XCTAssertGreaterThan(accessible.height, shortAccessible.height, "Long names and tasks wrap at accessibility sizes")
     }
 }
+
+extension CompanionAgentRowTests {
+    func testDesktopQuickAgentWithoutAPromptHasANeutralTask() {
+        var agent = CompanionAgent(id: .init(hostID: "desktop", projectID: "project", agentID: "desktop-quick"),
+            name: "Quick agent", subtitle: "", status: .working, isQuick: true)
+        XCTAssertEqual(CompanionAgentStatusLine(agent: agent).task, "Started on computer")
+        agent.subtitle = "Run the suite"
+        XCTAssertEqual(CompanionAgentStatusLine(agent: agent).task, "Run the suite")
+        agent.isQuick = false; agent.subtitle = ""
+        XCTAssertNil(CompanionAgentStatusLine(agent: agent).task)
+    }
+}

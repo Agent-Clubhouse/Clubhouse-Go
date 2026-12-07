@@ -10,7 +10,7 @@ import XCTest
     }
     private func open(_ name: String, app: XCUIApplication) {
         let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@", name)).firstMatch
-        XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(scrollTo(chip, in: app))
+        XCTAssertTrue(chip.waitForExistence(timeout: 10)); XCTAssertTrue(scrollIntoClearArea(chip, in: app))
         waitAndTap(chip, until: app.navigationBars[name])
     }
     private func capture(_ app: XCUIApplication, name: String) {
@@ -64,9 +64,9 @@ import XCTest
             open(name, app: app)
             XCTAssertTrue(app.staticTexts["Preview unavailable"].waitForExistence(timeout: 10))
             XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "companion-media-player").firstMatch.exists)
-            XCTAssertFalse(app.staticTexts["This format cannot be previewed on this iPhone. Open it on your desktop."].exists)
+            XCTAssertFalse(app.staticTexts["This format cannot be previewed on this device. Open it on your computer."].exists)
             capture(app, name: "\(name) explicit playback refusal")
-            app.buttons["companion-preview-done"].tap()
+            waitAndTap(app.buttons["companion-preview-done"], untilGone: app.navigationBars[name])
         }
     }
 }

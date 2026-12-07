@@ -39,6 +39,7 @@ public actor AnnexTransport: AnnexTransporting {
     private var commandBusy = false
     private struct CommandRecord {
         let digest: String
+        let admittedAt: Date
         let expiresAt: Date
         var receipt: AnnexCommandReceipt?
         /// A reply from another epoch retires this command's recovery lifetime too.
@@ -210,6 +211,17 @@ public actor AnnexTransport: AnnexTransporting {
         return try await io.perform(request, maximumBytes: 72 * 1024)
     }
 
+    public func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer {
+        guard !agentID.isEmpty else { throw AnnexTransportError.invalidEndpoint }
+        let current = generation
+        var request = try await authorizedRequest(path: ["api", "v1", "agents", agentID, "buffer"])
+        request.timeoutInterval = 10
+        let response = try await io.perform(request, maximumBytes: AnnexAgentBuffer.maximumBytes)
+        try Task.checkCancellation()
+        guard generation == current else { throw AnnexTransportError.disconnected }
+        return try AnnexAgentBuffer(response: response)
+    }
+
     public func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent {
         guard let capabilities, capabilities.controlAvailable == true, capabilities.supportsFullEvents,
               let feature = capabilities.fullEvents else { throw AnnexTransportError.unsupportedCapability("fullEvents") }
@@ -232,6 +244,13 @@ public actor AnnexTransport: AnnexTransporting {
     }
 
     public func read(_ route: AnnexReadRoute) async throws -> AnnexJSON {
+        try await readResponse(route, maximumBytes: nil)
+    }
+    public func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON {
+        guard case .chatContent = route, maximumBytes > 0 else { throw AnnexTransportError.invalidEndpoint }
+        return try await readResponse(route, maximumBytes: maximumBytes)
+    }
+    private func readResponse(_ route: AnnexReadRoute, maximumBytes: Int?) async throws -> AnnexJSON {
         return try await telemetry.measure(route.diagnosticOperation) {
             let requestedGeneration = generation
             let path: [String]; var query: [URLQueryItem] = []; var encodedQuery: String?
@@ -274,6 +293,27 @@ public actor AnnexTransport: AnnexTransporting {
                 if let project { query.append(.init(name: "projectId", value: project)) }
                 if let agent { query.append(.init(name: "agentId", value: agent)) }
             case .dispatcherSettings: path = ["api", "v1", "mobile", "dispatcher", "settings"]
+            case .handoffs(let agent, let cursor, let epoch):
+                guard capabilities?.supportsHandoffs == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }
+                path = ["api", "v1", "mobile", "agents", agent, "handoffs"]
+                if let cursor {
+                    guard !cursor.isEmpty, cursor.utf16.count <= 4096 else { throw AnnexTransportError.invalidEndpoint }
+                    query = [.init(name: "cursor", value: cursor)]
+                }
+            case .handoffTargets(let agent, let id, let epoch):
+                guard capabilities?.supportsHandoffs == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("handoffs") }
+                path = ["api", "v1", "mobile", "agents", agent, "handoff-targets"]
+                if let id {
+                    guard AnnexHandoffIntent.validID(id) else { throw AnnexTransportError.invalidEndpoint }
+                    query = [.init(name: "id", value: id)]
+                }
+            case .groupRoles(let group, let epoch):
+                guard capabilities?.supportsGroupRoles == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+                path = ["api", "v1", "group-projects", group, "roles"]
+            case .groupRoleOutcome(let group, let operation, let epoch):
+                guard capabilities?.supportsGroupRoles == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+                guard AnnexGroupRoleChange.validOperationID(operation) else { throw AnnexTransportError.invalidEndpoint }
+                path = ["api", "v1", "group-projects", group, "roles", "operations", operation]
             case .gitStatus(let project): path = ["api", "v1", "projects", project, "git", "info"]
             case .gitDiff(let project, let file, let staged):
                 path = ["api", "v1", "projects", project, "git", "diff"]
@@ -282,8 +322,17 @@ public actor AnnexTransport: AnnexTransporting {
             let request = try await authorizedRequest(path: path, query: query, encodedQuery: encodedQuery)
             guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
             try Task.checkCancellation()
-            let response = try await io.perform(request)
+            if let epoch = route.workflowEpoch, capabilities?.epoch != epoch { throw AnnexTransportError.disconnected }
+            let response: AnnexHTTPResponse
+            if let maximumBytes { response = try await io.performContent(request, maximumBytes: maximumBytes) }
+            else { response = try await io.perform(request) }
+            if let maximumBytes, response.data.count > maximumBytes { throw AnnexTransportError.responseTooLarge }
             guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
+            if let epoch = route.workflowEpoch, capabilities?.epoch != epoch { throw AnnexTransportError.disconnected }
+            if let limit = route.workflowResponseLimit {
+                guard response.data.count <= limit else { throw AnnexTransportError.responseTooLarge }
+                guard response.status == 200 else { throw AnnexHTTPValidation.error(response) }
+            }
             try Task.checkCancellation()
             if let client = response.serverClient { serverClient = client }
             if case .capabilities = route {
@@ -321,6 +370,33 @@ public actor AnnexTransport: AnnexTransporting {
         return (value, decoded)
     }
 
+    public func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws {
+        try await telemetry.measure(.command) {
+            let requestedGeneration = generation
+            guard capabilities?.supportsGroupRoles == true, capabilities?.epoch == epoch else { throw AnnexTransportError.unsupportedCapability("groupRoles") }
+            let data = try JSONEncoder().encode(change.json)
+            guard data.count <= 4096 else { throw AnnexTransportError.commandTooLarge }
+            var request = try await authorizedRequest(path: ["api", "v1", "group-projects", change.groupID, "roles"])
+            guard generation == requestedGeneration, capabilities?.epoch == epoch, capabilities?.supportsGroupRoles == true else { throw AnnexTransportError.disconnected }
+            try Task.checkCancellation()
+            request.httpMethod = "POST"; request.httpBody = data
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let response: AnnexHTTPResponse
+            do { response = try await io.perform(request) }
+            catch let failure as URLError where [.cannotFindHost, .cannotConnectToHost, .notConnectedToInternet].contains(failure.code) {
+                // Same proven pre-connection failures as mobile commands; other errors remain ambiguous.
+                throw AnnexTransportError.commandNotSent
+            }
+            guard generation == requestedGeneration, capabilities?.epoch == epoch else { throw AnnexTransportError.disconnected }
+            guard response.status == 202 else { throw AnnexHTTPValidation.error(response) }
+            guard response.data.count <= 262_144, let ack = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+                  case .object(let fields) = ack, Set(fields.keys) == ["version", "operation", "state"],
+                  ack["version"] == .integer(1), ack["operation"] == .string(change.operation), ack["state"] == .string("submitted") else {
+                throw AnnexTransportError.malformedResponse
+            }
+        }
+    }
+
     public func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
         return try await telemetry.measure(command.diagnosticOperation) {
             let data = try command.encoded()
@@ -348,11 +424,14 @@ public actor AnnexTransport: AnnexTransporting {
                 return try await lookupCommandReceipt(command)
             }
             guard !commandBusy else { throw AnnexTransportError.commandInFlight }
-            guard commands.count < commandCapacity else { throw AnnexTransportError.queueOverflow }
             guard let capabilities, capabilities.controlAvailable == true, capabilities.epoch == command.epoch, capabilities.commands.contains(command.type) else {
                 throw AnnexTransportError.unsupportedCapability(command.type)
             }
             switch command.kind {
+            case .groupCreate:
+                guard capabilities.supportsGroupCreate else { throw AnnexTransportError.unsupportedCapability("groupCreate") }
+            case .handoff:
+                guard capabilities.supportsHandoffs else { throw AnnexTransportError.unsupportedCapability("handoffs") }
             case .providerPreviewV2, .providerChangeV2:
                 guard capabilities.supportsProviderApplyV2 else { throw AnnexTransportError.unsupportedCapability("providerControlV2") }
             case .providerStartV2:
@@ -383,7 +462,8 @@ public actor AnnexTransport: AnnexTransporting {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = data
-            commands[key] = CommandRecord(digest: digest, expiresAt: command.createdAt.addingTimeInterval(ttl), receipt: nil)
+            guard makeCommandRoom() else { throw AnnexTransportError.queueOverflow }
+            commands[key] = CommandRecord(digest: digest, admittedAt: clock.now(), expiresAt: command.createdAt.addingTimeInterval(ttl), receipt: nil)
             do {
                 let response = try await io.perform(request)
                 // A valid receipt wins even if cancellation races after dispatch.
@@ -424,9 +504,11 @@ public actor AnnexTransport: AnnexTransporting {
             throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
         }
         let ttl = min(3600, max(1, Double(capabilities.idempotency.ttlMs) / 1000))
-        guard clock.now().timeIntervalSince(command.createdAt) < ttl else {
+        let now = clock.now()
+        guard now.timeIntervalSince(command.createdAt) < ttl else {
             throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
         }
+        commands = commands.filter { $0.value.expiresAt > now }
         let key = CommandKey(epoch: command.epoch, id: command.commandID)
         let digest = AnnexCertificatePin.digest(data)
         if let recorded = commands[key] {
@@ -434,8 +516,8 @@ public actor AnnexTransport: AnnexTransporting {
             if let receipt = recorded.receipt { return receipt }
             guard recorded.recoveryAllowed else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
         } else {
-            guard commands.count < commandCapacity else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
-            commands[key] = CommandRecord(digest: digest, expiresAt: command.createdAt.addingTimeInterval(ttl), receipt: nil)
+            guard !commandBusy, makeCommandRoom() else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+            commands[key] = CommandRecord(digest: digest, admittedAt: now, expiresAt: command.createdAt.addingTimeInterval(ttl), receipt: nil)
         }
         guard !commandBusy else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
         commandBusy = true
@@ -443,8 +525,20 @@ public actor AnnexTransport: AnnexTransporting {
         return try await lookupCommandReceipt(command)
     }
 
+    /// Final receipts are a cache. Unresolved commands retain their original digest and recovery lifetime.
+    private func makeCommandRoom() -> Bool {
+        if commands.count < commandCapacity { return true }
+        guard let oldest = commands.lazy.filter({ $0.value.receipt != nil }).min(by: {
+            if $0.value.admittedAt == $1.value.admittedAt { return $0.key.id < $1.key.id }
+            return $0.value.admittedAt < $1.value.admittedAt
+        }) else { return false }
+        commands.removeValue(forKey: oldest.key)
+        return true
+    }
+
     private func definitiveReceipt(_ response: AnnexHTTPResponse, command: AnnexCommand, lookup: Bool) -> AnnexCommandReceipt? {
         guard let receipt = try? JSONDecoder().decode(AnnexCommandReceipt.self, from: response.data), receipt.version == 1 else { return nil }
+        if !lookup, case .groupCreate = command.kind, receipt.status != .rejected { return nil }
         if lookup {
             guard response.status == 200, receipt.commandId == command.commandID, receipt.epoch == command.epoch else { return nil }
             return receipt

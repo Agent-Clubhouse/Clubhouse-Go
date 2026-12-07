@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+        AA8180000000000000000001 /* AnnexTestSupport in Frameworks */ = {isa = PBXBuildFile; productRef = AA8180000000000000000002 /* AnnexTestSupport */; };
         202610230000000000000001 /* ClubhouseTransport in Frameworks */ = {isa = PBXBuildFile; productRef = 202610230000000000000002 /* ClubhouseTransport */; };
         FB2026102300000000000001 /* FramebriarUI in Frameworks */ = {isa = PBXBuildFile; productRef = FB2026102300000000000002 /* FramebriarUI */; };
         FB2026102300000000000004 /* Framebriar in Frameworks */ = {isa = PBXBuildFile; productRef = FB2026102300000000000005 /* Framebriar */; };
@@ -17,9 +18,16 @@
         202610230000000000000004 /* Transport package sources */ = {
             isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
             membershipExceptions = (
+                Transport/AnnexOTLPModels.swift,
+                Transport/AnnexIOModels.swift,
+                Transport/AnnexEndpointModels.swift,
+                Transport/AnnexNetworkModels.swift,
+                Transport/AnnexHTTPValidation.swift,
+                Transport/AnnexClientInfoLock.swift,
 				Transport/AnnexClientIdentity.swift,
 				Transport/AnnexCommands.swift,
                 Transport/AnnexAppUpdate.swift,
+                Transport/AnnexAgentBuffer.swift,
                 Transport/AnnexZIPListing.swift,
                 Transport/AnnexFullEvent.swift,
                 Transport/AnnexFullEventIO.swift,
@@ -27,6 +35,7 @@
                 Transport/AnnexDispatcherSettings.swift,
                 Transport/AnnexProviderControl.swift,
                 Transport/AnnexProviderControlV2.swift,
+                Transport/AnnexRemoteWorkflows.swift,
 				Transport/AnnexCredentials.swift,
 				Transport/AnnexDiscovery.swift,
 				Transport/AnnexEndpoint.swift,
@@ -116,6 +125,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+                AA8180000000000000000001 /* AnnexTestSupport in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -196,6 +206,7 @@
 			);
 			name = ClubhouseGoTests;
 			packageProductDependencies = (
+                AA8180000000000000000002 /* AnnexTestSupport */,
 			);
 			productName = AnnexTests;
 			productReference = ACF46E2F2F4A5C73007272FE /* ClubhouseGoTests.xctest */;
@@ -353,6 +364,7 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+        AA8180000000000000000002 /* AnnexTestSupport */ = {isa = XCSwiftPackageProductDependency; productName = AnnexTestSupport; };
         202610230000000000000002 /* ClubhouseTransport */ = {
             isa = XCSwiftPackageProductDependency;
             productName = ClubhouseTransport;
@@ -498,7 +510,7 @@
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Clubhouse Go";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Clubhouse Go uses your local network to discover and connect to Clubhouse servers.";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Clubhouse Go uses the camera to scan the pairing code that Clubhouse shows on your Mac.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Clubhouse Go uses the camera to scan the pairing code that Clubhouse shows on your computer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -535,7 +547,7 @@
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Clubhouse Go";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Clubhouse Go uses your local network to discover and connect to Clubhouse servers.";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Clubhouse Go uses the camera to scan the pairing code that Clubhouse shows on your Mac.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Clubhouse Go uses the camera to scan the pairing code that Clubhouse shows on your computer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

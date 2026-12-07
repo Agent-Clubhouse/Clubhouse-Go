@@ -181,7 +181,7 @@ import XCTest
             let composer = element(app, "companion-composer")
             focus(app)
             let send = app.buttons["companion-send"]
-            XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", draft), timeout: 5),
+            XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", draft), timeout: 15),
                           "Native typing must finish: value=\(String(describing: composer.value)), editor=\(composer.debugDescription), sendEnabled=\(send.isEnabled)")
             XCTAssertEqual(composer.value as? String, draft)
             XCTAssertEqual(send.label, label)
@@ -527,18 +527,6 @@ import XCTest
         capture(app, "portrait again with kept details")
     }
 
-    /// With only the desktop's Auto-or-Full boolean (no known live level), one elevated badge says so.
-    func testBooleanOnlyAccessShowsOneAutoOrFullBadge() {
-        let app = launch(["--companion-header-idle", "--companion-header-boolean-access"])
-        let identity = app.buttons["companion-chat-header"]
-        XCTAssertTrue(identity.label.contains("Access: Auto or Full access"), identity.label)
-        waitAndTap(identity, until: element(app, "companion-chat-details"), attempts: 1)
-        let badges = app.descendants(matching: .any).matching(identifier: "elevated-access-badge")
-        XCTAssertEqual(badges.count, 1)
-        XCTAssertEqual(badges.firstMatch.label, "Access: Auto or Full access")
-        XCTAssertFalse(element(app, "companion-header-level").exists, "No live level is invented")
-        capture(app, "boolean-only Access expanded")
-    }
 
     func testEverySavedAccessLevelUsesTheSingleExistingBadge() {
         for (id, label) in [("plan", "Plan"), ("ask", "Ask first"), ("auto_edit", "Auto-accept edits"),

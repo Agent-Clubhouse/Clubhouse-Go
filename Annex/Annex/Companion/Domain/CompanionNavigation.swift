@@ -2,9 +2,11 @@ import Foundation
 import ClubhouseTransport
 
 enum CompanionTab: String, CaseIterable, Sendable {
-    case home, dispatcher, needsYou, agents, search
-    /// Keep the old Agents destination readable by saved state and navigation callers.
-    var destination: Self { self == .agents ? .search : self }
+    case home, dispatcher, needsYou, search
+    /// Migrate saved Agents preferences without keeping a retired navigation case.
+    static func restored(_ raw: String?) -> Self {
+        raw == "agents" ? .search : raw.flatMap(Self.init(rawValue:)) ?? .home
+    }
 }
 
 /// Only desktop-reported on state is cached. No transcript or command permissions live in preferences.
@@ -13,6 +15,9 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
     var name: String
     var displayName: String
     var target: CompanionTarget?
+    var icon: CompanionIconReference?
+    var color: String?
+    var emoji: String?
 
     var accessibilityLabel: String { "\(displayName) on \(name)" }
 
@@ -22,9 +27,18 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
         name = host.name
         displayName = host.dispatcherDisplayName
         target = dispatcher.liveAgent?.id
+        icon = host.dispatcherAgent?.icon
+        color = host.dispatcherAgent?.color
+        emoji = host.dispatcherAgent?.emoji
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, displayName, target }
+    var clearingAppearance: Self {
+        var next = self
+        next.icon = nil; next.color = nil; next.emoji = nil
+        return next
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, displayName, target, icon, color, emoji }
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -33,6 +47,10 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
         // Older preferences cached only the machine name.
         displayName = CompanionDispatcher.chatDisplayName(try container.decodeIfPresent(String.self, forKey: .displayName))
         target = try container.decodeIfPresent(CompanionTarget.self, forKey: .target)
+        let savedIcon = try container.decodeIfPresent(CompanionIconReference.self, forKey: .icon)
+        icon = savedIcon.flatMap { $0.host == id && CompanionIconMetadata.validVersion($0.version) ? $0 : nil }
+        color = try container.decodeIfPresent(String.self, forKey: .color)
+        emoji = try container.decodeIfPresent(String.self, forKey: .emoji)
     }
 }
 
@@ -40,6 +58,7 @@ struct CompanionDispatcherDesktop: Identifiable, Codable, Equatable, Sendable {
 /// A saved Dispatch tab with no cached desktop report can resolve once, until any user interaction.
 struct CompanionNavigation {
     private(set) var tab: CompanionTab = .home
+    private(set) var baseTab: CompanionTab = .home
     var paths: [CompanionTab: [CompanionRoute]] = [:]
     private(set) var dispatcherDesktops: [CompanionDispatcherDesktop]
     private(set) var dispatcherHostID: String?
@@ -53,10 +72,18 @@ struct CompanionNavigation {
         let preferred = lastDispatcherHostID ?? lastHostID
         dispatcherHostID = cached?.first { $0.id == preferred }?.id ?? cached?.first?.id ?? preferred
         awaitingFirstReport = lastTab == .dispatcher && cached == nil
-        if tabs.contains(lastTab.destination) { tab = lastTab.destination }
+        if tabs.contains(lastTab) { tab = lastTab; baseTab = lastTab }
+        else if lastTab == .dispatcher && hasDispatcher { tab = .dispatcher }
     }
 
-    var tabs: [CompanionTab] { [.home] + (dispatcherDesktops.isEmpty ? [] : [.dispatcher]) + [.needsYou, .search] }
+    var tabs: [CompanionTab] { [.home, .needsYou, .search] }
+    var hasDispatcher: Bool { !dispatcherDesktops.isEmpty }
+    var isDispatcherPresented: Bool { tab == .dispatcher }
+    mutating func closeDispatcher() {
+        guard isDispatcherPresented else { return }
+        interact()
+        tab = baseTab
+    }
     var dispatcherTarget: CompanionTarget? { dispatcherDesktops.first { $0.id == dispatcherHostID }?.target }
     /// Resolve from the visible desktop's current catalog, rather than a cached desktop label or another chat.
     func dispatcherTitle(hosts: [CompanionHost]) -> String {
@@ -69,27 +96,32 @@ struct CompanionNavigation {
     mutating func select(_ tab: CompanionTab) {
         interact()
         pendingDispatcherLink = nil
-        self.tab = tabs.contains(tab.destination) ? tab.destination : .home
+        if tab == .dispatcher {
+            if hasDispatcher { self.tab = .dispatcher }
+        } else if tabs.contains(tab) {
+            self.tab = tab
+            baseTab = tab
+        }
     }
 
     /// A tab-control intent belongs to the source tab. Restoration, deep links and repeated
     /// selection of the active tab are not tab switches. Keep programmatic select(_:) silent.
     mutating func selectFromTabBar(_ requested: CompanionTab) -> AnnexUIAction? {
         let source = tab
-        let available = tabs.contains(requested.destination)
+        let available = tabs.contains(requested) || (requested == .dispatcher && hasDispatcher)
         select(requested)
         guard available, source != tab else { return nil }
         let screen: AnnexUIAction.Screen = switch source {
         case .home: .home
         case .dispatcher: .dispatcher
         case .needsYou: .needsYou
-        case .agents, .search: .search
+        case .search: .search
         }
         let control: AnnexUIAction.Control = switch tab {
         case .home: .homeTab
         case .dispatcher: .dispatcherTab
         case .needsYou: .needsYouTab
-        case .agents, .search: .searchTab
+        case .search: .searchTab
         }
         return .init(screen: screen, control: control)
     }
@@ -108,9 +140,13 @@ struct CompanionNavigation {
         dispatcherDesktops.removeAll { !ids.contains($0.id) }
         if selectedWasRemoved {
             dispatcherHostID = dispatcherDesktops.first?.id
-            if tab == .dispatcher { tab = .home }
+            if tab == .dispatcher { tab = baseTab }
         }
         for key in paths.keys { paths[key]?.removeAll { !ids.contains($0.hostID) } }
+    }
+
+    mutating func clearAppearance(on hostIDs: Set<String>) {
+        dispatcherDesktops = dispatcherDesktops.map { hostIDs.contains($0.id) ? $0.clearingAppearance : $0 }
     }
 
     mutating func update(hosts: [CompanionHost]) {
@@ -126,7 +162,7 @@ struct CompanionNavigation {
             dispatcherDesktops.removeAll { $0.id == host.id }
             if var desktop = CompanionDispatcherDesktop(host: host) {
                 // During a reconnect the flags can arrive before the agent catalog.
-                if desktop.target == nil, host.dispatcher?.mcpOff == nil { desktop.target = previous?.target }
+                if desktop.target == nil { desktop.target = previous?.target }
                 dispatcherDesktops.append(desktop)
             }
         }
@@ -146,7 +182,7 @@ struct CompanionNavigation {
             if !dispatcherDesktops.isEmpty { tab = .dispatcher }
         }
         // Selection changes in the same value update as visibility, before SwiftUI removes the Tab.
-        if tab == .dispatcher, previousDispatcherHostID != nil, !dispatcherDesktops.contains(where: { $0.id == previousDispatcherHostID }) { tab = .home }
+        if tab == .dispatcher, previousDispatcherHostID != nil, !dispatcherDesktops.contains(where: { $0.id == previousDispatcherHostID }) { tab = baseTab }
         if let target = pendingDispatcherLink, hosts.contains(where: { $0.id == target.hostID && $0.dispatcher != nil }) {
             pendingDispatcherLink = nil
             // A notification arriving before the catalog overrides last-tab restoration.
@@ -178,7 +214,7 @@ struct CompanionNavigation {
 
     mutating func setPath(_ path: [CompanionRoute], for which: CompanionTab, hosts: [CompanionHost]) {
         interact()
-        paths[which.destination] = path
+        paths[which] = path
         if let target = path.last?.agent, isDispatcher(target, hosts: hosts),
            dispatcherDesktops.contains(where: { $0.id == target.hostID }) { open(target, hosts: hosts) }
     }

@@ -166,7 +166,10 @@ struct CompanionConversationHeaderFixture: View {
             agent.name = arguments.contains("--companion-header-long-name")
                 ? "Alexandria — release coordination and simulator validation"
                 // One unbroken word, like the #554 report.
-                : arguments.contains("--companion-header-orchestrator-name") ? "Clubhouse-Orchestrator" : "Header worker"
+                : arguments.contains("--companion-header-orchestrator-name") ? "Clubhouse-Orchestrator"
+                // Contrast evidence needs a complete visible word even at SE width.
+                // Long-name truncation remains covered by the separate layout cases.
+                : arguments.contains("--companion-header-contrast-evidence") ? "Header" : "Header worker"
             agent.status = arguments.contains("--companion-header-idle") ? .idle : .working
             if let glassScenario {
                 agent.status = glassScenario == "working" || glassScenario == "pending" ? .working : .idle
@@ -186,13 +189,7 @@ struct CompanionConversationHeaderFixture: View {
             }
             agent.turnStartedAt = agent.status == .working && !arguments.contains("--companion-header-activity-transitions")
                 ? Date().addingTimeInterval(-65) : nil
-            agent.freeAgentMode = true
-            if arguments.contains("--companion-header-boolean-access") {
-                // Only the desktop's Auto-or-Full boolean, with no known live level.
-                agent.chatControls = nil
-                agent.session = nil
-                agent.access = nil
-            }
+
             if let raw = arguments.first(where: { $0.hasPrefix("--companion-header-saved-access=") })?.split(separator: "=").last,
                let level = CompanionPermissionLevel(rawValue: String(raw)) {
                 agent.access = level
@@ -260,8 +257,7 @@ struct CompanionConversationHeaderFixture: View {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { return }
                 tick += 1
-                store.apply(.upsert(target, .message(.init(id: "header-fixture-stream", role: .assistant,
-                    text: String(repeating: "Streaming reply chunk. ", count: tick))), sequence: nil))
+                store.apply(.textDelta(target, messageID: "header-fixture-stream", text: "Streaming reply chunk. ", sequence: nil))
                 let contextTick = recordsHeaderReflow ? tick % 100 : tick
                 host.projects[0].agents[0].contextUsage = .init(used: 40_000 + 1_000 * contextTick, size: 200_000, reportedAt: .now)
                 store.apply(.hosts([host]))

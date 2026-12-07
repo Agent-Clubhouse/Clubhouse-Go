@@ -30,8 +30,10 @@ import XCTest
                                                         height: rowContentBottom(in: app) - top))
             XCTAssertFalse(visible.isNull)
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: visible.midX, dy: visible.midY)).tap()
-            XCTAssertTrue(app.buttons["companion-level-menu"].waitForExistence(timeout: 10))
-        } else { waitAndTap(row, until: app.buttons["companion-level-menu"]) }
+            XCTAssertTrue(element(app, "companion-composer").waitForExistence(timeout: 10))
+            return app
+        }
+        waitAndTap(row, until: app.buttons["companion-level-menu"])
         let options = app.buttons["companion-level-menu"]
         waitValue(options, contains: "Saved for next start: 500K")
         XCTAssertEqual(options.frame.width, 44, accuracy: 1)
@@ -86,17 +88,14 @@ import XCTest
         waitValue(app.buttons["companion-level-menu"], contains: "Saved for next start: 300K")
     }
 
-    func testAwakeDispatcherHonorsAlwaysEditableContextMetadata() {
-        let app = openChat(dispatcher: true)
-        openMenu(app)
-        waitAndTap(element(app, "companion-context-menu"), until: element(app, "companion-context-choice-300000"))
-        let choice = element(app, "companion-context-choice-300000")
-        XCTAssertTrue(choice.isEnabled, "The desktop permits Dispatcher next-start settings while awake")
-        choice.tap()
-        let command = element(app, "companion-chat-context-command")
-        waitValue(command, contains: "\"contextWindow\":\"300000\"")
-        XCTAssertTrue((command.value as? String ?? "").contains("\"agentId\":\"durable_dispatcher\""))
-        waitValue(app.buttons["companion-level-menu"], contains: "Saved for next start: 300K")
+    func testDispatcherComposerOmitsRegularAgentControlsAndShowsOnlyBehavior() {
+        let app = openChat(dispatcher: true, arguments: ["--companion-preview-dispatcher-settings"])
+        XCTAssertFalse(app.buttons["companion-level-menu"].exists, "Dispatcher composer omits the regular agent controls menu")
+        XCTAssertFalse(element(app, "companion-context-menu").exists, "Dispatcher composer omits context controls")
+        let behavior = app.buttons["companion-dispatcher-behavior-menu"]
+        XCTAssertTrue(behavior.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(behavior.frame.width, 43.5)
+        XCTAssertGreaterThanOrEqual(behavior.frame.height, 43.5)
     }
 
     private func receiptSurvivesRefreshFailure(defaultReceipt: Bool) {
@@ -143,7 +142,7 @@ import XCTest
         XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(controls.frame), "The circle and summary stay inside the composer: \(controls.frame) in \(card)")
         XCTAssertLessThanOrEqual(controls.frame.height, 45)
         var previous: CGRect?
-        for id in ["companion-level-menu", "companion-attach", "companion-interrupt", "companion-send", "companion-dismiss-keyboard"] {
+        for id in ["companion-attach", "companion-level-menu", "companion-interrupt", "companion-send", "companion-dismiss-keyboard"] {
             let control = element(app, id)
             XCTAssertTrue(control.exists && control.isHittable, id)
             let frame = control.frame
@@ -153,7 +152,8 @@ import XCTest
             if let previous { XCTAssertLessThanOrEqual(previous.maxX, frame.minX + 1, "Action targets must not overlap") }
             previous = frame
         }
-        XCTAssertLessThanOrEqual(controls.frame.maxX, element(app, "companion-attach").frame.minX + 1)
+        XCTAssertLessThanOrEqual(controls.frame.maxX, element(app, "companion-interrupt").frame.minX + 1)
+        XCTAssertEqual(controls.value as? String, "High", "Context token counts are absent from the visible caption")
         let capture = XCTAttachment(screenshot: app.screenshot())
         capture.name = name; capture.lifetime = .keepAlways; add(capture)
     }

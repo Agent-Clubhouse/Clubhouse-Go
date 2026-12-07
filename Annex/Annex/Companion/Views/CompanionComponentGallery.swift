@@ -214,7 +214,7 @@ struct CompanionComponentGallery: View {
                 Section { Text("All names, messages and actions are fictional. Nothing is paired or saved.") }
             }
             .navigationTitle("Gallery settings")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showConfiguration = false } } }
+            .companionSheetChrome(kind: .readOnly, onDismiss: { showConfiguration = false })
         }.dynamicTypeSize(.large)
     }
 
@@ -225,7 +225,9 @@ struct CompanionComponentGallery: View {
         case .details: CompanionAgentDetailsSheet(store: store, target: target)
         case .settings: CompanionAgentSettingsSheet(store: store, target: target)
         case .spawn: CompanionSpawnSheet(store: store, initialProject: CompanionGalleryData.project)
-        case .update: NavigationStack { CompanionAppUpdateView(store: store, hostID: target.hostID) }
+        case .update: NavigationStack {
+            CompanionAppUpdateView(store: store, hostID: target.hostID).companionSheetChrome(kind: .readOnly)
+        }
         case .project: CompanionProjectInfoSheet(store: store, project: CompanionGalleryData.project)
         case .codeSheet: CompanionMarkdownBlockSheet(preview: CompanionMarkdownBlockPreview(.code(language: "swift", code: "let sample = \"Hello\"\nprint(sample)"))) { showSampleSheet = false }
         case .review: CompanionComposerApprovalReviewSheet(store: store, target: target, selection: $review)

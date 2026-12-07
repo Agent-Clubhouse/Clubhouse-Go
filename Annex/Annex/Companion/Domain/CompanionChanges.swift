@@ -106,10 +106,10 @@ enum CompanionDiff {
     static let maximumCells = 4_000_000
 
     /// A text's lines. A final newline ends the last line rather than starting an empty one (`textLines`).
-    /// Split by UTF-16 unit: Swift reads "\r\n" as one character, which a split on "\n" would miss.
+    /// Split on the LF scalar so CRLF keeps its CR regardless of platform String bridging.
     static func textLines(_ text: String) -> [String] {
         guard !text.isEmpty else { return [] }
-        var lines = text.components(separatedBy: "\n")
+        var lines = text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { String($0) }
         if lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
         return lines
     }

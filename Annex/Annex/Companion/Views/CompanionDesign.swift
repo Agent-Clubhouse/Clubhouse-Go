@@ -50,17 +50,20 @@ extension View {
 private struct CompanionBackground: ViewModifier {
     @Environment(\.companionPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.companionSheetSurface) private var sheetSurface
     func body(content: Content) -> some View {
         content.background {
             ZStack(alignment: .top) {
-                Color(palette.background)
-                if !reduceTransparency {
-                    ZStack {
-                        RadialGradient(colors: [Color(palette.washStart), .clear], center: UnitPoint(x: 0.15, y: 0), startRadius: 0, endRadius: 360)
-                        RadialGradient(colors: [Color(palette.washEnd), .clear], center: UnitPoint(x: 0.95, y: 0.08), startRadius: 0, endRadius: 320)
+                if !sheetSurface {
+                    Color(palette.background)
+                    if !reduceTransparency {
+                        ZStack {
+                            RadialGradient(colors: [Color(palette.washStart), .clear], center: UnitPoint(x: 0.15, y: 0), startRadius: 0, endRadius: 360)
+                            RadialGradient(colors: [Color(palette.washEnd), .clear], center: UnitPoint(x: 0.95, y: 0.08), startRadius: 0, endRadius: 320)
+                        }
+                        .frame(height: 460)
+                        .opacity(palette.washOpacity)
                     }
-                    .frame(height: 460)
-                    .opacity(palette.washOpacity)
                 }
             }
             .ignoresSafeArea()
@@ -123,12 +126,13 @@ struct CompanionIdentityFace: View {
     var icon: CompanionIconReference?
     var size: CGFloat
     var isQuick = false
+    var cachedOnly = false
     @State private var loadedImage: UIImage?
     @State private var loadedIcon: CompanionIconReference?
     @Environment(\.companionPalette) private var palette
     private var face: CompanionAgentFace { .content(name: name, emoji: emoji, hasIcon: icon != nil, isQuick: isQuick) }
     private var requestedIcon: CompanionIconReference? { face == .icon ? icon : nil }
-    private struct LoadID: Hashable { var icon: CompanionIconReference?; var points: Int }
+    private struct LoadID: Hashable { var icon: CompanionIconReference?; var points: Int; var cachedOnly: Bool }
 
     var body: some View {
         let identity = CompanionIdentityColor.agentRGB(color)
@@ -156,11 +160,15 @@ struct CompanionIdentityFace: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .task(id: LoadID(icon: requestedIcon, points: Int(size.rounded(.up)))) {
+        .task(id: LoadID(icon: requestedIcon, points: Int(size.rounded(.up)), cachedOnly: cachedOnly)) {
             let key = requestedIcon
             loadedImage = nil; loadedIcon = nil
             guard let key else { return }
-            let result = await CompanionIconStore.shared.image(for: key, points: Double(size))
+            let result = if cachedOnly {
+                await CompanionIconStore.shared.cachedImage(for: key, points: Double(size))
+            } else {
+                await CompanionIconStore.shared.image(for: key, points: Double(size))
+            }
             guard !Task.isCancelled else { return }
             loadedImage = result.map { UIImage(cgImage: $0.cgImage) }; loadedIcon = key
         }
@@ -221,24 +229,6 @@ private struct CompanionProjectIdentityFace: View {
     private var initials: String { String(name.filter(\.isLetter).prefix(2)).uppercased() }
 }
 
-/// Elevated Access, with the exact live level when available and the boolean's range otherwise.
-struct CompanionElevatedAccessBadge: View {
-    let label: String
-    @Environment(\.companionPalette) private var palette
-    var body: some View {
-        Text(label)
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(Color(palette.error))
-            .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(Color(palette.error).opacity(0.14), in: Capsule())
-            .fixedSize()
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Access: \(label)")
-            .accessibilityIdentifier("elevated-access-badge")
-    }
-}
-
-/// Status always carries a word as well as a color, so it reads with Increase Contrast and for color-blind people.
 struct CompanionStatusText: View {
     let status: CompanionAgentStatus
     @Environment(\.companionPalette) private var palette
@@ -262,11 +252,6 @@ struct CompanionAgentListRow: View {
     #endif
     private var accessBadge: CompanionPermissionLevel? { context.accessBadge(for: agent) }
 
-    private var elevatedBadge: String? {
-        guard agent.access == nil else { return nil }
-        return CompanionFreeAgentMode.elevatedLabel(freeAgentMode: agent.freeAgentMode, level: agent.liveAccess)
-    }
-
     var body: some View {
         #if DEBUG
         let _ = CompanionHomeBuildProbe.count(.row, when: countsHomeBuilds)
@@ -283,7 +268,7 @@ struct CompanionAgentListRow: View {
                 )
                 .font(.subheadline)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                if accessBadge != nil || elevatedBadge != nil || shownHost != nil || helperRollup != nil {
+                if accessBadge != nil || shownHost != nil || helperRollup != nil {
                     ViewThatFits(in: .horizontal) {
                         metadata(host: shownHost)
                         metadata(host: shownHost, vertical: true)
@@ -310,8 +295,6 @@ struct CompanionAgentListRow: View {
         return layout {
             if let access = accessBadge {
                 CompanionLevelBadge(level: access)
-            } else if let label = elevatedBadge {
-                CompanionElevatedAccessBadge(label: label)
             }
             if let host { CompanionHostTag(name: host) }
             if let helperRollup {
@@ -380,29 +363,6 @@ struct CompanionChips<Value: Hashable>: View {
             .padding(.horizontal, 20)
         }
     }
-}
-
-/// A round tinted button, such as Send. The glyph uses `onTint` so it reads on light accents in dark mode,
-/// and the disabled state has its own fill rather than a dimmed tint.
-struct CompanionTintedCircleButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { TintedCircle(configuration: configuration) }
-
-    private struct TintedCircle: View {
-        let configuration: Configuration
-        @Environment(\.isEnabled) private var isEnabled
-        @Environment(\.companionPalette) private var palette
-        var body: some View {
-            configuration.label
-                .foregroundStyle(Color(isEnabled ? palette.onTint : palette.secondaryLabel))
-                .background(Color(isEnabled ? palette.tint : palette.fill), in: Circle())
-                .opacity(configuration.isPressed ? 0.75 : 1)
-                .contentShape(Circle())
-        }
-    }
-}
-
-extension ButtonStyle where Self == CompanionTintedCircleButtonStyle {
-    static var companionTintedCircle: CompanionTintedCircleButtonStyle { .init() }
 }
 
 /// Text on system prominent buttons defaults to white, which is unreadable on the lighter tint used in dark mode.
@@ -530,6 +490,8 @@ private struct CompanionFloatingSurface<S: Shape>: ViewModifier {
     @Environment(\.companionPalette) private var palette
     func body(content: Content) -> some View {
         content
+            .background { shape.fill(.clear) }
+            .contentShape(shape)
             .glassEffect(CompanionFloatingGlass.recipe(palette: palette, interactive: interactive), in: shape)
             .environment(\.colorScheme, palette.isDark ? .dark : .light)
     }

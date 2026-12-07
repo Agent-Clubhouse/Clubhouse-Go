@@ -18,14 +18,14 @@ import XCTest
         review.tap()
         let first = try exportedActions(app)
         XCTAssertEqual(first, ["connectionDiagnostics.refresh": 1, "connectionDiagnostics.openDiagnosticExport": 1])
-        app.buttons["Done"].tap()
+        app.buttons["Close"].tap()
         XCTAssertTrue(app.navigationBars["Diagnostics"].waitForExistence(timeout: 5))
         review.tap()
         let second = try exportedActions(app)
         XCTAssertEqual(second, ["connectionDiagnostics.refresh": 1, "connectionDiagnostics.openDiagnosticExport": 2,
                                 "diagnosticsExport.done": 1],
                        "Returning from Review export does not fabricate another Refresh or opening intent")
-        app.buttons["Done"].tap()
+        app.buttons["Close"].tap()
         capture.tap()
         app.buttons["Off"].tap()
         XCTAssertFalse(review.isEnabled, "Off still clears captured intents")
@@ -86,7 +86,7 @@ import XCTest
             }
             XCTAssertTrue(name.isHittable)
             name.tap()
-            let child = app.navigationBars["Name on desktops"]
+            let child = app.navigationBars["Name on computers"]
             XCTAssertTrue(child.waitForExistence(timeout: 5))
             child.buttons["Settings"].tap()
             XCTAssertTrue(settings.waitForExistence(timeout: 5))
@@ -102,7 +102,7 @@ import XCTest
         let records = try exportedRecords(app)
         XCTAssertFalse(records.contains { $0["operation"] as? String == "settings" },
                        "Returning from Settings subpages cannot emit legacy appearance events")
-        app.buttons["Done"].tap()
+        app.buttons["Close"].tap()
         capture.tap()
         app.buttons["Off"].tap()
         app.terminate()
@@ -141,7 +141,7 @@ import XCTest
         app.buttons["This session"].tap()
         app.buttons["Review diagnostic export"].tap()
         XCTAssertTrue(app.navigationBars["Review export"].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
+        app.buttons["Close"].tap()
         app.buttons["Clear captured diagnostics"].tap()
         XCTAssertFalse(app.buttons["Review diagnostic export"].isEnabled)
         capture.tap()

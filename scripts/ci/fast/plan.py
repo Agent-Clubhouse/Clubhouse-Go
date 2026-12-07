@@ -53,7 +53,7 @@ def cost(selector, suites, timing):
     methods = method or suites[bundle + '/' + cls]['methods']
     table = timing['methods'] if bundle == 'ClubhouseGoUITests' else None
     values = [(table.get(cls, {}).get(m) if table is not None else timing.get('hosted', {}).get(cls+'/'+m)) for m in methods]
-    return sum(v.get('p75', 60) if v else 60 for v in values), sum(v is None for v in values)
+    return sum((v[3] if table is not None else v.get('p75', 60)) if v else 60 for v in values), sum(v is None for v in values)
 
 
 def hunk_ranges(diff, parse_path):
@@ -224,7 +224,7 @@ def main():
         if status.startswith(('R','C')):
             changed.append(names[i]); i += 1
     diff = subprocess.check_output(['git','diff','-U0',args.base,'HEAD'], text=True)
-    timing = json.loads((ROOT/'scripts/ci/fast/timings.json').read_text())
+    timing = json.loads((ROOT/'scripts/ci/ui_timings.json').read_text())
     before = {}
     scope = module(ROOT/'scripts/ci/ui_scope.py', 'fast_before_scope')
     for path in changed:

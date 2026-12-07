@@ -59,20 +59,10 @@ enum CompanionMachineState: Equatable, Sendable {
         }
     }
 
-    func presentation(lastSeen: Date? = nil, linkBlocked: Bool = false, now: Date = Date()) -> CompanionMachineStatePresentation {
-        var text = label
-        if self == .offline, let lastSeen {
-            let formatter = RelativeDateTimeFormatter()
-            formatter.unitsStyle = .abbreviated
-            text += " · last seen \(formatter.localizedString(for: min(lastSeen, now), relativeTo: now))"
-        }
-        return .init(label: text, symbol: symbol,
-                     detail: linkBlocked ? "\(text)\n\(CompanionMachineStatePresentation.unreachableFromPhone)" : text)
-    }
 }
 
 struct CompanionMachineStatePresentation: Equatable, Sendable {
-    static let unreachableFromPhone = "Can't reach from this phone"
+    static let unreachableFromPhone = "Can't reach from this device"
     let label: String
     let symbol: String?
     let detail: String
@@ -102,9 +92,6 @@ enum CompanionConnection: Equatable, Sendable {
         }
     }
     var label: String { machineState.label }
-    func presentation(lastSeen: Date? = nil, linkBlocked: Bool = false, now: Date = Date()) -> CompanionMachineStatePresentation {
-        machineState.presentation(lastSeen: lastSeen, linkBlocked: linkBlocked, now: now)
-    }
     /// The state as a sentence about one desktop, such as "Looking for Mac…".
     func sentence(hostName name: String) -> String {
         switch self {
@@ -118,10 +105,10 @@ enum CompanionConnection: Equatable, Sendable {
     var detail: String {
         switch self {
         case .offline: "Your conversation and draft stay here. Retry to continue."
-        case .connecting: "Connecting securely to your desktop."
-        case .reconnecting: "Waiting for your desktop. Your draft is safe."
+        case .connecting: "Connecting securely to your computer."
+        case .reconnecting: "Waiting for your computer. Your draft is safe."
         case .synchronizing: "Refreshing the conversation before you continue."
-        case .connected: "Your desktop is ready."
+        case .connected: "Your computer is ready."
         case .failed(let message): message
         }
     }
@@ -156,6 +143,11 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// The desktop says what a chat link names and lists folders (`chatLinks` v1).
     var canResolveLinks = false
     var canStatFiles = false
+    var groupProjects: [CompanionGroupProject]?
+    var groupProjectsError: String?
+    var canReadHandoffs = false
+    var canCreateGroups = false
+    var canManageGroupRoles = false
     var canSpawn = false
     /// The desktop creates durable agents (`agent.create` and create options v1). Older ones offer quick agents only.
     var canCreateDurable = false
@@ -164,19 +156,15 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     var canEditSettings = false
     /// Whole-agent stop, distinct from interrupting a chat turn.
     var canStopAgents = false
-    var canControlProvider = false
     var providerV2Advertised = false
     var providerApplyV2: AnnexProviderApplyV2Capability?
     var providerStartV2: AnnexProviderStartV2Capability?
     var canRevokeSession = false
     /// The desktop answers "Allow always" and the other lasting options from a phone (`permissions.persistentApprovals`).
     var canAnswerPersistentApprovals = false
-    /// The desktop takes Free Agent Mode from a phone (`permissions.freeAgentMode`).
-    var canSetFreeAgentMode = false
     var canSetAccess = false
     var canSetContextWindow = false
     var helperRouting: AnnexCapabilities.HelperRouting?
-    var canEditHelperPresets = false
     /// Settings > Dispatcher from the phone: Behavior, models, look, personality, usage and its two resets (`dispatcher.settings` v1).
     var canEditDispatcherSettings = false
     /// The last Settings > Dispatcher read or result. Re-read on `dispatcher:changed` and when the snapshot's Dispatcher changes; nil while it is off.
@@ -247,7 +235,7 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
         return agent
     }
     var dispatcherDisplayName: String { dispatcherAgent?.displayName ?? CompanionDispatcher.name }
-    /// Every listed agent, including a Dispatcher retained under the MCP-off contract.
+    /// Every listed agent, including the enabled Dispatcher.
     var allAgents: [CompanionAgent] { projects.flatMap(\.agents) + (dispatcherAgent.map { [$0] } ?? []) }
     /// The agent behind a target: in its project, or the Dispatcher.
     func agent(for target: CompanionTarget) -> CompanionAgent? {
@@ -258,10 +246,7 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     func isDispatcher(_ target: CompanionTarget) -> Bool {
         target.hostID == id && dispatcher.map { $0.projectID == target.projectID } == true
     }
-    /// A project's name for a caption: the project's, or "Dispatcher" for its agent.
-    func placeName(for target: CompanionTarget) -> String? {
-        isDispatcher(target) ? CompanionDispatcher.name : projects.first { $0.id == target.projectID }?.name
-    }
+
 }
 
 /// The desktop's app-wide Dispatcher (#2533): one durable agent outside every project that coordinates orchestrators.
@@ -276,56 +261,29 @@ struct CompanionDispatcher: Sendable, Equatable {
     }
     static let defaultProjectID = "__dispatcher__"
     /// The desktop's Settings › Dispatcher notes.
-    static let flagOffNote = "Turn on Dispatcher in Settings > Experimental on the desktop first."
-    static let layoutOffNote = "The Dispatcher needs the new layout. Turn off Classic layout in Settings > Display & UI on the desktop, then restart Clubhouse."
+    static let layoutOffNote = "The Dispatcher needs the new layout. Turn off Classic layout in Settings > Display & UI on the computer, then restart Clubhouse."
     static let offNote = "Turning it off stops it. Its folder and notes are kept, so turning it back on carries on where it left off."
-    /// The experimental flag and the app setting are both on.
+    /// The desktop reports that the Dispatcher is on.
     var enabled: Bool
-    /// The experimental flag alone.
-    var flagOn: Bool
     var newLayout = true
     /// The project id its agent is listed under, as the desktop sends it.
     var projectID = Self.defaultProjectID
     /// The desktop takes `dispatcher.setEnabled` from this phone.
     var canToggle = false
-    /// Only the recognized MCP-off contract retains the agent and transcript while disabled.
-    var mcpOff: CompanionDispatcherMCPOff?
-    var isVisible: Bool { (enabled && flagOn) || mcpOff != nil }
-    var statusNote: String? { mcpOff?.note }
-    /// Its desktop record. MCP-off retains it after the session stops.
+    var isVisible: Bool { enabled }
+    /// Its desktop record.
     var agent: CompanionAgent?
-    /// Its agent while on, or retained under MCP-off.
+    /// Its agent while on.
     var liveAgent: CompanionAgent? { isVisible ? agent : nil }
     /// Use the same identity as the composer, with a feature-name fallback until its agent is available.
     var displayName: String { liveAgent?.displayName ?? Self.name }
     /// On, but its agent hasn't arrived yet.
-    var isLoading: Bool { enabled && mcpOff == nil && agent == nil }
+    var isLoading: Bool { enabled && agent == nil }
     /// Why it can't be turned on from here, or nil when it can.
     var turnOnBlocker: String? {
-        if mcpOff != nil { return "MCP is off on the desktop." }
-        if !flagOn { return Self.flagOffNote }
         if !newLayout { return Self.layoutOffNote }
-        if !canToggle { return "Update Clubhouse on your desktop to turn the Dispatcher on from your phone." }
+        if !canToggle { return "Update Clubhouse on your computer to turn the Dispatcher on from your device." }
         return nil
-    }
-}
-
-/// Additive desktop contract. Missing and unknown reasons deliberately retain legacy shutdown behaviour.
-struct CompanionDispatcherMCPOff: Sendable, Equatable {
-    var running: Bool
-    var status: String?
-    var detail: String?
-    var commands: Set<String>
-    var note: String { running ? "MCP is off. This session is still running." : "MCP is off on the desktop." }
-    func allows(_ command: String) -> Bool { running && commands.contains(command) }
-
-    /// All three desktop surfaces use this one tolerant decode point.
-    init?(json: AnnexJSON?) {
-        guard json?["offReason"]?.string == "mcp_off" else { return nil }
-        running = json?["running"].boolValue == true
-        status = json?["status"]?.string
-        detail = json?["detail"]?.string
-        commands = Set(json?["commandsWhileOff"].arrayValue.compactMap(\.string) ?? [])
     }
 }
 
@@ -488,7 +446,6 @@ struct CompanionAgent: Identifiable, Sendable, Equatable {
     var emoji: String? = nil
     var icon: CompanionIconReference? = nil
     /// Free Agent Mode bypasses every permission prompt, so nothing reaches Needs you. A safety signal.
-    var freeAgentMode = false
     var access: CompanionPermissionLevel?
     /// The desktop's app-wide Dispatcher (`isDispatcher`). It has no project, Changes or helpers settings.
     var isDispatcher = false
@@ -508,6 +465,7 @@ struct CompanionAgent: Identifiable, Sendable, Equatable {
     /// The snapshot's branch and CLI id, for Agent details.
     var branch: String? = nil
     var orchestrator: String? = nil
+    var sessionHistory: CompanionSessionHistorySupport? = nil
     /// What the agent's chat session reported about itself. Nil without one.
     var session: CompanionSessionFacts? = nil
     /// Model, effort and permission level, while a live session runs on a desktop that offers them. Nil hides the controls.
@@ -641,7 +599,7 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
             case .confirmed: nil
             case .sending: "Sending…"
             case .uploading(let completed, let total): total == 1 ? "Uploading image…" : "Uploading image \(min(total, completed + 1)) of \(total)…"
-            case .accepted: "Accepted by desktop"
+            case .accepted: "Accepted by computer"
             case .failed: "Not sent"
             case .uncertain: "Delivery unknown"
             }
@@ -651,7 +609,29 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
     var role: Role
     var subagentID: String?
     var isUserFacingAssistant: Bool { role == .assistant && subagentID == nil }
-    var text: String { didSet { updateDisplay() } }
+    var text: String { didSet {
+        if !appendingStreamText { streamRevision = .init(text: text) }
+        updateDisplay()
+    } }
+    private(set) var streamRevision: CompanionStreamRevision
+    private var appendingStreamText = false
+
+    mutating func appendStreamingText(_ delta: String) {
+        appendingStreamText = true
+        defer { appendingStreamText = false }
+        text += delta
+        streamRevision.append(delta)
+    }
+
+    // The witness is cache provenance, not message content. Preserve semantic equality for
+    // independently decoded copies; render requests compare the witness explicitly.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.role == rhs.role && lhs.subagentID == rhs.subagentID
+            && lhs.text == rhs.text && lhs.timestamp == rhs.timestamp && lhs.isStreaming == rhs.isStreaming
+            && lhs.delivery == rhs.delivery && lhs.clientCommandID == rhs.clientCommandID
+            && lhs.queueState == rhs.queueState && lhs.source == rhs.source && lhs.isSteered == rhs.isSteered
+            && lhs.routed == rhs.routed && lhs.display == rhs.display && lhs.images == rhs.images
+    }
     var timestamp: Date?
     var isStreaming = false
     var delivery: Delivery = .confirmed
@@ -680,6 +660,7 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
          delivery: Delivery = .confirmed, clientCommandID: String? = nil, queueState: QueueState? = nil,
          source: String? = nil, isSteered: Bool = false, routed: [CompanionRoutedMessagePart] = [], images: [CompanionMessageImage] = [], subagentID: String? = nil) {
         self.id = id; self.role = role; self.subagentID = subagentID; self.text = text; self.timestamp = timestamp; self.isStreaming = isStreaming
+        self.streamRevision = .init(text: text)
         self.delivery = delivery; self.clientCommandID = clientCommandID; self.queueState = queueState
         self.source = source; self.isSteered = isSteered; self.routed = routed; self.images = images
         updateDisplay()
@@ -827,7 +808,7 @@ struct CompanionQuestion: Identifiable, Sendable, Equatable {
         !hasUnreadablePrompts && !prompts.isEmpty && Set(prompts.map(\.id)).count == prompts.count
             && prompts.allSatisfy { !$0.id.isEmpty && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
-    var desktopAnswerMessage: String? { canAnswerOnPhone ? nil : "Answer this question on the desktop. This phone can't show all of its prompts." }
+    var desktopAnswerMessage: String? { canAnswerOnPhone ? nil : "Answer this question on the computer. This device can't show all of its prompts." }
     var resolution: Resolution = .pending
     var requestedAt: Date? = nil
 }
@@ -860,7 +841,12 @@ struct CompanionConversation: Equatable, Sendable {
     var itemsRevision = UUID()
     /// A full history replacement has its own layout boundary; streamed items do not advance it.
     var historyRevision = UUID()
-    var items: [CompanionTimelineItem] = [] { didSet { itemsRevision = UUID() } }
+    var items: [CompanionTimelineItem] = [] {
+        didSet {
+            itemsRevision = UUID()
+            if !editingIndexedMessage { rebuildMessageIndices() }
+        }
+    }
     var isLoading = false
     var isLoaded = false
     var error: String?
@@ -868,6 +854,67 @@ struct CompanionConversation: Equatable, Sendable {
     var lastSequence: Int?
     var requiresResync = false
     var sessionID: String?
+    // Both ends preserve the existing first-match delta / last-match assistant-upsert semantics.
+    // This is derived value storage; immutable public snapshots retain their own array and index.
+    private var messageIndices: [String: (first: Int, last: Int)] = [:]
+    private var editingIndexedMessage = false
+
+    init(itemsRevision: UUID = UUID(), historyRevision: UUID = UUID(), items: [CompanionTimelineItem] = [],
+         isLoading: Bool = false, isLoaded: Bool = false, error: String? = nil,
+         hasEarlierMessages: Bool = false, lastSequence: Int? = nil, requiresResync: Bool = false, sessionID: String? = nil) {
+        self.itemsRevision = itemsRevision; self.historyRevision = historyRevision; self.items = items
+        self.isLoading = isLoading; self.isLoaded = isLoaded; self.error = error
+        self.hasEarlierMessages = hasEarlierMessages; self.lastSequence = lastSequence
+        self.requiresResync = requiresResync; self.sessionID = sessionID
+        rebuildMessageIndices()
+    }
+
+    private mutating func rebuildMessageIndices() {
+        messageIndices = [:]
+        for (index, item) in items.enumerated() {
+            if case .message(let message) = item {
+                CompanionStreamWork.record?(.messageIDComparison)
+                let first = messageIndices[message.id]?.first ?? index
+                messageIndices[message.id] = (first, index)
+            }
+        }
+    }
+
+    mutating func appendTextDelta(messageID: String, text: String) {
+        editingIndexedMessage = true
+        defer { editingIndexedMessage = false }
+        if let index = messageIndices[messageID]?.first, case .message(var message) = items[index] {
+            CompanionStreamWork.record?(.messageIDComparison)
+            precondition(message.id == messageID)
+            message.appendStreamingText(text); message.isStreaming = true
+            items[index] = .message(message)
+        } else {
+            let index = items.count
+            items.append(.message(.init(id: messageID, role: .assistant, text: text, isStreaming: true)))
+            messageIndices[messageID] = (index, index)
+        }
+    }
+
+    mutating func finishStream(messageID: String) {
+        guard let index = messageIndices[messageID]?.first, case .message(var message) = items[index] else { return }
+        CompanionStreamWork.record?(.messageIDComparison)
+        precondition(message.id == messageID)
+        editingIndexedMessage = true
+        defer { editingIndexedMessage = false }
+        message.isStreaming = false
+        items[index] = .message(message)
+    }
+
+    mutating func upsertAssistant(_ message: CompanionMessage) {
+        editingIndexedMessage = true
+        defer { editingIndexedMessage = false }
+        if let index = messageIndices[message.id]?.last { items[index] = .message(message) }
+        else {
+            let index = items.count
+            items.append(.message(message))
+            messageIndices[message.id] = (index, index)
+        }
+    }
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.items == rhs.items && lhs.isLoading == rhs.isLoading && lhs.isLoaded == rhs.isLoaded
             && lhs.error == rhs.error && lhs.hasEarlierMessages == rhs.hasEarlierMessages
@@ -916,12 +963,20 @@ struct CompanionSpawnRequest: Sendable {
     var provider: String?
     var model: String?
     var clientCommandID: String
+    var contractVersion: Int? = nil
+    var access: CompanionPermissionLevel? = nil
+    var parentAgentID: String? = nil
 }
 
 /// A receipt confirms desktop acceptance, not agent completion.
 struct CompanionCommandReceipt: Sendable {
     var clientCommandID: String
     var agentTarget: CompanionTarget?
+}
+
+/// The old stop can no longer be queried; fresh catalog state must confirm Sleep instead.
+struct CompanionSleepConfirmationExpired: Error, LocalizedError, Sendable {
+    var errorDescription: String? { "The original Sleep result can no longer be recovered. Check the computer's current state." }
 }
 
 enum CompanionServiceError: Error, LocalizedError, Sendable {
@@ -959,7 +1014,7 @@ struct CompanionWrongMachine: Sendable, Equatable {
     var target: CompanionTarget?
     var message: String {
         guard let machineName else {
-            return "That agent is on another computer, which isn't connected to this phone. Pair it to reach the agent."
+            return "That agent is on another computer, which isn't connected to this device. Pair it to reach the agent."
         }
         let agent = agentName ?? "That agent"
         return target == nil
@@ -989,9 +1044,9 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     case rateLimited(retryAfter: Int?)
     var errorDescription: String? {
         switch self {
-        case .attachmentUnavailable: "The desktop no longer has these images. Try sending again."
+        case .attachmentUnavailable: "The computer no longer has these images. Try sending again."
         case .imagesNotSupported: "This agent can't take images. Send your message as text."
-        case .rateLimited(let seconds): seconds.map { "The desktop is limiting image uploads. Try again in \($0) seconds." } ?? "The desktop is limiting image uploads. Try again shortly."
+        case .rateLimited(let seconds): seconds.map { "The computer is limiting image uploads. Try again in \($0) seconds." } ?? "The computer is limiting image uploads. Try again shortly."
         }
     }
 }
@@ -1000,6 +1055,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
 @MainActor protocol CompanionService: AnyObject {
     func events() -> AsyncStream<CompanionEvent>
     func history(for target: CompanionTarget) async throws -> CompanionHistory
+    func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer
     func sessions(for target: CompanionTarget) async throws -> [CompanionSessionSummary]
     func archive(for target: CompanionTarget, sessionID: String) throws -> any CompanionArchiveReading
     func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt
@@ -1008,6 +1064,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func wake(_ target: CompanionTarget, resume: Bool, clientCommandID: String) async throws
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String>
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent
     /// What a chat link names on the desktop (`chatLinks` v1). `href` is the link as the agent wrote it, or a listed folder entry's path.
     func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget
     func cancel(_ target: CompanionTarget, clientCommandID: String) async throws
@@ -1018,10 +1075,18 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func answer(_ questionID: String, answers: [String: CompanionAnswer], target: CompanionTarget, clientCommandID: String) async throws
     func spawn(_ request: CompanionSpawnRequest) async throws -> CompanionCommandReceipt
     func reconnect(hostID: String) async
+    func handoffs(for target: CompanionTarget, cursor: String?) async throws -> CompanionHandoffListRead
+    func handoffTargets(for target: CompanionTarget, responseID: String?) async throws -> CompanionHandoffChoicesRead
+    func performHandoff(_ intent: AnnexHandoffIntent, target: CompanionTarget, list: CompanionHandoffListRead?, choices: CompanionHandoffChoicesRead?, clientCommandID: String) async throws -> CompanionHandoffToolResult
+    func checkHandoff(_ target: CompanionTarget, clientCommandID: String) async throws -> CompanionHandoffToolResult
+    func createGroup(_ request: AnnexGroupCreate, hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult
+    func checkGroupCreate(hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult
+    func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead
+    func changeGroupRole(_ change: AnnexGroupRoleChange, using read: CompanionGroupRoleRead) async throws -> CompanionGroupRoleResult
+    func checkGroupRole(_ target: CompanionGroupTarget, operation: String) async throws -> CompanionGroupRoleResult
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions
     func create(_ request: CompanionCreateRequest) async throws -> CompanionCreateReceipt
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting
-    func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String, clientCommandID: String) async throws -> CompanionHelperRouting
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings
     func checkExecutionPolicyUpdate(target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings
@@ -1056,54 +1121,53 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func setDispatcherModels(_ models: AnnexDispatcherModels, hostID: String, clientCommandID: String) async throws -> CompanionDispatcherSettings
     /// Sent once with the prompt's confirmation. Throws `CompanionDispatcherSettingsError.stale` with fresh settings when it went stale.
     func resetDispatcher(_ prompt: CompanionDispatcherResetPrompt, clientCommandID: String) async throws -> CompanionDispatcherResetOutcome
-    func sleepDispatcher(_ target: CompanionTarget, clientCommandID: String) async throws
     func sleepAgent(_ target: CompanionTarget, clientCommandID: String) async throws
     func refreshSleepState(_ target: CompanionTarget) async throws
     func sleepAndWait(_ target: CompanionTarget, clientCommandID: String) async throws
-    func providerPreview(_ target: CompanionTarget, provider: String) async throws -> AnnexProviderPreview
     func providerPreviewV2(_ target: CompanionTarget, provider: String) async throws -> CompanionProviderV2Preview
     func providerV2WitnessIsCurrent(_ witness: CompanionProviderV2Preview, starting: Bool) -> Bool
     func applyProviderV2(_ target: CompanionTarget, preview: CompanionProviderV2Preview, clientCommandID: String) async throws -> CompanionProviderV2ApplyOutcome
     func startProviderV2(_ target: CompanionTarget, applied: CompanionProviderV2Applied, witness: CompanionProviderV2Preview, clientCommandID: String) async throws -> CompanionProviderV2StartOutcome
-    func changeProvider(_ target: CompanionTarget, preview: AnnexProviderPreview, clientCommandID: String) async throws -> AnnexProviderChangeResult
-    func startNewProvider(_ target: CompanionTarget, provider: String, clientCommandID: String) async throws
 }
 
 @MainActor extension CompanionService {
+    func agentBuffer(for target: CompanionTarget) async throws -> AnnexAgentBuffer {
+        throw CompanionServiceError.unavailable("The terminal snapshot is unavailable from this computer.")
+    }
+    func handoffs(for target: CompanionTarget, cursor: String?) async throws -> CompanionHandoffListRead { throw CompanionServiceError.unavailable("Handoffs are not available on this computer.") }
+    func handoffTargets(for target: CompanionTarget, responseID: String?) async throws -> CompanionHandoffChoicesRead { throw CompanionServiceError.unavailable("Handoff choices are not available on this computer.") }
+    func performHandoff(_ intent: AnnexHandoffIntent, target: CompanionTarget, list: CompanionHandoffListRead?, choices: CompanionHandoffChoicesRead?, clientCommandID: String) async throws -> CompanionHandoffToolResult { throw CompanionServiceError.unavailable("Handoffs are not available on this computer.") }
+    func checkHandoff(_ target: CompanionTarget, clientCommandID: String) async throws -> CompanionHandoffToolResult { throw CompanionServiceError.uncertain("The original handoff result is unavailable. Check the computer.") }
+    func createGroup(_ request: AnnexGroupCreate, hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult { throw CompanionServiceError.unavailable("Group creation is not available on this computer.") }
+    func checkGroupCreate(hostID: String, clientCommandID: String) async throws -> CompanionGroupCreateResult { throw CompanionServiceError.uncertain("The original group result is unavailable. Check the computer.") }
+    func groupRoles(for target: CompanionGroupTarget) async throws -> CompanionGroupRoleRead { throw CompanionServiceError.unavailable("Group roles are not available on this computer.") }
+    func changeGroupRole(_ change: AnnexGroupRoleChange, using read: CompanionGroupRoleRead) async throws -> CompanionGroupRoleResult { throw CompanionServiceError.unavailable("Group roles are not available on this computer.") }
+    func checkGroupRole(_ target: CompanionGroupTarget, operation: String) async throws -> CompanionGroupRoleResult { throw CompanionServiceError.uncertain("The original role result is unavailable. Check the computer.") }
     func fullEvent(_ reference: CompanionEventReference, target: CompanionTarget) async throws -> AnnexFullEvent {
-        throw CompanionServiceError.unavailable("Reconnect to the latest desktop to review this event in full.")
+        throw CompanionServiceError.unavailable("Reconnect to the latest computer to review this event in full.")
     }
     func respond(to approvalID: String, optionID: String, reviewedDigest: String?, target: CompanionTarget, clientCommandID: String) async throws {
         guard reviewedDigest == nil else { throw CompanionServiceError.rejected("Fetch and review this request again on this device.") }
         try await respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
     }
 
-    func sleepAndWait(_ target: CompanionTarget, clientCommandID: String) async throws { throw CompanionServiceError.unavailable("Update the desktop to confirm Sleep.") }
-    func providerPreview(_ target: CompanionTarget, provider: String) async throws -> AnnexProviderPreview { throw CompanionServiceError.unavailable("Update the desktop to preview a provider change.") }
+    func sleepAndWait(_ target: CompanionTarget, clientCommandID: String) async throws { throw CompanionServiceError.unavailable("Update the computer to confirm Sleep.") }
     func providerV2WitnessIsCurrent(_ witness: CompanionProviderV2Preview, starting: Bool) -> Bool { false }
-    func providerPreviewV2(_ target: CompanionTarget, provider: String) async throws -> CompanionProviderV2Preview { throw CompanionServiceError.unavailable("This desktop does not offer verified provider Apply v2.") }
-    func applyProviderV2(_ target: CompanionTarget, preview: CompanionProviderV2Preview, clientCommandID: String) async throws -> CompanionProviderV2ApplyOutcome { throw CompanionServiceError.unavailable("This desktop does not offer verified provider Apply v2.") }
-    func startProviderV2(_ target: CompanionTarget, applied: CompanionProviderV2Applied, witness: CompanionProviderV2Preview, clientCommandID: String) async throws -> CompanionProviderV2StartOutcome { throw CompanionServiceError.unavailable("This desktop does not separately offer verified provider Start v2.") }
-    func changeProvider(_ target: CompanionTarget, preview: AnnexProviderPreview, clientCommandID: String) async throws -> AnnexProviderChangeResult { throw CompanionServiceError.unavailable("Update the desktop to save a provider change.") }
-    func startNewProvider(_ target: CompanionTarget, provider: String, clientCommandID: String) async throws { throw CompanionServiceError.unavailable("Update the desktop to start with a checked provider.") }
+    func providerPreviewV2(_ target: CompanionTarget, provider: String) async throws -> CompanionProviderV2Preview { throw CompanionServiceError.unavailable("This computer does not offer verified provider Apply v2.") }
+    func applyProviderV2(_ target: CompanionTarget, preview: CompanionProviderV2Preview, clientCommandID: String) async throws -> CompanionProviderV2ApplyOutcome { throw CompanionServiceError.unavailable("This computer does not offer verified provider Apply v2.") }
+    func startProviderV2(_ target: CompanionTarget, applied: CompanionProviderV2Applied, witness: CompanionProviderV2Preview, clientCommandID: String) async throws -> CompanionProviderV2StartOutcome { throw CompanionServiceError.unavailable("This computer does not separately offer verified provider Start v2.") }
     func sleepAgent(_ target: CompanionTarget, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable("This desktop does not offer Sleep for this agent.")
+        throw CompanionServiceError.unavailable("This computer does not offer Sleep for this agent.")
     }
     func refreshSleepState(_ target: CompanionTarget) async throws {
-        throw CompanionServiceError.unavailable("Reconnect to the desktop to check whether the agent is asleep.")
-    }
-    func sleepDispatcher(_ target: CompanionTarget, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable("This desktop does not offer Sleep for the Dispatcher.")
+        throw CompanionServiceError.unavailable("Reconnect to the computer to check whether the agent is asleep.")
     }
 
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting {
-        throw CompanionServiceError.unavailable("This desktop does not offer helper presets.")
-    }
-    func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String, clientCommandID: String) async throws -> CompanionHelperRouting {
-        throw CompanionServiceError.unavailable("This desktop does not offer helper preset changes.")
+        throw CompanionServiceError.unavailable("This computer does not offer plan limits or helper routing.")
     }
     func setDispatcher(enabled: Bool, hostID: String, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to turn the Dispatcher on from your phone.")
+        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to turn the Dispatcher on from your device.")
     }
     func dispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
         throw CompanionServiceError.unavailable(CompanionDispatcherSettings.updateDesktop)
@@ -1121,44 +1185,47 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
         throw CompanionServiceError.unavailable(CompanionTerminalAvailability.updateDesktop)
     }
     func upload(_ image: CompanionImageAttachment, target: CompanionTarget) async throws -> String {
-        throw CompanionServiceError.unavailable("This desktop can't take images. Update Clubhouse on your desktop.")
+        throw CompanionServiceError.unavailable("This computer can't take images. Update Clubhouse on your computer.")
     }
     func wake(_ target: CompanionTarget, resume: Bool, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable("This desktop does not support waking this agent.")
+        throw CompanionServiceError.unavailable("This computer does not support waking this agent.")
     }
     func statFiles(_ paths: [String], target: CompanionTarget) async throws -> Set<String> { [] }
+    func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent {
+        throw CompanionServiceError.unavailable("Bounded content reads are unavailable.")
+    }
     func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
-        throw CompanionServiceError.unavailable("Rich content is unavailable. Enable Rich chat content on your desktop and use a compatible Annex version.")
+        throw CompanionServiceError.unavailable("Rich content is unavailable. Enable Rich chat content on your computer and use a compatible Annex version.")
     }
     func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
         throw CompanionServiceError.unavailable(CompanionContentReference.linksNeedUpdate)
     }
     func removeQueued(_ messageID: String, target: CompanionTarget, clientCommandID: String) async throws -> Bool {
-        throw CompanionServiceError.unavailable("This desktop does not support removing queued messages.")
+        throw CompanionServiceError.unavailable("This computer does not support removing queued messages.")
     }
     func sessions(for target: CompanionTarget) async throws -> [CompanionSessionSummary] {
-        throw CompanionServiceError.unavailable("This desktop does not support conversation archives yet.")
+        throw CompanionServiceError.unavailable("This computer does not support conversation archives yet.")
     }
     func archive(for target: CompanionTarget, sessionID: String) throws -> any CompanionArchiveReading {
-        throw CompanionServiceError.unavailable("This desktop does not support conversation archives yet.")
+        throw CompanionServiceError.unavailable("This computer does not support conversation archives yet.")
     }
     func answer(_ questionID: String, answers: [String: CompanionAnswer], target: CompanionTarget, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable("This desktop does not support answering questions yet.")
+        throw CompanionServiceError.unavailable("This computer does not support answering questions yet.")
     }
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to create durable agents from your phone.")
+        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to create durable agents from your device.")
     }
     func create(_ request: CompanionCreateRequest) async throws -> CompanionCreateReceipt {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to create durable agents from your phone.")
+        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to create durable agents from your device.")
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to change agent settings from your phone.")
+        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.")
     }
     func checkExecutionPolicyUpdate(target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
-        throw CompanionServiceError.uncertain("The policy request is not confirmed. Check the desktop before editing it again.")
+        throw CompanionServiceError.uncertain("The policy request is not confirmed. Check the computer before editing it again.")
     }
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to change agent settings from your phone.")
+        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.")
     }
     func setModel(_ model: String, effort: CompanionEffortChoice?, target: CompanionTarget, clientCommandID: String) async throws {
         throw CompanionServiceError.unavailable(CompanionChatControlError.updateDesktop)
@@ -1167,40 +1234,40 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
         throw CompanionServiceError.unavailable(CompanionChatControlError.updateDesktop)
     }
     func answerHelperRequest(_ request: CompanionHelperRequest, approve: Bool, force: Bool, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to answer helper requests from your phone.")
+        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to answer helper requests from your device.")
     }
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, clientCommandID: String) async throws {
         throw CompanionServiceError.unavailable(CompanionGrantRequestError.updateDesktop)
     }
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, updateMode: AnnexUpdateMode?, clientCommandID: String) async throws {
-        guard updateMode == nil else { throw CompanionServiceError.unavailable("This service cannot approve desktop updates.") }
+        guard updateMode == nil else { throw CompanionServiceError.unavailable("This service cannot approve computer updates.") }
         try await answerGrantRequest(request, answer: answer, clientCommandID: clientCommandID)
     }
     func requestAppUpdate(hostID: String, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable("This desktop cannot request updates from your phone.")
+        throw CompanionServiceError.unavailable("This computer cannot request updates from your device.")
     }
     func checkAppUpdate(hostID: String, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable("This desktop cannot check for updates from your phone.")
+        throw CompanionServiceError.unavailable("This computer cannot check for updates from your device.")
     }
     func cancelAppUpdate(hostID: String, requestID: String, clientCommandID: String) async throws {
-        throw CompanionServiceError.unavailable("This desktop cannot cancel updates from your phone.")
+        throw CompanionServiceError.unavailable("This computer cannot cancel updates from your device.")
     }
     func changes(for project: CompanionProjectTarget) async throws -> CompanionChanges {
-        throw CompanionServiceError.unavailable("This desktop can't show its changes.")
+        throw CompanionServiceError.unavailable("This computer can't show its changes.")
     }
     func diff(of file: CompanionChangedFile, in project: CompanionProjectTarget) async throws -> CompanionFileDiff {
-        throw CompanionServiceError.unavailable("This desktop can't show its changes.")
+        throw CompanionServiceError.unavailable("This computer can't show its changes.")
     }
     func setProject(_ project: CompanionProjectTarget, pinned: Bool, clientCommandID: String) async throws -> CompanionProjectState {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to share pins with your phone.")
+        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to share pins with your device.")
     }
     func setProject(_ project: CompanionProjectTarget, inactive: Bool, clientCommandID: String) async throws -> CompanionProjectState {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to share pins with your phone.")
+        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to share pins with your device.")
     }
     func dismissFinishedQuick(_ target: CompanionTarget, clientCommandID: String) async throws -> [CompanionFinishedRun] {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to share its finished list with your phone.")
+        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to share its finished list with your device.")
     }
     func clearFinishedQuick(_ project: CompanionProjectTarget, clientCommandID: String) async throws -> [CompanionFinishedRun] {
-        throw CompanionServiceError.unavailable("Update Clubhouse on your desktop to share its finished list with your phone.")
+        throw CompanionServiceError.unavailable("Update Clubhouse on your computer to share its finished list with your device.")
     }
 }

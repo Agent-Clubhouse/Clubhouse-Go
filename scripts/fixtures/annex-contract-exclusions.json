@@ -1,0 +1,19 @@
+{
+  "commands/agent.deleteWithPatch.json": "Dark desktop deletion contract; not advertised for phones (#743).",
+  "commands/agent.restart.json": "Agent restart is not implemented by the phone (#743).",
+  "commands/dispatcher.restart.json": "Dispatcher restart is not implemented by the phone (#743).",
+  "commands/helperRouting.update.json": "Helper presets editing was cut from the phone; Usage/plan limits stays view-only (R12).",
+  "delete-with-patch-dark.json": "Dark desktop deletion contract; not advertised for phones (#743).",
+  "file-attachments-v1.json": "File attachments beyond images are not implemented by the phone (#743).",
+  "helper-follow-ups.json": "Helper follow-up operations lack dedicated phone consumption (#743).",
+  "paired-computer-controls-v1.json": "Other phone-allowed settings routes remain outside #741 (#743; #761/#763 held).",
+  "project-files-v1.json": "Project file APIs lack dedicated phone consumption (#743).",
+  "project-maintenance-v1.json": "Project maintenance APIs lack dedicated phone consumption (#743).",
+  "project-management-v1.json": "Project management APIs lack dedicated phone consumption (#743).",
+  "reviewed-grant-answers.json": "Reviewed grant-answer extensions lack dedicated phone consumption (#743).",
+  "canvas-route.json": "Canvas route responses have no dedicated phone contract test.",
+  "chat-snapshot-errors.json": "Read failures use synthetic transport responses, not this recorded error matrix.",
+  "dispatcher-requests.json": "Dispatcher request cases have no dedicated phone contract test.",
+  "pairing-revoke.json": "Revocation uses synthetic transport/registry cases, not this recorded response.",
+  "pairing.json": "Pairing tests use throwaway real identities; the recording has redacted credentials."
+}

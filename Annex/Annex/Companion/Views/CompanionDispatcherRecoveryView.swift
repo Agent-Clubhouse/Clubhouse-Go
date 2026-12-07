@@ -20,8 +20,8 @@ struct CompanionDispatcherRecoveryView: View {
                 if let recovery {
                     Section("Visible Dispatcher chat") {
                         LabeledContent("Dispatcher", value: recovery.name)
-                        LabeledContent("Desktop", value: recovery.hostName)
-                        Text("These controls affect the chat you talk to on this desktop. The separate controller does the Dispatcher's background work.")
+                        LabeledContent("Computer", value: recovery.hostName)
+                        Text("These controls affect the chat you talk to on this computer. The separate controller does the Dispatcher's background work.")
                             .accessibilityIdentifier("dispatcher-recovery-target")
                         if let reason = recovery.unavailableReason {
                             Text(reason).accessibilityIdentifier("dispatcher-recovery-unavailable")
@@ -36,7 +36,7 @@ struct CompanionDispatcherRecoveryView: View {
                     }
                     Section {
                         if store.sleepRequests.contains(target) {
-                            Text("Chat stop requested. Waiting for the desktop to confirm.")
+                            Text("Chat stop requested. Waiting for the computer to confirm.")
                                 .accessibilityIdentifier("dispatcher-recovery-stop-pending")
                             Button("Check chat stop status", systemImage: "arrow.clockwise") {
                                 Task { await store.refreshSleepState(target) }
@@ -48,7 +48,7 @@ struct CompanionDispatcherRecoveryView: View {
                                 .accessibilityIdentifier("dispatcher-recovery-stop")
                         }
                         if let agent = store.agent(for: target), agent.isSleepingOnDesktop == true {
-                            Text("The desktop reports this chat is sleeping. Starting it again is a separate action.")
+                            Text("The computer reports this chat is sleeping. Starting it again is a separate action.")
                                 .accessibilityIdentifier("dispatcher-recovery-stopped")
                         }
                     } footer: {
@@ -74,12 +74,12 @@ struct CompanionDispatcherRecoveryView: View {
                     if let error = store.operationErrors[target] { Text(error).accessibilityIdentifier("dispatcher-recovery-error") }
                 } else {
                     ContentUnavailableView("Dispatcher changed", systemImage: "arrow.clockwise",
-                        description: Text("Close this sheet and select the Dispatcher on the intended desktop again."))
+                        description: Text("Close this sheet and select the Dispatcher on the intended computer again."))
                 }
             }
             .navigationTitle("Dispatcher recovery")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .companionSheetChrome(kind: .readOnly)
             .alert(chatPrompt?.title ?? "", isPresented: Binding(get: { chatPrompt != nil }, set: { if !$0 { store.dispatcherChatPrompt = nil } }), presenting: chatPrompt) { prompt in
                 Button(prompt.button, role: .destructive) {
                     if let claim = store.claimDispatcherChatAction(prompt) {
@@ -96,7 +96,7 @@ struct CompanionDispatcherRecoveryView: View {
                 }
                 Button("Cancel", role: .cancel) { store.cancelDispatcherReset() }
             } message: { prompt in
-                Text("\(prompt.name) on \(recovery?.hostName ?? "the selected desktop").\n\n\(prompt.message) The work controller is not restarted.")
+                Text("\(prompt.name) on \(recovery?.hostName ?? "the selected computer").\n\n\(prompt.message) The work controller is not restarted.")
             }
         }
     }

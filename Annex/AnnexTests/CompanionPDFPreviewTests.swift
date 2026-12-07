@@ -117,11 +117,11 @@ import PDFKit
         }
         let emptyFailure = failure(empty)
         XCTAssertNotNil(emptyFailure, "Empty page-tree bytes must never open a preview")
-        XCTAssertTrue(emptyFailure == "This PDF can't be opened on this iPhone. Open it on your desktop."
+        XCTAssertTrue(emptyFailure == "This PDF can't be opened on this device. Open it on your computer."
             || emptyFailure == "This PDF has no pages to preview.", "Only the parse or no-pages rejection is accepted")
         let locked = try synthetic(password: "synthetic-password")
         XCTAssertEqual(PDFDocument(data: locked)?.isLocked, true, "Control: the synthetic file needs its password")
-        XCTAssertEqual(failure(locked), "This PDF is password-protected. Open it on your desktop.")
+        XCTAssertEqual(failure(locked), "This PDF is password-protected. Open it on your computer.")
     }
 
     /// Control on this runtime's PDFKit: a URL action parsed from bytes and a constructed remote

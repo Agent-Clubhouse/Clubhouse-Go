@@ -31,6 +31,7 @@ nonisolated struct CompanionSavedAccess: Sendable, Equatable {
     var startsAt: CompanionPermissionLevel
     var defaultLevel: CompanionPermissionLevel
 
+    static let unsupported = "This agent's CLI sets its own access, so this control isn't supported."
     static let applicationNote = "Applies at next start. Saving does not change the running session."
     var selectedLabel: String {
         let label = choices.first { $0.id == value }?.label ?? value.label
@@ -74,7 +75,7 @@ nonisolated struct CompanionContextWindow: Sendable, Equatable, Hashable {
             switch self {
             case .unsupported: "This provider doesn't support a context setting."
             case .pickModel: "Choose a model to configure its context setting."
-            case .unavailable: "Context choices are unavailable. Check the provider on the desktop."
+            case .unavailable: "Context choices are unavailable. Check the provider on the computer."
             }
         }
     }
@@ -233,9 +234,9 @@ nonisolated struct CompanionCreateOptions: Sendable, Equatable {
     var defaultColor = "indigo"
     var defaultModel = "default"
     var defaultUseWorktree = false
-    /// Kept only for decoding the legacy wire contract; the UI uses saved Access.
-    var freeAgentModeAllowed = false
     var defaultAccess: CompanionPermissionLevel?
+    var quickSpawnContractVersion: Int?
+    var supportsQuickSpawnV2: Bool { (quickSpawnContractVersion ?? 0) >= 2 }
 
     func accessChoices(for orchestrator: String) -> [CompanionAccessChoice] {
         let allowed = options.orchestrator(orchestrator)?.accessLevels ?? []
@@ -309,8 +310,6 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
     /// `default`, `chat` or `terminal`; `resolvedRuntime` is `chat` or `terminal`.
     var runtime: CompanionSetting<String>
     var resolvedRuntime: String
-    /// Legacy-only evidence when the exact saved Access is absent.
-    var freeAgentMode: CompanionSetting<Bool>
     var access: CompanionSavedAccess?
     var idleSleep: CompanionSetting<CompanionIdleSleep>
     /// Only chat agents idle-sleep; the value is kept either way.
@@ -334,7 +333,7 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
         [name.isLocked(sleeping: sleeping), color.isLocked(sleeping: sleeping), emoji.isLocked(sleeping: sleeping),
          orchestrator.isLocked(sleeping: sleeping), model.isLocked(sleeping: sleeping), runtime.isLocked(sleeping: sleeping),
          access.map { CompanionSetting(value: $0.value, editable: $0.editable).isLocked(sleeping: sleeping) }
-            ?? freeAgentMode.isLocked(sleeping: sleeping),
+            ?? false,
          contextWindow?.isLocked(sleeping: sleeping) ?? false,
          executionPolicy?.sandbox.isLocked(sleeping: sleeping) ?? false,
          executionPolicy?.approvalPolicy.isLocked(sleeping: sleeping) ?? false].contains(true)
@@ -343,16 +342,10 @@ nonisolated struct CompanionAgentSettings: Sendable, Equatable {
     var autoSleepSummary: String { idleSleep.value.summary(appMinutes: appIdleMinutes) }
     var orchestratorName: String {
         let id = orchestrator.value ?? resolvedOrchestrator
-        return options.orchestrator(id)?.displayName ?? id
+        return CompanionProviderIdentity.label(id, reported: options.orchestrator(id)?.displayName)
     }
     var modelLabel: String {
         options.models(for: orchestrator.value ?? resolvedOrchestrator, keeping: model.value).first { $0.id == model.value }?.label ?? model.value
-    }
-    /// Warn before changing CLI when it would drop a saved session, as on the desktop.
-    func orchestratorChangeWarning(to id: String, agentName: String) -> String? {
-        guard changeStartsNewSession, id != (orchestrator.value ?? resolvedOrchestrator) else { return nil }
-        let cli = options.orchestrator(id)?.displayName ?? id
-        return "\(agentName) starts a new session on \(cli) the next time it wakes. Its current conversation can't move to another CLI."
     }
     static let lockedHint = "Sleep the agent to change these"
 
@@ -380,8 +373,6 @@ nonisolated struct CompanionSettingsChange: Sendable, Equatable {
     var model: String?
     var contextWindow: Clearable?
     var runtime: String?
-    /// Only to desktops that take it (`permissions.freeAgentMode`).
-    var freeAgentMode: Bool?
     var access: CompanionPermissionLevel?
     var idleSleep: CompanionIdleSleep?
     /// Only to desktops that take it (`orchestration` v1).
@@ -400,8 +391,6 @@ nonisolated struct CompanionCreateRequest: Sendable, Equatable {
     var color: String
     var orchestrator: String?
     var model: String?
-    /// Nil uses the desktop's Default access. False explicitly chooses or keeps a level below Auto.
-    var freeAgentMode: Bool? = nil
     var access: CompanionPermissionLevel? = nil
     var useWorktree: Bool?
     var mcpIDs: [String]?
@@ -452,7 +441,7 @@ nonisolated struct CompanionExecutionPolicyDrafts: Sendable, Equatable {
     func resetWarning(using policy: CompanionExecutionPolicy) -> String? {
         guard (sandbox == .clear && policy.sandbox.value != nil) ||
               (approvalPolicy == .clear && policy.approvalPolicy.value != nil) else { return nil }
-        return "Default removes the saved override and follows desktop defaults, which may be broader than the current value, up to full access."
+        return "Default removes the saved override and follows computer defaults, which may be broader than the current value, up to full access."
     }
     func sandboxValue(current: CompanionExecutionPolicy.Sandbox?) -> CompanionExecutionPolicy.Sandbox? {
         guard let sandbox else { return current }
@@ -549,82 +538,78 @@ enum CompanionAgentCommandError {
         switch code {
         case "agent_running": return detail ?? CompanionAgentSettings.lockedHint
         case "stale_state": return "The agent or its settings changed. Refresh before trying again."
-        case "execution_policy_stale": return "The execution policy or this edit changed. Read the current desktop settings before saving again."
-        case "session_capture_failed": return "The desktop could not save the previous session. Check the agent on the desktop before changing providers."
+        case "execution_policy_stale": return "The execution policy or this edit changed. Read the current computer settings before saving again."
+        case "session_capture_failed": return "The computer could not save the previous session. Check the agent on the computer before changing providers."
         case "resume_unverified", "resume_failed": return "Resume could not be verified. No fresh session was started."
         case "managed_required": return "Turn on Clubhouse managed to create from a template or Blank."
         case "invalid_managed_selection": return "Choose one template or Blank for this agent."
-        case "managed_options_conflict": return "The desktop sets workspace, tools and Access for managed agents. Choose a template or Blank again."
+        case "managed_options_conflict": return "The computer sets workspace, tools and Access for managed agents. Choose a template or Blank again."
         case "template_not_found": return "That template is no longer available. Choose Blank or reopen this sheet to load the latest templates."
-        case "managed_agent": return "This setup is managed on the desktop. Change it there."
+        case "managed_agent": return "This setup is managed on the computer. Change it there."
         case "provider_change_requires_preview": return CompanionProviderReason.message(code)
-        case "create_refused": return detail ?? "The desktop couldn't create this agent."
+        case "create_refused": return detail ?? "The computer couldn't create this agent."
         case "invalid_name": return detail ?? "Choose a different agent name."
         case "invalid_folder_name": return detail ?? "Choose a different folder name."
         case "invalid_branch_name": return detail ?? "Choose a different branch name."
         case "invalid_color": return detail ?? "Choose one of the colours offered."
-        case "invalid_context_window": return "That context setting is no longer available for this model. Choose one offered by the desktop or reset to Default."
-        case "free_agent_mode_not_allowed": return "Free Agent Mode can only be changed on the desktop."
-        case "free_agent_mode_unavailable": return CompanionFreeAgentMode.unsupported
-        case "access_unavailable": return detail ?? "That Access level isn't available for this CLI and runtime. Choose one offered by the desktop."
+        case "invalid_context_window": return "That context setting is no longer available for this model. Choose one offered by the computer or reset to Default."
+        case "access_unavailable": return detail ?? "That Access level isn't available for this CLI and runtime. Choose one offered by the computer."
         case "agent_creating": return "This agent is still being set up. Try again when it's ready."
-        case "orchestrator_unavailable": return "That CLI isn't enabled for this project on the desktop."
+        case "orchestrator_unavailable": return "That CLI isn't enabled for this project on the computer."
         case "runtime_unavailable": return "Chat isn't available for this agent's CLI."
         case "not_git_repo": return "This project isn't a git repository, so the agent can't have its own worktree."
         case "unknown_mcp": return "One of those MCP servers is no longer in the project's catalog."
-        case "agent_not_found": return "This agent is no longer on the desktop."
-        case "project_not_found": return "This project is no longer on the desktop."
+        case "agent_not_found": return "This agent is no longer on the computer."
+        case "project_not_found": return "This project is no longer on the computer."
         case "helper_request_not_found": return "This request was already answered, or what it would change has changed. Check Needs you again."
         case "project_pinned": return "Unpin this project before marking it inactive."
-        case "project_state_unavailable": return "Your desktop is still setting up shared pins. Try again in a moment."
-        case "finished_quick_agents_unavailable": return "Your desktop is still setting up its finished list. Try again in a moment."
+        case "project_state_unavailable": return "Your computer is still setting up shared pins. Try again in a moment."
+        case "finished_quick_agents_unavailable": return "Your computer is still setting up its finished list. Try again in a moment."
         case "worktree_options_require_worktree": return "A folder or branch name needs the agent to have its own worktree."
         case "agent_already_running": return "This agent is already running."
         // Field checks ("maxHelpers must be…") are for developers; only a sentence is shown.
-        case "invalid_orchestration": return detail.flatMap { $0.first?.isUppercase == true ? $0 : nil } ?? "The desktop couldn't accept these orchestration settings."
-        case "orchestration_has_helpers": return "This agent has helpers running, maybe in other projects. Turn orchestration off on the desktop to keep or dispose of them."
-        case "mcp_off": return detail ?? CompanionOrchestration.mcpRequiredHelp
+        case "invalid_orchestration": return detail.flatMap { $0.first?.isUppercase == true ? $0 : nil } ?? "The computer couldn't accept these orchestration settings."
+        case "orchestration_has_helpers": return "This agent has helpers running, maybe in other projects. Turn orchestration off on the computer to keep or dispose of them."
         // The Dispatcher (`dispatcher` v1).
         // The desktop's sentence starts with the model id ("opus isn't a model this CLI lists."), so it isn't shown as is.
         case "invalid_model": return "That model isn't one this CLI lists. Choose another."
-        case "dispatcher_off": return "The Dispatcher is turned off on the desktop. Turn it on first."
-        case "dispatcher_locked": return "The desktop doesn't let you change this for the Dispatcher."
-        case "dispatcher_flag_off": return detail ?? CompanionDispatcher.flagOffNote
+        case "dispatcher_off": return "The Dispatcher is turned off on the computer. Turn it on first."
+        case "dispatcher_locked": return "The computer doesn't let you change this for the Dispatcher."
         case "dispatcher_layout_off": return detail ?? CompanionDispatcher.layoutOffNote
         // Settings > Dispatcher (`dispatcher.settings` v1). Its sentences start with the value sent ("turbo isn't a Behavior."),
         // which the phone only offers from the desktop's own lists, so they aren't shown as is.
-        case "invalid_behavior": return "That Behavior isn't one the desktop offers. Choose Light, Standard or Thorough."
-        case "invalid_personality": return "The desktop couldn't use that personality. Choose a preset, or keep your own text shorter."
-        case "invalid_models": return "The desktop couldn't read that model choice. Updating Clubhouse may help."
-        case "models_refused": return detail ?? "The desktop didn't accept that model choice. Choose another."
-        case "clear_failed": return detail ?? "The desktop couldn't clear the Dispatcher's chat. Check it on the desktop."
+        case "invalid_behavior": return "That Behavior isn't one the computer offers. Choose Light, Standard or Thorough."
+        case "invalid_personality": return "The computer couldn't use that personality. Choose a preset, or keep your own text shorter."
+        case "invalid_models": return "The computer couldn't read that model choice. Updating Clubhouse may help."
+        case "models_refused": return detail ?? "The computer didn't accept that model choice. Choose another."
+        case "clear_failed": return detail ?? "The computer couldn't clear the Dispatcher's chat. Check it on the computer."
         // Chat commands (`docs/mobile-control-v1.md` → Commands).
         case "session_mismatch": return "This conversation moved to a new session. Refresh it and try again."
         case "not_chat": return "This agent isn't running in chat. Start it first."
         case "pending_request_not_found": return "This request was already answered or has expired."
-        case "revert_in_progress": return "The desktop is restoring an earlier point in this conversation. Try again when it finishes."
-        case "queue_removal_not_supported": return "This agent's queue can't be changed from your phone."
+        case "revert_in_progress": return "The computer is restoring an earlier point in this conversation. Try again when it finishes."
+        case "queue_removal_not_supported": return "This agent's queue can't be changed from your device."
         case "images_not_supported": return CompanionAttachmentError.imagesNotSupported.errorDescription
         case "attachment_unavailable": return CompanionAttachmentError.attachmentUnavailable.errorDescription
         // Helper requests: the desktop's sentence when it sends one.
         case "helper_start_blocked": return detail ?? "Wake the orchestrator, then approve again."
-        case "helper_start_refused": return detail ?? "The desktop couldn't start this helper."
-        case "helper_check_failed": return detail ?? "The desktop couldn't check this helper. Decline, or check it again on the desktop."
+        case "helper_start_refused": return detail ?? "The computer couldn't start this helper."
+        case "helper_check_failed": return detail ?? "The computer couldn't check this helper. Decline, or check it again on the computer."
         case "helper_work_at_risk": return detail ?? "This helper has work that disposing would lose. Dispose anyway to delete it."
         case "helper_work_changed": return detail ?? "What disposing would lose has changed. Review it and confirm again."
-        case "helper_dispose_failed": return detail ?? "The desktop couldn't dispose this helper. Check it on the desktop."
+        case "helper_dispose_failed": return detail ?? "The computer couldn't dispose this helper. Check it on the computer."
         // Any command.
-        case "invalid_command": return detail ?? "The desktop couldn't read this command. Updating Clubhouse may help."
-        case "unsupported_version": return "This phone and your desktop speak different versions. Update Clubhouse on both."
-        case "epoch_mismatch": return "The desktop restarted. Refresh and try again."
-        case "command_conflict": return "The desktop already has a different command with this id. Refresh and try again."
-        case "command_capacity": return "The desktop is busy. Try again in a moment."
-        case "client_certificate_required": return "Pair this desktop again to control it from your phone."
-        case "authorization_revoked": return "This phone's access to the desktop changed. Pair again to continue."
-        case "command_failed": return "The desktop hit an error running this command. It may have partly run. Refresh to check."
+        case "invalid_command": return detail ?? "The computer couldn't read this command. Updating Clubhouse may help."
+        case "unsupported_version": return "This device and your computer speak different versions. Update Clubhouse on both."
+        case "epoch_mismatch": return "The computer restarted. Refresh and try again."
+        case "command_conflict": return "The computer already has a different command with this id. Refresh and try again."
+        case "command_capacity": return "The computer is busy. Try again in a moment."
+        case "client_certificate_required": return "Pair this computer again to control it from your device."
+        case "authorization_revoked": return "This device's access to the computer changed. Pair again to continue."
+        case "command_failed": return "The computer hit an error running this command. It may have partly run. Refresh to check."
         case "start_cancelled": return "The agent was stopped while it started. Refresh to check whether it's running."
         default:
-            if code.hasPrefix("invalid_") { return detail ?? "The desktop couldn't accept these settings." }
+            if code.hasPrefix("invalid_") { return detail ?? "The computer couldn't accept these settings." }
             return CompanionChatControlError.message(code: code)
         }
     }

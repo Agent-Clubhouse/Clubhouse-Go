@@ -37,8 +37,8 @@ struct CompanionAgentTreeTests {
         #expect(result.active.map(\.agent.name) == ["lead", "h1", "awake", "awake-h"])
         #expect(result.sleeping.map(\.agent.name) == ["nap", "nap-h"])
         #expect(result.finishedQuick.map(\.agent.name) == ["done"])
-        #expect(result.isInSleepingFold(treeAgent("nap-h").id))
-        #expect(!result.isInSleepingFold(treeAgent("awake-h").id))
+        #expect(result.sleeping.contains { $0.id == treeAgent("nap-h").id })
+        #expect(!result.sleeping.contains { $0.id == treeAgent("awake-h").id })
     }
     @Test func rollupCountsEveryDepthAndExcludesTheParent() {
         let result = tree([treeAgent("lead", status: .approval), treeAgent("h1", parent: "lead", status: .working),

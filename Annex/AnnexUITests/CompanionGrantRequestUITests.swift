@@ -27,7 +27,10 @@ import XCTest
 
     private func revealChatAnswer(_ answer: XCUIElement, in app: XCUIApplication) {
         openReviewIfNeeded(in: app)
-        let viewport = app.scrollViews.containing(.button, identifier: "grant-request-allow").firstMatch
+        let reviewScroll = app.scrollViews["companion-grant-review-scroll"]
+        let viewport = reviewScroll.exists
+            ? reviewScroll
+            : app.scrollViews.containing(.button, identifier: answer.identifier).firstMatch
         func visibleBounds() -> CGRect {
             var bounds = viewport.frame.intersection(app.frame)
             let inReview = app.buttons["companion-grant-review-close"].exists
@@ -144,12 +147,13 @@ import XCTest
 
     private func desktopUpdateInChat(opensFromNeedsYou: Bool) {
         let app = launchApp(["--companion-preview", "--companion-preview-app-update"])
+        closeCompanionDispatcherIfPresented(in: app)
         let home = app.tabBars.buttons["Home"]
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         waitAndTap(home, until: app.navigationBars["Clubhouse"])
         let indicator = app.buttons["app-update-preview-studio"]
         XCTAssertTrue(scrollTo(indicator, in: app))
-        waitAndTap(indicator, until: app.navigationBars["Desktop update"])
+        waitAndTap(indicator, until: app.navigationBars["Computer update"])
         app.buttons["app-update-request"].tap()
         XCTAssertTrue(app.staticTexts["app-update-working-agents"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()
@@ -162,16 +166,20 @@ import XCTest
             XCTAssertTrue(scrollUntilExists(openChat, in: app) && scrollIntoClearArea(openChat, in: app))
             tapVisibleRow(openChat, in: app, until: card)
         } else {
-            waitAndTap(app.tabBars.buttons["Dispatch"], until: card)
+            waitAndTap(app.buttons["companion-dispatcher-launch"], until: card)
         }
-        XCTAssertTrue(app.tabBars.buttons["Dispatch"].isSelected)
+        XCTAssertTrue(app.buttons["companion-dispatcher-close"].exists)
+        XCTAssertFalse(app.tabBars.firstMatch.isHittable)
         XCTAssertTrue(app.navigationBars["Dispatcher"].exists)
 
-        let allow = app.buttons["app-update-restart-when-idle"]
+        openReviewIfNeeded(in: app)
+        let reviewScroll = app.scrollViews["companion-grant-review-scroll"].firstMatch
+        let scope: XCUIElement = reviewScroll.exists ? reviewScroll : app
+        let allow = scope.buttons["app-update-restart-when-idle"].firstMatch
         revealChatAnswer(allow, in: app)
-        XCTAssertTrue(app.buttons["app-update-restart-now"].exists && app.buttons["app-update-decline"].exists)
-        XCTAssertTrue(app.staticTexts["app-update-working-agents"].exists)
-        XCTAssertFalse(app.buttons["grant-request-allow"].exists, "Updates never offer a generic or lasting Allow")
+        XCTAssertTrue(scope.buttons["app-update-restart-now"].firstMatch.exists && scope.buttons["app-update-decline"].firstMatch.exists)
+        XCTAssertTrue(scope.staticTexts["app-update-working-agents"].firstMatch.exists)
+        XCTAssertFalse(scope.buttons["grant-request-allow"].firstMatch.exists, "Updates never offer a generic or lasting Allow")
         XCTAssertTrue(allow.isEnabled)
         attach(app, "Grant request: desktop update mode in chat")
         waitAndTap(allow, untilGone: allow)
@@ -181,17 +189,18 @@ import XCTest
     }
 
     private func returnToNeedsYouAfterAnswer(in app: XCUIApplication) {
+        closeCompanionDispatcherIfPresented(in: app)
         let needsYou = app.tabBars.buttons["Needs you"]
         if !needsYou.exists {
-            // Scrolling the chat can leave only the selected Dispatch tab in the native bar.
-            // Expand that actual collapsed control before requiring the destination tab.
-            let dispatch = app.tabBars.buttons["Dispatch"]
-            guard dispatch.exists && dispatch.isSelected && dispatch.isHittable,
-                  (dispatch.value as? String)?.contains("Collapsed") == true else {
-                XCTFail("Needs you is absent without a hittable, selected, collapsed Dispatch tab")
+            // The source tab may have minimized its bar before opening the Dispatcher.
+            // Expand that real selected root control before requiring the destination tab.
+            let selected = app.tabBars.buttons.matching(NSPredicate(format: "selected == true")).firstMatch
+            guard selected.exists && selected.isSelected && selected.isHittable,
+                  (selected.value as? String)?.contains("Collapsed") == true else {
+                XCTFail("Needs you is absent without a hittable, selected, collapsed source tab")
                 return
             }
-            dispatch.tap()
+            selected.tap()
         }
         XCTAssertTrue(needsYou.waitForExistence(timeout: 5), "The native bar must expose Needs you")
         XCTAssertTrue(needsYou.isHittable)

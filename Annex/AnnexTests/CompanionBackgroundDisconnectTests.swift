@@ -1,3 +1,4 @@
+import AnnexTestSupport
 import XCTest
 import os
 @testable import ClubhouseGo

@@ -29,14 +29,14 @@ private struct CompanionProviderV2Form: View {
             Form {
                 Section {
                     LabeledContent("Agent", value: store.agent(for: target)?.name ?? settings.name.value)
-                    LabeledContent("Desktop", value: store.host(for: target)?.name ?? "Desktop")
+                    LabeledContent("Computer", value: store.host(for: target)?.name ?? "Computer")
                     LabeledContent("Last reported agent state", value: reportedState)
                     LabeledContent("Requested runtime (last loaded)", value: settings.runtime.value)
                     LabeledContent("Current session", value: "Not verified by this screen")
                         .accessibilityIdentifier("provider-session-unverified")
                     LabeledContent("Last loaded saved model", value: settings.model.value == "default" ? "Provider default (saved setting)" : settings.modelLabel)
-                    Text("Saved effort is not available until a host preview reports it.")
-                    Text("Choosing previews a provider. Apply saves the reviewed next-start settings. Start is separate and requires desktop support and your confirmation.")
+                    Text("Saved effort is not available until a computer preview reports it.")
+                    Text("Choosing previews a provider. Apply saves the reviewed next-start settings. Start is separate and requires computer support and your confirmation.")
                     if store.agent(for: target)?.isSleepingOnDesktop != true || store.sleepRequests.contains(target) {
                         CompanionSleepControl(store: store, target: target)
                     }
@@ -52,7 +52,7 @@ private struct CompanionProviderV2Form: View {
                             Text("Applying resets: \(value.preview.outcome.settingsReset.joined(separator: ", ")).")
                                 .accessibilityIdentifier("provider-reset-impacts")
                         }
-                        Text("This provider-only choice sends no model or effort selection. The saved and proposed values above show the desktop's defaults and retained settings.")
+                        Text("This provider-only choice sends no model or effort selection. The saved and proposed values above show the computer's defaults and retained settings.")
                         Text("Native context is not transferred. Recorded history: \(value.preview.outcome.historyRetained ? "retained" : "not confirmed").")
                         if value.preview.outcome.instructionScope == "managed_composition" {
                             Text("Managed preparation is unloaded. Native instructions are prepared on Apply; skills are unsupported and MCP uses launch flags. Start rechecks preparation. This is not proof of a running provider.")
@@ -72,14 +72,14 @@ private struct CompanionProviderV2Form: View {
                     }
                     if let conflict = flow.conflict {
                         Text("Acknowledged conflicting write: the requested selection was not saved. No Start is authorized.")
-                        if let actual = conflict.saved { nextWake(actual, title: "Host-reported differing saved settings", prefix: "provider-v2-conflict") }
+                        if let actual = conflict.saved { nextWake(actual, title: "Computer-reported differing saved settings", prefix: "provider-v2-conflict") }
                         else { Text("The effective saved provider is unknown. Raw override evidence is not an effective provider selection.") }
                     }
                 }
                 .id("provider-v2-review")
                 if let start = flow.lastStart {
                     Section {
-                        Text(start.start.wasObserved ? "The host observed PTY creation with \(name(start.start.providerSelection ?? "unknown")). This is not a provider handshake." : "Runtime creation is unknown.")
+                        Text(start.start.wasObserved ? "The computer observed PTY creation with \(name(start.start.providerSelection ?? "unknown")). This is not a provider handshake." : "Runtime creation is unknown.")
                             .accessibilityIdentifier("provider-v2-start-creation")
                         LabeledContent("Command outcome", value: start.result.status)
                         LabeledContent("Observed at", value: start.start.observedAt ?? "Not reported")
@@ -97,7 +97,7 @@ private struct CompanionProviderV2Form: View {
                         Button { Task { await flow.select(provider.id) } } label: {
                             VStack(alignment: .leading) {
                                 Text(provider.displayName)
-                                if !provider.available { Text(provider.unavailableReason ?? "Unavailable on this desktop").font(.caption) }
+                                if !provider.available { Text(provider.unavailableReason ?? "Unavailable on this computer").font(.caption) }
                             }
                         }
                         .disabled(!provider.available || !flow.canChoose)
@@ -105,14 +105,14 @@ private struct CompanionProviderV2Form: View {
                         .accessibilityAddTraits(flow.selectedProvider == provider.id ? .isSelected : [])
                     }
                 }
-                if flow.busy { Section { ProgressView("Checking with desktop…") } }
+                if flow.busy { Section { ProgressView("Checking with computer…") } }
                 if let error = flow.error { Section { Text(error).foregroundStyle(.red).accessibilityIdentifier("provider-flow-error") } }
                 if flow.blocksMutations {
                     Section {
-                        Text("This action is unresolved or requires desktop review. Apply and Start stay locked across reopen and reconnect. Equal freshly read settings cannot prove the old command's outcome.")
+                        Text("This action is unresolved or requires computer review. Apply and Start stay locked across reopen and reconnect. Equal freshly read settings cannot prove the old command's outcome.")
                         Button("Review held result") { flow.reviewHeldResult() }
                             .accessibilityIdentifier("provider-review-held-result")
-                        Text("Reviewing held evidence sends no command. Check the desktop for an unconfirmed action; this phone will not send it again.")
+                        Text("Reviewing held evidence sends no command. Check the computer for an unconfirmed action; this device will not send it again.")
                     }
                 }
                 if flow.selectedProvider != nil {
@@ -123,7 +123,7 @@ private struct CompanionProviderV2Form: View {
                         Text("Read-only. This cannot confirm an unresolved Apply or Start.")
                     }
                 }
-                Section { Text("Resume is unavailable here. The requested runtime is kept. If the desktop cannot preserve it, this change is unavailable. Provider sign-in and quota are not verified here.") }
+                Section { Text("Resume is unavailable here. The requested runtime is kept. If the computer cannot preserve it, this change is unavailable. Provider sign-in and quota are not verified here.") }
             }
             .accessibilityIdentifier("provider-flow")
             .scrollEdgeEffectStyle(.soft, for: .bottom)
@@ -146,14 +146,14 @@ private struct CompanionProviderV2Form: View {
             Button("Start new session") { Task { await flow.startNew() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Start \(store.agent(for: target)?.name ?? "this agent") on \(store.host(for: target)?.name ?? "the desktop") using the held Apply receipt? The host must revalidate the full next-start settings. This can use provider quota; previous native context is not transferred.")
+            Text("Start \(store.agent(for: target)?.name ?? "this agent") on \(store.host(for: target)?.name ?? "the computer") using the held Apply receipt? The computer must revalidate the full next-start settings. This can use provider quota; previous native context is not transferred.")
         }
     }
     @ViewBuilder private func nextWake(_ value: AnnexProviderNextWakeV2, title: String, prefix: String) -> some View {
         Text(title).font(.headline)
         LabeledContent("Provider", value: name(value.provider))
             .accessibilityElement(children: .combine).accessibilityIdentifier(prefix + "-provider")
-        LabeledContent("Provider override", value: value.providerOverride ?? "Inherited desktop default")
+        LabeledContent("Provider override", value: value.providerOverride ?? "Inherited computer default")
             .accessibilityElement(children: .combine).accessibilityIdentifier(prefix + "-override")
         LabeledContent("Model", value: setting(value.model))
             .accessibilityElement(children: .combine).accessibilityIdentifier(prefix + "-model")
@@ -161,7 +161,7 @@ private struct CompanionProviderV2Form: View {
             .accessibilityElement(children: .combine).accessibilityIdentifier(prefix + "-effort")
     }
     private func setting(_ value: AnnexProviderNextWakeV2.Value) -> String {
-        value.source == .providerDefault ? "Provider default (host reported)" : "\(value.value ?? "Unknown") (saved agent override)"
+        value.source == .providerDefault ? "Provider default (computer reported)" : "\(value.value ?? "Unknown") (saved agent override)"
     }
     private func name(_ value: String) -> String { settings.options.orchestrators.first { $0.id == value }?.displayName ?? value }
     private var reportedState: String {
@@ -170,21 +170,21 @@ private struct CompanionProviderV2Form: View {
     }
     private var startReason: String {
         if flow.blocksMutations { return "The previous action remains unresolved. No additional Start will be sent." }
-        guard store.host(for: target)?.providerStartV2?.isSupported == true else { return "This desktop does not separately support this checked Start action." }
-        guard flow.lastApply?.value.nextWake?.readyToken != nil else { return "The Apply receipt does not authorize Start. Review the desktop's blocked or unverified next-wake state." }
-        return "The desktop must freshly confirm the saved settings still match this Apply receipt. Your separate confirmation is required. Creation evidence is not a provider handshake."
+        guard store.host(for: target)?.providerStartV2?.isSupported == true else { return "This computer does not separately support this checked Start action." }
+        guard flow.lastApply?.value.nextWake?.readyToken != nil else { return "The Apply receipt does not authorize Start. Review the computer's blocked or unverified next-wake state." }
+        return "The computer must freshly confirm the saved settings still match this Apply receipt. Your separate confirmation is required. Creation evidence is not a provider handshake."
     }
     private var applyReason: String {
         guard store.host(for: target)?.connection.canOperate == true else { return "Reconnect before reading a fresh proposal. All shown settings and state are last reported." }
-        guard store.host(for: target)?.providerApplyV2?.isSupported == true else { return "This desktop reported provider controls this phone cannot safely use. Update the desktop before Apply." }
-        if flow.blocksMutations { return "The previous operation requires desktop review. Apply and Start remain locked." }
-        if flow.busy { return "Checking with desktop…" }
-        guard store.agent(for: target)?.isSleepingOnDesktop == true else { return "Sleep the agent and wait for desktop confirmation." }
+        guard store.host(for: target)?.providerApplyV2?.isSupported == true else { return "This computer reported provider controls this device cannot safely use. Update the computer before Apply." }
+        if flow.blocksMutations { return "The previous operation requires computer review. Apply and Start remain locked." }
+        if flow.busy { return "Checking with computer…" }
+        guard store.agent(for: target)?.isSleepingOnDesktop == true else { return "Sleep the agent and wait for computer confirmation." }
         guard flow.selectedProvider != nil else { return "Choose a provider. Selection only previews; Apply does not start it." }
         if flow.lastApply != nil && flow.preview == nil { return "A historical Apply receipt is shown. Start remains separate; choose again to review another proposal." }
         guard let preview = flow.preview else { return "Refresh and review the proposal before Apply." }
         guard flow.preservesRuntime else { return "The proposed runtime differs from the requested runtime. Unsupported; no runtime swap will be made." }
         guard preview.value.permitsApply(capability: preview.capability) else { return CompanionProviderReason.message(preview.value.preview.outcome.blocked) }
-        return flow.canApply ? "Apply saves the displayed provider, model, effort and reset impacts for the next start. It starts no session." : "Another operation or a changed host state prevents Apply. Refresh before continuing."
+        return flow.canApply ? "Apply saves the displayed provider, model, effort and reset impacts for the next start. It starts no session." : "Another operation or a changed computer state prevents Apply. Refresh before continuing."
     }
 }

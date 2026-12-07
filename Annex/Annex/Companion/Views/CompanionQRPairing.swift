@@ -46,7 +46,7 @@ struct CompanionQRScannerView: View {
                     }
                     Spacer()
                     VStack(spacing: 6) {
-                        Text("Point at the code on your Mac").font(.title3.bold())
+                        Text("Point at the code on your computer").font(.title3.bold())
                         Text(message ?? "In Clubhouse, open Settings → Annex.").font(.subheadline)
                     }
                     .foregroundStyle(Color(palette.label)).multilineTextAlignment(.center)
@@ -130,22 +130,22 @@ struct CompanionInvitationView: View {
                 Image(systemName: "laptopcomputer").font(.system(size: 38)).foregroundStyle(Color(palette.tint))
                     .frame(width: 76, height: 76).background(Color(palette.tintSoft), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 VStack(spacing: 4) {
-                    Text(link.name ?? "Your desktop").font(.title2.bold()).multilineTextAlignment(.center)
+                    Text(link.name ?? "Your computer").font(.title2.bold()).multilineTextAlignment(.center)
                     Text("\(link.hosts[0]) · port \(String(link.port))").font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     Label(invitation.origin == .camera ? "Scanned pairing code" : "Unverified invitation", systemImage: "qrcode")
                         .font(.subheadline.weight(.semibold)).accessibilityIdentifier("invitation-origin")
                     Text(invitation.origin == .camera
-                         ? "Continue only if you scanned this code from Clubhouse on the desktop you intend to pair. A code alone doesn't verify who owns the desktop."
-                         : "Compare these fingerprints with Settings → Annex on the desktop you intend to pair. The name and address in this invitation are unverified.")
+                         ? "Continue only if you scanned this code from Clubhouse on the computer you intend to pair. A code alone doesn't verify who owns the computer."
+                         : "Compare these fingerprints with Settings → Annex on the computer you intend to pair. The name and address in this invitation are unverified.")
                         .font(.caption)
                     Text("Identity").font(.caption)
                     Text(invitation.identityFingerprint).font(.caption.monospaced()).textSelection(.enabled).accessibilityIdentifier("invitation-identity")
                     Text("Certificate SHA-256").font(.caption)
                     Text(invitation.certificateFingerprint).font(.caption.monospaced()).textSelection(.enabled).accessibilityIdentifier("invitation-certificate")
                     if invitation.origin == .externalLink {
-                        Toggle("I compared both fingerprints on my desktop", isOn: Binding(get: { invitation.comparisonConfirmed }, set: {
+                        Toggle("I compared both fingerprints on my computer", isOn: Binding(get: { invitation.comparisonConfirmed }, set: {
                             runtime.compareInvitation(invitation.id, confirmed: $0)
                         })).accessibilityIdentifier("invitation-comparison")
                         Text("This is your confirmation to continue, not an independent identity check.").font(.caption)
@@ -154,13 +154,13 @@ struct CompanionInvitationView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16).background(Color(palette.card), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("This phone").font(.caption).foregroundStyle(Color(palette.secondaryLabel))
+                    Text("This device").font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     CompanionDeviceNameField(preferences: runtime.preferences).font(.body)
                     Text(CompanionDeviceNameField.footer).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                 }
                 .padding(16).background(Color(palette.card), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 VStack(alignment: .leading, spacing: 6) {
-                    Toggle("Remember this desktop", isOn: Binding(get: { remember }, set: {
+                    Toggle("Remember this computer", isOn: Binding(get: { remember }, set: {
                         guard $0 != remember else { return }
                         CompanionUIActions.record(.toggleRememberDesktop, on: .pairing)
                         remember = $0
@@ -170,7 +170,7 @@ struct CompanionInvitationView: View {
                         .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                 }
                 .padding(16).background(Color(palette.card), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                Text("Pairing lets this phone control Clubhouse agents on this desktop.")
+                Text("Pairing lets this device control Clubhouse agents on this computer.")
                     .font(.caption).foregroundStyle(Color(palette.secondaryLabel)).frame(maxWidth: .infinity, alignment: .leading)
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(Color(palette.error))

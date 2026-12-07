@@ -115,9 +115,6 @@ Checked entries identify callbacks adopted by the API or app-owned leaf follow-u
 | [ ] | [CompanionAutoQuotaViews.swift:224](../Annex/Annex/Companion/Views/CompanionAutoQuotaViews.swift#L224) | Native opening hook pending | `DisclosureGroup(provider + " limit at decision") { CompanionQuotaView(quota: quota, labels: labels) }` |
 | [ ] | [CompanionAutoQuotaViews.swift:236](../Annex/Annex/Companion/Views/CompanionAutoQuotaViews.swift#L236) | Follow-up owner to assign | `Button("OK", role: .cancel) { }` |
 | [ ] | [CompanionAutoQuotaViews.swift:239](../Annex/Annex/Companion/Views/CompanionAutoQuotaViews.swift#L239) | Follow-up owner to assign | `Button("OK", role: .cancel) { }` |
-| [ ] | [CompanionChangesView.swift:34](../Annex/Annex/Companion/Views/CompanionChangesView.swift#L34) | Follow-up owner to assign | `NavigationLink {` |
-| [ ] | [CompanionChangesView.swift:52](../Annex/Annex/Companion/Views/CompanionChangesView.swift#L52) | Follow-up owner to assign | `Button("Try again") { Task { await load() } }.buttonStyle(.bordered)` |
-| [ ] | [CompanionChangesView.swift:162](../Annex/Annex/Companion/Views/CompanionChangesView.swift#L162) | Follow-up owner to assign | `Button("Try again") { Task { await load() } }.buttonStyle(.bordered)` |
 | [ ] | [CompanionChatControlsBar.swift:27](../Annex/Annex/Companion/Views/CompanionChatControlsBar.swift#L27) | Chat lane / follow-up owner | `Menu {` |
 | [ ] | [CompanionChatControlsBar.swift:54](../Annex/Annex/Companion/Views/CompanionChatControlsBar.swift#L54) | Chat lane / follow-up owner | `return Menu {` |
 | [ ] | [CompanionChatControlsBar.swift:57](../Annex/Annex/Companion/Views/CompanionChatControlsBar.swift#L57) | Chat lane / follow-up owner | `Button {` |
@@ -215,13 +212,6 @@ Checked entries identify callbacks adopted by the API or app-owned leaf follow-u
 | [ ] | [CompanionFullEventReview.swift:78](../Annex/Annex/Companion/Views/CompanionFullEventReview.swift#L78) | Follow-up owner to assign | `ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }` |
 | [ ] | [CompanionFullEventReview.swift:81](../Annex/Annex/Companion/Views/CompanionFullEventReview.swift#L81) | Follow-up owner to assign | `Button("Reviewed") {` |
 | [ ] | [CompanionFullEventReview.swift:91](../Annex/Annex/Companion/Views/CompanionFullEventReview.swift#L91) | Follow-up owner to assign | `Button("Close review") { dismiss() }` |
-| [x] | [CompanionGuidedProviderScreen.swift:41](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L41) | ux-structure leaf callbacks | `Button {` |
-| [x] | [CompanionGuidedProviderScreen.swift:67](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L67) | ux-structure leaf callbacks | `Button("Check previous result") {` |
-| [x] | [CompanionGuidedProviderScreen.swift:78](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L78) | ux-structure leaf callbacks | `Button("Refresh preview") {` |
-| [x] | [CompanionGuidedProviderScreen.swift:85](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L85) | ux-structure leaf callbacks | `Button("Save provider") {` |
-| [x] | [CompanionGuidedProviderScreen.swift:94](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L94) | ux-structure leaf callbacks | `Button("Start new session") {` |
-| [x] | [CompanionGuidedProviderScreen.swift:115](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L115) | ux-structure leaf callbacks | `Button("Start new session") {` |
-| [x] | [CompanionGuidedProviderScreen.swift:119](../Annex/Annex/Companion/Views/CompanionGuidedProviderScreen.swift#L119) | ux-structure leaf callbacks | `Button("Cancel", role: .cancel) { CompanionUIActions.record(.cancel, on: .providerSettings) }` |
 | [ ] | [CompanionHelperPresetsView.swift:15](../Annex/Annex/Companion/Views/CompanionHelperPresetsView.swift#L15) | Native opening hook pending | `NavigationLink {` |
 | [ ] | [CompanionHelperPresetsView.swift:60](../Annex/Annex/Companion/Views/CompanionHelperPresetsView.swift#L60) | Native opening hook pending | `DisclosureGroup {` |
 | [x] | [CompanionHelperPresetsView.swift:89](../Annex/Annex/Companion/Views/CompanionHelperPresetsView.swift#L89) | ux-structure leaf callbacks | `Button("Reset all presets") { reset(.init(), control: .resetAllHelperPresets) }.disabled(!canEdit)` |
@@ -379,8 +369,6 @@ Checked entries identify callbacks adopted by the API or app-owned leaf follow-u
 | [ ] | [CompanionTimelineCards.swift:758](../Annex/Annex/Companion/Views/CompanionTimelineCards.swift#L758) | Chat lane / follow-up owner | `Button(option.label) { respond(option) }` |
 | [ ] | [CompanionTimelineCards.swift:773](../Annex/Annex/Companion/Views/CompanionTimelineCards.swift#L773) | Chat lane / follow-up owner | `Button { respond(option) } label: {` |
 | [ ] | [CompanionTimelineCards.swift:778](../Annex/Annex/Companion/Views/CompanionTimelineCards.swift#L778) | Chat lane / follow-up owner | `Button(role: .destructive) { respond(option) } label: {` |
-| [ ] | [CompanionTimelineCards.swift:789](../Annex/Annex/Companion/Views/CompanionTimelineCards.swift#L789) | Chat lane / follow-up owner | `Menu("More", systemImage: "ellipsis") {` |
-| [ ] | [CompanionTimelineCards.swift:792](../Annex/Annex/Companion/Views/CompanionTimelineCards.swift#L792) | Chat lane / follow-up owner | `Button(option.label) { choose(option) }.disabled(option.allows && !canAllow)` |
 | [ ] | [CompanionTimelineCards.swift:811](../Annex/Annex/Companion/Views/CompanionTimelineCards.swift#L811) | Chat lane / follow-up owner | `Button {` |
 | [x] | [CompanionWelcome.swift:33](../Annex/Annex/Companion/Views/CompanionWelcome.swift#L33) | ux-structure leaf callbacks | `Button {` |
 | [x] | [CompanionWelcome.swift:38](../Annex/Annex/Companion/Views/CompanionWelcome.swift#L38) | ux-structure leaf callbacks | `Button("Look around first") {` |

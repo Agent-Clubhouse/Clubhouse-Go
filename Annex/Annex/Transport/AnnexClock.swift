@@ -1,19 +1,23 @@
 import Foundation
 
-/// Wall time and waiting for the transport and the companion store. `.live` is the system clock;
+/// Wall time, monotonic deadlines and waiting for the transport and the companion store. `.live` is the system clock;
 /// tests inject `AnnexManualClock` so timeouts and retry waits run without real sleeps.
-public struct AnnexClock: Sendable {
+/// Explicitly `nonisolated` so targets compiled with default MainActor isolation never synthesize a
+/// MainActor-isolated struct thunk around `sleep` (which miscompiles 128-bit `Duration` arguments in Swift 6.2.0).
+public nonisolated struct AnnexClock: Sendable {
     public let now: @Sendable () -> Date
     public let sleep: @Sendable (Duration) async throws -> Void
-    public init(now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (Duration) async throws -> Void) {
-        self.now = now; self.sleep = sleep
+    public let monotonicNow: @Sendable () -> TimeInterval
+    public init(now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (Duration) async throws -> Void,
+                monotonicNow: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.now = now; self.sleep = sleep; self.monotonicNow = monotonicNow
     }
     public static let live = AnnexClock(now: { Date() }, sleep: { try await Task.sleep(for: $0) })
 }
 
 /// A clock that only moves when `advance(by:)` is called. Sleepers wake in deadline order once time
 /// passes their deadline; a cancelled sleeper throws `CancellationError` like `Task.sleep`.
-public final class AnnexManualClock: @unchecked Sendable {
+public nonisolated final class AnnexManualClock: @unchecked Sendable {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     private struct Sleeper { let deadline: Duration; let continuation: CheckedContinuation<Void, Error> }
@@ -26,7 +30,8 @@ public final class AnnexManualClock: @unchecked Sendable {
 
     public init(origin: Date = Date()) { self.origin = origin }
 
-    public var clock: AnnexClock { AnnexClock(now: { [self] in now }, sleep: { [self] in try await sleep(for: $0) }) }
+    public var clock: AnnexClock { AnnexClock(now: { [self] in now }, sleep: { [self] in try await sleep(for: $0) },
+                                               monotonicNow: { [self] in now.timeIntervalSinceReferenceDate }) }
 
     public var now: Date {
         lock.withLock { origin.addingTimeInterval(Self.seconds(elapsed)) }

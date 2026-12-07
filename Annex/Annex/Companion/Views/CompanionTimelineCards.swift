@@ -29,6 +29,9 @@ struct CompanionMessageView: View, Equatable {
 
     /// Like the desktop: agent replies have no author label; your messages sit on the right with their source.
     var body: some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordMessage?(message.id)
+        #endif
         AnnexTelemetry.shared.measurePerformance(.messageBody, messageCount: 1, textBytes: message.text.utf8.count) {
         Group {
             switch message.role {
@@ -47,7 +50,7 @@ struct CompanionMessageView: View, Equatable {
                             .accessibilityIdentifier("companion-subagent-\(message.id)")
                     }
                     richText
-                    if message.isStreaming && slice?.isLast != false { ProgressView().controlSize(.small).accessibilityLabel("Responding") }
+                    if (message.isStreaming || slice?.awaitingUpdate == true) && slice?.isLast != false { ProgressView().controlSize(.small).accessibilityLabel("Responding") }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             case .system:
@@ -69,7 +72,7 @@ struct CompanionMessageView: View, Equatable {
         if let slice {
             CompanionMarkdownBlocks(blocks: slice.blocks, depth: 0).frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            CompanionRichText(text: message.text, isStreaming: message.isStreaming)
+            CompanionRichText(text: message.text, isStreaming: message.isStreaming, messageID: "message:\(message.id)")
         }
     }
 
@@ -293,8 +296,9 @@ extension CompanionTimelineEntry {
 struct CompanionRichText: View {
     let text: String
     var isStreaming = false
+    var messageID: String?
     var body: some View {
-        CompanionMarkdownBlocks(blocks: CompanionMarkdown.document(text, streaming: isStreaming).blocks, depth: 0)
+        CompanionMarkdownBlocks(blocks: CompanionMarkdown.document(text, streaming: isStreaming, messageID: messageID).blocks, depth: 0)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -729,29 +733,22 @@ struct CompanionApprovalCard: View {
     }
 }
 
-/// Full review and the compact tray share option availability, confirmation, and allow gating.
+/// Full review preserves option availability, persistent-choice confirmation, and allow gating.
 struct CompanionApprovalActions: View {
     let approval: CompanionApproval
     let canRespond: Bool
     let canAllow: Bool
     let persistentApprovals: Bool
-    var compact = false
     let respond: (CompanionApprovalOption) -> Void
     @State private var confirming: CompanionApprovalOption?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if compact {
+            ViewThatFits(in: .horizontal) {
                 HStack { decisionButtons }
-                    .lineLimit(1)
-                    .frame(height: 44)
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack { decisionButtons }
-                    VStack(alignment: .leading) { decisionButtons }
-                }
+                VStack(alignment: .leading) { decisionButtons }
             }
-            if !compact { persistentOptions }
+            persistentOptions
         }
         .disabled(!canRespond)
         .confirmationDialog(confirming.map { "\($0.label)?" } ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
@@ -760,45 +757,28 @@ struct CompanionApprovalActions: View {
         } message: { option in
             Text(option.kind == .allowSession
                  ? "The agent won't ask again for \(option.scope ?? "this") until the session ends."
-                 : "The agent won't ask again for \(option.scope ?? "this"). You can change this on your desktop.")
+                 : "The agent won't ask again for \(option.scope ?? "this"). You can change this on your computer.")
         }
     }
     private var primaryOptions: [CompanionApprovalOption] {
-        if !compact { return approval.options.filter(\.isOneOff) }
-        return [approval.options.first { $0.kind == .allowOnce }, approval.options.first { $0.kind == .rejectOnce }]
-            .compactMap { $0 }
+        approval.options.filter(\.isOneOff)
     }
     @ViewBuilder private var decisionButtons: some View {
         ForEach(primaryOptions) { option in
             if option.kind == .allowOnce {
                 Button { respond(option) } label: {
-                    Label(option.label, systemImage: "checkmark").frame(minHeight: compact ? 28 : nil)
+                    Label(option.label, systemImage: "checkmark")
                 }
                 .buttonStyle(.borderedProminent).companionProminentLabel().disabled(!canAllow)
             } else {
                 Button(role: .destructive) { respond(option) } label: {
-                    Label(option.label, systemImage: "xmark").frame(minHeight: compact ? 28 : nil)
+                    Label(option.label, systemImage: "xmark")
                 }
                 .buttonStyle(.bordered)
             }
         }
         if approval.options.isEmpty {
-            Text("Review this request on desktop.").font(.caption).foregroundStyle(.secondary)
-        }
-        let additional = approval.options.filter { !primaryOptions.contains($0) }
-        if compact, !additional.isEmpty {
-            Menu("More", systemImage: "ellipsis") {
-                ForEach(additional) { option in
-                    if option.isAnswerable(persistentApprovals: persistentApprovals) {
-                        Button(option.label) { choose(option) }.disabled(option.allows && !canAllow)
-                    } else {
-                        Text("\(option.label) — choose on desktop")
-                    }
-                }
-            }
-                .labelStyle(.iconOnly)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityIdentifier("companion-approval-more")
+            Text("Review this request on computer.").font(.caption).foregroundStyle(.secondary)
         }
     }
     /// Options that change the agent's permissions for good ("Allow always"). The desktop lists them with the rest, numbered.
@@ -836,9 +816,9 @@ struct CompanionApprovalActions: View {
                     }
                     .foregroundStyle(.secondary)
                     .accessibilityElement(children: .combine)
-                    .accessibilityHint("Choose this on your desktop")
+                    .accessibilityHint("Choose this on your computer")
                 }
-                Text("Choose this on your desktop").font(.caption).foregroundStyle(.secondary)
+                Text("Choose this on your computer").font(.caption).foregroundStyle(.secondary)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("companion-approval-persistent")

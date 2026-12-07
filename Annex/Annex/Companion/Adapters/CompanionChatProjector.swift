@@ -25,8 +25,9 @@ struct CompanionChatProjector {
     var queuedMessageIDs: Set<String> = []
     /// Keep submission boundaries so a third join rebuilds the desktop's section labels, not a nested burst.
     private var queuedContentParts: [String: [[AnnexJSON]]] = [:]
-    /// Host capability; retained across session changes, unlike per-session ownership.
-    var queueStateEventsSupported = false
+    /// Old saved transcripts can predate queue_state and infer a native dispatch from turn_started.
+    /// Live projections always require the current explicit queue contract.
+    var allowsHistoricalQueueInference = false
     private var sessionQueue: String?
     private var runtimeOwnedMessageIDs: Set<String> = []
     var queueRemovalSupported = false
@@ -132,8 +133,21 @@ struct CompanionChatProjector {
             guard let messageID = data["messageId"]?.string, let text = data["text"]?.string else { return }
             let existing = message(id: messageID)
             let chunk = type == "agent_message_chunk"
-            upsert(.message(.init(id: messageID, role: .assistant, text: chunk ? (existing?.text ?? "") + text : text,
-                                  timestamp: existing?.timestamp ?? time, isStreaming: chunk, subagentID: data["subagentId"]?.string ?? existing?.subagentID)))
+            if chunk {
+                // LiveService publishes this value as an upsert, not a textDelta. Keep
+                // the append witness at the actual wire mutation site across copies.
+                var message = existing ?? .init(id: messageID, role: .assistant, text: "")
+                message.appendStreamingText(text)
+                message.role = .assistant
+                message.timestamp = existing?.timestamp ?? time
+                message.isStreaming = true
+                message.subagentID = data["subagentId"]?.string ?? existing?.subagentID
+                upsert(.message(message))
+            } else {
+                // An authoritative full message is a replacement, including changed UTF-8.
+                upsert(.message(.init(id: messageID, role: .assistant, text: text,
+                                      timestamp: existing?.timestamp ?? time, subagentID: data["subagentId"]?.string ?? existing?.subagentID)))
+            }
         case "tool_call", "tool_call_update":
             guard let toolID = data["toolCallId"]?.string else { return }
             let old = tool(id: toolID)
@@ -379,7 +393,7 @@ struct CompanionChatProjector {
 
     private mutating func consumeNativeQueueHead() {
         // Latest runtime queues have explicit dispatch boundaries. A client queue's first state may be in flight.
-        let legacy = sessionQueue == nil && !queueStateEventsSupported && runtimeOwnedMessageIDs.isEmpty
+        let legacy = sessionQueue == nil && allowsHistoricalQueueInference && runtimeOwnedMessageIDs.isEmpty
         guard sessionQueue == "native" || legacy,
               let index = items.firstIndex(where: {
                   if case .message(let message) = $0 {

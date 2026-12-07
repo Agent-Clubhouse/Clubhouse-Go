@@ -1,0 +1,224 @@
+{
+  "method": "nearest-rank p95 of successful jobs; cancelled/failed jobs excluded; queue excluded",
+  "sampled_completed_runs": 40,
+  "samples": [
+    {
+      "lane": "ui",
+      "job": "UI scope 1",
+      "run": 47581105464,
+      "job_id": 145869249971,
+      "minutes": 19.4,
+      "test_minutes": 16.167
+    },
+    {
+      "lane": "hosted",
+      "job": "Hosted unit tests",
+      "run": 47580488186,
+      "job_id": 145876446521,
+      "minutes": 19.05,
+      "test_minutes": 15.683
+    },
+    {
+      "lane": "packages",
+      "job": "Swift packages",
+      "run": 47580446994,
+      "job_id": 145863545219,
+      "minutes": 8.283,
+      "test_minutes": null
+    },
+    {
+      "lane": "hosted",
+      "job": "Hosted unit tests",
+      "run": 47580412299,
+      "job_id": 145878998304,
+      "minutes": 23.283,
+      "test_minutes": 18.433
+    },
+    {
+      "lane": "ui",
+      "job": "UI scope 2",
+      "run": 47580296192,
+      "job_id": 145893072325,
+      "minutes": 17.217,
+      "test_minutes": 13.15
+    },
+    {
+      "lane": "ui",
+      "job": "UI scope 1",
+      "run": 47580296192,
+      "job_id": 145893072348,
+      "minutes": 21.75,
+      "test_minutes": 16.217
+    },
+    {
+      "lane": "packages",
+      "job": "Swift packages",
+      "run": 47578648589,
+      "job_id": 145857873272,
+      "minutes": 7.15,
+      "test_minutes": null
+    },
+    {
+      "lane": "ui",
+      "job": "UI scope 1",
+      "run": 47578648589,
+      "job_id": 145883471741,
+      "minutes": 12.117,
+      "test_minutes": 8.417
+    },
+    {
+      "lane": "packages",
+      "job": "Swift packages",
+      "run": 47576638883,
+      "job_id": 145851439532,
+      "minutes": 8.267,
+      "test_minutes": null
+    },
+    {
+      "lane": "packages",
+      "job": "Swift packages",
+      "run": 47572802767,
+      "job_id": 145839390022,
+      "minutes": 7.283,
+      "test_minutes": null
+    },
+    {
+      "lane": "packages",
+      "job": "Swift packages",
+      "run": 47568711259,
+      "job_id": 145853920231,
+      "minutes": 8.483,
+      "test_minutes": null
+    },
+    {
+      "lane": "ui",
+      "job": "UI scope 1",
+      "run": 47568711259,
+      "job_id": 145887656782,
+      "minutes": 20.3,
+      "test_minutes": 15.383
+    },
+    {
+      "lane": "packages",
+      "job": "Swift packages",
+      "run": 47555926165,
+      "job_id": 145796603326,
+      "minutes": 6.55,
+      "test_minutes": null
+    },
+    {
+      "lane": "ipad",
+      "job": "iPad UI smoke",
+      "run": 47555926165,
+      "job_id": 145837768083,
+      "minutes": 10.617,
+      "test_minutes": 7.067
+    },
+    {
+      "lane": "ui",
+      "job": "UI scope 2",
+      "run": 47555926165,
+      "job_id": 145837768133,
+      "minutes": 41.9,
+      "test_minutes": 35.533
+    },
+    {
+      "lane": "ui",
+      "job": "UI scope 1",
+      "run": 47555926165,
+      "job_id": 145837768196,
+      "minutes": 29.517,
+      "test_minutes": 25.183
+    },
+    {
+      "lane": "packages",
+      "job": "Swift packages",
+      "run": 47551061048,
+      "job_id": 145796563379,
+      "minutes": 7.633,
+      "test_minutes": null
+    },
+    {
+      "lane": "ui",
+      "job": "UI scope 2",
+      "run": 47551061048,
+      "job_id": 145796563740,
+      "minutes": 23.217,
+      "test_minutes": 18.733
+    },
+    {
+      "lane": "hosted",
+      "job": "Hosted unit tests",
+      "run": 47551061048,
+      "job_id": 145796563746,
+      "minutes": 23.95,
+      "test_minutes": 17.75
+    },
+    {
+      "lane": "ui",
+      "job": "UI scope 1",
+      "run": 47551061048,
+      "job_id": 145796563765,
+      "minutes": 21.65,
+      "test_minutes": 17.3
+    },
+    {
+      "lane": "packages",
+      "job": "Swift packages",
+      "run": 47547781854,
+      "job_id": 145796554653,
+      "minutes": 5.183,
+      "test_minutes": null
+    }
+  ],
+  "timeouts_before_after": {
+    "ui": [
+      [
+        60,
+        45
+      ],
+      [
+        53,
+        43
+      ]
+    ],
+    "hosted": [
+      [
+        42,
+        25
+      ],
+      [
+        34,
+        22
+      ]
+    ],
+    "ipad_hosted": [
+      [
+        38,
+        25
+      ],
+      [
+        35,
+        25
+      ]
+    ],
+    "ipad_smoke": [
+      [
+        25,
+        12
+      ],
+      [
+        22,
+        12
+      ]
+    ],
+    "packages": [
+      [
+        20
+      ],
+      [
+        12
+      ]
+    ]
+  }
+}

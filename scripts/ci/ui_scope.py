@@ -41,10 +41,11 @@ UI_TARGET, UNIT_TARGET = "ClubhouseGoUITests", "ClubhouseGoTests"
 # 2-5 merges an hour), so PR shards are sized for throughput first and wall-clock second.
 PR_SHARD_TARGET_MINUTES = 20.0     # pull requests and pushes
 FULL_SHARD_TARGET_MINUTES = 30.0   # scheduled, ci:full and manual runs (fewer setups on the shared runners)
-SHARD_TEST_MINUTES = 37.0          # plan-time guard: no shard may plan more (the test step's deadline less the reserve)
+SHARD_TEST_MINUTES = 35.0          # plan-time guard: no shard may plan more (the test step's deadline less the reserve)
 # The hosted bundle runs in its own job (the "Hosted unit tests" job), never inside a UI shard. Measured in 71 jobs
 # (Nov 22-30): 227 XCTest cases p90 15.3 minutes plus about 1.6 of Swift Testing.
 HOSTED_MINUTES = 17.0
+HOSTED_RESERVE_MINUTES = 5.0  # recent hosted p95 18.43m; 22m step deadline
 # Measured per test job: runner and Xcode setup, artifact unpack, simulator boot and the time to the first test.
 JOB_SETUP_MINUTES = 7.0
 # What a test step's planned minutes must leave below its deadline, for retries and variance.
@@ -87,8 +88,8 @@ JOURNEYS = {
                  ["CompanionUnicodeFocusUITests/testUserTapAndSendPreserveUnicodeBytes",
                   "CompanionCompactComposerUITests/testIdleControlsStayCollapsedBeforeAndAfterTyping",
                   "CompanionCompactComposerUITests/testWorkingInterruptIsBesideSendAndOnlyRequestsConfirmation",
-                  "CompanionCompactComposerUITests/testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays"], False,
-                 "CompanionCompactComposerUITests/testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays"),
+                  "CompanionCompactComposerUITests/testForcedTrayStatesAreCaughtAndFitMetricsMatchRenderedGeometry"], False,
+                 None), # The data journey already covers native composer byte integrity in BROAD.
     "reading": (["Reading", "Conversation", "Timeline", "Transcript", "Latest", "Scroll", "Message"],
                 ["CompanionReadingUITests/testStreamingKeepsFollowingWhenNobodyScrolls",
                  "CompanionReadingUITests/testUserPositionedReplyStaysWhileStreaming"], False,
@@ -126,7 +127,7 @@ JOURNEYS = {
                   "CompanionSearchUITests/testOpenedAgentsAppearInRecentAndSurviveProcessRelaunch"], False, None),
     "archive": (["Archive", "Session"], ["CompanionReadingUITests/testHistoryPrependStreamingKeyboardAndReturnKeepTheReadingEntry"], False, None),
     "links": (["Link"], ["CompanionMarkdownBlockUITests/testTableAndCodeOpenFullScreenWithCopyAndShare"], False, None),
-    "provider": (["Provider"], ["CompanionPreviewSmokeTests/testProviderApplyKeepsSavedProposalAndStartSeparate"], False, None),
+    "provider": (["Provider"], ["CompanionProviderV2UITests/testProviderV2ApplyAndStartStaySeparate"], False, None),
 }
 # Hubs render or feed most screens: a change there gets the BROAD tier.
 HUBS = ("CompanionStore.swift", "CompanionModels.swift", "CompanionPreviewService.swift", "CompanionPreviewRoot.swift",
@@ -185,7 +186,10 @@ class Inventory:
                 self.methods.setdefault(classes[0], set()).update(methods)
                 self.files[str(path.relative_to(root))] = (classes[0], len(TOP_LEVEL_TYPE.findall(text)) == 1 and len(classes) == 1)
         timings = root / "scripts/ci/ui_timings.json"
-        self.timings = json.loads(timings.read_text())["methods"] if timings.exists() else {}
+        shared = json.loads(timings.read_text())["methods"] if timings.exists() else {}
+        # The advisory lane also retains single samples. Required UI planning keeps its original n>=2 table.
+        self.timings = {cls: {method: row for method, row in methods.items() if row[1] >= 2}
+                        for cls, methods in shared.items()}
 
     def exists(self, selector):
         cls, _, method = selector.partition("/")

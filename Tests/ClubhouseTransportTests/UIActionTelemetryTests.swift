@@ -1,7 +1,5 @@
 import Foundation
 import Testing
-import OpenTelemetryApi
-import OpenTelemetrySdk
 @testable import ClubhouseTransport
 
 @Test func uiActionsUseTheExistingCaptureGateAndBoundedRing() throws {
@@ -22,11 +20,12 @@ import OpenTelemetrySdk
 }
 
 @Test func enrolledUIActionsStopWhenEnrollmentEnds() {
+    let testCaptureOwner = UUID()
     let telemetry = AnnexTelemetry()
-    telemetry.setEnrolledCapture(true)
+    telemetry.setEnrolledCapture(true, owner: testCaptureOwner)
     telemetry.recordAction(screen: .agentSettings, control: .selectModel)
     #expect(telemetry.snapshot().records.count == 1)
-    telemetry.setEnrolledCapture(false)
+    telemetry.setEnrolledCapture(false, owner: testCaptureOwner)
     telemetry.recordAction(screen: .agentSettings, control: .selectModel)
     #expect(!telemetry.isEnabled && telemetry.snapshot().records.isEmpty)
 }
@@ -49,7 +48,7 @@ import OpenTelemetrySdk
 
 @Test func uiActionRecordsRoundTripAndOldRecordsRemainReadable() throws {
     let telemetry = AnnexTelemetry(); telemetry.setEnabled(true)
-    telemetry.recordAction(screen: .project, control: .openTerminal)
+    telemetry.recordAction(screen: .project, control: .openProjectTerminal)
     let record = try #require(telemetry.snapshot().records.last)
     let encoded = try JSONEncoder().encode(record)
     #expect(try JSONDecoder().decode(AnnexDiagnosticRecord.self, from: encoded).uiAction == record.uiAction)
@@ -89,18 +88,19 @@ import OpenTelemetrySdk
     #expect(counts == ["project.openAgentSettings": 2, "conversation.openAgentSettings": 1])
 }
 
+// Free-form SDK attributes no longer exist. Unknown/partial wire values must
+// still fail closed when decoding the typed action before record capture.
 @Test func uiActionExporterRejectsUnknownAndPartialSDKAttributes() throws {
-    let exporter = AnnexLocalSpanExporter(capacity: 8)
+    let exporter = AnnexSpanBuffer(capacity: 8)
     let generation = exporter.configure(enabled: true)
-    let provider = TracerProviderBuilder().build()
-    let tracer = provider.get(instrumentationName: "untrusted")
     for (screen, control) in [("project", "newAgent"), ("secret/project", "newAgent"), ("project", "private-control"), ("project", "")] {
-        let span = tracer.spanBuilder(spanName: "uiAction").setAttribute(key: "capture.generation", value: generation).startSpan()
-        span.setAttribute(key: "ui.screen", value: screen)
-        span.setAttribute(key: "ui.control", value: control)
-        span.setAttribute(key: "project.id", value: "secret-project-id")
-        span.end()
-        if let readable = span as? ReadableSpan { _ = exporter.export(spans: [readable.toSpanData()], explicitTimeout: nil) }
+        let bytes = try JSONSerialization.data(withJSONObject: ["screen": screen, "control": control])
+        let action = try? JSONDecoder().decode(AnnexUIAction.self, from: bytes)
+        let record = AnnexDiagnosticRecord(serviceName: "clubhouse-go", serviceInstanceID: "",
+            identifiers: ["project.id": "secret-project-id"], traceID: String(repeating: "1", count: 32),
+            id: String(repeating: "2", count: 16), parentID: nil, operation: .uiAction, startedAt: Date(),
+            durationMs: 0, spanKind: 1, failure: .none, measurements: [:], events: [], eventOffsetsMs: [], uiAction: action)
+        exporter.append(record, generation: generation)
     }
     let records = exporter.snapshot().records
     #expect(records.count == 4)

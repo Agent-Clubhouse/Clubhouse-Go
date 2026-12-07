@@ -175,6 +175,32 @@ import Testing
         #expect(sent == ["dispatcher.update", "dispatcher.setModels"])
     }
 
+    @Test func chatBehaviorUsesHostChoicesAndAFieldOnlyUpdateWithAnAuthoritativeReceipt() async throws {
+        let harness = try await start()
+        defer { harness.stop() }
+        let hostID = LiveServiceHarness.hostID
+        let byHand = try ContractFixtures.body("dispatcher-settings.json", "byHand")
+        await harness.transport.setRead("dispatcherSettings", byHand)
+        let settings = try await harness.store.loadDispatcherSettings(hostID: hostID)
+        #expect(settings.behavior.choices.map(\.id) == ["light", "standard", "thorough"])
+        #expect(settings.behavior.choices.map(\.description) == [
+            "Doesn’t check in on its own. Keeps usage low.",
+            "Checks in on your agents occasionally.", "Checks in on your agents frequently."])
+        #expect(settings.behavior.note == "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in.")
+        let receipt = try result("commands/dispatcher.update.json", "accepted")
+        await harness.transport.enqueue(.completed(receipt))
+        // Request Light; this recorded desktop receipt confirms Thorough. Its value wins.
+        let saved = try await harness.store.updateDispatcher(.init(behavior: "light"), hostID: hostID)
+        #expect(saved.behavior.value == "thorough")
+        let command = try #require(await harness.transport.executed.last)
+        #expect(command.type == "dispatcher.update")
+        let raw = try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())
+        #expect(raw["behavior"] == .string("light"))
+        for field in ["model", "effort", "name", "emoji", "color", "personality", "agentId"] {
+            #expect(raw[field] == nil, "A Behavior tap must not rewrite \(field)")
+        }
+    }
+
     @Test func canonicalEquivalentDraftAcknowledgementsReachTheStoreWithTheirExactBytes() async throws {
         let harness = try await start()
         defer { harness.stop() }
@@ -350,7 +376,7 @@ import Testing
         }
         await harness.transport.enqueue(.rejected(code: "invalid_behavior", message: "turbo isn't a Behavior."))
         await #expect { _ = try await harness.store.updateDispatcher(.init(behavior: "turbo"), hostID: LiveServiceHarness.hostID) } throws: {
-            $0.localizedDescription.hasPrefix("That Behavior isn't one the desktop offers.")
+            $0.localizedDescription.hasPrefix("That Behavior isn't one the computer offers.")
         }
     }
 
@@ -361,7 +387,7 @@ import Testing
         #expect(off?["status"]?.integer == 404 && off?["body"]?["error"]?.string == "dispatcher_off")
         await harness.transport.failRead("dispatcherSettings", .rejected(status: 404, code: "dispatcher_off"))
         await #expect { _ = try await harness.store.loadDispatcherSettings(hostID: LiveServiceHarness.hostID) } throws: {
-            $0.localizedDescription == "The Dispatcher is turned off on the desktop. Turn it on first."
+            $0.localizedDescription == "The Dispatcher is turned off on the computer. Turn it on first."
         }
         #expect(harness.store.dispatcherSettings(hostID: LiveServiceHarness.hostID) == nil)
     }
@@ -456,7 +482,7 @@ import Testing
         await harness.transport.enqueue(.rejected(code: "dispatcher_off", message: "The Dispatcher is turned off."))
         await harness.store.confirmDispatcherReset(prompt)
         #expect(harness.store.dispatcherResetPrompt == nil, "Only a stale confirmation asks again")
-        #expect(harness.store.dispatcherResetNotices[hostID] == "The Dispatcher is turned off on the desktop. Turn it on first.")
+        #expect(harness.store.dispatcherResetNotices[hostID] == "The Dispatcher is turned off on the computer. Turn it on first.")
         #expect(await harness.transport.executed.count == 1)
     }
 

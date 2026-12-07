@@ -1,5 +1,7 @@
+import AnnexTestSupport
 import Foundation
 import Testing
+import Observation
 @testable import ClubhouseTransport
 @testable import CompanionDomain
 
@@ -155,7 +157,8 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     let clock: AnnexManualClock
     let monitor: AsyncThrowingStream<AnnexTransportEvent, Error>
     var host: CompanionHost? { store.hosts.first }
-    static func start(liveClock: Bool = false, oversizeWindow: TimeInterval? = nil, terminalAckBytes: Int? = nil) async throws -> Self {
+    static func start(liveClock: Bool = false, oversizeWindow: TimeInterval? = nil, terminalAckBytes: Int? = nil,
+                      beforeInitialHistory: (@MainActor (Self) async throws -> Void)? = nil) async throws -> Self {
         let io = RecoveryIO(), clock = AnnexManualClock()
         if let oversizeWindow { await io.simulateOversizeWindow(seconds: oversizeWindow) }
         if let terminalAckBytes {
@@ -176,9 +179,28 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         await service.register(.init(host: host, alias: "Fixture", transport: transport))
         let result = Self(io: io, transport: transport, service: service, store: store, target: .init(hostID: id, projectID: "project", agentID: "agent"), clock: clock, monitor: monitor)
         try await result.wait { await io.sockets.count == 1 }
+        try await beforeInitialHistory?(result)
+        if terminalAckBytes != nil { try await result.waitForInitialCatalog() }
         await store.load(result.target)
         #expect(store.conversation(for: result.target).lastSequence == 7)
         return result
+    }
+    /// Terminal fixtures queue a first snapshot themselves. Socket allocation
+    /// precedes both that snapshot and the store consuming its catalog report.
+    /// Other recovery scenarios deliberately start before their first snapshot.
+    private func waitForInitialCatalog() async throws {
+        let (changes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { wake.finish() }
+        var iterator = changes.makeAsyncIterator()
+        while true {
+            let ready = withObservationTracking {
+                host?.connection == .connected && host?.hasLoadedCatalog == true && host?.agent(for: target) != nil
+            } onChange: { wake.yield(()) }
+            if ready { return }
+            // AsyncStream cancellation ends the wait; no polling budget or sleep
+            // stands in for the connected catalog the history load depends on.
+            guard await iterator.next() != nil else { throw CancellationError() }
+        }
     }
     func wait(_ predicate: () async -> Bool) async throws {
         for _ in 0..<1000 { if await predicate() { return }; try await Task.sleep(for: .milliseconds(5)) }
@@ -205,7 +227,42 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         await store.load(target, force: true)
         return reasons
     }
-    func assertFinal() {
+    /// History returns directly, but agent status arrives through Store's separate
+    /// event consumer. Join the published value, not an assumed success status.
+    func waitForPublishedAgent() async throws {
+        var reports = service.events().makeAsyncIterator()
+        guard case .hosts(let hosts)? = await reports.next(),
+              let expected = hosts.first(where: { $0.id == target.hostID })?.agent(for: target) else {
+            Issue.record("Recovery service did not publish the target agent")
+            throw AnnexTransportError.disconnected
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { [self, expected] in try await observePublishedAgent(expected) }
+            group.addTask {
+                try await Task.sleep(for: .seconds(5))
+                Issue.record("Store did not consume the published recovery agent within 5 seconds")
+                throw AnnexTransportError.disconnected
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+    }
+
+    private func observePublishedAgent(_ expected: CompanionAgent) async throws {
+        let (changes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { wake.finish() }
+        var iterator = changes.makeAsyncIterator()
+        while true {
+            let received = withObservationTracking {
+                host?.agent(for: target) == expected
+            } onChange: { wake.yield(()) }
+            if received { return }
+            guard await iterator.next() != nil else { throw CancellationError() }
+        }
+    }
+
+    func assertFinal() async throws {
+        try await waitForPublishedAgent()
         let items = store.conversation(for: target).items
         #expect(items.contains { if case .message(let m) = $0 { m.id == "answer" && m.text == "Final answer" } else { false } })
         #expect(items.contains { if case .tool(let t) = $0 { t.id == "t" && t.state == .completed && t.output == "done" } else { false } })
@@ -229,8 +286,22 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         try await socket.push(lostReplay ? [recoverySnapshot(100)] : [recoverySnapshot(100), recoveryFrames().last!])
         let reasons = try await h.reconnectAfterGap()
         #expect(reasons.contains(lostReplay ? .replayGap : .sequenceGap))
-        h.assertFinal()
+        try await h.assertFinal()
         print("Head2ed9286 \(lostReplay ? "lost replay buffer" : "first snapshot + overflow seq jump"): real run reconnect + required full history restores chat/tool/queue/approval/catalog/helper state")
+        await h.stop()
+    }
+
+    @Test func publicationBarrierDoesNotAssumeAnIdleAgent() async throws {
+        let h = try await RecoveryHarness.start()
+        let socket = try #require(await h.io.sockets.first)
+        try await socket.push([recoverySnapshot(100, fresh: false)])
+        try await h.wait { h.host?.connection == .connected && h.host?.agent(for: h.target) != nil }
+        try await h.waitForPublishedAgent()
+        #expect(h.host?.agent(for: h.target)?.status == .approval,
+                "The barrier must join the actual report, never wait for an idle outcome")
+        #expect(h.store.conversation(for: h.target).items.contains {
+            if case .approval(let approval) = $0 { approval.id == "p" && approval.resolution == .pending } else { false }
+        })
         await h.stop()
     }
 
@@ -256,7 +327,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         // A REST refresh uses the canonical project name; transcript progress proves every wire refresh was accepted.
         #expect(await h.io.sockets.count == 1)
         #expect(await socket.closed == false)
-        h.assertFinal()
+        try await h.assertFinal()
         let stream = h.store.conversation(for: h.target).items.compactMap { if case .message(let m) = $0, m.id == "stream" { m.text } else { nil } }.first
         #expect(stream == "xxx")
         print("Head2ed9286 refresh: stale100 dropped at cursor105; follow-up105 accepted; three streaming refreshes make progress, no reconnect, final state intact")
@@ -295,7 +366,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         #expect(reconnectResyncs == attempts.count)
         try await h.wait { h.host?.connection == .connected && h.store.conversation(for: h.target).requiresResync }
         await h.store.load(h.target, force: true)
-        h.assertFinal()
+        try await h.assertFinal()
         print("69c626b7e scripted wire, live 147 clock: failures=\(failures), attempts=\(attempts), delays=\(delays), elapsed=\(elapsed), resyncs=\(reconnectResyncs); first good snapshot restores final state with full history load")
         await h.stop()
     }
@@ -332,7 +403,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         #expect(reconnectResyncs == attempts.count)
         try await h.wait { h.host?.connection == .connected && h.store.conversation(for: h.target).requiresResync }
         await h.store.load(h.target, force: true)
-        h.assertFinal()
+        try await h.assertFinal()
         print("5cdd0c62 failed-build scripted wire, live 147 clock: failures=\(failures), attempts=\(attempts), delays=\(delays), elapsed=\(elapsed), resyncs=\(reconnectResyncs); first good snapshot restores final state with full history load")
         await h.stop()
     }
@@ -368,7 +439,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         #expect(snapshotSeen == (checkpoint >= 105))
         #expect(replayRecovered == (checkpoint > 105))
         try await h.wait { h.host?.helperRequests.isEmpty == true }
-        h.assertFinal()
+        try await h.assertFinal()
         #expect(await socket.closed == false)
         #expect(await h.io.sockets.count == 1)
         print("5cdd0c62 connected cursor105 vs fanout\(checkpoint): gap=\(gap), deliveredSnapshot=\(snapshotSeen), no close; final chat/tool/queue/approval/catalog/helpers intact")
@@ -384,7 +455,7 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         await socket.setReplay(recoveryFrames())
         try await socket.push(recoveryFrames() + [recoverySnapshot(100), recoveryFrames().last!])
         try await h.wait { h.store.conversation(for: h.target).lastSequence == 12 && h.host?.helperRequests.isEmpty == true && h.host?.agent(for: h.target)?.status == .idle && h.host?.connection == .connected }
-        h.assertFinal()
+        try await h.assertFinal()
         try await socket.push([.init(type: "fixture:recovered")])
         var delivered: [Int64] = [], reasons: [AnnexResyncReason] = []
         for try await frame in h.monitor {
@@ -402,6 +473,29 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
 }
 
 @Suite(.serialized) @MainActor struct TerminalBudgetEndToEndTests {
+    @Test(.timeLimit(.minutes(2)))
+    func startupHistoryWaitsForTheConnectedCatalogAfterSocketCreation() async throws {
+        let h = try await RecoveryHarness.start(terminalAckBytes: 1024) { h in
+            for await report in h.service.events() {
+                guard case .hosts(let hosts) = report,
+                      let connected = hosts.first(where: { $0.id == h.target.hostID && $0.connection == .connected }) else { continue }
+                var buffered = connected
+                buffered.connection = .offline
+                // Model a valid startup report still buffered behind socket creation.
+                // The next report restores the already-connected catalog on a later turn.
+                h.store.apply(.hosts([buffered]))
+                Task { @MainActor in
+                    await Task.yield()
+                    h.store.apply(.hosts([connected]))
+                }
+                break
+            }
+        }
+        #expect(h.store.conversation(for: h.target).lastSequence == 7)
+        #expect(await h.io.sockets.count == 1)
+        await h.stop()
+    }
+
     @Test(.timeLimit(.minutes(2)), arguments: [1_247_805, 26 * 1024 * 1024, 66 * 1024 * 1024])
     func attachedTerminalReopensAndRepeatsOversizedAck(bytes: Int) async throws {
         let h = try await RecoveryHarness.start(terminalAckBytes: bytes)

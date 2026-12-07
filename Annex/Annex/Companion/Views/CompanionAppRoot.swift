@@ -94,7 +94,7 @@ import ClubhouseTransport
         #else
         self.preferences = persistsDrafts ? CompanionPreferences() : CompanionPreferences(defaults: UserDefaults(suiteName: "companion-integration") ?? .standard)
         #endif
-        let service = CompanionLiveService()
+        let service = CompanionLiveService(appearanceCache: self.preferences.appearanceCache)
         self.service = service
         self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
             if active { await service.resume() }
@@ -237,6 +237,8 @@ import ClubhouseTransport
         }
         store.invalidateFileStatsForPairing(hostID: host.hostID, inProgress: true)
         defer { store.invalidateFileStatsForPairing(hostID: host.hostID) }
+        service.clearAppearance(hostID: host.hostID)
+        preferences.clearAppearance(hostID: host.hostID)
         preferences.saveDeviceName()
         if remember { sessionHosts.remove(host.hostID) }
         else { sessionHosts.insert(host.hostID) }
@@ -259,7 +261,7 @@ import ClubhouseTransport
             try confirmation.check(candidate)
             guard let endpoint = await AnnexRediscovery.firstAnswering(candidate, routes: routes, timeout: .seconds(10), probe: {
                 try await AnnexTrustProbe.inspect(endpoint: $0)
-            }) else { throw CompanionServiceError.unavailable("Couldn't reach this desktop. Check its address and your connection.") }
+            }) else { throw CompanionServiceError.unavailable("Couldn't reach this computer. Check its address and your connection.") }
             let host = try TrustedAnnexHost(endpoint: endpoint, verifiedHostID: link.identity, verifiedCertificatePin: pin)
             try confirmation.check(host)
             try Task.checkCancellation()
@@ -269,12 +271,12 @@ import ClubhouseTransport
             if confirmation.cancel() {
                 do { try await registry.cancelInvitationPairing(hostID: link.identity, confirmation: confirmation) }
                 catch {
-                    let message = "Couldn't finish removing this pairing on this phone. Try again."
+                    let message = "Couldn't finish removing this pairing on this device. Try again."
                     restoreError = message
                     throw CompanionServiceError.unavailable(message)
                 }
             } else {
-                restoreError = "Couldn't finish saving this pairing on this phone. Try again."
+                restoreError = "Couldn't finish saving this pairing on this device. Try again."
             }
             throw error
         }
@@ -400,9 +402,9 @@ struct CompanionAppRoot: View {
                                     suppressed: showPairing || runtime.restoreError != nil || runtime.isRestoring,
                                     captureScreen: shakeAttachesScreenshot)
             .overlay(alignment: .top) {
-                if runtime.isRestoring { ProgressView("Restoring desktops…").padding(.horizontal, 18).padding(.vertical, 12).glassEffect(.regular, in: .capsule).padding() }
+                if runtime.isRestoring { ProgressView("Restoring computers…").padding(.horizontal, 18).padding(.vertical, 12).glassEffect(.regular, in: .capsule).padding() }
             }
-            .alert("Could not restore desktops", isPresented: Binding(get: { runtime.restoreError != nil }, set: { if !$0 { runtime.acknowledgeRestoreError() } })) {
+            .alert("Could not restore computers", isPresented: Binding(get: { runtime.restoreError != nil }, set: { if !$0 { runtime.acknowledgeRestoreError() } })) {
                 Button("OK", action: runtime.acknowledgeRestoreError)
             } message: { Text(runtime.restoreError ?? "") }
             .task {
@@ -454,6 +456,7 @@ struct CompanionAppRoot: View {
                     #endif
                     runtime.lifecycle.update(.active)
                 case .background:
+                    runtime.store.flushDrafts()
                     #if DEBUG
                     AnnexTelemetry.shared.record(.background, event: .scenePhaseObserved)
                     #endif
@@ -482,7 +485,7 @@ struct CompanionAppRoot: View {
             if ProcessInfo.processInfo.environment["CLUBHOUSE_COMPANION_MANUAL_TEST"] == "1" { showPairing = true; return }
             let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: config.host, port: config.port), verifiedHostID: config.hostID,
                                             verifiedCertificatePin: AnnexCertificatePin(sha256: config.certificatePin))
-            try await runtime.pair(host: host, pin: config.pin, name: config.name ?? "Integration desktop", remember: false)
+            try await runtime.pair(host: host, pin: config.pin, name: config.name ?? "Integration computer", remember: false)
         } catch { runtime.restoreError = CompanionLiveService.readableError(error) }
     }
     #endif
@@ -509,20 +512,15 @@ struct CompanionSettingsSheet: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") {
-                        CompanionUIActions.record(.close, on: .settings)
-                        dismiss()
-                    }.companionToolbarClose()
-                        .accessibilityIdentifier("settings-close")
-                }
-            }
+            .companionSheetChrome(kind: .readOnly, dismissIdentifier: "settings-close", onDismiss: {
+                CompanionUIActions.record(.close, on: .settings)
+                dismiss()
+            })
             .companionTelemetryScreen(.settings)
         }
-        .confirmationDialog("Forget \(hostToForget?.name ?? "desktop")?", isPresented: Binding(get: { hostToForget != nil }, set: { if !$0 { hostToForget = nil } }), titleVisibility: .visible) {
+        .confirmationDialog("Forget \(hostToForget?.name ?? "computer")?", isPresented: Binding(get: { hostToForget != nil }, set: { if !$0 { hostToForget = nil } }), titleVisibility: .visible) {
             if let host = hostToForget {
-                Button("Forget desktop", role: .destructive) {
+                Button("Forget computer", role: .destructive) {
                     CompanionUIActions.record(.confirm, on: .desktopSettings)
                     Task {
                         removingHostID = host.id
@@ -533,7 +531,7 @@ struct CompanionSettingsSheet: View {
                     }
                 }
             }
-        } message: { Text("This removes access from this device. Desktop trust remains until you disconnect this device in desktop settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
+        } message: { Text("This removes access from this device. Computer trust remains until you disconnect this device in computer settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
         .confirmationDialog("End this session pairing?", isPresented: Binding(get: { hostToEnd != nil }, set: { if !$0 { hostToEnd = nil } }), titleVisibility: .visible) {
             if let host = hostToEnd {
                 Button("End session pairing", role: .destructive) {
@@ -547,7 +545,7 @@ struct CompanionSettingsSheet: View {
                     }
                 }
             }
-        } message: { Text("This asks the desktop to revoke this device's session access, then removes it here. Your agents keep running.") }
+        } message: { Text("This asks the computer to revoke this device's session access, then removes it here. Your agents keep running.") }
     }
 }
 
@@ -560,7 +558,7 @@ struct CompanionDesktopConnectionActions: View {
     var endSession: () -> Void = {}
     var body: some View {
         Section("Connection details") {
-            Text("Verified desktop identity").font(.caption).foregroundStyle(.secondary)
+            Text("Verified computer identity").font(.caption).foregroundStyle(.secondary)
             Text(host.id).font(.caption.monospaced()).textSelection(.enabled)
             if let notice = host.snapshotTruncationNotice {
                 Text(notice).font(.caption).foregroundStyle(.secondary)

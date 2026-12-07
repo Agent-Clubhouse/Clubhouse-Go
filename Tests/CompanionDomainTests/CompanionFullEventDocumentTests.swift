@@ -65,6 +65,6 @@ struct CompanionFullEventDocumentTests {
             #expect(reference.reviewLabel == label)
         }
         #expect(CompanionFullReview.reason(URLError(.timedOut)).contains("timed out"))
-        #expect(CompanionFullReview.reason(URLError(.timedOut)).contains("desktop"))
+        #expect(CompanionFullReview.reason(URLError(.timedOut)).contains("computer"))
     }
 }

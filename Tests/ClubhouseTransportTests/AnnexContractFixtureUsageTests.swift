@@ -3,31 +3,7 @@ import Testing
 
 /// Static references make this independent of test execution order and filters. A generic decode-all loop is not consumption.
 @Suite struct AnnexContractFixtureUsageTests {
-    // Intentionally lack dedicated contract assertions; keep these gaps visible rather than counting the decode-all smoke test.
-    private static let intentionallyUnused: [String: String] = [
-        "commands/agent.deleteWithPatch.json": "Dark desktop deletion contract; not advertised for phones (#743).",
-        "commands/agent.restart.json": "Agent restart is not implemented by the phone (#743).",
-        "commands/dispatcher.restart.json": "Dispatcher restart is not implemented by the phone (#743).",
-        "commands/group.create.json": "Group create is deferred to #741 and receipt recovery in #760.",
-        "commands/handoff.cancel.json": "Handoff controls are deferred to #741.",
-        "commands/handoff.offer.json": "Handoff controls are deferred to #741.",
-        "commands/handoff.respond.json": "Handoff controls are deferred to #741.",
-        "delete-with-patch-dark.json": "Dark desktop deletion contract; not advertised for phones (#743).",
-        "file-attachments-v1.json": "File attachments beyond images are not implemented by the phone (#743).",
-        "group-create-v1.json": "Group create is deferred to #741.",
-        "helper-follow-ups.json": "Helper follow-up operations lack dedicated phone consumption (#743).",
-        "project-files-v1.json": "Project file APIs lack dedicated phone consumption (#743).",
-        "project-maintenance-v1.json": "Project maintenance APIs lack dedicated phone consumption (#743).",
-        "project-management-v1.json": "Project management APIs lack dedicated phone consumption (#743).",
-        "reviewed-grant-answers.json": "Reviewed grant-answer extensions lack dedicated phone consumption (#743).",
-        "canvas-route.json": "Canvas route responses have no dedicated phone contract test.",
-        "chat-snapshot-errors.json": "Read failures use synthetic transport responses, not this recorded error matrix.",
-        "dispatcher-requests.json": "Dispatcher request cases have no dedicated phone contract test.",
-        "pairing-revoke.json": "Revocation uses synthetic transport/registry cases, not this recorded response.",
-        "pairing.json": "Pairing tests use throwaway real identities; the recording has redacted credentials."
-    ]
-
-    @Test func everyIndexedFixtureHasAContractTestReferenceOrAnExplicitException() throws {
+    @Test func everyIndexedFixtureHasAContractTestReference() throws {
         let tests = AnnexContract.directory.deletingLastPathComponent().deletingLastPathComponent()
         let ownFile = URL(fileURLWithPath: #filePath).standardizedFileURL
         // Skip comments, capturing only quoted literals. Command matrices list full filenames before deriving command types.
@@ -48,10 +24,7 @@ import Testing
             }
         }
         let indexed = Set(try AnnexContract.files())
-        let allowed = Set(Self.intentionallyUnused.keys)
-        #expect(allowed.isSubset(of: indexed), "Remove exceptions for fixtures no longer indexed: \(allowed.subtracting(indexed).sorted())")
-        #expect(allowed.isDisjoint(with: references), "Remove exceptions now referenced by tests: \(allowed.intersection(references).sorted())")
-        let unused = indexed.subtracting(references).subtracting(allowed).sorted()
-        #expect(unused.isEmpty, "Fixtures without a contract test reference: \(unused). Add a test or a documented exception.")
+        let unused = indexed.subtracting(references).sorted()
+        #expect(unused.isEmpty, "Fixtures without a contract test reference: \(unused). Add a test before vendoring the fixture.")
     }
 }

@@ -15,7 +15,7 @@ import run
 class ScopeControls(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.timing=json.loads((plan.ROOT/'scripts/ci/fast/timings.json').read_text())
+        cls.timing=json.loads((plan.ROOT/'scripts/ci/ui_timings.json').read_text())
         cls.suites,cls.files=plan.inventory(plan.ROOT)
 
     def select(self, paths, diff=''):
@@ -152,6 +152,14 @@ class ScopeControls(unittest.TestCase):
         self.assertTrue(m['advisory'])
         self.assertTrue(any(r['suite']=='ClubhouseGoUITests/CompanionHeaderReflowUITests' for r in m['deferred']))
 
+    def test_shared_ui_rows_keep_advisory_p75_and_hosted_measurements(self):
+        suites = {'ClubhouseGoUITests/Example': {'methods': ['testOne']},
+                  'ClubhouseGoTests/Owner': {'methods': ['testDrain']}}
+        shared = {'methods': {'Example': {'testOne': [40, 1, 10, 30, 35, 10]}},
+                  'hosted': {'Owner/testDrain': {'n': 2, 'p75': 0.3}}}
+        self.assertEqual(plan.cost('ClubhouseGoUITests/Example/testOne', suites, shared), (30, 0))
+        self.assertEqual(plan.cost('ClubhouseGoTests/Owner/testDrain', suites, shared), (0.3, 0))
+
     def test_unknown_timing_reserves_sixty_and_missing_smoke_fails(self):
         empty={'methods':{},'hosted':{}}
         m=plan.select(plan.ROOT,[], '',empty)
@@ -183,8 +191,10 @@ class VerdictControls(unittest.TestCase):
 
     def test_workflow_is_advisory_ready_pr_only_and_owned_files(self):
         text=(plan.ROOT/'.github/workflows/ci-fast.yml').read_text()
-        self.assertIn('types: [opened, reopened, synchronize, ready_for_review]',text)
+        self.assertIn('types: [opened, reopened, synchronize, ready_for_review, labeled]',text)
         self.assertIn('github.event.pull_request.draft == false',text)
+        self.assertIn("contains(github.event.pull_request.labels.*.name, 'ci:fast-mac')",text)
+        self.assertIn("github.event.label.name == 'ci:fast-mac'",text)
         self.assertNotIn('auto_merge',text)
         self.assertNotIn('pull_request_target',text)
         self.assertEqual(text.count('runs-on: macos-26'),1)

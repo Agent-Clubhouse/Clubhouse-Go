@@ -125,7 +125,7 @@ import Testing
         await store.retry(messageID: failed.id, target: target)
         let accepted = try #require(onlyMessage(store))
         #expect(accepted.delivery == .accepted)
-        #expect(accepted.delivery.label == "Accepted by desktop")
+        #expect(accepted.delivery.label == "Accepted by computer")
         #expect(service.sent.count == 2)
         #expect(service.sent[0].clientCommandID != service.sent[1].clientCommandID)
         await store.retry(messageID: accepted.id, target: target)
@@ -156,7 +156,7 @@ import Testing
         await store.retry(messageID: "m", target: target)
         #expect(service.sent.isEmpty)
         let final = try #require(onlyMessage(store))
-        #expect(final.delivery == .failed("This image is no longer on your phone. Pick it again."))
+        #expect(final.delivery == .failed("This image is no longer on your device. Pick it again."))
     }
 
     @Test func historyKeepsUnconfirmedLocalMessagesItHasNotSeen() async throws {
@@ -214,6 +214,73 @@ import Testing
     private func approvalResolution(_ store: CompanionStore) -> CompanionApproval.Resolution? {
         guard case .approval(let value)? = store.conversation(for: target).items.first else { return nil }
         return value.resolution
+    }
+
+    @Test(arguments: ["session", "epoch", "resolved"])
+    func queuedDenyCannotAnswerThePreviousPresentation(_ replacement: String) async throws {
+        let service = ScriptedCompanionService()
+        let store = makeStore(service, host: host { $0.controlEpoch = "before" })
+        let deny = CompanionApprovalOption(id: "deny", label: "Deny", kind: .rejectOnce)
+        var approval = self.approval
+        approval.options.append(deny)
+        store.apply(.timeline(target, items: [.approval(approval)], sequence: 1, reset: true, sessionID: "before"))
+        let queue = CompanionDecisionQueue(delay: .seconds(60)) { decision in
+            await store.respond(decision.presentation, option: decision.option)
+        }
+        queue.schedule(.init(approval: approval, option: deny, target: target, agentName: "Agent", epoch: "before", sessionID: "before"))
+        if replacement == "epoch" {
+            store.apply(.hosts([host { $0.controlEpoch = "after" }]))
+        } else {
+            var current = approval
+            if replacement == "resolved" { current.resolution = .allowed }
+            store.apply(.timeline(target, items: [.approval(current)], sequence: 2, reset: true,
+                                  sessionID: replacement == "session" ? "after" : "before"))
+        }
+        let current = store.conversation(for: target).items
+        await queue.send(approval.id)
+        #expect(service.responses.isEmpty)
+        #expect(store.conversation(for: target).items == current)
+        #expect(queue.pending.isEmpty)
+    }
+
+    @Test(arguments: ["resolved", "removed", "replaced"])
+    func staleApprovalCopiesCannotSendEvenDeny(_ replacement: String) async {
+        var approval = self.approval
+        approval.options.append(.init(id: "deny", label: "Deny", kind: .rejectOnce))
+        let service = ScriptedCompanionService()
+        let store = makeStore(service)
+        store.apply(.upsert(target, .approval(approval), sequence: 1))
+        var current = approval
+        switch replacement {
+        case "resolved": current.resolution = .allowed
+        case "replaced": current.summary = "Replacement with the same request id"
+        default: break
+        }
+        let items: [CompanionTimelineItem] = replacement == "removed" ? [] : [.approval(current)]
+        store.apply(.timeline(target, items: items, sequence: 2, reset: true, sessionID: "current"))
+        for option in approval.options {
+            await store.respond(approval, option: option, target: target)
+        }
+        #expect(service.responses.isEmpty)
+        #expect(store.conversation(for: target).items == items)
+    }
+
+    @Test(arguments: ["resolved", "removed", "replaced"])
+    func staleQuestionCopiesCannotSendOrResurrect(_ replacement: String) async {
+        let service = ScriptedCompanionService()
+        let store = makeStore(service)
+        store.apply(.upsert(target, .question(question), sequence: 1))
+        var current = question
+        switch replacement {
+        case "resolved": current.resolution = .answered
+        case "replaced": current.prompts[0].text = "Replacement with the same question id"
+        default: break
+        }
+        let items: [CompanionTimelineItem] = replacement == "removed" ? [] : [.question(current)]
+        store.apply(.timeline(target, items: items, sequence: 2, reset: true, sessionID: "current"))
+        await store.answer(question, answers: ["color": .choices(["red"])], target: target)
+        #expect(service.answered.isEmpty)
+        #expect(store.conversation(for: target).items == items)
     }
 
     @Test func pinnedDecisionQueueIsChronologicalBoundedAndKeepsSubmitting() {
@@ -661,7 +728,7 @@ import Testing
         store.apply(.timeline(target, items: [.message(.init(id: "m", role: .user, text: "Later", queueState: .queued))], sequence: 1, reset: true))
         service.historyValue = .init(items: [.message(.init(id: "m", role: .user, text: "Later", queueState: .delivered))], lastSequence: 2)
         await store.removeQueuedMessage("m", target: target)
-        #expect(store.operationErrors[target] == "This message has already left the desktop queue. Refreshing its status.")
+        #expect(store.operationErrors[target] == "This message has already left the computer queue. Refreshing its status.")
         #expect(service.historyCalls == 1)
         guard case .message(let message)? = store.conversation(for: target).items.first else { Issue.record("Expected message"); return }
         #expect(message.queueState == .delivered)

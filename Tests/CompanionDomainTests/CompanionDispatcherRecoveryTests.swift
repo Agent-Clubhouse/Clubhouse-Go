@@ -108,7 +108,7 @@ import Testing
         let claim = try #require(h.store.claimDispatcherRecoveryNewChat(prompt, target: target))
         await h.transport.enqueue(.rejected(code: "dispatcher_off", message: "The Dispatcher is turned off."))
         await h.store.confirmDispatcherRecoveryNewChat(claim)
-        #expect(h.store.dispatcherResetNotices[target.hostID] == "The Dispatcher is turned off on the desktop. Turn it on first.")
+        #expect(h.store.dispatcherResetNotices[target.hostID] == "The Dispatcher is turned off on the computer. Turn it on first.")
         #expect(h.store.dispatcherResetPrompt == nil)
         #expect(!h.store.dispatcherRecoveryUnknown.contains(target))
         #expect(!h.store.pendingCommands.contains(target) && !h.store.dispatcherResetting.contains(target.hostID))
@@ -237,7 +237,7 @@ import Testing
         #expect(cancelled.button == (interrupt ? "Interrupt chat turn" : "Stop chat session"))
         #expect(cancelled.message.contains("Navi") && cancelled.message.contains("Fixture"))
         #expect(cancelled.message.contains("does not restart") && cancelled.message.contains("work controller"))
-        #expect(cancelled.message.contains(interrupt ? "Its conversation stays" : "Wait for the desktop to report Sleeping"))
+        #expect(cancelled.message.contains(interrupt ? "Its conversation stays" : "Wait for the computer to report Sleeping"))
         h.store.dispatcherChatPrompt = nil // The person cancelled before claiming.
         #expect(h.store.claimDispatcherChatAction(cancelled) == nil)
         #expect(await h.transport.executed.isEmpty)

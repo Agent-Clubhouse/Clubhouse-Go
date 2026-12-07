@@ -50,12 +50,12 @@ struct CompanionHomeSummaryTests {
     @Test func connectionCountAppearsAtThreeDesktopsAndOnlyCountsConnected() {
         var hosts = (0..<5).map { CompanionHost(id: "\($0)", name: "Mac \($0)", endpoint: "", connection: .connected, projects: []) }
         #expect(CompanionHomeSummary(hosts: Array(hosts.prefix(2)), needsYou: 0).connectionLabel == nil)
-        #expect(CompanionHomeSummary(hosts: Array(hosts.prefix(3)), needsYou: 0).connectionLabel == "3 of 3 desktops connected")
+        #expect(CompanionHomeSummary(hosts: Array(hosts.prefix(3)), needsYou: 0).connectionLabel == "3 of 3 computers connected")
         hosts[3].connection = .reconnecting
         hosts[4].connection = .offline
-        #expect(CompanionHomeSummary(hosts: hosts, needsYou: 0).connectionLabel == "3 of 5 desktops connected")
+        #expect(CompanionHomeSummary(hosts: hosts, needsYou: 0).connectionLabel == "3 of 5 computers connected")
         hosts[2].connection = .synchronizing
-        #expect(CompanionHomeSummary(hosts: hosts, needsYou: 0).connectionLabel == "2 of 5 desktops connected")
+        #expect(CompanionHomeSummary(hosts: hosts, needsYou: 0).connectionLabel == "2 of 5 computers connected")
     }
 
     @MainActor @Test func summaryFollowsAgentAndConnectionReports() {
@@ -248,11 +248,11 @@ struct CompanionIdentityTests {
                                                    id: "p", agents: [], icon: reference)
         #expect(project.name == "Website" && project.color == "teal" && project.emoji == "🌐" && project.icon == reference)
         var durable = agent("d")
-        CompanionLiveService.applyIdentity(.object(["color": .string("rose"), "freeAgentMode": .bool(true)]), icon: reference, to: &durable)
-        #expect(durable.color == "rose" && durable.freeAgentMode && durable.icon == reference)
+        CompanionLiveService.applyIdentity(.object(["color": .string("rose"), "access": .string("auto")]), icon: reference, to: &durable)
+        #expect(durable.color == "rose" && durable.access == .auto && durable.icon == reference)
         var quick = agent("q")
-        CompanionLiveService.applyIdentity(.object(["freeAgentMode": .bool(false)]), icon: nil, to: &quick)
-        #expect(!quick.freeAgentMode && quick.color == nil)
+        CompanionLiveService.applyIdentity(.object(["access": .string("ask")]), icon: nil, to: &quick)
+        #expect(quick.access == .ask && quick.color == nil)
     }
 }
 

@@ -118,6 +118,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertTrue(scrollUntilExists(personality, in: app, maxSwipes: 8) && scrollTo(personality, in: app))
         let original = personality.value as? String ?? ""
         personality.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.9)).tap()
+        requireVisibleKeyboard(app, for: personality)
         app.typeText(Self.unicodeDraft)
         let draft = original + Self.unicodeDraft
         requireBytes(personality, draft)
@@ -138,6 +139,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
 
     /// iPad exposes its top tabs as buttons outside a UITabBar.
     private func tab(_ app: XCUIApplication, _ title: String) -> XCUIElement {
+        if title == "Dispatch" { return companionDispatcherLauncher(in: app) }
         return app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
     }
 
@@ -232,13 +234,14 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch"])
         XCTAssertTrue(app.navigationBars["Dispatcher"].waitForExistence(timeout: 15), "The fixture restores Dispatch")
         XCTAssertFalse(tab(app, "Agents").exists, "Agents has moved into Search")
+        closeCompanionDispatcherIfPresented(in: app)
         let sidebar = app.buttons["ToggleSideBar"]
         if sidebar.exists {
             sidebar.tap()
             screenshot(app, "Home first in iPad sidebar")
             app.buttons["Hide Sidebar"].tap()
         }
-        tab(app, "Home").tap()
+        selectCompanionRootTab("Home", in: app)
         let row = element(app, "dispatcher-row-preview-studio")
         XCTAssertTrue(scrollUntilExists(row, in: app) && scrollTo(row, in: app), "The Dispatcher's row is pinned on Home")
         XCTAssertTrue(row.label.contains("Dispatcher"), "Its row is named Dispatcher: \(row.label)")
@@ -319,6 +322,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
 
     func testARoutedBurstShowsEachSenderAndMessageSeparately() {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch"], environment: ["CLUBHOUSE_PREVIEW_TYPING_PROBE": "1"])
+        closeCompanionDispatcherIfPresented(in: app)
         let home = tab(app, "Home")
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         home.tap()
@@ -424,13 +428,13 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         composer.typeText("A draft for this desktop")
         screenshot(app, "Dispatcher composer and keyboard")
         dismissKeyboard(app)
-        tab(app, "Home").tap()
+        selectCompanionRootTab("Home", in: app)
         XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 5))
-        tab(app, "Dispatch").tap()
+        selectCompanionRootTab("Dispatch", in: app)
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", "A draft for this desktop"), timeout: 5))
         // The synthetic report preserves the selected Dispatch tab; Settings lives on Home.
         app.buttons["dispatcher-preview-disconnect"].tap()
-        XCTAssertTrue(tab(app, "Dispatch").exists, "A dropped connection isn't off")
+        XCTAssertTrue(app.buttons["companion-dispatcher-close"].exists, "A dropped connection keeps the Dispatcher open")
         XCTAssertTrue(app.navigationBars["Dispatcher"].exists)
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", "A draft for this desktop"), timeout: 5))
         XCTAssertFalse(app.buttons["companion-send"].isEnabled)
@@ -439,14 +443,14 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         app.buttons["dispatcher-preview-off"].tap()
         XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 5))
         XCTAssertFalse(tab(app, "Dispatch").exists)
-        tab(app, "Search").tap()
+        selectCompanionRootTab("Search", in: app)
         XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5), "The off fallback runs only once")
-        tab(app, "Home").tap()
+        selectCompanionRootTab("Home", in: app)
         app.buttons["Settings"].tap()
         app.buttons["Report Dispatcher on"].tap()
         app.buttons["settings-close"].tap()
         XCTAssertTrue(app.navigationBars["Clubhouse"].exists, "Turning on never switches tabs during use")
-        tab(app, "Dispatch").tap()
+        selectCompanionRootTab("Dispatch", in: app)
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", "A draft for this desktop"), timeout: 5))
     }
 
@@ -456,7 +460,8 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 15), "A fresh launch starts on Home")
         if app.tabBars.firstMatch.exists {
             let labels = app.tabBars.buttons.allElementsBoundByIndex.map(\.label)
-            XCTAssertEqual(labels, ["Home", "Dispatch", "Needs you", "Search"])
+            XCTAssertEqual(Array(labels.prefix(3)), ["Home", "Needs you", "Search"])
+            XCTAssertTrue(companionDispatcherLauncher(in: app).wait(for: \.isHittable, toEqual: true, timeout: 10))
         }
         app.buttons["Settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
@@ -464,8 +469,12 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertFalse(app.staticTexts["Start screen"].exists)
         app.buttons["settings-close"].tap()
         func assertSelectedTab(_ title: String) {
-            if title == "Search" {
-                // The native Search role replaces its collapsed tab button with the search field.
+            if title == "Dispatch" {
+                XCTAssertTrue(app.buttons["companion-dispatcher-close"].waitForExistence(timeout: 15))
+                XCTAssertTrue(app.navigationBars["Dispatcher"].exists)
+                XCTAssertFalse(app.tabBars.firstMatch.isHittable)
+            } else if title == "Search" {
+                // Search is ordinary navigation; its own search field still restores.
                 XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 15))
                 let field = app.searchFields.firstMatch
                 XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -477,11 +486,9 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
                               "\(title) restores without a Start screen preference")
             }
         }
-        // Search expands the bar around the previous tab, so exercise it last.
+        // Each root and the open Dispatcher retain their independent cold-launch preference.
         for title in ["Dispatch", "Needs you", "Home", "Search"] {
-            let selected = tab(app, title)
-            XCTAssertTrue(selected.waitForExistence(timeout: 10))
-            selected.tap()
+            selectCompanionRootTab(title, in: app)
             assertSelectedTab(title)
             app.terminate()
             app.launchArguments = arguments + ["--companion-preview-keep-preferences", "--ui-testing-fast"]
@@ -501,7 +508,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 15))
         XCTAssertFalse(tab(app, "Dispatch").exists, "The current desktop report supersedes the cached tab")
         screenshot(app, "Unavailable Dispatch falls back to Home")
-        tab(app, "Needs you").tap()
+        selectCompanionRootTab("Needs you", in: app)
         XCTAssertTrue(app.navigationBars["Needs you"].waitForExistence(timeout: 5))
         XCUIDevice.shared.press(.home)
         app.activate()
@@ -523,10 +530,10 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
                                 allowance: 360, attempts: 1)
             XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 15))
             for title in ["Home", "Dispatch", "Needs you", "Search"] {
-                XCTAssertTrue(tab(app, title).isHittable, "\(title) is reachable in \(name)")
+                XCTAssertTrue(tab(app, title).wait(for: \.isHittable, toEqual: true, timeout: 10), "\(title) is reachable in \(name)")
             }
             screenshot(app, "Tabs \(name) Home")
-            tab(app, "Dispatch").tap()
+            selectCompanionRootTab("Dispatch", in: app)
             XCTAssertTrue(app.navigationBars["Dispatcher"].waitForExistence(timeout: 5))
             screenshot(app, "Tabs \(name) Dispatch")
             app.terminate()
@@ -672,8 +679,8 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         dispatcherChoice(app, host: "preview-studio").tap()
         XCTAssertTrue(waitFor(composer, NSPredicate(format: "value == %@", "For Studio"), timeout: 5))
         XCTAssertTrue(app.pausedChatNavigation.exists, "A keeps its scroll position away from the latest")
-        tab(app, "Home").tap()
-        tab(app, "Dispatch").tap()
+        selectCompanionRootTab("Home", in: app)
+        selectCompanionRootTab("Dispatch", in: app)
         XCTAssertTrue(app.pausedChatNavigation.exists, "Switching tabs keeps A’s scroll position too")
         screenshot(app, "Dispatcher restored after tab and desktop switches")
         dispatcherChoice(app, host: "preview-laptop").tap()
@@ -706,6 +713,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
     /// CompanionRoutedFoldPersistenceTests (and CompanionHelperMessagePresentationTests).
     func testSenderMessagesStartExpandedAndExplicitFoldsSurviveRefreshAndNavigation() {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch"], allowance: 360)
+        closeCompanionDispatcherIfPresented(in: app)
         let home = tab(app, "Home")
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         home.tap()
@@ -755,6 +763,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
 
     func testARelayedTaskIsCaptionedWithItsSender() {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch"])
+        closeCompanionDispatcherIfPresented(in: app)
         let home = tab(app, "Home")
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         home.tap()

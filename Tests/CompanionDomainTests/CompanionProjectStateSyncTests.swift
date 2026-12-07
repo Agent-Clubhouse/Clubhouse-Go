@@ -181,7 +181,7 @@ struct CompanionSharedLayoutTests {
         let store = store(host(connection: .reconnecting), service: service)
         await store.setProject(target("a"), pinned: true)
         #expect(service.sent.isEmpty)
-        #expect(store.projectStateError == "Reconnect to your desktop to change this project.")
+        #expect(store.projectStateError == "Reconnect to your computer to change this project.")
     }
 
     @Test func liveServiceRefusesWithoutTheCapability() async {
@@ -191,8 +191,8 @@ struct CompanionSharedLayoutTests {
     }
 
     @Test func desktopCodesReadWell() {
-        #expect(CompanionAgentCommandError.message(code: "project_state_unavailable", message: nil) == "Your desktop is still setting up shared pins. Try again in a moment.")
-        #expect(CompanionAgentCommandError.message(code: "project_not_found", message: nil) == "This project is no longer on the desktop.")
+        #expect(CompanionAgentCommandError.message(code: "project_state_unavailable", message: nil) == "Your computer is still setting up shared pins. Try again in a moment.")
+        #expect(CompanionAgentCommandError.message(code: "project_not_found", message: nil) == "This project is no longer on the computer.")
     }
 }
 

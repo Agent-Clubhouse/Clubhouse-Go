@@ -11,7 +11,7 @@ struct CompanionSleepAction: View {
 
     var body: some View {
         if store.sleepRequests.contains(target) {
-            Label("Sleep requested. Waiting for the desktop to confirm.", systemImage: "moon")
+            Label("Sleep requested. Waiting for the computer to confirm.", systemImage: "moon")
                 .accessibilityIdentifier("agent-sleep-pending")
             Button("Check sleep status", systemImage: "arrow.clockwise") {
                 CompanionUIActions.record(.refreshSleepState, on: screen)
@@ -42,7 +42,7 @@ struct CompanionSleepConfirmation: ViewModifier {
             }
             Button("Cancel", role: .cancel) { CompanionUIActions.record(.cancel, on: screen) }
         } message: {
-            Text("This stops the agent's session on \(store.host(for: target)?.name ?? "the desktop"). Wait for Sleeping before changing its provider. Starting again is a separate action.")
+            Text("This stops the agent's session on \(store.host(for: target)?.name ?? "the computer"). Wait for Sleeping before changing its provider. Starting again is a separate action.")
         }
     }
 }
@@ -160,7 +160,6 @@ struct CompanionAgentContextMenu: View {
 struct CompanionWakeButtons: View {
     @Bindable var store: CompanionStore
     let target: CompanionTarget
-    var onGlass = false
     @Environment(\.companionTelemetryScreen) private var screen
     var body: some View {
         let choices = store.wakeChoices(for: target)
@@ -172,8 +171,7 @@ struct CompanionWakeButtons: View {
                 .disabled(!store.canWake(target))
                 .accessibilityIdentifier(index == 0 ? "companion-wake" : "companion-wake-\(choice.rawValue)")
             if index == 0 {
-                if onGlass { button.buttonStyle(.borderedProminent).companionProminentLabel().buttonBorderShape(.capsule) }
-                else { button.buttonStyle(.glassProminent).companionProminentLabel() }
+                button.buttonStyle(.borderedProminent).companionProminentLabel().buttonBorderShape(.capsule)
             } else { button.buttonStyle(.bordered).buttonBorderShape(.capsule) }
         }
     }
@@ -336,6 +334,13 @@ struct CompanionAgentSettingsForm: View {
                 } else {
                     ProgressView("Loading settings…").frame(maxWidth: .infinity)
                 }
+                if store.host(for: target)?.canReadHandoffs == true, agent?.isQuick == false {
+                    Section {
+                        NavigationLink { CompanionHandoffsPage(store: store, target: target) } label: {
+                            Label("Handoffs", systemImage: "arrow.triangle.swap")
+                        }.accessibilityIdentifier("agent-handoffs")
+                    }
+                }
                 if store.canSleep(target) || store.sleepRequests.contains(target) {
                     Section {
                         CompanionSleepControl(store: store, target: target)
@@ -383,15 +388,15 @@ struct CompanionAgentSettingsForm: View {
                           "These policies apply at next start."].compactMap { $0 }.joined(separator: "\n"))
                 }
             }
-            .confirmationDialog("Finished checking the desktop?", isPresented: $confirmPolicyAcknowledgement, titleVisibility: .visible) {
-                Button("I've checked the desktop") {
+            .confirmationDialog("Finished checking the computer?", isPresented: $confirmPolicyAcknowledgement, titleVisibility: .visible) {
+                Button("I've checked the computer") {
                     store.acknowledgeExecutionPolicyOutcome(target)
                     policyDrafts = .init(); saveError = nil
                     Task { await load() }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("The earlier policy change may have applied. Continue only after checking the agent's current settings on the desktop.")
+                Text("The earlier policy change may have applied. Continue only after checking the agent's current settings on the computer.")
             }
         }
     }
@@ -454,13 +459,10 @@ struct CompanionAgentSettingsForm: View {
             }
         }
 
-        if let feature = store.host(for: target)?.helperRouting, feature.modes.contains("auto"), feature.scopes.contains("agent") {
+        if let feature = store.host(for: target)?.helperRouting, feature.modes.contains("auto"), feature.scopes.contains("agent"),
+           let effective = settings.orchestration?.autoHelpersEffective {
             Section("Helpers") {
-                NavigationLink("Auto provider and plan limits") { CompanionHelperPresetsView(store: store, hostID: target.hostID, agentID: target.agentID) }
-                    .accessibilityIdentifier("agent-settings-helper-auto")
-                if let effective = settings.orchestration?.autoHelpersEffective {
-                    LabeledContent("Auto provider effective", value: effective ? "On" : "Off")
-                }
+                LabeledContent("Auto provider effective", value: effective ? "On" : "Off")
             }
         }
         if isDispatcher {
@@ -518,9 +520,9 @@ struct CompanionAgentSettingsForm: View {
         }
 
         Section {
-            if store.host(for: target)?.canControlProvider == true || store.host(for: target)?.providerV2Advertised == true || store.hasPendingProviderAction(target) {
+            if store.host(for: target)?.providerV2Advertised == true || store.hasPendingProviderAction(target) {
                 NavigationLink {
-                    CompanionGuidedProviderScreen(store: store, target: target, settings: settings)
+                    CompanionProviderV2Screen(store: store, target: target, settings: settings).id(target).navigationTitle("Provider")
                 } label: {
                     LabeledContent(store.hasPendingProviderAction(target) ? "Check provider action" : "Runs on", value: settings.orchestratorName)
                 }
@@ -530,7 +532,7 @@ struct CompanionAgentSettingsForm: View {
                 LabeledContent("Runs on (last reported)", value: settings.orchestratorName)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("agent-settings-orchestrator")
-                Text("Provider changes are unavailable on this desktop. Update the desktop for checked Provider Apply; choosing a provider through generic settings cannot safely switch it.")
+                Text("Update Clubhouse on your computer to change this provider.")
                     .accessibilityIdentifier("agent-settings-provider-unsupported")
             }
             let models = settings.options.models(for: settings.orchestrator.value ?? settings.resolvedOrchestrator, keeping: settings.model.value)
@@ -624,7 +626,7 @@ struct CompanionAgentSettingsForm: View {
 
     @ViewBuilder private func accessRows(_ settings: CompanionAgentSettings) -> some View {
         let sleeping = settings.sleeping
-        if !hides("freeAgentMode", settings) && !hides("access", settings) {
+        if !hides("access", settings) {
             if let access = settings.access, canSetAccess {
                 if access.editable == .never {
                     LabeledContent("Access", value: "Set by the CLI")
@@ -647,24 +649,24 @@ struct CompanionAgentSettingsForm: View {
                     .accessibilityIdentifier("agent-settings-access")
                 }
             } else {
-                LabeledContent("Access", value: settings.access?.selectedLabel ?? "Desktop default")
+                LabeledContent("Access", value: settings.access?.selectedLabel ?? "Computer default")
                     .accessibilityIdentifier("agent-settings-access")
             }
         }
     }
 
     @ViewBuilder private func accessFooter(_ settings: CompanionAgentSettings) -> some View {
-        if !hides("freeAgentMode", settings) && !hides("access", settings) {
+        if !hides("access", settings) {
             VStack(alignment: .leading, spacing: 4) {
                 if let access = settings.access, canSetAccess {
-                    if access.editable == .never { Text(CompanionFreeAgentMode.unsupported) }
+                    if access.editable == .never { Text(CompanionSavedAccess.unsupported) }
                     else {
                         if let choice = access.choices.first(where: { $0.id == access.value }) { Text(choice.description) }
                         Text(CompanionSavedAccess.applicationNote)
                         if access.value != access.startsAt { Text("Starts at \(access.startsAt.label) on this CLI.") }
                         if let live = agent?.liveAccess { Text(access.applicationSummary(live: live)) }
                     }
-                } else { Text("Access follows the desktop default. Change it on the desktop.") }
+                } else { Text("Access follows the computer default. Change it on the computer.") }
             }
         }
     }
@@ -699,7 +701,7 @@ struct CompanionAgentSettingsForm: View {
                     .accessibilityIdentifier("agent-settings-context-window-reason")
             }
             if store.host(for: target)?.canSetContextWindow != true {
-                Text("This desktop doesn't offer context setting changes from the phone.").font(.footnote).foregroundStyle(Color(palette.secondaryLabel))
+                Text("This computer doesn't offer context setting changes from the device.").font(.footnote).foregroundStyle(Color(palette.secondaryLabel))
             }
             if let tokens = context.defaultTokens {
                 Text("Default: \(tokens.formatted()) tokens").font(.footnote).foregroundStyle(Color(palette.secondaryLabel))
@@ -721,15 +723,11 @@ struct CompanionAgentSettingsForm: View {
     /// The desktop's Orchestrate card. It changes at any time, and is hidden on desktops without `orchestration` v1.
     @ViewBuilder private func orchestrateSection(_ policy: CompanionOrchestration, name: String, running: Bool, isHelper: Bool) -> some View {
         Section {
-            if policy.mcpReportOnly {
-                Text(CompanionOrchestration.reportOnlyHelp)
-                    .accessibilityIdentifier("agent-settings-report-only")
-            }
             Toggle("Let this agent orchestrate", isOn: Binding(get: { policy.orchestrate },
                                                                set: { save(.init(orchestration: .init(orchestrate: .set($0)))) }))
-                .disabled(saving || !policy.canChangeMCPOption(current: policy.orchestrate))
+                .disabled(saving)
                 .accessibilityIdentifier("agent-settings-orchestrate")
-            if policy.orchestrate && !policy.mcpReportOnly {
+            if policy.orchestrate {
                 Picker("Helpers get", selection: Binding(get: { policy.access },
                                                          set: { if $0 != policy.access { save(.init(orchestration: .init(access: .set($0)))) } })) {
                     ForEach(policy.accessChoices, id: \.self) { Text(CompanionOrchestration.accessLabel($0, agentName: name)).tag($0) }
@@ -750,7 +748,7 @@ struct CompanionAgentSettingsForm: View {
                 .disabled(saving)
                 .accessibilityIdentifier("agent-settings-orchestrate-max-helpers")
             }
-            if policy.sources["crossProjectHelpers"] != nil && (policy.orchestrate || !policy.hasFullMCP) {
+            if policy.sources["crossProjectHelpers"] != nil && policy.orchestrate {
                 Toggle(isOn: Binding(get: { policy.crossProjectHelpers },
                                      set: { save(.init(orchestration: .init(crossProjectHelpers: .set($0)))) })) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -758,13 +756,12 @@ struct CompanionAgentSettingsForm: View {
                         Text(CompanionOrchestration.crossProjectHelp).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     }
                 }
-                .disabled(saving || !policy.canChangeMCPOption(current: policy.crossProjectHelpers))
+                .disabled(saving)
                 .accessibilityLabel("Let \(name) start helpers in other projects")
                 .accessibilityIdentifier("agent-settings-orchestrate-cross-project")
             }
-            // Older desktops omit helper identity; keep showing their authoritative returned value.
             if policy.sources["connectToDispatcher"] != nil,
-               (policy.mcpReportOnly && policy.connectToDispatcher) || (!isHelper && store.host(for: target)?.dispatcher?.enabled == true && store.host(for: target)?.dispatcher?.mcpOff == nil) {
+               !isHelper && store.host(for: target)?.dispatcher?.enabled == true {
                 Toggle(isOn: Binding(get: { policy.connectToDispatcher },
                                      set: { save(.init(orchestration: .init(connectToDispatcher: .set($0)))) })) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -772,12 +769,12 @@ struct CompanionAgentSettingsForm: View {
                         Text(CompanionOrchestration.dispatcherHelp).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     }
                 }
-                .disabled(saving || !policy.canChangeMCPOption(current: policy.connectToDispatcher))
+                .disabled(saving)
                 .accessibilityLabel("Connect \(name) to the Dispatcher")
                 .accessibilityIdentifier("agent-settings-orchestrate-dispatcher")
             }
         } header: { Text("Orchestrate") } footer: {
-            if !policy.mcpReportOnly { Text(orchestrateFooter(policy, name: name, running: running)) }
+            Text(orchestrateFooter(policy, name: name, running: running))
         }
     }
 
@@ -789,11 +786,10 @@ struct CompanionAgentSettingsForm: View {
 
     /// The card's notes: what helpers get, what Control means, the cap, and when the tools appear.
     private func orchestrateFooter(_ policy: CompanionOrchestration, name: String, running: Bool) -> String {
-        guard policy.hasFullMCP else { return CompanionOrchestration.mcpRequiredHelp }
         guard policy.orchestrate else { return CompanionOrchestration.offHelp(agentName: name) }
         var notes = [CompanionOrchestration.accessNote(agentName: name)]
         if let help = CompanionOrchestration.controlHelp(policy.control, agentName: name) { notes.append(help) }
-        notes.append("Up to \(policy.maxHelpersCap) at once, your app-wide limit. Change it in Settings → Helpers on the desktop.")
+        notes.append("Up to \(policy.maxHelpersCap) at once, your app-wide limit. Change it in Settings → Helpers on the computer.")
         if !running { notes.append(CompanionOrchestration.nextStartNote(agentName: name)) }
         return notes.joined(separator: " ")
     }
@@ -855,12 +851,12 @@ struct CompanionAgentSettingsForm: View {
             .disabled(saving || !policy.approvalPolicy.canEdit(sleeping: settings.sleeping))
             .accessibilityIdentifier("agent-settings-approval-policy")
             if !policyDrafts.isEmpty, saveError != nil {
-                Text("Desktop currently: Sandbox \(policy.sandbox.value?.label ?? "Default"); Approval policy \(policy.approvalPolicy.value?.label ?? "Default").")
+                Text("Computer currently: Sandbox \(policy.sandbox.value?.label ?? "Default"); Approval policy \(policy.approvalPolicy.value?.label ?? "Default").")
                     .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     .accessibilityIdentifier("agent-settings-policy-current")
                 Button("Save pending policy") { proposePolicy(policyDrafts, using: policy) }.disabled(saving)
                     .accessibilityIdentifier("agent-settings-policy-save-pending")
-                Button("Use desktop values") { policyDrafts = .init(); saveError = nil }.disabled(saving)
+                Button("Use computer values") { policyDrafts = .init(); saveError = nil }.disabled(saving)
             }
             Text("Access, Sandbox and Approval policy are separate settings. Changes apply at the next start.")
                 .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
@@ -884,7 +880,7 @@ struct CompanionAgentSettingsForm: View {
                 }
             }
             .disabled(saving).accessibilityIdentifier("agent-settings-policy-check")
-            Button("I've checked the desktop") { confirmPolicyAcknowledgement = true }
+            Button("I've checked the computer") { confirmPolicyAcknowledgement = true }
                 .disabled(saving)
         }
         .accessibilityIdentifier("agent-settings-policy-pending")
@@ -930,7 +926,7 @@ struct CompanionAgentSettingsForm: View {
         else if change.model != nil { control = .selectModel }
         else if change.contextWindow != nil { control = .selectContextWindow }
         else if change.runtime != nil { control = .selectRuntime }
-        else if change.access != nil || change.freeAgentMode != nil { control = .selectAccess }
+        else if change.access != nil { control = .selectAccess }
         else if change.idleSleep != nil { control = .selectAutoSleep }
         else { control = .selectBehavior }
         if recordsIntent { AnnexTelemetry.shared.recordAction(screen: .agentSettings, control: selectedControl ?? control) }
@@ -1003,7 +999,6 @@ struct CompanionDispatcherSwitch: View {
         if let host = store.hosts.first(where: { $0.id == hostID }), let dispatcher = host.dispatcher {
             let switching = store.dispatcherSwitching.contains(hostID)
             VStack(alignment: .leading, spacing: 6) {
-                if dispatcher.mcpOff == nil {
                     Toggle(isOn: Binding(get: { dispatcher.enabled },
                                          set: { on in
                         guard on != dispatcher.enabled else { return }
@@ -1019,10 +1014,9 @@ struct CompanionDispatcherSwitch: View {
                             }
                         }
                     }
-                    // Turning it off is always allowed; turning it on needs the desktop's flag and layout.
+                    // Turning it off is always allowed; turning it on needs the desktop's layout.
                     .disabled(switching || !host.connection.canOperate || !dispatcher.canToggle || (!dispatcher.enabled && dispatcher.turnOnBlocker != nil))
                     .accessibilityIdentifier("dispatcher-enabled-\(hostID)")
-                }
                 Text(note(dispatcher)).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dispatcher-enabled-note-\(hostID)")
@@ -1035,7 +1029,6 @@ struct CompanionDispatcherSwitch: View {
     }
 
     private func note(_ dispatcher: CompanionDispatcher) -> String {
-        if let note = dispatcher.statusNote { return note }
         if dispatcher.enabled { return CompanionDispatcher.offNote }
         return dispatcher.turnOnBlocker ?? "One app-wide agent that sends your orchestrators work and gets their reports."
     }
@@ -1054,10 +1047,10 @@ struct CompanionCreatedAgentNotice: View {
             switch agent.status {
             case .starting:
                 ProgressView()
-                text("Setting up \(agent.name)", "Making its worktree and branch on your desktop.")
+                text("Setting up \(agent.name)", "Making its worktree and branch on your computer.")
             case .failed:
                 Image(systemName: "exclamationmark.circle").foregroundStyle(Color(palette.error))
-                text("\(agent.name) couldn't be set up", "Open Clubhouse on your desktop to see why.")
+                text("\(agent.name) couldn't be set up", "Open Clubhouse on your computer to see why.")
             default:
                 Image(systemName: "checkmark.circle").foregroundStyle(Color(palette.success))
                 VStack(alignment: .leading, spacing: 8) {

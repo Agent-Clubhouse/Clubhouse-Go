@@ -21,6 +21,31 @@ private func token(_ marked: String) -> CompanionSlashToken? {
 }
 
 struct CompanionSlashTokenTests {
+    @MainActor @Test func repeatedBodyConsumersComputeOncePerDraftOrCaretChange() {
+        let cache = CompanionSlashTokenCache()
+        var text = "/c"
+        for _ in 0..<7 { #expect(cache.token(in: text, caret: .end)?.query == "c") }
+        #expect(cache.computationCount == 1)
+        text += "o"
+        for _ in 0..<7 { #expect(cache.token(in: text, caret: .end)?.query == "co") }
+        #expect(cache.computationCount == 2)
+        let middle = text.index(after: text.startIndex)
+        for _ in 0..<7 { #expect(cache.token(in: text, caret: .selection(middle..<middle))?.query == "") }
+        #expect(cache.computationCount == 3)
+        #expect(cache.token(in: text, caret: .selection(text.startIndex..<text.endIndex)) == nil)
+        #expect(cache.token(in: text, caret: .unavailable) == nil)
+        #expect(cache.computationCount == 5)
+    }
+
+    @MainActor @Test func cachedTokensPreserveUnicodeAndExactDraftReplacement() {
+        let cache = CompanionSlashTokenCache()
+        for text in ["👩🏽‍💻 /ré", "👩🏽‍💻 /re\u{301}", "👩🏽‍💻 /re\u{301}", "no /usr/bin", "🙂 /"] {
+            #expect(cache.token(in: text, caret: .end) == CompanionSlashMenu.token(in: text, caret: text.count))
+        }
+        #expect(cache.computationCount == 4, "Canonical equality must not reuse offsets/query from different bytes")
+        #expect(CompanionComposerText(text: "é") != CompanionComposerText(text: "e\u{301}"))
+    }
+
     @Test func aSlashWordAtTheStartOrAfterWhitespaceIsAToken() {
         #expect(token("/|") == .init(start: 0, end: 1, query: ""))
         #expect(token("/com|") == .init(start: 0, end: 4, query: "com"))
@@ -99,25 +124,6 @@ struct CompanionSlashPickTests {
         #expect(!CompanionSlashMenu.returnPicks(.init(start: 0, end: 8, query: "compact"), highlighted: compact))
     }
 
-    @Test func returnTypedAsANewlinePicksOnlyWhenReturnPicks() {
-        func onReturn(_ old: String, _ new: String, highlighted: Int = 0, dismissedAt: Int? = nil) -> String? {
-            CompanionSlashMenu.pickOnReturn(old: old, new: new, commands: commands, highlighted: highlighted, dismissedAt: dismissedAt).map {
-                var shown = $0.text; shown.insert("|", at: shown.index(shown.startIndex, offsetBy: $0.caret)); return shown
-            }
-        }
-        #expect(onReturn("/co", "/co\n") == "/compact |")
-        #expect(onReturn("/c", "/c\n", highlighted: 1) == "/clear |", "The highlighted one")
-        #expect(onReturn("and /co", "and /co\n") == "and /Code-review |", "Mid-message, start-only commands aren't offered")
-        // The caret mid-word: the newline lands at the caret and the whole word is replaced.
-        #expect(onReturn("/cmp", "/c\nmp") == "/compact |")
-        #expect(onReturn("/", "/\n") == nil, "No name started: a new line")
-        #expect(onReturn("/compact", "/compact\n") == nil, "Already typed in full: a new line")
-        #expect(onReturn("/co", "/co\n", dismissedAt: 0) == nil, "Dismissed for this word")
-        #expect(onReturn("/zz", "/zz\n") == nil, "Nothing offered")
-        #expect(onReturn("/co", "/cox") == nil, "Other edits type as usual")
-        #expect(onReturn("/co", "/co\n\n") == nil)
-        #expect(onReturn("hello", "hello\n") == nil)
-    }
 }
 
 struct CompanionSlashCommandDecodingTests {

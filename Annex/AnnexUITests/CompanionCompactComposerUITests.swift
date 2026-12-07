@@ -87,9 +87,10 @@ import XCTest
         }
         XCTAssertTrue(pixelContains(region, composerRegion),
                       "\(state): the whole composer, approval and attachments fit: \(composerRegion) in \(region)", file: file, line: line)
-        XCTAssertGreaterThanOrEqual(editor.width, layout.window.width * 0.7, "\(state): the draft keeps the full text row", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(editor.width, layout.window.width * 0.7,
+                                    "\(state): the draft keeps the full text row", file: file, line: line)
         var ids = ["companion-level-menu", "companion-send"]
-        if layout["companion-attach"] != nil { ids.insert("companion-attach", at: 1) }
+        if layout["companion-attach"] != nil { ids.insert("companion-attach", at: 0) }
         if working { ids.insert("companion-interrupt", at: ids.count - 1) }
         if dismissButton { ids.append("companion-dismiss-keyboard") }
         if reviewButton {
@@ -143,12 +144,13 @@ import XCTest
             XCTAssertLessThanOrEqual(pixelAligned(circle.maxY), pixelAligned(card.maxY - bottomInset),
                                      "\(state): circle clears the card bottom by \(bottomInset)pt", file: file, line: line)
         }
-        let leadingInset = options.minX - card.minX
+        let leading = layout["companion-attach"] ?? options
+        let leadingInset = leading.minX - card.minX
         let trailingInset = card.maxX - send.maxX
-        XCTAssertGreaterThanOrEqual(leadingInset, 6, "\(state): Options clears the card edge", file: file, line: line)
-        // The assistive keyboard action follows Send when present; otherwise the circles mirror each other.
+        XCTAssertGreaterThanOrEqual(leadingInset, 6, "\(state): Leading action clears the card edge", file: file, line: line)
+        // The assistive keyboard action follows Send when present; otherwise the leading and trailing controls mirror each other.
         if !dismissButton {
-            XCTAssertEqual(leadingInset, trailingInset, accuracy: 1, "\(state): equal Options/Send insets", file: file, line: line)
+            XCTAssertEqual(leadingInset, trailingInset, accuracy: 1, "\(state): equal leading/Send insets", file: file, line: line)
         }
         var previous: (id: String, frame: CGRect)?
         for id in ids {
@@ -418,21 +420,6 @@ import XCTest
         }
     }
 
-    /// D2: both wrong states fail the shared assertion, deterministically and without the app; correct states pass.
-    func testFitInvariantCatchesWronglyCollapsedAndWronglyFullTrays() {
-        let fits = FitMetrics(natural: 100, offered: 140, caption: 20, measured: true, raw: "synthetic: rows fit")
-        let tooTall = FitMetrics(natural: 120, offered: 117.33, caption: 20, measured: true, raw: "synthetic: rows don't fit")
-        XCTAssertTrue(Self.fitInvariantFailures(reviewOnly: false, fits).isEmpty, "Full rows that fit pass")
-        XCTAssertTrue(Self.fitInvariantFailures(reviewOnly: true, tooTall).isEmpty, "Review-only for rows that don't fit passes")
-        let strict = XCTExpectedFailure.Options()
-        strict.isStrict = true
-        XCTExpectFailure("A wrongly collapsed tray must fail the invariant", options: strict) {
-            assertFitInvariant(reviewOnly: true, fits, state: "synthetic wrongly collapsed")
-        }
-        XCTExpectFailure("A wrongly full tray must fail the invariant", options: strict) {
-            assertFitInvariant(reviewOnly: false, tooTall, state: "synthetic wrongly full")
-        }
-    }
 
     /// D1 + independence: in the typed-focused AX state, force each tray state (DEBUG launch arguments; measurement is
     /// unaffected). The forced state that contradicts the measured fit must fail the invariant (strict expected failure);

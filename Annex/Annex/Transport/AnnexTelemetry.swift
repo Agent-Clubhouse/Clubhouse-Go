@@ -1,6 +1,7 @@
 import Foundation
-@preconcurrency import OpenTelemetryApi
-@preconcurrency import OpenTelemetrySdk
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Closed vocabulary: no API accepts URLs, identities, paths, prompts or error descriptions.
 nonisolated public enum AnnexDiagnosticOperation: String, Codable, CaseIterable, Sendable {
@@ -47,7 +48,7 @@ nonisolated public enum AnnexDiagnosticNumber: String, Codable, Sendable {
     case headerBarWidth, headerLeadingOrigin, headerTrailingInset, headerLeadingReservation, headerPrincipalWidth
     case headerTrailingReservation, headerOverflow, headerSampleAgeMs, headerStateBarWidth
     #if DEBUG
-    case webSocketCloseCode
+    case webSocketCloseCode, webSocketTaskState
     #endif
 }
 nonisolated public enum AnnexDiagnosticFailure: String, Codable, CaseIterable, Sendable {
@@ -138,9 +139,9 @@ nonisolated public struct AnnexDiagnosticSnapshot: Codable, Sendable {
     public let records: [AnnexDiagnosticRecord]
 }
 
-/// Synchronous, bounded, memory-only SDK exporter. No URLSession, timer, disk or queue.
-/// Defense in depth also rejects arbitrary SDK span names/attributes at this boundary.
-nonisolated final class AnnexLocalSpanExporter: SpanExporter, @unchecked Sendable {
+/// Synchronous, bounded, memory-only capture. All mutable state is protected by lock.
+/// Observers are Sendable and invoked after releasing it; no timer, disk or queue.
+nonisolated final class AnnexSpanBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var records: [AnnexDiagnosticRecord] = []
     private var enabled = false
@@ -149,10 +150,8 @@ nonisolated final class AnnexLocalSpanExporter: SpanExporter, @unchecked Sendabl
     private var dropped = 0
     private let capacity: Int
     private let instanceID: UUID
-    private var sink: (@Sendable (AnnexDiagnosticRecord) -> Void)?
     private var observers: [UUID: @Sendable (AnnexDiagnosticRecord) -> Void] = [:]
     init(capacity: Int, instanceID: UUID = UUID()) { self.capacity = min(512, max(1, capacity)); self.instanceID = instanceID }
-    func setSink(_ sink: (@Sendable (AnnexDiagnosticRecord) -> Void)?) { lock.withLock { self.sink = sink } }
     func observe(_ observer: @escaping @Sendable (AnnexDiagnosticRecord) -> Void) -> UUID {
         lock.withLock { let token = UUID(); observers[token] = observer; return token }
     }
@@ -166,64 +165,34 @@ nonisolated final class AnnexLocalSpanExporter: SpanExporter, @unchecked Sendabl
         lock.withLock { .init(schemaVersion: 1, enabled: enabled, remoteExportEnabled: enabled && remoteEnabled, dropped: dropped, records: records) }
     }
     func drop() { lock.withLock { if enabled { dropped = min(Int.max - 1, dropped + 1) } } }
-    private func receive(_ spans: [SpanData]) -> SpanExporterResultCode {
-        let (accepted, recipients) = lock.withLock { () -> ([AnnexDiagnosticRecord], [@Sendable (AnnexDiagnosticRecord) -> Void]) in
-            guard enabled else { return ([], []) }
-            var accepted: [AnnexDiagnosticRecord] = []
-            for span in spans.prefix(512) {
-                guard span.attributes["capture.generation"] == .int(generation),
-                      let operation = AnnexDiagnosticOperation(rawValue: span.name) else { continue }
-                var numbers: [String: Double] = [:]
-                for key in AnnexDiagnosticNumber.allKeys {
-                    let value: Double?
-                    switch span.attributes[key.rawValue] {
-                    case .double(let number): value = number
-                    case .int(let number): value = Double(number)
-                    default: value = nil
-                    }
-                    if let value, value.isFinite { numbers[key.rawValue] = min(1_000_000_000, max(0, value)) }
-                }
-                var identifiers: [String: String] = [:]
-                for key in AnnexDiagnosticIdentifier.allCases {
-                    if case .string(let value) = span.attributes[key.rawValue], AnnexTelemetryHandshake.canonicalUUID(value) != nil {
-                        identifiers[key.rawValue] = value
-                    }
-                }
-                let failure: AnnexDiagnosticFailure
-                if case .string(let value) = span.attributes["failure"] { failure = AnnexDiagnosticFailure(rawValue: value) ?? .unknown }
-                else { failure = .none }
-                let durationMs = min(600_000, max(0, span.endTime.timeIntervalSince(span.startTime) * 1000))
-                let events = span.events.prefix(32).compactMap { event in
-                    AnnexDiagnosticEvent(rawValue: event.name).map { ($0.rawValue, min(durationMs, max(0, event.timestamp.timeIntervalSince(span.startTime) * 1000))) }
-                }
-                if records.count == capacity { records.removeFirst(); dropped = min(Int.max - 1, dropped + 1) }
-                let uiAction: AnnexUIAction?
-                if operation == .uiAction,
-                   case .string(let screen) = span.attributes["ui.screen"],
-                   case .string(let control) = span.attributes["ui.control"],
-                   let screen = AnnexUIAction.Screen(rawValue: screen), let control = AnnexUIAction.Control(rawValue: control) {
-                    uiAction = .init(screen: screen, control: control)
-                } else { uiAction = nil }
-                let record = AnnexDiagnosticRecord(serviceName: "clubhouse-go", serviceInstanceID: instanceID.uuidString.lowercased(), identifiers: identifiers,
-                    traceID: span.traceId.hexString, id: span.spanId.hexString,
-                    parentID: span.parentSpanId?.hexString, operation: operation, startedAt: span.startTime,
-                    durationMs: durationMs,
-                    spanKind: span.kind == .client ? 3 : span.kind == .consumer ? 5 : 1,
-                    failure: failure, measurements: numbers, events: events.map(\.0), eventOffsetsMs: events.map(\.1), uiAction: uiAction)
-                records.append(record); accepted.append(record)
+    func append(_ input: AnnexDiagnosticRecord, generation ticket: Int) {
+        let delivery = lock.withLock { () -> (AnnexDiagnosticRecord, [@Sendable (AnnexDiagnosticRecord) -> Void])? in
+            guard enabled, ticket == generation else { return nil }
+            let durationMs = min(600_000, max(0, input.durationMs))
+            let events = input.events.prefix(32).enumerated().compactMap { index, name -> (String, Double)? in
+                guard let event = AnnexDiagnosticEvent(rawValue: name) else { return nil }
+                let offset = input.eventOffsetsMs.flatMap { index < $0.count ? $0[index] : nil } ?? 0
+                return (event.rawValue, offset.isFinite ? min(durationMs, max(0, offset)) : 0)
             }
-            return (accepted, Array(observers.values) + (sink.map { [$0] } ?? []))
+            let numbers = input.measurements.filter { key, value in
+                AnnexDiagnosticNumber.allKeys.contains { $0.rawValue == key } && value.isFinite
+            }.mapValues { min(1_000_000_000, max(0, $0)) }
+            let identifiers = input.identifiers.filter { key, value in
+                AnnexDiagnosticIdentifier.allCases.contains { $0.rawValue == key }
+                    && AnnexTelemetryHandshake.canonicalUUID(value) != nil
+            }
+            let record = AnnexDiagnosticRecord(serviceName: "clubhouse-go", serviceInstanceID: instanceID.uuidString.lowercased(),
+                identifiers: identifiers, traceID: input.traceID, id: input.id, parentID: input.parentID,
+                operation: input.operation, startedAt: input.startedAt, durationMs: durationMs, spanKind: input.spanKind,
+                failure: input.failure, measurements: numbers, events: events.map(\.0), eventOffsetsMs: events.map(\.1),
+                uiAction: input.operation == .uiAction ? input.uiAction : nil)
+            if records.count == capacity { records.removeFirst(); dropped = min(Int.max - 1, dropped + 1) }
+            records.append(record)
+            return (record, Array(observers.values))
         }
-        // Outside the lock: the sink may record into other telemetry.
-        for recipient in recipients { accepted.forEach(recipient) }
-        return .success
+        // Outside the lock: observers may record into other telemetry.
+        if let (record, recipients) = delivery { recipients.forEach { $0(record) } }
     }
-    func export(spans: [SpanData], explicitTimeout: TimeInterval?) -> SpanExporterResultCode { receive(spans) }
-    func export(spans: [SpanData], explicitTimeout: TimeInterval?) async -> SpanExporterResultCode { receive(spans) }
-    func flush(explicitTimeout: TimeInterval?) -> SpanExporterResultCode { .success }
-    func flush(explicitTimeout: TimeInterval?) async -> SpanExporterResultCode { .success }
-    func shutdown(explicitTimeout: TimeInterval?) { _ = configure(enabled: false) }
-    func shutdown(explicitTimeout: TimeInterval?) async { _ = configure(enabled: false) }
 }
 nonisolated private extension AnnexDiagnosticNumber {
     static let allKeys: [Self] = {
@@ -234,57 +203,76 @@ nonisolated private extension AnnexDiagnosticNumber {
             .headerBarWidth, .headerLeadingOrigin, .headerTrailingInset, .headerLeadingReservation, .headerPrincipalWidth,
             .headerTrailingReservation, .headerOverflow, .headerSampleAgeMs, .headerStateBarWidth]
         #if DEBUG
-        keys.append(.webSocketCloseCode)
+        keys += [.webSocketCloseCode, .webSocketTaskState]
         #endif
         return keys
     }()
 }
-/// Avoid SimpleSpanProcessor's unbounded asynchronous queue: this exporter only copies bounded data.
-nonisolated private struct AnnexLocalSpanProcessor: SpanProcessor {
-    let exporter: AnnexLocalSpanExporter
-    let isStartRequired = false
-    let isEndRequired = true
-    func onStart(parentContext: SpanContext?, span: ReadableSpan) {}
-    mutating func onEnd(span: ReadableSpan) { _ = exporter.export(spans: [span.toSpanData()], explicitTimeout: nil) }
-    mutating func shutdown(explicitTimeout: TimeInterval?) { exporter.shutdown(explicitTimeout: explicitTimeout) }
-    func forceFlush(timeout: TimeInterval?) {}
-}
-
 nonisolated public final class AnnexDiagnosticSpan: @unchecked Sendable {
-    fileprivate let span: (any Span)?
+    fileprivate let context: AnnexTraceContext?
     fileprivate let started: TimeInterval
     fileprivate let generation: Int?
     private let lock = NSLock()
     private var ended = false
     private let clock: @Sendable () -> TimeInterval
-    init(span: (any Span)?, generation: Int?, clock: @escaping @Sendable () -> TimeInterval) {
-        self.span = span; self.generation = generation; self.clock = clock; started = clock()
+    private let wallClock: @Sendable () -> Date
+    private let buffer: AnnexSpanBuffer?
+    private let operation: AnnexDiagnosticOperation
+    private let startedAt: Date
+    private let parentID: String?
+    private var numbers: [String: Double] = [:]
+    private var identifiers: [String: String] = [:]
+    private var events: [(String, Date)] = []
+    private var failure = AnnexDiagnosticFailure.none
+    private var action: AnnexUIAction?
+    // The previous SDK allowed 24 attributes including capture.generation.
+    private var attributeKeys = Set<String>()
+    init(context: AnnexTraceContext?, parentID: String? = nil, operation: AnnexDiagnosticOperation = .http,
+         startedAt: Date? = nil, buffer: AnnexSpanBuffer? = nil, generation: Int?,
+         clock: @escaping @Sendable () -> TimeInterval, wallClock: @escaping @Sendable () -> Date = { Date() }) {
+        self.context = context; self.parentID = parentID; self.operation = operation
+        self.buffer = buffer; self.generation = generation; self.clock = clock; self.wallClock = wallClock
+        self.startedAt = startedAt ?? wallClock(); started = clock()
+    }
+    private func admit(_ key: String) -> Bool {
+        guard !ended, context != nil, attributeKeys.contains(key) || attributeKeys.count < 23 else { return false }
+        attributeKeys.insert(key); return true
     }
     public func number(_ key: AnnexDiagnosticNumber, _ value: Double) {
         guard value.isFinite else { return }
-        lock.withLock { if !ended { span?.setAttribute(key: key.rawValue, value: .double(min(1_000_000_000, max(0, value)))) } }
+        lock.withLock { if admit(key.rawValue) { numbers[key.rawValue] = min(1_000_000_000, max(0, value)) } }
     }
     public func identifier(_ key: AnnexDiagnosticIdentifier, _ value: UUID) {
-        lock.withLock { if !ended { span?.setAttribute(key: key.rawValue, value: .string(value.uuidString.lowercased())) } }
+        lock.withLock { if admit(key.rawValue) { identifiers[key.rawValue] = value.uuidString.lowercased() } }
     }
-    public func event(_ event: AnnexDiagnosticEvent) { lock.withLock { if !ended { span?.addEvent(name: event.rawValue) } } }
+    public func event(_ event: AnnexDiagnosticEvent) {
+        lock.withLock { if !ended, context != nil, events.count < 32 { events.append((event.rawValue, wallClock())) } }
+    }
     fileprivate func uiAction(_ action: AnnexUIAction) {
-        lock.withLock {
-            guard !ended else { return }
-            span?.setAttribute(key: "ui.screen", value: .string(action.screen.rawValue))
-            span?.setAttribute(key: "ui.control", value: .string(action.control.rawValue))
-        }
+        lock.withLock { if admit("ui.screen") && admit("ui.control") { self.action = action } }
     }
     public func fail(_ error: Error) { fail(AnnexDiagnosticFailure.classify(error)) }
     public func fail(_ failure: AnnexDiagnosticFailure) {
-        lock.withLock {
-            guard !ended else { return }
-            span?.setAttribute(key: "failure", value: .string(failure.rawValue))
-            if failure != .none { span?.status = .error(description: failure.rawValue) }
-        }
+        lock.withLock { if admit("failure") { self.failure = failure } }
     }
     public var elapsedMs: Double { max(0, (clock() - started) * 1000) }
-    public func end() { lock.withLock { guard !ended else { return }; ended = true; span?.end() } }
+    fileprivate var isRecording: Bool { lock.withLock { !ended && context != nil } }
+    public func end() {
+        let record: AnnexDiagnosticRecord? = lock.withLock {
+            guard !ended else { return nil }
+            ended = true
+            guard let context else { return nil }
+            let durationMs = min(600_000, max(0, wallClock().timeIntervalSince(startedAt) * 1_000))
+            return .init(serviceName: "clubhouse-go", serviceInstanceID: "", identifiers: identifiers,
+                         traceID: context.traceID, id: context.spanID, parentID: parentID, operation: operation,
+                         startedAt: startedAt, durationMs: durationMs,
+                         spanKind: operation == .http || operation == .websocket ? 3 : operation == .stream ? 5 : 1,
+                         failure: failure, measurements: numbers, events: events.map(\.0),
+                         eventOffsetsMs: events.map { min(durationMs, max(0, $0.1.timeIntervalSince(startedAt) * 1_000)) },
+                         uiAction: action)
+        }
+        if let record, let generation { buffer?.append(record, generation: generation) }
+    }
     deinit { end() }
 }
 
@@ -296,14 +284,11 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
     private var localCapture = false
     /// Capture because the user enrolled in developer feedback, whose telemetry exports these records.
     private var enrolledCapture = false
-    private var legacyEnrolledCapture = false
     private var enrolledOwners: Set<UUID> = []
     public var capturesForEnrollment: Bool { lock.withLock { enrolledCapture } }
     @TaskLocal public static var current: AnnexDiagnosticSpan?
     private let lock = NSLock()
-    private let exporter: AnnexLocalSpanExporter
-    private let provider: TracerProviderSdk
-    private let tracer: any Tracer
+    private let exporter: AnnexSpanBuffer
     private var active: [AnnexDiagnosticSpan] = []
     private var summaries: [AnnexDiagnosticOperation: AnnexDiagnosticSummary] = [:]
     private let clock: @Sendable () -> TimeInterval
@@ -313,23 +298,20 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
         self.wallClock = wallClock; summaryWindowStart = wallClock()
         let instanceID = AnnexTelemetryHandshake.canonicalUUID(instanceID.uuidString.lowercased()) == nil ? UUID() : instanceID
         self.clock = clock; self.instanceID = instanceID
-        let exporter = AnnexLocalSpanExporter(capacity: capacity, instanceID: instanceID); self.exporter = exporter
-        provider = TracerProviderBuilder()
-            .with(sampler: Samplers.alwaysOn)
-            .with(resource: Resource(attributes: ["service.name": .string("clubhouse-go"), "service.instance.id": .string(instanceID.uuidString.lowercased())]))
-            .with(spanLimits: SpanLimits().settingAttributeCountLimit(24).settingEventCountLimit(32)
-                .settingLinkCountLimit(0).settingAttributeValueLengthLimit(64))
-            .add(spanProcessor: AnnexLocalSpanProcessor(exporter: exporter)).build()
-        tracer = provider.get(instrumentationName: "clubhouse.annex", instrumentationVersion: "1")
+        let exporter = AnnexSpanBuffer(capacity: capacity, instanceID: instanceID); self.exporter = exporter
+
+    }
+    private static func randomHex(bytes: Int) -> String {
+        var generator = SystemRandomNumberGenerator()
+        var values = (0..<bytes).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+        while values.allSatisfy({ $0 == 0 }) {
+            values = (0..<bytes).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+        }
+        return values.map { String(format: "%02x", $0) }.joined()
     }
     public func setRemoteExportEnabled(_ enabled: Bool) { exporter.setRemoteEnabled(enabled) }
     /// The user's Connection diagnostics choice. Capture stays on while enrolled (`setEnrolledCapture`).
     public func setEnabled(_ enabled: Bool) { lock.withLock { localCapture = enabled; reconfigureLocked() } }
-    /// On while the user is enrolled in developer feedback, so its telemetry has spans to export; off
-    /// (clearing everything, unless the user also chose capture) the moment enrollment ends.
-    public func setEnrolledCapture(_ enabled: Bool) {
-        lock.withLock { legacyEnrolledCapture = enabled; updateEnrolledCaptureLocked() }
-    }
     /// A bridge releases only its own capture lease. Disposing an older bridge cannot turn off
     /// capture required by a newer bridge, or the user's separate local capture choice.
     public func setEnrolledCapture(_ enabled: Bool, owner: UUID) {
@@ -339,14 +321,12 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
         }
     }
     private func updateEnrolledCaptureLocked() {
-        let enabled = legacyEnrolledCapture || !enrolledOwners.isEmpty
+        let enabled = !enrolledOwners.isEmpty
         guard enrolledCapture != enabled else { return }
         let wasOn = localCapture || enrolledCapture
         enrolledCapture = enabled
         if wasOn != (localCapture || enrolledCapture) { reconfigureLocked() }
     }
-    /// Receives each record as it is captured, outside any lock. One sink; nil removes it.
-    public func setRecordSink(_ sink: (@Sendable (AnnexDiagnosticRecord) -> Void)?) { exporter.setSink(sink) }
     /// Independent observers cannot replace each other; removing one leaves the others installed.
     @discardableResult public func observeRecords(_ observer: @escaping @Sendable (AnnexDiagnosticRecord) -> Void) -> UUID { exporter.observe(observer) }
     public func removeRecordObserver(_ token: UUID) { exporter.removeObserver(token) }
@@ -365,7 +345,7 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
         lock.withLock {
             active.removeAll { scope in
                 if scope.elapsedMs >= 600_000 { scope.fail(.timeout); scope.end(); return true }
-                return scope.span?.isRecording != true
+                return !scope.isRecording
             }
         }
     }
@@ -374,20 +354,20 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
         expire()
         return lock.withLock {
             guard let generation = exporter.captureGeneration(), active.count < 128 else {
-                exporter.drop(); return AnnexDiagnosticSpan(span: nil, generation: nil, clock: clock)
+                exporter.drop(); return AnnexDiagnosticSpan(context: nil, generation: nil, clock: clock)
             }
             // An explicit child of pre-clear/disabled work must not reappear in a new capture.
             if let parent, parent.generation != generation {
-                return AnnexDiagnosticSpan(span: nil, generation: nil, clock: clock)
+                return AnnexDiagnosticSpan(context: nil, generation: nil, clock: clock)
             }
-            let builder = tracer.spanBuilder(spanName: operation.rawValue).setAttribute(key: "capture.generation", value: generation)
-            if operation == .http || operation == .websocket { builder.setSpanKind(spanKind: .client) }
-            if operation == .stream { builder.setSpanKind(spanKind: .consumer) }
-            if let startedAt { builder.setStartTime(time: startedAt) }
-            if let remoteParent { builder.setParent(remoteParent.context) }
-            else if parent?.generation == generation, let span = parent?.span { builder.setParent(span) }
-            else { builder.setNoParent() }
-            let result = AnnexDiagnosticSpan(span: builder.startSpan(), generation: generation, clock: clock)
+            let inherited = remoteParent ?? parent?.context
+            let traceID = inherited?.traceID ?? Self.randomHex(bytes: 16)
+            let spanID = Self.randomHex(bytes: 8)
+            // AlwaysOn sampling previously sampled even a remote unsampled parent.
+            let flags = "01"
+            let context = AnnexTraceContext(traceparent: "00-\(traceID)-\(spanID)-\(flags)")
+            let result = AnnexDiagnosticSpan(context: context, parentID: inherited?.spanID, operation: operation,
+                startedAt: startedAt, buffer: exporter, generation: generation, clock: clock, wallClock: wallClock)
             active.append(result); return result
         }
     }
@@ -401,8 +381,8 @@ nonisolated public final class AnnexTelemetry: @unchecked Sendable {
     }
     public func traceparent(for span: AnnexDiagnosticSpan?) -> String? {
         guard let generation = exporter.captureGeneration(), span?.generation == generation,
-              let context = span?.span?.context, context.isValid else { return nil }
-        return "00-\(context.traceId.hexString)-\(context.spanId.hexString)-\(context.traceFlags.hexString)"
+              let context = span?.context else { return nil }
+        return context.traceparent
     }
     public func record(_ operation: AnnexDiagnosticOperation, event: AnnexDiagnosticEvent? = nil) {
         let span = begin(operation); if let event { span.event(event) }; span.end()
@@ -516,7 +496,8 @@ nonisolated extension AnnexReadRoute {
         case .chatSessions, .sessions, .transcript: .archive
         case .chatContent, .chatLink, .chatStat: .media
         case .createOptions: .agentOptions
-        case .agentSettings, .helperRouting, .dispatcherSettings: .agentSettings
+        case .agentSettings, .helperRouting, .dispatcherSettings, .groupRoles, .groupRoleOutcome: .agentSettings
+        case .handoffs, .handoffTargets: .history
         case .gitStatus, .gitDiff: .changes
         }
     }
@@ -532,8 +513,9 @@ nonisolated extension AnnexCommand {
         case .question: .question
         case .spawn: .spawn
         case .create: .createAgent
+        case .groupCreate, .handoff: .command
         case .update: .updateAgent
-        case .setModel, .setLevel, .setDispatcherEnabled, .updateHelperRouting, .providerPreview, .providerChange, .providerPreviewV2, .providerChangeV2,
+        case .setModel, .setLevel, .setDispatcherEnabled, .providerPreviewV2, .providerChangeV2,
              .updateDispatcher, .setDispatcherModels, .clearDispatcherChat, .forgetDispatcherEverything: .command
         case .helperApprove, .helperDecline: .helperRequest
         case .answerGrant: .grantRequest

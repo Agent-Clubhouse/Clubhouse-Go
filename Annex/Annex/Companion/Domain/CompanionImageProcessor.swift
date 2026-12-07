@@ -18,7 +18,7 @@ enum CompanionImageProcessor {
             switch self {
             case .unreadable: "That image couldn't be read."
             case .tooLarge: "That image is too large to send, even after shrinking it."
-            case .unsupported: "The desktop can't take images in this format."
+            case .unsupported: "The computer can't take images in this format."
             }
         }
     }
@@ -51,7 +51,7 @@ enum CompanionImageProcessor {
             ] as CFDictionary) else { throw Failure.unreadable }
             let encoded = try encode(image, mimeType: mimeType, quality: quality)
             if encoded.count <= limits.maxImageBytes {
-                return .init(bytes: .init(encoded), mimeType: mimeType, width: image.width, height: image.height)
+                return CompanionImageAttachment(bytes: CompanionImageBytes(encoded), mimeType: mimeType, width: image.width, height: image.height)
             }
             // Over the desktop's limit: lower JPEG quality a little first, then shrink.
             if mimeType == "image/jpeg", quality > 0.55 { quality -= 0.1; continue }
@@ -67,7 +67,7 @@ enum CompanionImageProcessor {
     static func processAll(_ sources: [Data], limits: CompanionAttachmentLimits, alreadyFailed: Int = 0) async -> (images: [CompanionImageAttachment], problem: String?) {
         // Decoding and re-encoding full-size photos stays off the main thread.
         let results = await Task.detached(priority: .userInitiated) {
-            sources.map { data in Result { try process(data, limits: limits) } }
+            sources.map { data in Result<CompanionImageAttachment, Error>(catching: { try process(data, limits: limits) }) }
         }.value
         let failures = results.compactMap { result -> Error? in if case .failure(let error) = result { error } else { nil } }
         var problem: String?

@@ -18,7 +18,7 @@ struct CompanionHomeSummary: Equatable, Sendable {
 
     var workingLabel: String { "\(working) working" }
     var attentionLabel: String { "\(needsYou) \(needsYou == 1 ? "needs" : "need") you" }
-    var connectionLabel: String? { desktops >= 3 || (desktops > 1 && connected < desktops) ? "\(connected) of \(desktops) desktops connected" : nil }
+    var connectionLabel: String? { desktops >= 3 || (desktops > 1 && connected < desktops) ? "\(connected) of \(desktops) computers connected" : nil }
     var accessibilityLabel: String { ([workingLabel, attentionLabel] + [connectionLabel].compactMap { $0 }).joined(separator: ", ") }
 }
 
@@ -91,7 +91,7 @@ struct CompanionProjectState: Sendable, Equatable {
         linked = json?["linked"].boolValue == true
         inactive = json?["inactive"].boolValue == true
         idle = json?["idle"].boolValue == true
-        lastActivity = json?["lastActivityAt"].flatMap(CompanionLiveService.date(from:))
+        lastActivity = json?["lastActivityAt"].flatMap(CompanionTimestamp.date(from:))
     }
     init(pinned: Bool = false, inactive: Bool = false, idle: Bool = false, lastActivity: Date? = nil, linked: Bool = false) {
         self.pinned = pinned; self.inactive = inactive; self.idle = idle; self.lastActivity = lastActivity; self.linked = linked

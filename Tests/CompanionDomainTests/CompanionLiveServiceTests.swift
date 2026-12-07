@@ -376,34 +376,6 @@ private actor LiveTestTransport: AnnexTransporting {
         #expect(store.agent(for: agentTarget("asker"))?.status == .waiting)
     }
 
-    /// An older desktop has no bulk read: the phone reads a one-event chat page for each agent still showing awake.
-    @Test func withoutTheBulkReadACatchUpReadsOneEventPagesForAwakeAgentsOnly() async throws {
-        let transport = LiveTestTransport()
-        await transport.setCatalogAgents([catalogEntry("sleeper", "running"), catalogEntry("worker", "running"), catalogEntry("stopped", "running")])
-        let (service, store) = try await setup(transport)
-        defer { store.stop(); service.remove(hostID: target.hostID) }
-        try await waitUntil { store.hosts.first?.connection == .connected }
-        await transport.emit(state("sleeper", "running", seq: 1))
-        await transport.emit(state("worker", "waiting_input", seq: 1))
-        await transport.emit(chat(.object(["sessionId": .string("session-stopped"), "seq": .integer(1), "type": .string("session_ended"),
-                                           "data": .object(["reason": .string("killed")])]), agent: "stopped"))
-        try await waitUntil { store.agent(for: agentTarget("stopped"))?.status == .stopped && store.agent(for: agentTarget("worker"))?.status == .waiting }
-
-        await transport.disconnect()
-        try await waitUntil { store.hosts.first?.connection == .offline }
-        // The desktop still says running for both (it lags, or the agent is between sessions): only the pages know.
-        await transport.setChatPage("sleeper", .object(["sessionId": .string("session-sleeper"), "readOnly": .bool(true), "state": .string("sleeping"),
-                                                        "events": .array([]), "pendingPermissions": .array([]), "pendingQuestions": .array([])]))
-        await transport.setChatPage("worker", .object(["sessionId": .string("session-worker"), "readOnly": .bool(false), "state": .string("idle"),
-                                                       "events": .array([]), "pendingPermissions": .array([]), "pendingQuestions": .array([])]))
-        await transport.connect()
-        try await waitUntil { store.hosts.first?.connection == .connected }
-
-        #expect(store.agent(for: agentTarget("sleeper"))?.status == .sleeping)
-        #expect(store.agent(for: agentTarget("worker"))?.status == .idle)
-        #expect(store.agent(for: agentTarget("stopped"))?.status == .stopped)
-        #expect(await Set(transport.chatPageReads) == ["sleeper", "worker"])
-    }
 
     /// A chat event that arrives while the catch-up read is in flight is newer than the read and keeps its status.
     @Test func aChatEventDuringTheCatchUpReadWins() async throws {
@@ -619,7 +591,7 @@ private actor LiveTestTransport: AnnexTransporting {
         let transport = LiveTestTransport()
         await transport.acceptCommands()
         await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("running"), "executionMode": .string("chat"),
-                                                 "branch": .string("agent/standby"), "orchestrator": .string("claude-code"), "freeAgentMode": .bool(true)]))
+                                                 "branch": .string("agent/standby"), "orchestrator": .string("claude-code"), "access": .string("auto")]))
         await transport.setHistory(.object(["sessionId": .null, "state": .string("sleeping"), "readOnly": .bool(true), "canStart": .bool(false)]))
         let (_, store) = try await setup(transport)
         defer { store.stop() }
@@ -627,7 +599,7 @@ private actor LiveTestTransport: AnnexTransporting {
         let agent = try #require(store.agent(for: target))
         #expect(agent.branch == "agent/standby")
         #expect(agent.orchestrator == "claude-code")
-        #expect(agent.freeAgentMode)
+        #expect(agent.access == .auto)
         await transport.emit(chat(.object(["sessionId": .string("live"), "seq": .integer(1), "type": .string("session_started"),
                                            "data": .object(["cliVersion": .string("2.1.4"), "level": .string("plan"),
                                                             "capabilities": .object([:])])])))
@@ -701,16 +673,14 @@ private actor LiveTestTransport: AnnexTransporting {
         #expect(store.host(for: target)?.connection == .connected)
     }
 
-    @Test func reconnectResubscribesAfterBoundedStreamOverflows() async throws {
+    @Test func anOverflowAutomaticallyResubscribesAndKeepsChatLive() async throws {
         let transport = LiveTestTransport()
         let (service, store) = try await setup(transport)
         defer { store.stop(); service.remove(hostID: target.hostID) }
         try await waitUntil { store.host(for: target)?.connection == .connected }
         await transport.overflow()
-        try await waitUntil { if case .failed = store.host(for: target)?.connection { return true }; return false }
-        await service.reconnect(hostID: target.hostID)
-        try await waitUntil { store.host(for: target)?.connection == .connected }
-        #expect(await transport.subscriptionCount == 2)
+        try await waitUntil { await transport.subscriptionCount == 2 && store.host(for: target)?.connection == .connected }
+        #expect(await transport.connectCount == 2, "No human reconnect is needed")
         await transport.emit(chat(event("session", sequence: 2, text: "After reconnect")))
         try await waitUntil { store.conversation(for: target).items.contains { $0.id == "message:After reconnect" } }
     }

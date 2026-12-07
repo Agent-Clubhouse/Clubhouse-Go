@@ -16,9 +16,9 @@ import Testing
         let restored = CompanionPreferences(defaults: defaults)
         #expect(restored.recentAgents == [target])
         var navigation = CompanionNavigation(lastTab: restored.lastTab)
-        navigation.select(.agents)
-        navigation.setPath([.agent(target)], for: .agents, hosts: [])
+        navigation.select(.search)
+        navigation.setPath([.agent(target)], for: .search, hosts: [])
         #expect(navigation.tab == .search && navigation.visibleAgent == target)
-        #expect(!navigation.tabs.contains(.agents))
+        #expect(CompanionTab(rawValue: "agents") == nil)
     }
 }

@@ -128,6 +128,10 @@ nonisolated public enum AnnexReadRoute: Sendable {
     case helperRouting(projectID: String? = nil, agentID: String? = nil)
     /// Settings > Dispatcher (`dispatcher.settings` v1). 404 `dispatcher_off` while it is off.
     case dispatcherSettings
+    case handoffs(agentID: String, cursor: String? = nil, epoch: String)
+    case handoffTargets(agentID: String, id: String? = nil, epoch: String)
+    case groupRoles(groupID: String, epoch: String)
+    case groupRoleOutcome(groupID: String, operation: String, epoch: String)
     /// The project root's branch and uncommitted files (`git status --porcelain`).
     case gitStatus(projectID: String)
     /// One file's text at HEAD (or in the index when `staged`) and in the working tree, for a read-only diff.
@@ -140,11 +144,16 @@ nonisolated public protocol AnnexTransporting: Sendable {
     func connect() async throws
     func disconnect() async
     func read(_ route: AnnexReadRoute) async throws -> AnnexJSON
+    /// Content-only response bound, enforced by production IO while streaming, before JSON decoding.
+    func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent
+    func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer
     func icon(kind: String, id: String, version: String, ifNoneMatch: String?) async throws -> AnnexHTTPResponse
     func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt
     /// Read the original disposition only. This entry point must never submit or replay a POST.
     func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt
+    /// One human Save only. Its acknowledgement proves no outcome; recover by the original operation GET.
+    func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws
     func revokeSessionPairing() async throws
     /// Uploads one image's raw bytes for a later `chat.send`. Not idempotent: each call returns a new id.
     func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload
@@ -159,11 +168,16 @@ nonisolated public protocol AnnexTransporting: Sendable {
 }
 
 nonisolated public extension AnnexTransporting {
+    func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON { throw AnnexTransportError.unsupportedCapability("bounded-content-read") }
+    func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws {
+        throw AnnexTransportError.unsupportedCapability("groupRoles")
+    }
     func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
         throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
     }
     func desktopClientInfo() async -> AnnexPeerClientInfo? { nil }
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent { throw AnnexTransportError.unsupportedCapability("fullEvents") }
+    func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer { throw AnnexTransportError.unsupportedCapability("agent-buffer") }
     func icon(kind: String, id: String, version: String, ifNoneMatch: String? = nil) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("iconRefs") }
     func revokeSessionPairing() async throws { throw AnnexTransportError.unsupportedCapability("session-revocation") }
     func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload {
@@ -172,4 +186,20 @@ nonisolated public extension AnnexTransporting {
     func terminalEvents() async -> AsyncStream<AnnexTerminalEvent> { AsyncStream { $0.finish() } }
     func sendTerminal(_ frame: AnnexTerminalFrame) async throws { throw AnnexTransportError.unsupportedCapability("terminal") }
     func supportsShellReattach() async -> Bool? { false }
+}
+
+nonisolated extension AnnexReadRoute {
+    var workflowEpoch: String? {
+        switch self {
+        case .handoffs(_, _, let epoch), .handoffTargets(_, _, let epoch), .groupRoles(_, let epoch), .groupRoleOutcome(_, _, let epoch): epoch
+        default: nil
+        }
+    }
+    var workflowResponseLimit: Int? {
+        switch self {
+        case .handoffs, .handoffTargets: 2_097_152
+        case .groupRoles, .groupRoleOutcome: 262_144
+        default: nil
+        }
+    }
 }
