@@ -360,6 +360,50 @@ extension CompanionNetworkTests {
         XCTAssertTrue(recognized.contains(text), "Expected visible \(text); OCR: \(recognized)")
     }
 
+    /// #1010: during a cold launch's restore, the capsule stays off a visible cached Dispatcher's title but still shows
+    /// on Home when no computers are known yet.
+    func testRestoringCapsuleIsHiddenOverTheCachedDispatcher() async throws {
+        try await assertRestoringCapsule(tab: .dispatcher, visible: false)
+    }
+
+    func testRestoringCapsuleShowsOnHomeWithNoComputers() async throws {
+        try await assertRestoringCapsule(tab: .home, visible: true)
+    }
+
+    private func assertRestoringCapsule(tab: CompanionTab, visible: Bool) async throws {
+        let owner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false) }
+        let runtime = owner.value
+        try seed(runtime, host: cachedHost())
+        runtime.preferences.lastTab = tab
+        var restore: CheckedContinuation<[AnnexTransportRegistry.Registration], any Error>?
+        CompanionSceneTestSupport.restoreRegistrations = { try await withCheckedThrowingContinuation { restore = $0 } }
+        let window = try mountRuntime(owner)
+        defer { restore?.resume(returning: []); restore = nil }
+        try await waitUntil { restore != nil && runtime.isRestoring }
+        XCTAssertTrue(runtime.store.hosts.isEmpty, "Restore holds before any computer is known")
+        if visible {
+            try await waitForRendered("Restoring computers", in: window)
+        } else {
+            try await Task.sleep(for: .milliseconds(400))
+            let text = try recognizedText(in: window)
+            XCTAssertFalse(text.contains("Restoring computers"), "The capsule covers the cached Dispatcher; OCR: \(text)")
+        }
+        restore?.resume(returning: []); restore = nil
+        try await waitUntil { !runtime.isRestoring }
+    }
+
+    private func recognizedText(in window: UIWindow) throws -> String {
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "Actual mounted root — restoring"; attachment.lifetime = .keepAlways; add(attachment)
+        return (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+    }
+
     func testSlowRuntimeRestoreKeepsUnknownAuthoritySelectionAndExternalRequestPending() async throws {
         let owner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false) }
         let runtime = owner.value, cached = cachedHost()
