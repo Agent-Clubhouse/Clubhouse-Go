@@ -113,7 +113,9 @@ struct CompanionRootView: View {
         presentedTabs
         .overlay {
             if navigation.hasDispatcher {
-                CompanionDispatcherPresentation(content: AnyView(rootActions(dispatcherContent)),
+                CompanionDispatcherPresentation(content: AnyView(rootActions(dispatcherContent())),
+                    warmupContent: dispatcherWarmupKey.map { _ in AnyView(rootActions(dispatcherContent(warming: true))) },
+                    warmupKey: dispatcherWarmupKey,
                     presented: navigation.isDispatcherPresented, reduceMotion: dispatcherReduceMotion,
                     ready: dispatcherPresentationReady, active: scenePhase == .active,
                     canDismiss: (navigation.paths[.dispatcher] ?? []).isEmpty,
@@ -273,9 +275,9 @@ struct CompanionRootView: View {
         guard navigation.isDispatcherPresented, (navigation.paths[.dispatcher] ?? []).isEmpty else { return false }
         closeDispatcher(); return true
     }
-    private var dispatcherContent: some View {
-        let root = AnyView(dispatcherRoot)
-        return stack(.dispatcher) {
+    private func dispatcherContent(warming: Bool = false) -> some View {
+        let root = AnyView(dispatcherRoot(warming: warming))
+        return stack(.dispatcher, readOnly: warming) {
             CompanionDispatcherRootBody { root }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
@@ -310,8 +312,9 @@ struct CompanionRootView: View {
                                  isVisible: navigation.tab == .home, isPushed: isPushed)
     }
 
-    private func stack<Content: View>(_ which: CompanionTab, @ViewBuilder _ content: () -> Content) -> some View {
-        NavigationStack(path: Binding(get: { navigation.paths[which] ?? [] }, set: { path in
+    private func stack<Content: View>(_ which: CompanionTab, readOnly: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
+        NavigationStack(path: Binding(get: { readOnly ? [] : navigation.paths[which] ?? [] }, set: { path in
+            guard !readOnly else { return }
             navigation.setPath(path, for: which, hosts: store.hosts)
             guard which == navigation.tab || navigation.tab == .dispatcher else { return }
             mirrorSelection()
@@ -394,7 +397,16 @@ struct CompanionRootView: View {
 
     /// Retain each desktop’s editor state; hidden conversations unmount their transcript content.
     /// The store’s per-target reading bookmark restores the visible transcript after tab or desktop switches.
-    private var dispatcherRoot: some View {
+    private var dispatcherWarmupKey: String? {
+        guard !navigation.isDispatcherPresented, (navigation.paths[navigation.tab] ?? []).isEmpty,
+              (navigation.paths[.dispatcher] ?? []).isEmpty,
+              let target = navigation.dispatcherTarget, store.agent(for: target)?.runsInTerminal == false else { return nil }
+        let chrome = store.conversationChrome(for: target)
+        guard chrome.isLoaded, !chrome.isLoading, !chrome.requiresResync, !chrome.hasStreamingAssistant else { return nil }
+        return "\(target.hostID)/\(target.projectID)/\(target.agentID)/\(dynamicTypeSize)/\(layoutDirection)"
+    }
+
+    private func dispatcherRoot(warming: Bool = false) -> some View {
 
         let isStreaming = navigation.dispatcherTarget.map { target in
             store.conversationChrome(for: target).hasStreamingAssistant
@@ -407,7 +419,7 @@ struct CompanionRootView: View {
                 let visible = presented && selectedHostID == desktop.id && isRoot
                 VStack(spacing: 0) {
                     if let target = desktop.target, let agent = store.agent(for: target) {
-                        conversation(agent, visible: visible, hasExternalLeadingControls: true)
+                        conversation(agent, visible: visible, hasExternalLeadingControls: true, warming: warming && selectedHostID == desktop.id)
                             .environment(\.companionDispatcherFocus, .init(request: visible ? dispatcherComposerFocus : nil, handled: { id in
                                 if dispatcherComposerFocus?.id == id { dispatcherComposerFocus = nil }
                             }))
@@ -455,12 +467,20 @@ struct CompanionRootView: View {
 
     }
 
-    private func conversation(_ agent: CompanionAgent, visible: Bool? = nil, showsActions: Bool? = nil, hasExternalLeadingControls: Bool = false) -> some View {
-        VStack(spacing: 0) {
+    private func conversation(_ agent: CompanionAgent, visible: Bool? = nil, showsActions: Bool? = nil, hasExternalLeadingControls: Bool = false, warming: Bool = false) -> some View {
+        let bookmark: CompanionReadingBookmark? = warming ? warmupBookmark(for: agent.id) : nil
+        return VStack(spacing: 0) {
             if isPreview { CompanionPreviewLabel().padding(6).frame(maxWidth: .infinity) }
-            CompanionConversationView(store: store, agent: agent, showsActions: showsActions ?? visible ?? true, isVisible: visible, hasExternalLeadingControls: hasExternalLeadingControls).equatable()
+            CompanionConversationView(store: store, agent: agent, showsActions: warming || (showsActions ?? visible ?? true), isVisible: visible, isPrewarming: warming, readingBookmarkOverride: bookmark, hasExternalLeadingControls: hasExternalLeadingControls).equatable()
         }
         .companionTheme(preferences.theme(forHost: agent.id.hostID, hosts: store.hosts))
+    }
+
+    private func warmupBookmark(for target: CompanionTarget) -> CompanionReadingBookmark {
+        let source = store.readingBookmark(for: target)
+        let copy = CompanionReadingBookmark()
+        copy.position = source.position; copy.hasMounted = source.hasMounted
+        return copy
     }
 
     @ViewBuilder private func destination(_ target: CompanionTarget, visible: Bool) -> some View {
