@@ -171,12 +171,23 @@ import CryptoKit
         let page = safari.webViews.firstMatch
         let ready = page.waitForExistence(timeout: 20) && page.staticTexts.element(boundBy: 0).waitForExistence(timeout: 20)
         if ready {
-            let first = page.staticTexts.element(boundBy: 0)
-            let initial = first.frame.minY
+            let rectPattern = try NSRegularExpression(pattern: #"\{\{(-?[0-9.]+), (-?[0-9.]+)\}, \{([0-9.]+), ([0-9.]+)\}\}"#)
             for step in 0..<24 {
                 page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).press(forDuration: 0.05,
                     thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
-                print("PRIVATE_SAFARI t=\(Date().timeIntervalSince1970) step=\(step) anchorDelta=\(initial - first.frame.minY) viewport=\(page.frame.height) textCount=\(page.staticTexts.count)")
+                // The first text can belong to a sticky header. Use flow-node ordinals,
+                // and log only numbers; never print or attach the private text tree.
+                let lines = page.debugDescription.components(separatedBy: "\n").filter { $0.contains("StaticText,") }
+                var visible = -1
+                var visibleY: Double = -1
+                let viewport = page.frame
+                for (index, line) in lines.enumerated() {
+                    guard let match = rectPattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+                          let range = Range(match.range(at: 2), in: line), let y = Double(line[range]),
+                          y > viewport.minY + 160, y < viewport.maxY - 20 else { continue }
+                    visible = index; visibleY = y; break
+                }
+                print("PRIVATE_SAFARI t=\(Date().timeIntervalSince1970) step=\(step) firstVisibleFlowOrdinal=\(visible) flowY=\(visibleY) viewport=\(viewport.height) textCount=\(lines.count)")
             }
         }
         safari.terminate()
