@@ -31,39 +31,17 @@ import Testing
     }
 
     @Test func aChatReadChangedRefusalRereadsOnceAndShowsTheCurrentReply() async throws {
-        var harness: H?
-        var reads0 = 0
-        var ready = false
-        await withKnownIssue("Compat harness wait intermittently exceeds the suite time limit on loaded CI runners (#984)", isIntermittent: true) {
-            let work = Task { @MainActor in
-                let (h, earlier) = try await Self.startOnEarlierRun()
-                harness = h
-                reads0 = await h.chatReads()
-                await h.io.hold(h.fixture.chatPath)
-                let refresh = Task { await h.store.load(h.target, force: true) }
-                defer { refresh.cancel() }
-                try await h.wait("held") { await h.io.isHeld(h.fixture.chatPath) }
-                h.sampler.stalePage = earlier
-                await h.io.release(h.fixture.chatPath, status: 409, body: Self.refusal)
-                await refresh.value
-                try Task.checkCancellation()
-                try await h.wait("current") { h.usable }
-                await h.settle(150)
-                h.sampler.stop()
-                ready = true
-            }
-            let deadline = Task {
-                try await Task.sleep(for: .seconds(40))
-                work.cancel()
-            }
-            defer { deadline.cancel() }
-            try await work.value
-        }
-        guard let h = harness else { return }
-        guard ready else {
-            await h.stop()
-            return
-        }
+        let (h, earlier) = try await Self.startOnEarlierRun()
+        let reads0 = await h.chatReads()
+        await h.io.hold(h.fixture.chatPath)
+        let refresh = Task { await h.store.load(h.target, force: true) }
+        try await h.wait("held") { await h.io.isHeld(h.fixture.chatPath) }
+        h.sampler.stalePage = earlier
+        await h.io.release(h.fixture.chatPath, status: 409, body: Self.refusal)
+        await refresh.value
+        try await h.wait("current") { h.usable }
+        await h.settle(150)
+        h.sampler.stop()
         #expect(await h.chatReads() - reads0 == 2, "the refused read and exactly one re-read")
         #expect(h.sampler.staleShownAsCurrent == 0, "the earlier run's page is never presented as current")
         #expect(!h.sampler.phases.contains(.refreshFailed), "no error is shown for the first refusal")
