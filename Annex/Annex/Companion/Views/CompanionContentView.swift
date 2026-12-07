@@ -38,8 +38,8 @@ extension EnvironmentValues {
 extension View {
     /// Presents previews from here, once, rather than from timeline rows. Streaming updates re-create
     /// and fold rows, and a sheet owned by a row closed or got stuck with it (#134).
-    func companionContentPreviews(store: CompanionStore, target: CompanionTarget, contentRoots: CompanionContentRoots? = nil, sessionID: String? = nil) -> some View {
-        modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID))
+    func companionContentPreviews(store: CompanionStore, target: CompanionTarget, contentRoots: CompanionContentRoots? = nil, sessionID: String? = nil, renderOnly: Bool = false) -> some View {
+        modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID, renderOnly: renderOnly))
     }
 }
 
@@ -49,6 +49,7 @@ private struct CompanionContentPreviews: ViewModifier {
     /// Nil for live content; an archive always supplies a value, even before its first page.
     let archiveRoots: CompanionContentRoots?
     let archiveSessionID: String?
+    let renderOnly: Bool
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
@@ -79,10 +80,10 @@ private struct CompanionContentPreviews: ViewModifier {
                                                              contentRoots: roots, open: { selected = $0 },
                                                              fileStats: store.confirmedFilePaths(in: scope), statScope: scope,
                                                              statRevision: store.fileStatRevision(in: scope), requestStats: { paths in
-                    guard let scope else { return }
+                    guard !renderOnly, let scope else { return }
                     await store.requestFileStats(paths, in: scope)
                 }, details: details, loadDetails: { reference in
-                    guard !detailsLoading else { return }
+                    guard !renderOnly, !detailsLoading else { return }
                     detailsLoading = true
                     let epoch = detailsEpoch
                     defer { detailsLoading = false }
@@ -93,6 +94,7 @@ private struct CompanionContentPreviews: ViewModifier {
                         details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
                 },
                                                              loadHTMLThumbnail: { reference, dark in
+                    guard !renderOnly else { return nil }
                     let epoch = detailsEpoch
                     return await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
                         scope: scope.map(AnyHashable.init), state: $htmlState,
@@ -106,7 +108,10 @@ private struct CompanionContentPreviews: ViewModifier {
                             details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
                         })
                 }, htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: store.host(for: target)?.name ?? "Computer",
-                                                             loadImage: { await store.imageData($0, target: target) }))
+                                                             loadImage: { image in
+                    if renderOnly { return image.local?.data }
+                    return await store.imageData(image, target: target)
+                }))
             #if DEBUG
             .overlay(alignment: .topTrailing) {
                 if CompanionContentAcceptanceFixture.enabled && ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
