@@ -57,6 +57,7 @@ struct CompanionConversationPendingDecisions: View {
                 .disabled(review != nil)
                 .padding(.horizontal, 12).padding(.vertical, usesTightAccessibilityRows ? 1 : 4)
                 .companionFloatingSurface()
+                .modifier(PendingDecisionCardAccessibilityShape(enabled: !usesReviewOnlyRow))
                 #if DEBUG
                 // Inside the card's own bounds, so the exported metrics never widen the tray's frame.
                 .overlay(alignment: .center) { fitMetrics }
@@ -435,5 +436,18 @@ private struct CompanionPendingDecisionTitle: View, Equatable {
         .accessibilityHint(key.hint)
         .accessibilityIdentifier("companion-decision-show-in-chat")
         .accessibilityAction(named: key.reviewActionLabel) { openReview() }
+    }
+}
+
+/// Preserves the pending-decisions card's 52pt vertical AX bounds when showing multi-control rows,
+/// without widening the single-button Review-only bar's AX frame over empty Spacer() space (Refs #969).
+private struct PendingDecisionCardAccessibilityShape: ViewModifier {
+    let enabled: Bool
+    func body(content: Content) -> some View {
+        if enabled {
+            content.contentShape(.accessibility, RoundedRectangle(cornerRadius: CompanionFloatingGlass.radius, style: .continuous))
+        } else {
+            content
+        }
     }
 }
