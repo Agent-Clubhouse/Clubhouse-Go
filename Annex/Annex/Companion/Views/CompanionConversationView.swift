@@ -32,6 +32,7 @@ struct CompanionConversationView: View, Equatable {
     @State private var headerLeadingOrigin: CGFloat = 20
     @State private var headerTrailingInset: CGFloat = 20
     @State private var headerBarWidth: CGFloat = 0
+    @State private var headerSpan = CompanionHeaderSpan()
     @State private var headerOverflowMonitor = CompanionHeaderOverflowMonitor()
     @State private var keyboardVisible = false
     @State private var decisionChatJumps = CompanionDecisionChatJumps()
@@ -77,7 +78,9 @@ struct CompanionConversationView: View, Equatable {
 
     /// The leading origin already includes native Back or another leading item. Both sides reserve the larger
     /// occupied span. A hidden native toolbar item still has a minimum wrapper; never request zero width.
-    private var headerSideSpan: CGFloat { max(headerLeadingOrigin + 44, headerTrailingInset + 2 * 44 + 1) }
+    private var measuredHeaderSideSpan: CGFloat { max(headerLeadingOrigin + 44, headerTrailingInset + 2 * 44 + 1) }
+    /// Never narrower than the widest settled span for this bar width (#554), so the name truncates once, not back and forth.
+    private var headerSideSpan: CGFloat { CGFloat(headerSpan.span(measured: Double(measuredHeaderSideSpan), barWidth: Double(headerBarWidth))) }
     private var headerLeadingReservation: CGFloat { max(44, headerSideSpan - headerLeadingOrigin) }
     private var headerTrailingReservation: CGFloat { max(2 * 44 + 1, headerSideSpan - headerTrailingInset) }
 
@@ -89,6 +92,11 @@ struct CompanionConversationView: View, Equatable {
             if abs(headerLeadingOrigin - inset) > 0.25 { headerLeadingOrigin = inset }
         } else if abs(headerTrailingInset - inset) > 0.25 { headerTrailingInset = inset }
         if abs(headerBarWidth - barWidth) > 0.25 { headerBarWidth = barWidth }
+        // From this sample's values, not State read back inside the same update.
+        let leadingOrigin = leading ? inset : headerLeadingOrigin, trailingInset = leading ? headerTrailingInset : inset
+        var span = headerSpan
+        span.record(measured: Double(max(leadingOrigin + 44, trailingInset + 2 * 44 + 1)), barWidth: Double(barWidth))
+        if span != headerSpan { headerSpan = span }
         headerOverflowMonitor.sampleAccepted()
     }
 
