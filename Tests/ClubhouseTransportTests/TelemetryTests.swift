@@ -1,8 +1,9 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 @testable import ClubhouseTransport
-import OpenTelemetryApi
-import OpenTelemetrySdk
 
 private final class DiagnosticClock: @unchecked Sendable {
     private let lock = NSLock()
@@ -120,22 +121,24 @@ private final class DiagnosticClock: @unchecked Sendable {
     telemetry.setEnabled(false); pending.chunk(byteCount: 100); pending.finish()
     #expect(telemetry.snapshot().records.isEmpty)
 }
-@Test func exporterRejectsArbitrarySDKData() {
-    let exporter = AnnexLocalSpanExporter(capacity: 2)
+// The SDK input surface is gone. Exercise the remaining record-buffer boundary
+// with the same private fields: none may reach diagnostics or the OTLP encoder.
+@Test func exporterRejectsArbitrarySDKData() throws {
+    let exporter = AnnexSpanBuffer(capacity: 2)
     let generation = exporter.configure(enabled: true)
-    let provider = TracerProviderBuilder().build()
-    let tracer = provider.get(instrumentationName: "malicious")
-    let span = tracer.spanBuilder(spanName: "http").setAttribute(key: "capture.generation", value: generation).startSpan()
-    span.setAttribute(key: "url.full", value: "https://private-host/secret")
-    span.setAttribute(key: "failure", value: "raw secret")
-    span.addEvent(name: "response body secret")
-    span.end()
-    if let readable = span as? ReadableSpan { _ = exporter.export(spans: [readable.toSpanData()], explicitTimeout: nil) }
+    let input = AnnexDiagnosticRecord(serviceName: "secret", serviceInstanceID: "secret",
+        identifiers: ["project.id": "secret-project-id"], traceID: String(repeating: "1", count: 32),
+        id: String(repeating: "2", count: 16), parentID: nil, operation: .http, startedAt: Date(),
+        durationMs: 1, spanKind: 3, failure: .unknown,
+        measurements: ["url.full": 1], events: ["response body secret"], eventOffsetsMs: [0])
+    exporter.append(input, generation: generation)
     #expect(exporter.snapshot().records.count == 1)
     #expect(exporter.snapshot().records.first?.failure == .unknown)
     #expect(exporter.snapshot().records.first?.measurements.isEmpty == true)
     #expect(exporter.snapshot().records.first?.events.isEmpty == true)
-    exporter.shutdown(explicitTimeout: nil)
+    let exported = String(decoding: try AnnexOTLPJSON.encode(exporter.snapshot().records), as: UTF8.self)
+    #expect(!exported.contains("secret") && !exported.contains("url.full") && !exported.contains("project.id"))
+    _ = exporter.configure(enabled: false)
     #expect(exporter.snapshot().records.isEmpty)
 }
 

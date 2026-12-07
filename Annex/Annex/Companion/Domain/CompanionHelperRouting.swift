@@ -2,9 +2,6 @@ import Foundation
 #if canImport(ClubhouseTransport)
 import ClubhouseTransport
 #endif
-#if canImport(ClubhouseTransport)
-import ClubhouseTransport
-#endif
 import Observation
 
 nonisolated struct CompanionHelperRouting: Sendable, Equatable {
@@ -58,13 +55,6 @@ nonisolated struct CompanionHelperRouting: Sendable, Equatable {
         labels[family]?[code] ?? labels["generic"]?["unknownCode"] ?? "Other"
     }
     func label(_ family: String, _ code: String) -> String { Self.label(labels, family: family, code: code) }
-    func autoCandidateText(_ id: String, capability: AnnexCapabilities.HelperRouting) -> String {
-        guard providers[id]?.autoCandidate == true, capability.autoCandidates?.contains(id) != false else {
-            return "Preset only. Auto doesn’t choose this provider."
-        }
-        if id == "copilot-cli", copilotAuto == false { return label("skipped", "auto_disabled") }
-        return capability.lastResortCandidates?.contains(id) == true ? "Auto candidate (last resort)" : "Auto candidate"
-    }
 }
 
 /// Codes in snapshots, with desktop-owned display text only in agent settings. No second context notice.
@@ -97,10 +87,6 @@ nonisolated struct CompanionRequestedRouting: Sendable, Equatable {
     var summary: String { [provider.map { CompanionProviderIdentity.label($0) }, model, effort.map { "\($0) effort" }, difficulty].compactMap { $0 }.joined(separator: " · ") }
 }
 
-nonisolated enum CompanionHelperRoutingError: Error, LocalizedError {
-    case stale(CompanionHelperRouting, String)
-    var errorDescription: String? { switch self { case .stale(_, let message): message } }
-}
 nonisolated struct CompanionHelperRequestConsumed: Error, LocalizedError {
     var message: String
     var errorDescription: String? { message }
@@ -126,18 +112,16 @@ nonisolated enum CompanionGrantRequestError: Error, LocalizedError, Equatable {
     }
 }
 
-/// A page keeps its values after read failures. A stale write replaces them and requires a new human edit.
+/// A read-only helper-routing/quota snapshot holder that keeps its values after read failures.
 @MainActor @Observable final class CompanionHelperPresetsScreen {
     private(set) var settings: CompanionHelperRouting?
     private(set) var error: String?
-    private(set) var saving = false
     private var readID = UUID()
     private(set) var refreshID = UUID()
     private(set) var receivedAt: ContinuousClock.Instant = .now
     // SwiftUI may discard eager State candidates away from the main actor. This model owns no cleanup resources.
     nonisolated deinit {}
     func load(_ read: () async throws -> CompanionHelperRouting) async {
-        guard !saving else { return }
         let id = UUID()
         readID = id
         defer { if readID == id { refreshID = UUID() } }
@@ -149,15 +133,5 @@ nonisolated enum CompanionGrantRequestError: Error, LocalizedError, Equatable {
             guard readID == id else { return }
             self.error = error.localizedDescription
         }
-    }
-    func save(_ write: (String) async throws -> CompanionHelperRouting) async {
-        guard !saving, let revision = settings?.revision else { return }
-        // A periodic read cannot swallow an explicit edit, or replace its result afterward.
-        readID = UUID()
-        saving = true; error = nil
-        defer { saving = false; refreshID = UUID() }
-        do { settings = try await write(revision); receivedAt = .now }
-        catch CompanionHelperRoutingError.stale(let fresh, let message) { settings = fresh; receivedAt = .now; error = message }
-        catch { self.error = error.localizedDescription }
     }
 }

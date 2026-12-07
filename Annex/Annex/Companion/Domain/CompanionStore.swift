@@ -1601,14 +1601,8 @@ import Observation
         providerV2Flows[target]?.blocksMutations == true
     }
     func helperRouting(hostID: String, projectID: String? = nil, agentID: String? = nil) async throws -> CompanionHelperRouting {
-        guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else { throw CompanionServiceError.unavailable("Connect to the computer to read helper presets.") }
+        guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else { throw CompanionServiceError.unavailable("Connect to the computer to read plan limits.") }
         return try await service.helperRouting(hostID: hostID, projectID: projectID, agentID: agentID)
-    }
-    func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String) async throws -> CompanionHelperRouting {
-        guard let host = hosts.first(where: { $0.id == hostID }), host.connection.canOperate, host.canEditHelperPresets else {
-            throw CompanionServiceError.unavailable("Connect to a computer that offers helper preset changes.")
-        }
-        return try await service.updateHelperRouting(update, hostID: hostID, clientCommandID: UUID().uuidString)
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         guard canEditSettings(target) else { throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.") }
@@ -2617,23 +2611,10 @@ import Observation
             if replacedMessage { advanceFileStats(for: target) }
         case .textDelta(let target, let messageID, let text, let sequence):
             guard accept(sequence, for: target) else { return }
-            var items = conversation(for: target).items
-            if let index = items.firstIndex(where: { $0.id == "message:\(messageID)" }), case .message(var message) = items[index] {
-                message.text += text
-                message.isStreaming = true
-                items[index] = .message(message)
-            } else {
-                items.append(.message(.init(id: messageID, role: .assistant, text: text, isStreaming: true)))
-            }
-            conversations[target, default: .init()].items = items
+            conversations[target, default: .init()].appendTextDelta(messageID: messageID, text: text)
         case .streamFinished(let target, let messageID, let sequence):
             guard accept(sequence, for: target) else { return }
-            var items = conversation(for: target).items
-            if let index = items.firstIndex(where: { $0.id == "message:\(messageID)" }), case .message(var message) = items[index] {
-                message.isStreaming = false
-                items[index] = .message(message)
-                conversations[target, default: .init()].items = items
-            }
+            conversations[target]?.finishStream(messageID: messageID)
         }
     }
 
@@ -2766,9 +2747,7 @@ import Observation
         // Assistant text cannot reconcile optimistic user sends or carry phone-local images. Mutate in place,
         // avoiding a full-array copy and scans of unrelated history for every chunk.
         if case .message(let message) = incoming, message.role == .assistant {
-            if let index = conversations[target]?.items.lastIndex(where: { $0.id == incoming.id }) {
-                conversations[target]?.items[index] = incoming
-            } else { conversations[target, default: .init()].items.append(incoming) }
+            conversations[target, default: .init()].upsertAssistant(message)
             return
         }
         var items = conversation(for: target).items

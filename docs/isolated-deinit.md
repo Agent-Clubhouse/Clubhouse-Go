@@ -22,6 +22,26 @@ Lazy queue ownership removes repeated allocation/discard on SwiftUI root initial
 
 #818 retains AnnexManualClock in the shared product Transport source: new package and hosted tests on main use its full API, including the monotonic clock added by #916. Its existing ARC-only policy entry, lock, Sendable continuations, sleeper synchronization and nonisolated empty deinit are preserved exactly. The duplicate test-support implementation is removed. Hosted tests that bridge the package clock into the app-local AnnexClock forward now, sleep and monotonicNow. MemoryAnnexPairingStore and the registry cleanup convenience live in the test-only AnnexTestSupport target, linked by package and hosted tests. Production clock behavior, Keychain persistence, shutdown and security gates retain main's behavior. The unused telemetry single-sink closure and legacy enrollment Bool are deleted; retained observers and UUID capture owners keep their existing locked ownership and explicit removal. No waiver is widened.
 
+The opt-in DEBUG-only `CompanionDispatcherFrameProbe` is ARC-only: it stores scalar timing/counts,
+an open/close String, an ObjectIdentifier value and **weak** CADisplayLink/observed UIView references. The run loop owns that
+link/target until MainActor finish invalidates it; the weak return edge forms no cycle. The diagnostic
+registry owns no presentation owner, Store or view. A three-second cap unregisters and invalidates an
+abandoned probe, recording an expired sample that cannot pass the audit. Empty nonisolated deinit
+releases only values/weak storage. Production Release excludes the sampler. File output contains only
+synthetic case names and timing/counts and happens after sampling stops.
+
+The idle Dispatcher warm-up adds a cancellable task with a weak owner and an erased cached-only
+render view. The task sleeps on AnnexClock without retaining its owner, and is cancelled on
+open, inactivity, identity changes, stop and deinit. Both the view and handle are transferred
+to the existing MainActor retirement task. The hidden render gets its own reading bookmark;
+it does not request history, settings or behavior, or mutate the saved reading position.
+Admission is one-shot per target/layout structure after 1.8 seconds of sampled quiet root state.
+A pushed active route, keyboard, tracking control or visible tracking/dragging/decelerating scroll
+refuses that opportunity. Completed preparation survives inactivity; item/reply churn cannot
+re-arm it. Cancellation before completion uses the normal first-open layout fallback. The
+synchronous SwiftUI layout is not preemptible; report its largest single main-thread block,
+including the remaining risk of input arriving during that block, with simulator measurements.
+
 #805's `CompanionDispatcherPresentationOwner` uses **main_actor_task**, never isolated deinit.
 Its strong main-affine fields are one anchor UIView, a retained `UIHostingController<AnyView>`,
 erased SwiftUI content, a native UIViewPropertyAnimator and a UIPanGestureRecognizer.
@@ -175,7 +195,10 @@ The root-owner replacement regression waits for an actual teardown event before 
 | `CompanionLocalDrafts` | arc_only | Thread-safe Foundation UserDefaults plus fixed snapshot/journal key Strings. Immediate per-target JSON records and snapshot-first journal retirement run on MainActor; no callback, task or UI owner. Empty deinit performs no write. |
 | `CompanionLocalFinished` | arc_only | UserDefaults plus fixed String; no UI fields or deinit I/O. |
 | `CompanionMarkdown.Box` | arc_only | Immutable markdown document value; NSObject cache wrapper has no UI fields. |
-| `CompanionMessageSlices.Box` | arc_only | Immutable array of message-slice values; NSObject cache wrapper has no UI fields. |
+| `CompanionStreamingRenderCache` | arc_only | Replaces the slice Box. NSLock, String-keyed value entries, String LRU order and Int cost/entry limits. Entries retain only String/Bool/Int, a UUID/UInt64/Int/Bool append witness, and existing Sendable markdown/slice values (AttributedString, URL, nested arrays/enums). No AST, UI, callback, task or service owner; every access is locked and empty nonisolated teardown performs no work. |
+| `CompanionStreamByteMeter` | arc_only | NSLock and an Int. The synchronous TaskLocal accounting observer is not stored; no caller, callback or UI owner survives the parse. Empty nonisolated teardown. |
+| `CompanionStreamRenderInbox` | arc_only | NSLock, Bool/UInt64 admission flags and at most one pending array of String/UUID/Int/Bool input values. No task, continuation, service or UI owner. All storage access is locked; empty nonisolated teardown. |
+| `CompanionStreamRenderIntent` | arc_only | Non-observable synchronous frame ledger: NSLock, target/session String values, String ID set/order and one frame of immutable String/UUID/Int/Bool input values. No publisher, callback, task, continuation, UI or Store owner. Frame calls are serialized by the UI and storage access is locked; empty nonisolated teardown. |
 | `CompanionPartExpansion` | arc_only | Optional Bool and Observation registrar only. |
 | `CompanionProviderV2Flow` | main_actor | Injected service and two callbacks keep synthesized MainActor teardown. Production closures capture Store weakly plus a value target; Store.shutdown releases providerV2Flows before any await inside Runtime’s task. Other fields are typed Sendable value evidence, with no resend queue or teardown work. |
 | `CompanionPreferences` | arc_only | Stored choices are values and UserDefaults; the last-tab choice is a Sendable raw-value enum, and recent choices contain only Sendable CompanionTarget values. UIDevice is read during init, not retained. No callback, UI owner or teardown change. |
@@ -322,10 +345,17 @@ Their existing empty ARC-only deinits gain no cleanup work.
 | Class | Policy | Reviewed ownership |
 | --- | --- | --- |
 | `CompanionColdAppearanceService` | arc_only | DEBUG-only cache value (optional thread-safe UserDefaults), optional Sendable icon reference, Bool and AsyncStream continuation of value-only events. The stream builder is synchronous and installs no termination callback; no UIKit owner, image, client or registry is retained. Its empty nonisolated deinit does no work. Fixture Store owns only this synthetic service. |
+| `AnnexClientInfoLock` | arc_only | Owns an optional String and OSAllocatedUnfairLock on Darwin or NSLock elsewhere. Every read/write is locked; synchronous Sendable callbacks are not stored. No UI, task or callback owner survives a call, and the empty nonisolated deinit has no cleanup or thread affinity. |
 
 The #644 re-pair appearance invalidation in `CompanionPreferences` retains only a `Set<String>` of host identifiers until a fresh authoritative appearance report; it adds no callback, UI owner or teardown resource.
 
 For #821, `CompanionDecisionQueue.Pending` retains optional String epoch/session witnesses. Its production commit still captures only the reviewed UI-free Store, and passes a value presentation. No UI owner or teardown effect is added.
+
+Streaming work (#828) adds a String → (first Int, last Int) index and Bool mutation fence to the
+existing Sendable conversation value. Bulk item replacement rebuilds it; indexed edits preserve it.
+No callback, UI, task or teardown owner is added to Store. Scoped work counters retain no recorder
+in Store or the render cache; TaskLocal installs a Sendable test recorder only for the measured call.
+The old slice cache wrapper is removed. All other affinity policies and capture surfaces are unchanged.
 
 #910 adds only value metadata to retained graphs: optional `CompanionSessionHistorySupport` (a String enum) in an agent and optional numeric PTY snapshot headers in `AnnexHTTPResponse`. The buffer itself is a bounded Sendable String/value snapshot; no callback, UI owner or teardown effect is retained by the transport or service. New preview and presentation code uses structs/enums.
 The #910 DEBUG archive-reader construction injects a stateless `CompanionAntigravityArchiveTransport` actor plus target/session values. It has no credentials, socket, callbacks, mutable state or UI captures; command execution is refused. The existing reader's ARC-only policy is unchanged.

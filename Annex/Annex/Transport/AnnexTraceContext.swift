@@ -1,5 +1,4 @@
 import Foundation
-@preconcurrency import OpenTelemetryApi
 
 /// Validated W3C version-00 context from an authenticated, pinned host only.
 /// No baggage. Vendor state is syntax-checked then discarded until an approved
@@ -7,7 +6,9 @@ import Foundation
 nonisolated public struct AnnexTraceContext: Sendable, Equatable {
     public let traceparent: String
     public let tracestate: String? = nil
-    let context: SpanContext
+    public let traceID: String
+    public let spanID: String
+    public let flags: String
     public init?(traceparent: String, tracestate: String? = nil) {
         guard traceparent.utf8.count == 55 else { return nil }
         let bytes = Array(traceparent.utf8)
@@ -21,12 +22,12 @@ nonisolated public struct AnnexTraceContext: Sendable, Equatable {
         guard trace != String(repeating: "0", count: 32), span != String(repeating: "0", count: 16),
               Self.validState(tracestate) else { return nil }
         self.traceparent = traceparent
-        context = .createFromRemoteParent(traceId: TraceId(fromHexString: trace), spanId: SpanId(fromHexString: span),
-            traceFlags: TraceFlags(fromHexString: String(decoding: bytes[53..<55], as: UTF8.self)), traceState: TraceState())
+        traceID = trace; spanID = span
+        flags = String(decoding: bytes[53..<55], as: UTF8.self)
     }
     public func belongsToRequest(_ requestParent: String?) -> Bool {
         guard let requestParent, let request = Self(traceparent: requestParent) else { return false }
-        return context.traceId == request.context.traceId
+        return traceID == request.traceID
     }
     public static func from(_ value: AnnexJSON?) -> Self? {
         guard let parent = value?["traceparent"]?.string else { return nil }

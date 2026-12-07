@@ -23,6 +23,7 @@ struct CompanionConversationComposer: View {
     let agent: CompanionAgent
     let memory: CompanionComposerMemory
     let focusRequests: Int
+    var isPrewarming = false
     @FocusState private var composerFocused: Bool
     @State private var composerSelection: TextSelection?
     /// A restored String.Index is meaningful only in the exact draft that produced it.
@@ -135,103 +136,100 @@ struct CompanionConversationComposer: View {
                 CompanionSlashMenuView(commands: matches, highlighted: min(slashHighlight, matches.count - 1), pick: pickSlashCommand)
                     .layoutValue(key: CompanionComposerFlexibleHeight.self, value: true)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                if let limits = attachmentLimits {
-                    // A separate full target beside the lens, aligned with its action row.
-                    // Keep the editor subtree and its selection/focus bindings intact.
-                    CompanionAttachButton(store: store, target: target, limits: limits)
-                        .background(Color(palette.fill), in: Circle())
-                        .padding(.bottom, actionBottomInset)
+            inputRowLayout {
+                HStack(alignment: .bottom, spacing: 6) {
+                    // The theme's secondary label keeps the prompt at 4.5:1 on the composer card; the system placeholder
+                    // colour followed a light trait on the dark card (1.13:1).
+                    TextField(composerPlaceholder, text: composerText, selection: editingSelection,
+                              prompt: Text(composerPlaceholder).foregroundStyle(Color(palette.secondaryLabel)), axis: .vertical)
+                        // Leave room for attachments and actions above a narrow keyboard. The native field
+                        // scrolls to the caret; every line remains in the draft at its normal text size.
+                        .lineLimit(1...(dynamicTypeSize.isAccessibilitySize ? (composerFocused ? 1 : 3) : 8))
+                        // Size to the text view's own line height. Otherwise one line is laid out ~1.7pt shorter
+                        // than its content (20.33 vs 22pt at Large), and the text bobs as it scrolls to the caret.
+                        // A grant footer instead offers a bounded height so Review and the actions stay visible.
+                        .fixedSize(horizontal: false, vertical: !fitsGrantFooter)
+                        .padding(.vertical, (compactHeight ? 6 : 12) - actionInsetFromEditor / 2).padding(.horizontal, 16)
+                        // The draft keeps the full text row as it grows; actions stay in their own row below.
+                        .frame(minHeight: composerRowHeight - actionInsetFromEditor)
+                        .focused($composerFocused)
+                        .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Steering message" : "Queued message") : "Message")
+                        .accessibilityHint("Runs on your computer. With a hardware keyboard, Return sends, Shift Return inserts a new line, and Command Return also sends.")
+                        .accessibilityIdentifier("companion-composer")
+                        // Pasted or dropped images join the attachments; text pastes as usual. Added after the
+                        // accessibility modifiers so the hook doesn't appear as a second composer element.
+                        .background(composerInputHook.accessibilityHidden(true))
+                        .onKeyPress(keys: [.upArrow, .downArrow, .tab, .escape], phases: .down, action: slashKey)
                 }
-                inputRowLayout {
-                    HStack(alignment: .bottom, spacing: 6) {
-                        // The theme's secondary label keeps the prompt at 4.5:1 on the composer card; the system placeholder
-                        // colour followed a light trait on the dark card (1.13:1).
-                        TextField(composerPlaceholder, text: composerText, selection: editingSelection,
-                                  prompt: Text(composerPlaceholder).foregroundStyle(Color(palette.secondaryLabel)), axis: .vertical)
-                            // Leave room for attachments and actions above a narrow keyboard. The native field
-                            // scrolls to the caret; every line remains in the draft at its normal text size.
-                            .lineLimit(1...(dynamicTypeSize.isAccessibilitySize ? (composerFocused ? 1 : 3) : 8))
-                            // Size to the text view's own line height. Otherwise one line is laid out ~1.7pt shorter
-                            // than its content (20.33 vs 22pt at Large), and the text bobs as it scrolls to the caret.
-                            // A grant footer instead offers a bounded height so Review and the actions stay visible.
-                            .fixedSize(horizontal: false, vertical: !fitsGrantFooter)
-                            .padding(.vertical, (compactHeight ? 6 : 12) - actionInsetFromEditor / 2).padding(.horizontal, 16)
-                            // The draft keeps the full text row as it grows; actions stay in their own row below.
-                            .frame(minHeight: composerRowHeight - actionInsetFromEditor)
-                            .focused($composerFocused)
-                            .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Steering message" : "Queued message") : "Message")
-                            .accessibilityHint("Runs on your computer. With a hardware keyboard, Return sends, Shift Return inserts a new line, and Command Return also sends.")
-                            .accessibilityIdentifier("companion-composer")
-                            // Pasted or dropped images join the attachments; text pastes as usual. Added after the
-                            // accessibility modifiers so the hook doesn't appear as a second composer element.
-                            .background(composerInputHook.accessibilityHidden(true))
-                            .onKeyPress(keys: [.upArrow, .downArrow, .tab, .escape], phases: .down, action: slashKey)
+                .frame(maxWidth: .infinity)
+                HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 2 : 6) {
+                    if let limits = attachmentLimits {
+                        // Small, left-justified inside the full-width composer card, below the text row
+                        // so typed text, placeholder, and multi-line wrapping never overlap or crowd it.
+                        CompanionAttachButton(store: store, target: target, limits: limits)
+                            .frame(height: actionRowHeight)
                     }
-                    .frame(maxWidth: .infinity)
-                    HStack(alignment: .bottom, spacing: 6) {
-                        chatControls.frame(height: actionRowHeight)
-                        Spacer(minLength: 0)
-                        HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 0 : 6) {
-                            if agent.status == .working {
-                                // Interrupt remains a separate confirmed action beside Send, never a replacement for it.
-                                Button { confirmCancel = true } label: {
-                                    Image(systemName: "stop.fill").font(.system(size: 18, weight: .semibold))
-                                }
-                                .buttonStyle(CompanionComposerActionButtonStyle(isInterrupt: true))
-                                .frame(minWidth: 44, maxWidth: dynamicTypeSize.isAccessibilitySize ? 44 : nil, minHeight: 44)
-                                .contentShape(.circle)
-                                .disabled(!store.canOperate(target) || !agent.capabilities.contains(.cancel) || store.pendingCommands.contains(target))
-                                .accessibilityLabel("Interrupt")
-                                .accessibilityHint("Asks before interrupting the current turn. Keeps your draft.")
-                                .accessibilityIdentifier("companion-interrupt")
-                                .frame(height: actionRowHeight)
+                    chatControls.frame(height: actionRowHeight)
+                    Spacer(minLength: 0)
+                    HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 0 : 6) {
+                        if agent.status == .working {
+                            // Interrupt remains a separate confirmed action beside Send, never a replacement for it.
+                            Button { confirmCancel = true } label: {
+                                Image(systemName: "stop.fill").font(.system(size: 18, weight: .semibold))
                             }
-                            Button(action: sendMessage) {
-                                Image(systemName: agent.status == .working ? "arrow.turn.up.right" : "arrow.up")
-                                    .font(.system(size: 20, weight: .bold))
-                                    .frame(width: 30, height: 30)
-                            }
-                            .buttonStyle(CompanionComposerActionButtonStyle())
-                            // Keep Send's 44pt circle and shared row inset at every text size.
-                            .frame(width: 44, height: 44)
+                            .buttonStyle(CompanionComposerActionButtonStyle(isInterrupt: true))
+                            .frame(minWidth: 44, maxWidth: dynamicTypeSize.isAccessibilitySize ? 44 : nil, minHeight: 44)
                             .contentShape(.circle)
-                            .disabled(!sendEnabled)
-                            .keyboardShortcut(.return, modifiers: .command)
-                            .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Send steering message" : "Queue message") : "Send message")
-                            .accessibilityHint(conversation.isLoading ? "Refreshing the conversation. You can send in a moment." : sendOutcomeHint)
-                            .accessibilityIdentifier("companion-send")
+                            .disabled(!store.canOperate(target) || !agent.capabilities.contains(.cancel) || store.pendingCommands.contains(target))
+                            .accessibilityLabel("Interrupt")
+                            .accessibilityHint("Asks before interrupting the current turn. Keeps your draft.")
+                            .accessibilityIdentifier("companion-interrupt")
                             .frame(height: actionRowHeight)
                         }
-                        keyboardDismissButton
+                        Button(action: sendMessage) {
+                            Image(systemName: agent.status == .working ? "arrow.turn.up.right" : "arrow.up")
+                                .font(.system(size: 20, weight: .bold))
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(CompanionComposerActionButtonStyle())
+                        // Keep Send's 44pt circle and shared row inset at every text size.
+                        .frame(width: 44, height: 44)
+                        .contentShape(.circle)
+                        .disabled(!sendEnabled)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .accessibilityLabel(agent.status == .working ? (agent.capabilities.contains(.steer) ? "Send steering message" : "Queue message") : "Send message")
+                        .accessibilityHint(conversation.isLoading ? "Refreshing the conversation. You can send in a moment." : sendOutcomeHint)
+                        .accessibilityIdentifier("companion-send")
+                        .frame(height: actionRowHeight)
                     }
-                    // Equal insets for Options and Send; keep glass away from the card's
-                    // bottom corners even when accessibility text uses the compact row.
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, actionBottomInset)
+                    keyboardDismissButton
                 }
-                // One native lens for the draft and actions. Its palette-owned appearance keeps
-                // the field and keyboard dark with a dark theme, without layering glass controls.
-                .companionFloatingSurface()
-                #if DEBUG
-                // The native editor/region AX frames omit padding. Expose the actual glass-card
-                // bounds only to UI tests so edge clearance is measured, not inferred from text.
-                .background {
-                    if ProcessInfo.processInfo.arguments.contains("--ui-testing-fast") {
-                        Color.clear
-                            .allowsHitTesting(false)
-                            .accessibilityElement()
-                            .accessibilityLabel("Composer card bounds")
-                            .accessibilityValue(compactHeight && !dynamicTypeSize.isAccessibilitySize ? "Compact" : "Regular")
-                            .accessibilityIdentifier("companion-composer-card-bounds")
-                    }
+                // Equal insets for leading action and Send; keep glass away from the card's
+                // bottom corners even when accessibility text uses the compact row.
+                .padding(.horizontal, 6)
+                .padding(.bottom, actionBottomInset)
+            }
+            // One native lens for the draft and actions. Its palette-owned appearance keeps
+            // the field and keyboard dark with a dark theme, without layering glass controls.
+            .companionFloatingSurface()
+            #if DEBUG
+            // The native editor/region AX frames omit padding. Expose the actual glass-card
+            // bounds only to UI tests so edge clearance is measured, not inferred from text.
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing-fast") {
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .accessibilityElement()
+                        .accessibilityLabel("Composer card bounds")
+                        .accessibilityValue(compactHeight && !dynamicTypeSize.isAccessibilitySize ? "Compact" : "Regular")
+                        .accessibilityIdentifier("companion-composer-card-bounds")
                 }
-                #endif
-                // Images dragged in on iPad join the attachments like pasted ones.
-                .onDrop(of: CompanionPastedImages.acceptedTypes, isTargeted: nil) { providers in
-                    Task { _ = await pasteImages(providers) }
-                    return true
-                }
+            }
+            #endif
+            // Images dragged in on iPad join the attachments like pasted ones.
+            .onDrop(of: CompanionPastedImages.acceptedTypes, isTargeted: nil) { providers in
+                Task { _ = await pasteImages(providers) }
+                return true
             }
             composerCaption
         }
@@ -368,9 +366,14 @@ struct CompanionConversationComposer: View {
         }
     }
 
+    private var showsDispatcherBehaviorControl: Bool {
+        dispatcherBehaviorScope != nil
+            && (store.canEditDispatcherSettings(hostID: target.hostID) || displayedBehavior != nil || behaviorLoading || behaviorError != nil)
+    }
+
     /// Keep configuration collapsed while reading as well as editing, independent of the running turn.
     @ViewBuilder private var chatControls: some View {
-        if agent.chatControls != nil || isAsleep {
+        if store.isDispatcher(target) ? showsDispatcherBehaviorControl : (agent.chatControls != nil || isAsleep) {
             let hasCurrentSettings = loadedModelSettingsKey == modelSettingsKey
             let receipt = modelSettingsIdentity == modelSettingsIdentityKey ? contextReceipt : nil
             let settings = receipt ?? (hasCurrentSettings ? modelSettings : nil)
@@ -398,8 +401,8 @@ struct CompanionConversationComposer: View {
                 contextError: contextSaveError ?? (hasCurrentSettings ? savedModelError : nil),
                 setContext: { value in Task { await saveContext(value) } })
                 .equatable()
-                .task(id: modelSettingsKey) { await loadModelSettings() }
-                .task(id: behaviorReadKey) { await loadBehavior() }
+                .task(id: isPrewarming ? nil : modelSettingsKey) { if !isPrewarming { await loadModelSettings() } }
+                .task(id: isPrewarming ? nil : behaviorReadKey) { if !isPrewarming { await loadBehavior() } }
                 #if DEBUG
                 .background {
                     if CompanionComposerInputFixture.enabled {
@@ -498,9 +501,11 @@ struct CompanionConversationComposer: View {
     }
 
     private var canReadModelSettings: Bool {
+        // Dispatcher composer only exposes Behavior, not agent model/context controls.
+        guard !store.isDispatcher(target) else { return false }
         // Context belongs to the saved next-start settings, including while asleep and
         // before a live session has reported a model. This is a read, never a launch.
-        store.canEditSettings(target) && connection.canOperate
+        return store.canEditSettings(target) && connection.canOperate
     }
 
     private var modelSettingsIdentityKey: [String] {

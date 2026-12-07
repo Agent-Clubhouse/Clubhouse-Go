@@ -9,17 +9,59 @@ import SwiftUI
         var body: some View { Text("Cached hosts: \(store.hosts.count)") }
     }
 
+    private func makeTestWindow(root: UIViewController) -> (window: UIWindow, cleanup: () -> Void) {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let previous = scene?.windows.first(where: \.isKeyWindow)
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
+        window.frame = scene?.screen.bounds ?? UIScreen.main.bounds
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        return (window, {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        })
+    }
+
+    private func waitForSleepers(on clock: ClubhouseGo.AnnexManualClock, count: Int = 1, timeout: Duration = .seconds(5),
+                                 file: StaticString = #filePath, line: UInt = #line) async {
+        let deadline = ContinuousClock.now + timeout
+        while clock.sleeperCount < count {
+            if ContinuousClock.now >= deadline {
+                XCTFail("Expected at least \(count) clock sleeper(s) within \(timeout); saw \(clock.sleeperCount)", file: file, line: line)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    func testLiveAndManualClockPreserveShortSleepDurations() async throws {
+        let start = ContinuousClock.now
+        try await ClubhouseGo.AnnexClock.live.sleep(.milliseconds(10))
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(5), "Live clock sleep must preserve short Duration values")
+
+        let manual = ClubhouseGo.AnnexManualClock()
+        let woke = expectation(description: "Manual clock woke after advancing by 16ms")
+        let sleeper = Task {
+            try await manual.clock.sleep(.milliseconds(16))
+            woke.fulfill()
+        }
+        await waitForSleepers(on: manual)
+        manual.advance(by: .milliseconds(16))
+        await fulfillment(of: [woke], timeout: 5)
+        try await sleeper.value
+    }
+
     func testFirstPresentationWaitsForAnAttachedContainerWithoutAnotherUpdate() async throws {
         let clock = ClubhouseGo.AnnexManualClock()
         let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
         owner.update(content: AnyView(Text("Cold Dispatcher")), presented: true, reduceMotion: true)
-        await clock.waitForSleepers()
+        await waitForSleepers(on: clock)
         XCTAssertNil(owner.hosting)
         let root = UIViewController()
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = root; window.makeKeyAndVisible()
+        let (_, cleanup) = makeTestWindow(root: root)
         owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { cleanup() }
         clock.advance(by: .milliseconds(16))
         await owner.settled()
         XCTAssertTrue(owner.hosting?.parent === root)
@@ -32,7 +74,7 @@ import SwiftUI
         var owner: CompanionDispatcherPresentationOwner? = CompanionDispatcherPresentationOwner(clock: clock.clock)
         weak var released = owner
         owner?.update(content: AnyView(Text("Cold Dispatcher")), presented: true, reduceMotion: false)
-        await clock.waitForSleepers()
+        await waitForSleepers(on: clock)
         let admission = owner?.scheduled
         await owner?.stop().value
         owner = nil
@@ -49,7 +91,7 @@ import SwiftUI
         let completed = expectation(description: "Bounded container admission finished")
         let completion = Task { await admission?.value; completed.fulfill() }
         for _ in 0..<120 {
-            await clock.waitForSleepers()
+            await waitForSleepers(on: clock)
             clock.advance(by: .milliseconds(16))
         }
         await fulfillment(of: [completed], timeout: 5)
@@ -57,12 +99,11 @@ import SwiftUI
         XCTAssertEqual(clock.sleeperCount, 0)
         XCTAssertNil(owner.hosting)
         owner.update(content: AnyView(Text("Attached Dispatcher")), presented: true, reduceMotion: true)
-        await clock.waitForSleepers()
+        await waitForSleepers(on: clock)
         let root = UIViewController()
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = root; window.makeKeyAndVisible()
+        let (_, cleanup) = makeTestWindow(root: root)
         owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { cleanup() }
         clock.advance(by: .milliseconds(16))
         await owner.settled()
         XCTAssertTrue(owner.hosting?.parent === root)
@@ -74,7 +115,7 @@ import SwiftUI
         let clock = ClubhouseGo.AnnexManualClock()
         var owner: CompanionDispatcherPresentationOwner? = CompanionDispatcherPresentationOwner(clock: clock.clock)
         owner?.update(content: AnyView(Text("Cold Dispatcher")), presented: true, reduceMotion: false)
-        await clock.waitForSleepers()
+        await waitForSleepers(on: clock)
         let admission = owner?.scheduled
         let completed = expectation(description: "Deinit cancelled container admission")
         let completion = Task { await admission?.value; completed.fulfill() }
@@ -106,11 +147,10 @@ import SwiftUI
     func testCrossFadeRetainsTheSameHostingControllerAcrossCloseAndReopenThenRetiresIt() async throws {
         let owner = CompanionDispatcherPresentationOwner()
         let root = UIViewController()
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = root; window.makeKeyAndVisible()
+        let (_, cleanup) = makeTestWindow(root: root)
         owner.anchor.frame = root.view.bounds
         root.view.addSubview(owner.anchor)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { cleanup() }
         var store: CompanionStore? = CompanionStore(service: CompanionPreviewService())
         weak var releasedStore = store
         let released = expectation(description: "Retired SwiftUI content released")
@@ -148,10 +188,9 @@ import SwiftUI
     func testOrdinaryCloseDismissesTheChildSheetAndRetainsAnUntransformedEditor() async throws {
         let owner = CompanionDispatcherPresentationOwner()
         let root = UIViewController()
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = root; window.makeKeyAndVisible()
+        let (_, cleanup) = makeTestWindow(root: root)
         owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { cleanup() }
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
         await owner.settled()
         let controller = try XCTUnwrap(owner.hosting)
@@ -172,11 +211,10 @@ import SwiftUI
     func testRetirementDismissesAnInFlightSheetBeforeRemovingTheChild() async throws {
         let owner = CompanionDispatcherPresentationOwner()
         let root = UIViewController()
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = root; window.makeKeyAndVisible()
+        let (_, cleanup) = makeTestWindow(root: root)
         owner.anchor.frame = root.view.bounds
         root.view.addSubview(owner.anchor)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { cleanup() }
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: true)
         await owner.settled()
         let controller = try XCTUnwrap(owner.hosting)
@@ -193,11 +231,10 @@ import SwiftUI
     func testCancelledInteractiveDismissalRestoresTheCompleteOpenState() async throws {
         let owner = CompanionDispatcherPresentationOwner()
         let root = UIViewController()
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = root; window.makeKeyAndVisible()
+        let (_, cleanup) = makeTestWindow(root: root)
         owner.anchor.frame = root.view.bounds
         root.view.addSubview(owner.anchor)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { cleanup() }
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
         await owner.scheduled?.value // Begin the drag while the opening animation is still active.
         let controller = try XCTUnwrap(owner.hosting)
@@ -217,10 +254,9 @@ import SwiftUI
     func testSceneSuspensionSnapsAnInteractiveDragAndResumeKeepsTheEditorGraph() async throws {
         let owner = CompanionDispatcherPresentationOwner()
         let root = UIViewController()
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = root; window.makeKeyAndVisible()
+        let (_, cleanup) = makeTestWindow(root: root)
         owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { cleanup() }
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
         await owner.settled()
         let controller = try XCTUnwrap(owner.hosting)
@@ -238,10 +274,9 @@ import SwiftUI
     func testSuspendingDuringCloseCannotLeaveAnInvisibleHitShield() async throws {
         let owner = CompanionDispatcherPresentationOwner()
         let root = UIViewController()
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = root; window.makeKeyAndVisible()
+        let (_, cleanup) = makeTestWindow(root: root)
         owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { cleanup() }
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
         await owner.settled()
         let controller = try XCTUnwrap(owner.hosting)
@@ -262,15 +297,14 @@ import SwiftUI
     func testRetiredOwnerCannotPresentAgainAndZoomHasANativeSource() async throws {
         let owner = CompanionDispatcherPresentationOwner()
         let root = UIViewController()
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = root; window.makeKeyAndVisible()
+        let (_, cleanup) = makeTestWindow(root: root)
         owner.anchor.frame = root.view.bounds
         root.view.addSubview(owner.anchor)
         let source = UIButton(type: .system)
         source.accessibilityIdentifier = "companion-dispatcher-launch"
         source.frame = CGRect(x: 240, y: 600, width: 44, height: 44)
         root.view.addSubview(source)
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer { cleanup() }
         owner.update(content: AnyView(Text("Dispatcher")), presented: true, reduceMotion: false)
         await owner.settled()
         let presented = try XCTUnwrap(owner.hosting)
@@ -287,10 +321,15 @@ import SwiftUI
 
 // Completion waiting is test support, not a polling helper shipped in the app target.
 @MainActor private extension CompanionDispatcherPresentationOwner {
-    func settled() async {
-        while let scheduled { await scheduled.value }
-        guard let animator, animator.state == .active else { return }
-        await withCheckedContinuation { continuation in animator.addCompletion { _ in continuation.resume() } }
+    func settled(timeout: Duration = .seconds(10), file: StaticString = #filePath, line: UInt = #line) async {
+        let deadline = ContinuousClock.now + timeout
+        while scheduled != nil || animator?.state == .active {
+            if ContinuousClock.now >= deadline {
+                XCTFail("Dispatcher presentation did not settle within \(timeout) (scheduled: \(scheduled != nil), animatorState: \(String(describing: animator?.state.rawValue)))", file: file, line: line)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 }
 

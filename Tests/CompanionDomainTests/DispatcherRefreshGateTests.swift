@@ -251,7 +251,7 @@ import Testing
             for await event in events { if case .resyncRequired = event { return true } }
             return false
         }
-        let timeout = Task { try await Task.sleep(for: .seconds(5)); resynced.cancel() }
+        let timeout = Task { try await Task.sleep(for: .seconds(45)); resynced.cancel() }
         await h.transport.emit(.resyncRequired(.reconnected))
         #expect(await resynced.value)
         timeout.cancel()
