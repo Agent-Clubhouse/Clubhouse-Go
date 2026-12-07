@@ -24,7 +24,9 @@ import ClubhouseTransport
         let originalKeyWindow = scene.windows.first(where: \.isKeyWindow)
         let store = CompanionStore(service: CompanionPreviewService())
         var host = CompanionPreviewService.hosts(now: Date(), dispatcher: true)[0]
-        let icon = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).pngData { context in
+        // The bounded store validates the declared pixel size, so render exactly 16x16 pixels, not points.
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        let icon = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16), format: format).pngData { context in
             UIColor.cyan.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
         }
