@@ -165,7 +165,6 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     var canSetAccess = false
     var canSetContextWindow = false
     var helperRouting: AnnexCapabilities.HelperRouting?
-    var canEditHelperPresets = false
     /// Settings > Dispatcher from the phone: Behavior, models, look, personality, usage and its two resets (`dispatcher.settings` v1).
     var canEditDispatcherSettings = false
     /// The last Settings > Dispatcher read or result. Re-read on `dispatcher:changed` and when the snapshot's Dispatcher changes; nil while it is off.
@@ -1088,7 +1087,6 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions
     func create(_ request: CompanionCreateRequest) async throws -> CompanionCreateReceipt
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting
-    func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String, clientCommandID: String) async throws -> CompanionHelperRouting
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings
     func checkExecutionPolicyUpdate(target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings
@@ -1166,10 +1164,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     }
 
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting {
-        throw CompanionServiceError.unavailable("This computer does not offer helper presets.")
-    }
-    func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String, clientCommandID: String) async throws -> CompanionHelperRouting {
-        throw CompanionServiceError.unavailable("This computer does not offer helper preset changes.")
+        throw CompanionServiceError.unavailable("This computer does not offer plan limits or helper routing.")
     }
     func setDispatcher(enabled: Bool, hostID: String, clientCommandID: String) async throws {
         throw CompanionServiceError.unavailable("Update Clubhouse on your computer to turn the Dispatcher on from your device.")
