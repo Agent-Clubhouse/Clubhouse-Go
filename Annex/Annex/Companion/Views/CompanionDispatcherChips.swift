@@ -163,12 +163,16 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
                     .accessibilityValue(replies.isEmpty ? "" : "New replies")
                     .accessibilityIdentifier("dispatcher-desktop-switcher")
                 } else {
-                    // Home's own Settings control, matching the collapsed switcher's toolbar footprint.
-                    settingsButton
-                        .labelStyle(.iconOnly)
-                        .frame(width: leadingWidth, height: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .companionToolbarSecondary()
+                    // Use a custom label view so SwiftUI wraps expanded Settings in the same custom-view
+                    // UIBarButtonItem geometry as the collapsed avatar switcher (no horizontal header shift).
+                    Button(action: openSettings) {
+                        Image(systemName: "gearshape")
+                            .frame(width: leadingWidth, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Settings")
+                    .accessibilityIdentifier("dispatcher-settings")
+                    .companionToolbarSecondary()
                 }
             }
         }

@@ -107,39 +107,40 @@ import XCTest
         waitAndTap(options, until: element(app, "companion-dispatcher-behavior-menu"), attempts: 1)
         XCTAssertFalse(element(app, "companion-effort-menu").exists, "Dispatcher never offers the provider effort list")
         waitAndTap(element(app, "companion-dispatcher-behavior-menu"), until: element(app, "companion-dispatcher-behavior-light"), attempts: 1)
-        let behaviorMenu = app.collectionViews.containing(.button, identifier: "companion-dispatcher-behavior-light").firstMatch
-        func revealBehaviorItem(_ item: XCUIElement) {
+        func behaviorMenuCollection() -> XCUIElement? {
+            let matching = app.collectionViews.allElementsBoundByIndex
+            return matching.last(where: { $0.exists && $0.isHittable }) ?? matching.last
+        }
+        func revealBehaviorItem(_ item: XCUIElement, up: Bool = true) {
             if item.exists && item.isHittable { return }
-            guard largest, behaviorMenu.exists else { return }
-            for _ in 0..<4 {
+            guard largest, let menu = behaviorMenuCollection() else { return }
+            for _ in 0..<5 {
                 if item.exists && item.isHittable { return }
-                behaviorMenu.swipeUp()
+                if up { menu.swipeUp() } else { menu.swipeDown() }
             }
+        }
+        if byHand {
+            XCTAssertTrue(element(app, "companion-dispatcher-behavior-light").label.contains("Doesn’t check in on its own"))
+        } else {
+            XCTAssertTrue(element(app, "companion-dispatcher-behavior-standard").label.contains("Balanced models"))
         }
         for (id, label) in [("light", "Light"), ("standard", "Standard"), ("thorough", "Thorough")] {
             let choice = element(app, "companion-dispatcher-behavior-\(id)")
-            revealBehaviorItem(choice)
+            revealBehaviorItem(choice, up: true)
             XCTAssertTrue(choice.exists && choice.isEnabled)
             XCTAssertTrue(choice.label.contains(label), choice.label)
         }
         if byHand {
             let note = element(app, "companion-dispatcher-behavior-note")
-            if largest && !note.exists && behaviorMenu.exists {
-                for _ in 0..<4 where !note.exists { behaviorMenu.swipeDown() }
+            if largest && !note.exists, let menu = behaviorMenuCollection() {
+                for _ in 0..<5 where !note.exists { menu.swipeUp() }
             }
             XCTAssertTrue(note.exists)
-            let light = element(app, "companion-dispatcher-behavior-light")
-            if largest && !light.exists && behaviorMenu.exists {
-                for _ in 0..<4 where !light.exists { behaviorMenu.swipeDown() }
-            }
-            XCTAssertTrue(light.label.contains("Doesn’t check in on its own"))
-        } else {
-            XCTAssertTrue(element(app, "companion-dispatcher-behavior-standard").label.contains("Balanced models"))
         }
         capture(app, largest ? "Dispatcher Behavior choices AX XXXL by hand" : "Dispatcher Behavior choices")
         let choice = byHand ? "thorough" : "light"
         let targetChoice = element(app, "companion-dispatcher-behavior-\(choice)")
-        revealBehaviorItem(targetChoice)
+        revealBehaviorItem(targetChoice, up: false)
         targetChoice.tap()
         waitValue(options, contains: "Behavior: \(byHand ? "Thorough" : "Light")")
         let evidence = element(app, "companion-input-command-evidence")
