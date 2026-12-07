@@ -1,75 +1,31 @@
 import SwiftUI
 import ClubhouseTransport
 
-/// When the Dispatcher's turn takes the chips' reading space, and how the collapsed stack draws.
-enum CompanionDispatcherTurn {
-    /// The whole turn, including a permission or question in the middle of it, so the chips and the reader's Show
-    /// chips choice don't change at every prompt (#537). `turnStartedAt` isn't used: the desktop doesn't always send
-    /// a turn time, and a reconnect drops it unless the agent is working.
-    static func inTurn(agent: CompanionAgent?, isStreaming: Bool) -> Bool {
-        isStreaming || [.working, .approval, .waiting].contains(agent?.status)
-    }
-
-    /// A desktop that is offline or failed has no live turn, as on Home. A blip keeps it: reconnecting,
-    /// synchronizing, and connecting too, because every fresh `connect()` (Retry, returning to the app) passes
-    /// through `.connecting` with the turn already known, sometimes straight from `.reconnecting`.
-    static func isLive(_ connection: CompanionConnection?) -> Bool {
-        switch connection {
-        case nil, .offline, .failed: false
-        case .connecting, .reconnecting, .synchronizing, .connected: true
-        }
-    }
-
-    static func collapsesChips(agent: CompanionAgent?, isStreaming: Bool, connection: CompanionConnection?) -> Bool {
-        isLive(connection) && inTurn(agent: agent, isStreaming: isStreaming)
-    }
-
-    /// A gap ring separates overlapping avatars; a lone avatar has nothing to separate.
-    static func separatesAvatars(count: Int) -> Bool { count > 1 }
-}
-
 /// Dispatch has no All scope or machine labels. Home/project desktop-chip APIs remain unchanged.
 struct CompanionDispatcherSwitcher<Content: View>: View {
     let desktops: [CompanionDispatcherDesktop]
     let hosts: [CompanionHost]
     let selectedHostID: String?
     let replies: Set<String>
-    /// The Dispatcher's turn; its edges reset the reader's Show chips choice.
-    let isWorking: Bool
-    /// Whether that turn is live. Losing the desktop shows the chips without touching the reader's choice.
-    let isLive: Bool
     var select: (String) -> Void
     var openSettings: () -> Void
     let content: Content
-    @State private var expandedWhileWorking = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.companionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     init(desktops: [CompanionDispatcherDesktop], hosts: [CompanionHost], selectedHostID: String?,
-         replies: Set<String>, isWorking: Bool, isLive: Bool, select: @escaping (String) -> Void,
+         replies: Set<String>, select: @escaping (String) -> Void,
          openSettings: @escaping () -> Void, @ViewBuilder content: () -> Content) {
         self.desktops = desktops
         self.hosts = hosts
         self.selectedHostID = selectedHostID
         self.replies = replies
-        self.isWorking = isWorking
-        self.isLive = isLive
         self.select = select
         self.openSettings = openSettings
         self.content = content()
     }
 
-    private var collapsible: Bool { isWorking && isLive }
-    private var collapsed: Bool { collapsible && !expandedWhileWorking }
-    private var usesReducedMotion: Bool {
-        #if DEBUG
-        reduceMotion || ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatch-reduce-motion")
-        #else
-        reduceMotion
-        #endif
-    }
     private func agent(_ desktop: CompanionDispatcherDesktop) -> CompanionAgent? {
         hosts.first { $0.id == desktop.id }?.dispatcherAgent
     }
@@ -85,10 +41,12 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
     var body: some View {
         // The chips are a bar over the conversation rather than a row above it: the conversation's wash runs
         // up behind the header and chips, and the transcript scrolls under one header (#529).
+        // The row and the Settings gear stay put whether the Dispatcher is working or resting: nothing in the header
+        // appears, disappears or moves with a turn (#806).
         // One container: a bar on a multi-view builder would be applied to each of its views.
         VStack(spacing: 0) { content }
         .safeAreaBar(edge: .top, spacing: 0) {
-            if desktops.count > 1 && !collapsed {
+            if desktops.count > 1 {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(desktops) { desktop in
@@ -112,10 +70,6 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
                             .accessibilityAddTraits(selectedHostID == desktop.id ? [.isSelected] : [])
                             .accessibilityIdentifier("dispatcher-desktop-\(desktop.id)")
                         }
-                        if collapsible {
-                            Button("Collapse Dispatchers", systemImage: "chevron.up") { expandedWhileWorking = false }
-                                .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                        }
                     }.padding(.horizontal).padding(.vertical, 4)
                     // The header's photo-over-name chip hangs below the bar; keep the chips clear of it. A short
                     // (landscape) bar lays the chip out beside the photo and needs no room.
@@ -126,65 +80,15 @@ struct CompanionDispatcherSwitcher<Content: View>: View {
             }
         }
         .toolbar {
-            // One leading item whose content changes, so expanding or collapsing never adds or removes a bar item.
-            // Keep the leading slot's width identical between expanded Settings and the collapsed avatar stack so
-            // the centered identity header never shifts horizontally when chips collapse or expand (#529).
-            let otherCount = min(3, max(0, desktops.count - 1))
-            let leadingWidth = max(44, CGFloat(otherCount > 0 ? 28 + (otherCount - 1) * 18 : 44))
             ToolbarItem(placement: .topBarLeading) {
-                if desktops.count > 1 && collapsed {
-                    Menu {
-                        ForEach(desktops) { desktop in
-                            Button { choose(desktop) } label: {
-                                Label(desktop.displayName, systemImage: desktop.id == selectedHostID ? "checkmark" : "person.crop.circle")
-                                if replies.contains(desktop.id) { Text("New reply") }
-                            }
-                            .accessibilityLabel(label(desktop))
-                            .accessibilityIdentifier("dispatcher-desktop-\(desktop.id)")
-                        }
-                        Button("Show Dispatcher chips", systemImage: "chevron.down") { expandedWhileWorking = true }
-                            .accessibilityIdentifier("dispatcher-expand-chips")
-                        Divider()
-                        settingsButton
-                    } label: {
-                        let others = Array(desktops.filter { $0.id != selectedHostID }.prefix(3))
-                        HStack(spacing: -10) {
-                            ForEach(others) { desktop in
-                                avatar(desktop, size: 28)
-                                    .overlay {
-                                        if CompanionDispatcherTurn.separatesAvatars(count: others.count) {
-                                            Circle().stroke(Color(palette.background), lineWidth: 2)
-                                        }
-                                    }
-                            }
-                        }.frame(width: leadingWidth, height: 44)
-                    }
-                    .accessibilityLabel("Switch Dispatcher")
-                    .accessibilityValue(replies.isEmpty ? "" : "New replies")
-                    .accessibilityIdentifier("dispatcher-desktop-switcher")
-                } else {
-                    // Use a custom label view sized to match the collapsed Menu's extra 8pt iOS 26 toolbar
-                    // bar-button chrome so the centered identity header stays fixed across chip collapse (#529).
-                    Button(action: openSettings) {
-                        Image(systemName: "gearshape")
-                            .frame(width: leadingWidth + (desktops.count > 1 ? 8 : 0), height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Settings")
-                    .accessibilityIdentifier("dispatcher-settings")
-                    .companionToolbarSecondary()
+                Button(action: openSettings) {
+                    Image(systemName: "gearshape").frame(width: 44, height: 44).contentShape(Rectangle())
                 }
+                .accessibilityLabel("Settings")
+                .accessibilityIdentifier("dispatcher-settings")
+                .companionToolbarSecondary()
             }
         }
-        .animation(usesReducedMotion ? nil : .snappy(duration: 0.2), value: collapsed)
-        // Only a turn's edges reset the choice; a connection edge alone never does.
-        .onChange(of: isWorking) { _, _ in expandedWhileWorking = false }
-        .onChange(of: selectedHostID) { _, _ in expandedWhileWorking = false }
-    }
-
-    private var settingsButton: some View {
-        Button("Settings", systemImage: "gearshape", action: openSettings)
-            .accessibilityIdentifier("dispatcher-settings")
     }
 
     @ViewBuilder private func avatar(_ desktop: CompanionDispatcherDesktop, size: CGFloat) -> some View {

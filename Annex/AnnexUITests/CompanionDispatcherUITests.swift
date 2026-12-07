@@ -542,7 +542,6 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
 
     private func dispatcherChoice(_ app: XCUIApplication, host: String) -> XCUIElement {
         let choice = app.buttons["dispatcher-desktop-\(host)"]
-        if !choice.exists { waitAndTap(app.buttons["dispatcher-desktop-switcher"], until: choice, attempts: 1) }
         if !choice.isHittable, app.scrollViews["dispatcher-chips"].exists {
             app.scrollViews["dispatcher-chips"].swipeLeft()
             if !choice.isHittable { app.scrollViews["dispatcher-chips"].swipeRight() }
