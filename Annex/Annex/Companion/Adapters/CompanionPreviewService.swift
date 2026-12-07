@@ -318,12 +318,6 @@ import ClubhouseTransport
                 hosts[0].canEditDispatcherSettings = true
                 hosts[0].dispatcherSettings = Self.previewDispatcherSettings
                 #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("--companion-preview-named-dispatchers") {
-                    hosts[0].dispatcherSettings?.identity.name = "Navi"
-                }
-                if ProcessInfo.processInfo.arguments.contains("--companion-preview-chosen-controller-name") {
-                    hosts[0].dispatcherSettings?.identity.name = "Dispatcher controller"
-                }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
                     hosts[0].dispatcherSettings?.models.byHand = true
                     hosts[0].dispatcherSettings?.behavior.setsModels = false
@@ -332,6 +326,12 @@ import ClubhouseTransport
                         .init(id: "light", label: "Light", description: "Doesn’t check in on its own. Keeps usage low."),
                         .init(id: "standard", label: "Standard", description: "Checks in on your agents occasionally."),
                         .init(id: "thorough", label: "Thorough", description: "Checks in on your agents frequently.")]
+                }
+                if ProcessInfo.processInfo.arguments.contains("--companion-preview-named-dispatchers") {
+                    hosts[0].dispatcherSettings?.identity.name = "Navi"
+                }
+                if ProcessInfo.processInfo.arguments.contains("--companion-preview-chosen-controller-name") {
+                    hosts[0].dispatcherSettings?.identity.name = "Dispatcher controller"
                 }
                 #endif
             }
