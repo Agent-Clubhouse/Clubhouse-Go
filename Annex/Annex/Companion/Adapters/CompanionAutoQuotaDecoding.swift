@@ -57,7 +57,8 @@ extension CompanionHelperQuota {
                   modelWindows: json["modelWindows"].arrayValue.compactMap { raw in
                       guard let name = raw["name"]?.string, let window = Window(json: raw) else { return nil }
                       return .init(name: name, window: window)
-                  }, buckets: json["buckets"].arrayValue.map { .init(json: $0) }, refreshAfterSeconds: delay)
+                  }, otherWindows: json["otherWindows"].arrayValue.compactMap { Window(json: $0) },
+                  buckets: json["buckets"].arrayValue.map { .init(json: $0) }, refreshAfterSeconds: delay)
     }
 }
 extension CompanionHelperStartWarning {

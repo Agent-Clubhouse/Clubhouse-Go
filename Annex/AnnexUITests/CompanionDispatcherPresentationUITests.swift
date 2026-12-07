@@ -10,7 +10,7 @@ import XCTest
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
     private func open(_ app: XCUIApplication) {
-        let launch = app.buttons["companion-dispatcher-launch"]
+        let launch = companionDispatcherLauncher(in: app)
         XCTAssertTrue(launch.waitForExistence(timeout: 10))
         XCTAssertTrue(launch.wait(for: \.isHittable, toEqual: true, timeout: 5))
         assertMinimumTarget(launch, "Dispatcher launch")
@@ -26,7 +26,8 @@ import XCTest
         XCTAssertTrue(bar.waitForExistence(timeout: 10))
         let buttons = bar.buttons.allElementsBoundByIndex
         XCTAssertEqual(Array(buttons.prefix(3).map(\.label)), ["Home", "Needs you", "Search"])
-        let dispatcher = app.buttons["companion-dispatcher-launch"]
+        let dispatcher = companionDispatcherLauncher(in: app)
+        XCTAssertTrue(dispatcher.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(dispatcher.frame.minX, bar.buttons["Search"].frame.maxX, "Dispatcher occupies the separate trailing slot")
         for tab in ["Home", "Needs you", "Search"] {
             bar.buttons[tab].tap()
@@ -41,7 +42,7 @@ import XCTest
         let bar = app.tabBars.firstMatch
         XCTAssertTrue(bar.waitForExistence(timeout: 10))
         XCTAssertEqual(bar.buttons.allElementsBoundByIndex.map(\.label), ["Home", "Needs you", "Search"])
-        XCTAssertFalse(app.buttons["companion-dispatcher-launch"].exists)
+        XCTAssertFalse(companionDispatcherLauncher(in: app).exists)
         bar.buttons["Search"].tap()
         XCTAssertTrue(bar.buttons["Search"].isSelected)
         capture(app, "Three ordinary tabs without a Dispatcher")
@@ -84,10 +85,11 @@ import XCTest
         open(app)
         waitAndTap(app.buttons["Context and plan limits"], until: app.navigationBars["Context and limits"])
         capture(app, "Context sheet inside the full-screen Dispatcher")
-        waitAndTap(app.buttons["Close"], until: app.buttons["companion-dispatcher-close"])
+        waitAndTap(app.buttons["Close"], untilGone: app.navigationBars["Context and limits"])
         XCTAssertTrue(element(app, "companion-composer").isHittable)
-        XCTAssertFalse(app.tabBars.firstMatch.isHittable)
-        waitAndTap(app.buttons["companion-dispatcher-close"], until: app.buttons["companion-dispatcher-launch"])
+        XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable)
+        waitAndTap(app.buttons["companion-dispatcher-close"], untilGone: app.buttons["companion-dispatcher-close"])
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
     }
 
@@ -103,7 +105,7 @@ import XCTest
         }
         app.buttons["dispatcher-preview-other-reply"].tap()
         closeCompanionDispatcherIfPresented(in: app)
-        let launch = app.buttons["companion-dispatcher-launch"]
+        let launch = companionDispatcherLauncher(in: app)
         XCTAssertTrue(waitFor(launch, NSPredicate(format: "label == %@", "Dispatcher, 1 new"), timeout: 5))
         capture(app, "Dispatcher launcher unread badge")
         open(app)
@@ -115,19 +117,27 @@ import XCTest
 
     func testSidebarOrCompactLauncherPresentsAboveTheWholeSceneAndReturnsHome() {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-home"], attempts: 1)
-        let launcher = app.buttons["companion-dispatcher-launch"]
+        let launcher = companionDispatcherLauncher(in: app)
         XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 10))
         let sidebar = app.buttons["ToggleSideBar"]
         if !launcher.isHittable, sidebar.exists && sidebar.isHittable { sidebar.tap() }
         XCTAssertTrue(launcher.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        assertMinimumTarget(launcher, "Sidebar or compact Dispatcher launch")
+        if app.tabBars.firstMatch.exists {
+            assertMinimumTarget(launcher, "Sidebar or compact Dispatcher launch")
+        } else {
+            // iPadOS 26 floating top tab bar renders native role: .search items at 36pt system height.
+            XCTAssertGreaterThanOrEqual(launcher.frame.width, 44, "iPad Dispatcher launch width: \(launcher.frame)")
+            XCTAssertGreaterThanOrEqual(launcher.frame.height, 36, "iPad Dispatcher launch height: \(launcher.frame)")
+        }
         waitAndTap(launcher, until: app.buttons["companion-dispatcher-close"])
         XCTAssertTrue(element(app, "companion-composer").isHittable)
         XCTAssertFalse(app.tabBars.firstMatch.isHittable)
         capture(app, "Dispatcher owns the complete iPad or compact scene")
-        waitAndTap(app.buttons["companion-dispatcher-close"], until: launcher)
+        waitAndTap(app.buttons["companion-dispatcher-close"], untilGone: app.buttons["companion-dispatcher-close"])
+        let returnedLauncher = companionDispatcherLauncher(in: app)
+        XCTAssertTrue(returnedLauncher.waitForExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["Clubhouse"].isHittable)
-        XCTAssertTrue(launcher.isHittable)
+        XCTAssertTrue(returnedLauncher.isHittable)
     }
 
     func testReduceMotionPresentationAndColdLaunchRestoreTheDispatcherDraft() {

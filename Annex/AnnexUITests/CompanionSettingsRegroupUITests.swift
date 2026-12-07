@@ -52,12 +52,12 @@ import UIKit
     }
     func testSettingsNamesTheActualDeviceWithoutRenamingPairedComputers() {
         let app = open()
-        let expected = UIDevice.current.userInterfaceIdiom == .pad ? "This iPad" : "This iPhone"
-        let title = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", expected)).firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "This device")).firstMatch.exists)
         XCTAssertTrue(app.buttons["settings-desktop-preview-studio"].label.contains("Studio Mac"),
                       "A computer's custom name is data, not interface vocabulary")
+        let expected = UIDevice.current.userInterfaceIdiom == .pad ? "This iPad" : "This iPhone"
+        let title = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", expected)).firstMatch
+        XCTAssertTrue(scrollUntilExists(title, in: app, maxSwipes: 6))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "This device")).firstMatch.exists)
         capture(app, "Settings device name follows the actual idiom")
     }
 

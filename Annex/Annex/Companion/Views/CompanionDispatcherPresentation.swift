@@ -281,6 +281,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             if !self.shown {
                 self.hosting?.view.isHidden = true
                 self.hosting?.view.transform = .identity; self.hosting?.view.alpha = 1
+                if self.warmedKey == nil { self.hosting?.view.removeFromSuperview() }
                 self.anchor.isUserInteractionEnabled = false; self.anchor.accessibilityElementsHidden = true
             }
             parent?.setNeedsStatusBarAppearanceUpdate()
@@ -376,6 +377,12 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     }
     private func snapToVisibility(_ visible: Bool) {
         guard let hosting, hosting.parent != nil else { return }
+        if visible && hosting.view.superview !== anchor {
+            hosting.view.transform = .identity
+            hosting.view.frame = anchor.bounds
+            hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            anchor.addSubview(hosting.view)
+        }
         if shown != visible {
             hosting.beginAppearanceTransition(visible, animated: false)
             hosting.endAppearanceTransition()
@@ -388,6 +395,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         hosting.view.accessibilityElementsHidden = !visible
         if !visible {
             hosting.view.transform = .identity; hosting.view.alpha = 1
+            if warmedKey == nil { hosting.view.removeFromSuperview() }
             updateHostedContent()
         }
         hosting.parent?.setNeedsStatusBarAppearanceUpdate()

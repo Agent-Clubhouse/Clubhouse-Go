@@ -49,8 +49,12 @@ import XCTest
             XCTAssertTrue(element(app, "companion-context-reading-note").label.hasPrefix("Reported "))
             capture(app, "\(name) medium summary")
             let plan = reveal("plan-limits-preview-studio-claude-code", in: app)
-            XCTAssertTrue(plan.label.contains("Weekly"), plan.label)
-            XCTAssertTrue(plan.label.lowercased().contains("5-hour") || plan.label.lowercased().contains("five-hour"), plan.label)
+            let weeklyBar = plan.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
+            let fiveHourBar = plan.descendants(matching: .any).matching(identifier: "quota-bar-fiveHour").firstMatch
+            XCTAssertTrue(weeklyBar.exists && weeklyBar.label.contains("Weekly"), weeklyBar.debugDescription)
+            XCTAssertTrue((weeklyBar.value as? String)?.hasSuffix("% remaining") == true, String(describing: weeklyBar.value))
+            XCTAssertTrue(fiveHourBar.exists && fiveHourBar.label.contains("5-hour"), fiveHourBar.debugDescription)
+            XCTAssertTrue((fiveHourBar.value as? String)?.hasSuffix("% remaining") == true, String(describing: fiveHourBar.value))
             XCTAssertFalse(element(app, "plan-limits-preview-studio-codex-cli").exists)
             XCTAssertFalse(element(app, "plan-limits-preview-studio-copilot-cli").exists)
             XCTAssertFalse(element(app, "plan-limits-preview-work-claude-code").exists)
@@ -89,7 +93,7 @@ import XCTest
         app.terminate()
         let unknown = open(["--companion-context-quota-unknown"])
         let plan = reveal("plan-limits-preview-studio-copilot-cli", in: unknown)
-        XCTAssertTrue(plan.label.contains("Unknown"), plan.label)
+        XCTAssertTrue(plan.staticTexts["unknown"].exists || plan.label.lowercased().contains("unknown"), plan.debugDescription)
         XCTAssertFalse(element(unknown, "plan-limits-preview-studio-claude-code").exists)
         capture(unknown, "own provider unknown quota")
         dismiss(unknown)

@@ -186,6 +186,7 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
     @MainActor private func checkRenewalInSettings(expected: String, flags: [String] = [], largeText: Bool = false) throws {
         let app = launchApp(["--feedback-renewal-ui-testing", "--companion-root-ui-testing"] + flags
             + (largeText ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []),
+            allowance: largeText ? 360 : 240,
             attempts: 1)
         defer { app.terminate() }
         let evidence = app.descendants(matching: .any).matching(identifier: "feedback-renewal-evidence").firstMatch

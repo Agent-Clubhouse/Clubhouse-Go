@@ -37,7 +37,8 @@ import XCTest
         capture(app, "Stat-confirmed bare path becomes a chip")
         chip.tap()
         XCTAssertTrue(app.buttons["companion-preview-done"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Synthetic scratch preview")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "identifier == %@ AND value BEGINSWITH %@",
+                                                         "companion-file-source", "Synthetic scratch preview")).firstMatch.waitForExistence(timeout: 5))
     }
     private func capture(_ app: XCUIApplication, _ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
