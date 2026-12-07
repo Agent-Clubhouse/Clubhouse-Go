@@ -312,14 +312,20 @@ extension CompanionNetworkTests {
         let original = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
-        window.rootViewController = UIHostingController(rootView: view)
+        let controller = UIHostingController(rootView: view)
+        window.rootViewController = controller
         window.makeKeyAndVisible()
-        addTeardownBlock { @MainActor in
+        addTeardownBlock { @MainActor [weak controller] in
             window.isHidden = true; window.rootViewController = nil; original?.makeKey()
             CompanionSceneTestSupport.restoreRegistrations = nil
             let inbox = CompanionDispatcherLaunchInbox.shared
             if let pending = inbox.pending { inbox.consume(pending.id) }
             await cleanup()
+            // The process-wide launch inbox is observed by every live root. Until this root's graph is
+            // released it can still resolve (and consume) the next test's request with its final authority.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while controller != nil, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertNil(controller, "A torn-down root must release its graph before another test uses the launch inbox")
         }
         return window
     }
