@@ -348,6 +348,20 @@ private let dispatcherTarget = CompanionTarget(hostID: fixtureHostID, projectID:
         try await harness.waitUntil { harness.store.agent(for: dispatcherTarget)?.status == .sleeping }
     }
 
+    /// A status event without a detailed status clears the Dispatcher's, including one the snapshot's meta carried.
+    @Test func aStatusWithoutDetailClearsTheDispatchersSnapshotDetail() async throws {
+        let harness = try await startWithDispatcher()
+        defer { harness.stop() }
+        await harness.transport.emit(harness.snapshotEvent([
+            "dispatcher": dispatcherSnapshot(detailed: .object(["state": .string("tool_error")])),
+            "agentsMeta": .object([dispatcherID: .object(["detailedStatus": .object(["state": .string("needs_permission"), "message": .string("Allow?")])])])]))
+        try await harness.waitUntil { harness.store.agent(for: dispatcherTarget)?.status == .failed }
+        await harness.transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string(dispatcherID), "status": .string("running")]))))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(harness.store.agent(for: dispatcherTarget)?.status == .working, "The snapshot's tool error or permission doesn't stay")
+        #expect(harness.store.agent(for: dispatcherTarget)?.detail == nil)
+    }
+
     @Test(arguments: [true, false]) func aStoppedDispatcherRechecksWakePermissionWithoutReopening(canStart: Bool) async throws {
         let harness = try await startWithDispatcher()
         defer { harness.stop() }

@@ -1188,6 +1188,7 @@ import ClubhouseTransport
         invalidateEvents(hostID: hostID)
         appearanceCache.remove(hostID: hostID)
         iconCatalog.removeValue(forKey: hostID)
+        lastCatalog.removeValue(forKey: hostID)
         if case .object(var dispatcher)? = dispatcherCatalog[hostID], let agent = dispatcher["agent"] {
             dispatcher["agent"] = Self.clearingCatalogAppearance(agent)
             dispatcherCatalog[hostID] = .object(dispatcher)
@@ -1348,6 +1349,8 @@ import ClubhouseTransport
         overflowRecoveryTasks.removeValue(forKey: hostID)?.cancel()
         pendingEvents.removeValue(forKey: hostID)
         snapshotWork.removeValue(forKey: hostID)
+        pendingCatalogRebuilds.remove(hostID)
+        statusPatches.removeValue(forKey: hostID)
         cancelRefresh(hostID: hostID)
         cancelHelperLabels(hostID: hostID)
     }
@@ -2209,17 +2212,24 @@ import ClubhouseTransport
     /// A quick agent's exit, kept on its catalog entry: the desktop drops the agent a minute later, and catalog
     /// refreshes between snapshots reuse these entries.
     private func rememberExit(_ payload: AnnexJSON, hostID: String) {
-        guard payload["kind"]?.string == "quick", let agentID = payload["id"]?.string,
-              case .object(var projects)? = quickCatalog[hostID] else { return }
-        for (projectID, list) in projects {
-            var agents = Optional(list).arrayValue
-            guard let index = agents.firstIndex(where: { $0["id"]?.string == agentID }), case .object(var entry) = agents[index] else { continue }
-            entry["status"] = payload["status"] ?? .string("completed")
-            if let code = payload["exitCode"] { entry["exitCode"] = code }
-            agents[index] = .object(entry)
-            projects[projectID] = .array(agents)
+        guard payload["kind"]?.string == "quick", let agentID = payload["id"]?.string else { return }
+        // The exit is newer than any status patch a catalog read in flight would re-apply, and ends any detailed status.
+        statusPatches[hostID]?.removeValue(forKey: agentID)
+        var fields: [String: AnnexJSON] = ["status": payload["status"] ?? .string("completed"), "detailedStatus": payload["detailedStatus"] ?? .null]
+        if let code = payload["exitCode"] { fields["exitCode"] = code }
+        if let quick = quickCatalog[hostID], let patched = Self.patching(projectLists: quick, agentID: agentID, fields: fields) {
+            quickCatalog[hostID] = patched.value
         }
-        quickCatalog[hostID] = .object(projects)
+        if let catalog = lastCatalog[hostID] {
+            var cleared = catalog
+            if case .object(var object) = cleared, case .object(var meta)? = object["agentsMeta"], case .object(var entry)? = meta[agentID] {
+                entry.removeValue(forKey: "detailedStatus")
+                meta[agentID] = .object(entry); object["agentsMeta"] = .object(meta); cleared = .object(object)
+            }
+            lastCatalog[hostID] = Self.patching(cleared, agentID: agentID, fields: fields) ?? cleared
+            // Show the exit now, as a status event shows; a refresh may be held behind a read.
+            scheduleCatalogRebuild(hostID: hostID)
+        }
     }
 
     private func applyCatalog(_ payload: AnnexJSON, hostID: String) {
@@ -2398,7 +2408,13 @@ import ClubhouseTransport
         statusPatches[hostID, default: [:]][agentID] = (statusPatchSequence, fields)
         if let quick = quickCatalog[hostID] { quickCatalog[hostID] = Self.patching(projectLists: quick, agentID: agentID, fields: fields)?.value ?? quick }
         let isDispatcher = dispatcherCatalog[hostID]?["agent"]?["id"]?.string == agentID
-        guard let catalog = lastCatalog[hostID] else { return false }
+        guard var catalog = lastCatalog[hostID] else { return false }
+        // A snapshot's per-agent meta would otherwise put back the detailed status this event cleared.
+        if case .object(var object) = catalog, case .object(var meta)? = object["agentsMeta"], case .object(var entry)? = meta[agentID] {
+            if let detail = fields["detailedStatus"], detail != .null { entry["detailedStatus"] = detail } else { entry.removeValue(forKey: "detailedStatus") }
+            meta[agentID] = .object(entry); object["agentsMeta"] = .object(meta); catalog = .object(object)
+            lastCatalog[hostID] = catalog
+        }
         let rows = Self.patching(catalog, agentID: agentID, fields: fields)
         if let rows { lastCatalog[hostID] = rows }
         guard rows != nil || isDispatcher else { return false }
@@ -3142,6 +3158,8 @@ import ClubhouseTransport
         guard let id = Self.statusAgentID(payload), case .object(var dispatcher)? = dispatcherCatalog[hostID],
               case .object(var agent)? = dispatcher["agent"], agent["id"]?.string == id else { return }
         for key in Self.statusFields { if let value = payload[key] { agent[key] = value } }
+        // An event without a detailed status has none; an omitted or null one clears the remembered one.
+        if payload["detailedStatus"] == nil || payload["detailedStatus"] == .null { agent.removeValue(forKey: "detailedStatus") }
         dispatcher["agent"] = .object(agent)
         dispatcherCatalog[hostID] = .object(dispatcher)
     }

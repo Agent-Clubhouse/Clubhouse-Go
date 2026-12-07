@@ -415,6 +415,134 @@ private actor LiveTestTransport: AnnexTransporting {
         #expect(store.agent(for: quick)?.status == .waiting, "The refresh re-merged the patched quick row, not the spawn payload")
     }
 
+    /// After a snapshot that carried per-agent meta (a tool error, a permission) and quick agents, random status events
+    /// (some clearing the detail) and quick completions must leave rows equal to a full refresh's, with the status each
+    /// last event means: the snapshot's meta can't come back, and a completed quick agent reads Done.
+    @Test(arguments: [11, 12, 13, 14, 15, 16] as [UInt64])
+    func statusAfterASnapshotWithMetaMatchesAFullRefresh(seed: UInt64) async throws {
+        var rng = SeededGenerator(seed: seed)
+        let durable = ["a0", "a1", "a2"], quick = ["q0", "q1"]
+        let detailed: [AnnexJSON?] = [nil, nil, .object(["state": .string("idle"), "message": .string("Thinking")]),
+                                      .object(["state": .string("needs_permission"), "message": .string("Allow?")]),
+                                      .object(["state": .string("tool_error")])]
+        let raw = ["running", "idle", "waking"]
+        func row(_ id: String, _ status: String, _ detail: AnnexJSON?, kind: String? = nil) -> AnnexJSON {
+            var fields: [String: AnnexJSON] = ["id": .string(id), "name": .string(id.uppercased()), "status": .string(status)]
+            if let kind { fields["kind"] = .string(kind) }
+            if let detail { fields["detailedStatus"] = detail }
+            return .object(fields)
+        }
+        var rows = Dictionary(uniqueKeysWithValues: durable.map { ($0, row($0, "running", nil)) })
+        let transport = LiveTestTransport()
+        await transport.setCatalogAgents(durable.map { rows[$0]! })
+        let (service, store) = try await setup(transport)
+        defer { store.stop(); service.remove(hostID: target.hostID) }
+        service.statusRefreshInterval = .seconds(600)
+        try await waitUntil { store.hosts.first?.connection == .connected && store.hosts.first?.allAgents.count == durable.count }
+        let toolError: AnnexJSON = .object(["detailedStatus": .object(["state": .string("tool_error")])])
+        await transport.emit(.message(.init(type: "snapshot", payload: .object([
+            "projects": .array([.object(["id": .string("project"), "name": .string("Project")])]),
+            "agents": .object(["project": .array(durable.map { rows[$0]! })]),
+            "agentsMeta": .object(Dictionary(uniqueKeysWithValues: (durable + quick).map { ($0, toolError) })),
+            "quickAgents": .object(["project": .array(quick.map { row($0, "running", .object(["state": .string("tool_error")]), kind: "quick") })])]))))
+        try await waitUntil { store.hosts.first?.allAgents.count == durable.count + quick.count }
+        // Hold the catalog read the first event starts, so the events patch the snapshot's own catalog (with its meta).
+        await transport.holdAgentsReads()
+        var expected: [String: CompanionAgentStatus] = [:]
+        for _ in 0..<20 {
+            let id = (durable + quick).randomElement(using: &rng)!
+            if quick.contains(id), Bool.random(using: &rng) {
+                await transport.emit(.message(.init(type: "agent:completed", payload: .object([
+                    "id": .string(id), "kind": .string("quick"), "status": .string("completed")]))))
+                expected[id] = .completed
+            } else if expected[id] != .completed {
+                let status = raw.randomElement(using: &rng)!, detail = detailed.randomElement(using: &rng)!
+                if durable.contains(id) {
+                    rows[id] = row(id, status, detail)
+                    await transport.setCatalogAgents(durable.map { rows[$0]! })
+                }
+                var payload: [String: AnnexJSON] = ["id": .string(id), "status": .string(status)]
+                if let detail { payload["detailedStatus"] = detail }
+                await transport.emit(.message(.init(type: "agent:status", payload: .object(payload))))
+                expected[id] = CompanionChatProjector.status(status, detailed: detail)
+            }
+            try await Task.sleep(for: .milliseconds(3))
+        }
+        func statuses(_ host: CompanionHost?) -> [String: CompanionAgentStatus] {
+            Dictionary(uniqueKeysWithValues: (host?.allAgents ?? []).map { ($0.id.agentID, $0.status) })
+        }
+        for _ in 0..<100 where !expected.allSatisfy({ statuses(store.hosts.first)[$0.key] == $0.value }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        let updated = try #require(store.hosts.first)
+        await transport.releaseAgentsReads()
+        try await waitUntil { await transport.agentsWaiting == false }
+        try await Task.sleep(for: .milliseconds(50))
+        let reads = await transport.agentsReads
+        await transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
+        try await waitUntil { await transport.agentsReads > reads }
+        try await Task.sleep(for: .milliseconds(50))
+        let refreshed = try #require(store.hosts.first)
+        for (id, status) in expected {
+            #expect(statuses(updated)[id] == status, "seed \(seed) \(id): status-only path")
+            #expect(statuses(refreshed)[id] == status, "seed \(seed) \(id): after a full refresh")
+        }
+        // Agents without an event keep the snapshot's meta until a refresh (which carries none); compare the rest.
+        let evented = { (host: CompanionHost) in host.allAgents.filter { expected[$0.id.agentID] != nil } }
+        #expect(evented(updated) == evented(refreshed), "seed \(seed): each updated row matches a full refresh")
+    }
+
+    /// A quick agent's completion during a catalog read: the read must not re-apply an older running patch over it.
+    @Test func aQuickCompletionDuringAReadStaysDone() async throws {
+        let transport = LiveTestTransport()
+        let (service, store) = try await setup(transport)
+        defer { store.stop(); service.remove(hostID: target.hostID) }
+        try await waitUntil { store.hosts.first?.connection == .connected }
+        let quick = CompanionTarget(hostID: target.hostID, projectID: "project", agentID: "quick-1")
+        await transport.emit(.message(.init(type: "agent:spawned", payload: .object([
+            "id": .string("quick-1"), "kind": .string("quick"), "projectId": .string("project"), "name": .string("Quick"),
+            "status": .string("running")]))))
+        try await waitUntil { store.agent(for: quick)?.status == .working }
+        try await Task.sleep(for: .milliseconds(50))
+        await transport.holdAgentsReads()
+        await transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("agent"), "status": .string("running")]))))
+        try await waitUntil { await transport.agentsWaiting }
+        await transport.emit(.message(.init(type: "agent:status", payload: .object([
+            "id": .string("quick-1"), "status": .string("running"), "detailedStatus": .object(["state": .string("tool_error")])]))))
+        try await waitUntil { store.agent(for: quick)?.status == .failed }
+        await transport.emit(.message(.init(type: "agent:completed", payload: .object([
+            "id": .string("quick-1"), "kind": .string("quick"), "status": .string("completed")]))))
+        await transport.releaseAgentsReads()
+        try await waitUntil { await transport.agentsWaiting == false }
+        for _ in 0..<200 where store.agent(for: quick)?.status != .completed { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(store.agent(for: quick)?.status == .completed, "Neither the older patch nor its tool error comes back")
+    }
+
+    /// Re-pairing clears the previous pairing's appearance. A status event before the new catalog arrives must not
+    /// re-apply the previous catalog and bring its colour and emoji back.
+    @Test func aStatusEventAfterRePairingDoesNotRestoreTheOldAppearance() async throws {
+        let transport = LiveTestTransport()
+        await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("idle"),
+                                                 "color": .string("cyan"), "emoji": .string("🌱")]))
+        let (service, store) = try await setup(transport)
+        defer { store.stop(); service.remove(hostID: target.hostID) }
+        try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target)?.emoji == "🌱" }
+        service.clearAppearance(hostID: target.hostID)
+        await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("idle")]))
+        await transport.holdAgentsReads()
+        let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 8443), verifiedHostID: target.hostID,
+                                        verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "01", count: 32)))
+        await service.register(.init(host: host, alias: "Fixture", transport: transport))
+        try await waitUntil { await transport.agentsWaiting }
+        await transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("agent"), "status": .string("running")]))))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(store.agent(for: target)?.emoji == nil && store.agent(for: target)?.color == nil,
+                "The previous pairing's catalog wasn't re-applied")
+        await transport.releaseAgentsReads()
+    }
+
     @Test(arguments: ["waiting_input", "waiting_permission"])
     func coarseRunningStatusCannotHidePendingInteraction(state: String) async throws {
         let transport = LiveTestTransport()
