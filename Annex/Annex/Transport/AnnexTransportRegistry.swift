@@ -28,7 +28,7 @@ public actor AnnexTransportRegistry {
     /// A confirmed invitation pairing held in memory until its decision is approved.
     private struct PendingPairing: Sendable {
         let confirmation: AnnexPairingConfirmation?
-        let registration: Registration
+        var registration: Registration
         var record: AnnexSavedPairing?
         let credential: AnnexCredential
         let persistence: Persistence
@@ -176,6 +176,7 @@ public actor AnnexTransportRegistry {
         if let old = registrations[host.hostID] { await old.transport.disconnect() }
         var registration = pending.registration
         registration.invitationApproved = pending.confirmation != nil
+        registration.contentPermissionScope = Self.contentPermissionScope(host: host, network: pending.network)
         // Every per-host value changes together, before any suspension, so no
         // reader can pair the new network state with the previous registration.
         networkStates[host.hostID] = pending.network
@@ -184,11 +185,18 @@ public actor AnnexTransportRegistry {
         invitationConfirmations[host.hostID] = pending.confirmation
         registrations[host.hostID] = registration
         setAlternates(pending.routes, hostID: host.hostID)
+        // This desktop's pairing is saved and current. Sharing its network state with
+        // the other desktops is best effort: a failed save keeps that desktop's
+        // previous state in memory too, matching its saved record.
         if let network = pending.network {
             for id in Array(networkStates.keys) where id != host.hostID && networkAuthorized(id) {
+                guard let previous = networkStates[id] else { continue }
                 networkStates[id]?.pairing = network.pairing
                 networkStates[id]?.observations = network.observations
-                try await saveNetworkState(for: id)
+                let shared = networkStates[id]
+                do { try await saveNetworkState(for: id) }
+                // Restore only if nothing else changed it meanwhile.
+                catch { if networkStates[id] == shared { networkStates[id] = previous } }
             }
         }
         return registration
@@ -619,19 +627,23 @@ extension AnnexTransportRegistry {
         revision = UUID()
         // A pairing waiting for confirmation that joins this network is cancelled; one
         // already confirmed keeps its desktop pairing without the network.
+        // Every change to pendingPairings happens here without suspending; transports close afterwards.
         let pairingsLeft = networkStates.values.map(\.pairing)
+        var dropped: [any AnnexTransporting] = []
         for (id, pending) in pendingPairings {
             guard let network = pending.network, pairingsLeft.contains(network.pairing) || network.needsIntroduction else { continue }
             if pending.confirmation?.cancel() != false {
                 pendingPairings.removeValue(forKey: id)
-                await pending.registration.transport.disconnect()
+                dropped.append(pending.registration.transport)
             } else {
                 var stripped = pending
                 stripped.network = nil
                 stripped.record?.network = nil
+                stripped.registration.contentPermissionScope = nil
                 pendingPairings[id] = stripped
             }
         }
+        for transport in dropped { await transport.disconnect() }
         // Persist a local leave marker first, so interruption partway through
         // erasing several Keychain items cannot restore the rest on launch.
         for id in Array(networkStates.keys) {

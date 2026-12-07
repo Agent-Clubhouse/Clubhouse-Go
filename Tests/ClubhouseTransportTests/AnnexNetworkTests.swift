@@ -8,6 +8,7 @@ private let phonePairing = AnnexNetworkPairing(id: "phone-pair", joinedAt: netwo
 private let phoneIdentity = SharedEphemeralIdentity()
 private let desktopA = SharedEphemeralIdentity()
 private let desktopB = SharedEphemeralIdentity()
+private let desktopC = SharedEphemeralIdentity()
 
 private func member(_ identity: AnnexClientIdentity, name: String = "Desktop", pairingID: String? = "desktop-pair", joinedAt: String = networkDate, isSelf: Bool = false) throws -> AnnexNetworkMember {
     .init(fingerprint: try identity.fingerprint, publicKey: identity.pairingIdentity.publicKeyBase64, name: name, icon: "computer", color: "indigo", kind: "desktop",
@@ -36,6 +37,9 @@ private actor NetworkIO: AnnexIO {
     func setServerPairing(_ value: AnnexNetworkPairing) { serverPairing = value }
     private var pairingFails = false
     func setPairingFails(_ value: Bool) { pairingFails = value }
+    /// When set, this desktop also accepts a transport connection on that socket.
+    private var heldSocket: HeldSocket?
+    func acceptConnection(on socket: HeldSocket) { heldSocket = socket }
     func perform(_ request: URLRequest) throws -> AnnexHTTPResponse {
         requests.append(request)
         let value: AnnexJSON
@@ -51,6 +55,8 @@ private actor NetworkIO: AnnexIO {
                 fields["serverPairing"] = try JSONDecoder().decode(AnnexJSON.self, from: JSONEncoder().encode(serverPairing))
             }
             value = .object(fields)
+        } else if heldSocket != nil, request.url?.path == "/api/v1/identity" {
+            value = .object(["publicKey": .string(desktop.pairingIdentity.publicKeyBase64), "fingerprint": .string(try desktop.fingerprint)])
         } else if request.httpMethod == "POST" {
             value = .object(["added": .array([]), "skipped": .array([])])
         } else if request.url?.path.hasSuffix("/network") == true {
@@ -58,7 +64,30 @@ private actor NetworkIO: AnnexIO {
         } else { return .init(status: 404, data: Data()) }
         return .init(status: 200, data: try JSONEncoder().encode(value))
     }
-    func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket { throw AnnexTransportError.disconnected }
+    func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket {
+        guard let heldSocket else { throw AnnexTransportError.disconnected }
+        return heldSocket
+    }
+}
+
+/// A connected socket whose close waits until the test releases it.
+private actor HeldSocket: AnnexWebSocket {
+    let receiving = InvitationLatch(), closing = InvitationLatch(), release = InvitationLatch()
+    private var pending: CheckedContinuation<Data, Error>?
+    private var closed = false
+    func receive() async throws -> Data {
+        if closed { throw AnnexTransportError.disconnected }
+        await receiving.release()
+        return try await withCheckedThrowingContinuation { pending = $0 }
+    }
+    func send(_ data: Data) {}
+    func ping() throws {}
+    func onClose(_ action: @escaping @Sendable () -> Void) {}
+    func close() async {
+        closed = true
+        pending?.resume(throwing: AnnexTransportError.disconnected); pending = nil
+        await closing.release(); await release.wait()
+    }
 }
 
 private func pairedNetwork(joined: Bool = true) async throws -> (AnnexTransportRegistry, MemoryAnnexPairingStore, NetworkIO, AnnexNetworkMember) {
@@ -1005,6 +1034,7 @@ private actor InvitationStore: AnnexPairingStore {
     private var heldRemove: String?
     private var saves: [String: Int] = [:]
     private var saveFails = false
+    private var failingSaves: Set<String> = []
     private var removalFails = false
     let entered = InvitationLatch()
     let resume = InvitationLatch()
@@ -1012,11 +1042,12 @@ private actor InvitationStore: AnnexPairingStore {
     func holdRemove(_ hostID: String) { heldRemove = hostID }
     func saveCount(_ hostID: String) -> Int { saves[hostID, default: 0] }
     func setSaveFails(_ value: Bool) { saveFails = value }
+    func failSaves(for hostID: String) { failingSaves.insert(hostID) }
     func setRemovalFails(_ value: Bool) { removalFails = value }
     func loadAll() throws -> [AnnexSavedPairing] { try records.values.map(AnnexSavedPairing.decode) }
     func record(_ hostID: String) throws -> AnnexSavedPairing? { try records[hostID].map(AnnexSavedPairing.decode) }
     func save(_ pairing: AnnexSavedPairing) async throws {
-        if saveFails { throw AnnexTransportError.persistenceFailed(-1) }
+        if saveFails || failingSaves.contains(pairing.host.hostID) { throw AnnexTransportError.persistenceFailed(-1) }
         records[pairing.host.hostID] = try pairing.encoded()
         saves[pairing.host.hostID, default: 0] += 1
         if heldSave == pairing.host.hostID {
@@ -1211,6 +1242,9 @@ func cancelledRepairKeepsTheExistingPairing(persistence: AnnexTransportRegistry.
     try await registry.networkPeerNotPaired(hostID: a.fingerprint)
     let approved = try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: confirmed)
     #expect(await registry.all().map(\.transportID) == [approved.transportID])
+    // The pairing no longer belongs to a network, so it has no network content scope.
+    #expect(approved.contentPermissionScope == nil)
+    #expect(await registry.all().first?.contentPermissionScope == nil)
     let record = try #require(try await store.record(host.hostID))
     #expect(record.isApproved && record.network == nil)
     #expect(try await store.record(a.fingerprint) == nil)
@@ -1290,4 +1324,63 @@ private func twoDesktopNetwork(_ store: InvitationStore) async throws -> (AnnexT
     #expect(try await store.record(host.hostID) == nil)
     #expect(await credentials.credential(for: host.hostID) == nil)
     #expect(await second.transport(for: host.hostID) == nil)
+}
+
+/// Leaves the network while closing a cancelled pending pairing's connection, and approves
+/// another, already confirmed pending pairing during that wait.
+private func leaveNetworkWhileApproving(heldIsB: Bool) async throws {
+    let a = try await member(desktopA.get(), isSelf: true)
+    let b = try await member(desktopB.get(), isSelf: true)
+    let c = try await member(desktopC.get(), isSelf: true)
+    let ios = [a.fingerprint: try await NetworkIO(desktopA.get()), b.fingerprint: try await NetworkIO(desktopB.get()),
+               c.fingerprint: try await NetworkIO(desktopC.get())]
+    let credentials = MemoryAnnexCredentialStore()
+    let registry = AnnexTransportRegistry(credentials: credentials, pairings: InvitationStore(), pairingIO: { host, _ in ios[host.hostID]! })
+    try await registry.pair(host: a.trustedHost(), pin: invitationPIN(), alias: "Sample phone", clientIdentity: phoneIdentity.get(), persistence: .persistent)
+    let (held, other) = heldIsB ? (b, c) : (c, b)
+    let heldHost = try held.trustedHost(), otherHost = try other.trustedHost()
+    let socket = HeldSocket()
+    await ios[held.fingerprint]!.acceptConnection(on: socket)
+    let revocable = decision(heldHost)
+    let waiting = try await registry.pair(host: heldHost, pin: invitationPIN(), alias: "Sample phone", persistence: .persistent, confirmation: revocable)
+    try await credentials.save(AnnexCredential(bearerToken: "test-only"), for: heldHost.hostID)
+    try await waiting.transport.connect()
+    await socket.receiving.wait()
+    let confirmed = decision(otherHost)
+    try await registry.pair(host: otherHost, pin: invitationPIN(), alias: "Sample phone", persistence: .persistent, confirmation: confirmed)
+    try confirmed.complete(otherHost)
+    let leaving = Task { try await registry.networkPeerNotPaired(hostID: a.fingerprint) }
+    await socket.closing.wait()
+    _ = try await registry.approveInvitationPairing(hostID: otherHost.hostID, confirmation: confirmed)
+    await socket.release.release()
+    try await leaving.value
+    // The approved decision was used once; nothing is left to approve again.
+    await #expect(throws: AnnexTransportError.trustRequired) {
+        try await registry.approveInvitationPairing(hostID: otherHost.hostID, confirmation: confirmed)
+    }
+    #expect(throws: AnnexTransportError.trustRequired) { try revocable.complete(heldHost) }
+    await registry.disconnectAll()
+}
+
+@Test(arguments: [true, false])
+func leavingTheNetworkWhileAConfirmedPairingIsApprovedLeavesNothingWaiting(heldIsB: Bool) async throws {
+    // Both orders: the cancelled pairing may be visited before or after the confirmed one.
+    try await leaveNetworkWhileApproving(heldIsB: heldIsB)
+}
+
+@Test func aFailedSaveForAnotherDesktopStillCompletesThePairing() async throws {
+    let store = InvitationStore()
+    let (registry, oldIO, a, b) = try await twoDesktopNetwork(store)
+    let existing = try #require(await registry.all().first { $0.host.hostID == a.fingerprint })
+    let peerBefore = try #require(try await store.record(b.fingerprint))
+    await oldIO.setServerPairing(.init(id: "desktop-repair", joinedAt: networkDate))
+    let repair = decision(existing.host)
+    try await registry.pair(host: existing.host, pin: invitationPIN(), alias: "Sample phone", persistence: .persistent, confirmation: repair)
+    try repair.complete(existing.host)
+    await store.failSaves(for: b.fingerprint)
+    let approved = try await registry.approveInvitationPairing(hostID: a.fingerprint, confirmation: repair)
+    #expect(approved.transportID != existing.transportID)
+    #expect(await registry.all().contains { $0.transportID == approved.transportID })
+    #expect(try await store.record(a.fingerprint)?.invitation?.approved == true)
+    #expect(try await store.record(b.fingerprint)?.network == peerBefore.network)
 }
