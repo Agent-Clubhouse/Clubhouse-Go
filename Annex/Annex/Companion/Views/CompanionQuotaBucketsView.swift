@@ -6,6 +6,8 @@ struct CompanionQuotaBarView: View {
     let now: Date
     var showsProgress = false
     var tint: Color = .accentColor
+    /// Only when `now` is the computer's clock (serverNow): projections expire on that clock.
+    var showsProjections = false
 
     var body: some View {
         let remaining = bar.remainingFill(now: now)
@@ -13,7 +15,8 @@ struct CompanionQuotaBarView: View {
         let paceRemaining = bar.paceRemainingPercent(now: now)
         let paceNote = bar.paceNote(now: now)
         let resets = bar.resetText(now: now)
-        let accessibilityLabelText = [bar.group, bar.label, resets, paceNote].compactMap { $0 }.joined(separator: ", ")
+        let projections = showsProjections ? bar.projectionTexts(now: now) : []
+        let accessibilityLabelText = ([bar.group, bar.label, resets, paceNote].compactMap { $0 } + projections).joined(separator: ", ")
 
         VStack(alignment: .leading, spacing: 4) {
             ViewThatFits(in: .horizontal) {
@@ -66,6 +69,12 @@ struct CompanionQuotaBarView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            ForEach(projections, id: \.self) { line in
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .ignore)
@@ -81,6 +90,7 @@ struct CompanionPlanBarsView: View {
     let now: Date
     var showsProgress = false
     var tint: Color = .accentColor
+    var showsProjections = false
 
     @State private var expandedOthers = false
 
@@ -91,7 +101,7 @@ struct CompanionPlanBarsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(grouped.ungrouped) { bar in
-                CompanionQuotaBarView(bar: bar, now: now, showsProgress: showsProgress, tint: tint)
+                CompanionQuotaBarView(bar: bar, now: now, showsProgress: showsProgress, tint: tint, showsProjections: showsProjections)
             }
             if let limiting = grouped.limiting {
                 groupView(limiting)
@@ -131,7 +141,7 @@ struct CompanionPlanBarsView: View {
                 .foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
             ForEach(group.bars) { bar in
-                CompanionQuotaBarView(bar: bar, now: now, showsProgress: showsProgress, tint: tint)
+                CompanionQuotaBarView(bar: bar, now: now, showsProgress: showsProgress, tint: tint, showsProjections: showsProjections)
             }
         }
     }

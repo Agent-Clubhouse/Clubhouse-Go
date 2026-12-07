@@ -14,8 +14,17 @@ nonisolated struct CompanionQuotaBar: Identifiable, Sendable, Equatable {
     var group: String?
     var windowDuration: TimeInterval?
     var window: CompanionHelperQuota.Window
+    /// The computer's projections for this window (its `quota-pace.ts` window key), in the order it sent them.
+    var projections: [CompanionQuotaProjection] = []
 
     var id: String { key }
+
+    /// One line per current projection, as the computer words them. None when remaining is unknown, and
+    /// none whose newest reading is too old on the computer's clock (`now` must be serverNow).
+    func projectionTexts(now: Date) -> [String] {
+        guard remainingFill(now: now) != nil else { return [] }
+        return projections.filter { $0.isCurrent(now: now) }.map { $0.text(limitName: limitName) }
+    }
 
     func hasReset(now: Date) -> Bool { window.hasReset(now: now) }
     func remainingFill(now: Date) -> Int? { window.remainingFill(now: now) }
@@ -179,8 +188,11 @@ nonisolated extension CompanionHelperQuota {
                     let shared = inGroup.filter { $0.bucket.windowText == bucket.windowText }.count > 1
                     let label = shared ? "\(kind.label), \(bucket.bucketText)" : kind.label
                     let key = "bucket:\(groupName)|\(bucket.windowText)|\(bucket.bucketText)|\(entry.offset)"
+                    // The computer keys a bucket's readings by its own group, window and bucket names.
+                    let projectionKey = "bucket:\(bucket.group ?? "")|\(bucket.window ?? "")|\(bucket.bucket ?? "")"
                     return (entry.offset, CompanionQuotaBar(key: key, label: label, limitName: kind.limitName,
-                                                            group: groupName, windowDuration: kind.windowDuration, window: bucket.reading))
+                                                            group: groupName, windowDuration: kind.windowDuration, window: bucket.reading,
+                                                            projections: projections[projectionKey] ?? []))
                 }
                 return mapped.sorted { lhs, rhs in
                     let lDur = lhs.bar.windowDuration ?? 0
@@ -194,14 +206,16 @@ nonisolated extension CompanionHelperQuota {
         var bars: [CompanionQuotaBar] = []
         if let weekly {
             bars.append(.init(key: "weekly", label: "Weekly", limitName: "weekly limit",
-                              windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: weekly))
+                              windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: weekly,
+                              projections: projections["weekly"] ?? []))
         } else if unreadableWindows.contains("weekly") {
             bars.append(.init(key: "weekly", label: "Weekly", limitName: "weekly limit",
                               windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: .init()))
         }
         if let fiveHour {
             bars.append(.init(key: "fiveHour", label: "5-hour", limitName: "5-hour limit",
-                              windowDuration: CompanionQuotaBar.fiveHourWindowSeconds, window: fiveHour))
+                              windowDuration: CompanionQuotaBar.fiveHourWindowSeconds, window: fiveHour,
+                              projections: projections["fiveHour"] ?? []))
         } else if unreadableWindows.contains("fiveHour") {
             bars.append(.init(key: "fiveHour", label: "5-hour", limitName: "5-hour limit",
                               windowDuration: CompanionQuotaBar.fiveHourWindowSeconds, window: .init()))
@@ -209,7 +223,8 @@ nonisolated extension CompanionHelperQuota {
         for model in modelWindows {
             let cap = model.name.isEmpty ? model.name : model.name.prefix(1).uppercased() + model.name.dropFirst()
             bars.append(.init(key: "model:\(model.name)", label: "Weekly, \(cap)", limitName: "\(cap) weekly limit",
-                              windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: model.window))
+                              windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: model.window,
+                              projections: projections["model:\(model.name)"] ?? []))
         }
         for (index, other) in otherWindows.enumerated() {
             bars.append(.init(key: "other:\(index)", label: "Other limit", limitName: "limit",

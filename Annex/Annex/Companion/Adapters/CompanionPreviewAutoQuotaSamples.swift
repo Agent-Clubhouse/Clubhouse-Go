@@ -22,6 +22,11 @@ extension CompanionPreviewService {
         }
         page.serverTime = Date(timeIntervalSince1970: 1800000000)
         page.providers["claude-code"] = .init(autoEligible: true, models: [], cells: [:], quota: .init(json: previewRoutingJSON(modelWindowJSON)))
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--companion-preview-quota-projections") {
+            page.providers["claude-code"]?.quota?.projections = CompanionQuotaProjection.map(json: previewRoutingJSON(projectionsJSON))
+        }
+        #endif
         page.providers["codex-cli"]?.quota = .init(json: previewRoutingJSON(staleQuotaJSON))
         page.providers["copilot-cli"]?.autoCandidate = true
         page.providers["copilot-cli"]?.quota = .init(state: "unknown", unknownReason: "not_supported")
@@ -250,6 +255,21 @@ extension CompanionPreviewService {
         "resetsAt": "2027-01-18T08:00:00.000Z",
         "usedPercent": 41
       }
+    }
+    """#
+    /// Clubhouse #5044 `projections`, newest readings 10 minutes before `serverTime` (2027-01-15T08:00Z).
+    /// Fable's 24h entry is 45 minutes old, so it must not show; the unknown outcome must be dropped.
+    private static let projectionsJSON = #"""
+    {
+      "weekly": [
+        { "lookback": "2h", "newestAt": 1799999400000, "outcome": "runs_out", "earlyMs": 172800000 },
+        { "lookback": "24h", "newestAt": 1799999400000, "outcome": "left", "leftPercent": 12 },
+        { "lookback": "2h", "newestAt": 1799999400000, "outcome": "surplus", "extraMs": 1 }
+      ],
+      "model:Fable": [
+        { "lookback": "2h", "newestAt": 1799999400000, "outcome": "runs_out", "earlyMs": 120000 },
+        { "lookback": "24h", "newestAt": 1799997300000, "outcome": "left", "leftPercent": 3 }
+      ]
     }
     """#
     private static let staleQuotaJSON = #"""

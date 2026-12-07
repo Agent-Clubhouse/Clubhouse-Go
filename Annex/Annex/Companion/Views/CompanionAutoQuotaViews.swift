@@ -47,7 +47,9 @@ struct CompanionQuotaView: View {
                     .foregroundStyle(.secondary)
             }
             if !grouped.isEmpty {
-                CompanionPlanBarsView(grouped: grouped, now: now, showsProgress: showsProgress, tint: warningColor ?? .accentColor)
+                // Projections need the computer's clock: never for saved or undated readings.
+                CompanionPlanBarsView(grouped: grouped, now: now, showsProgress: showsProgress, tint: warningColor ?? .accentColor,
+                                      showsProjections: serverTime != nil && receivedAt != nil)
             } else if quota.state == "known" {
                 Text("unknown")
                     .font(.subheadline)
