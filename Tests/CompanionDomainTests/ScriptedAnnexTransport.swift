@@ -344,25 +344,21 @@ struct AnnexReadRouteRecord: Sendable, Equatable {
     func refreshCatalog(allowingFailure: Bool = false, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let events = service.events()
         await transport.emit(.resyncRequired(.reconnected))
-        let watcher = Task { @MainActor () -> CompanionHost? in
-            var synchronizing = false
-            for await event in events {
-                guard case .hosts(let hosts) = event, let host = hosts.first(where: { $0.id == Self.hostID }) else { continue }
-                if host.connection == .synchronizing { synchronizing = true }
-                else if synchronizing {
-                    if host.connection == .connected { return host }
-                    if allowingFailure, case .failed = host.connection { return host }
-                }
+        var synchronizing = false
+        var refreshed: CompanionHost?
+        for await event in events {
+            guard case .hosts(let hosts) = event, let host = hosts.first(where: { $0.id == Self.hostID }) else { continue }
+            if host.connection == .synchronizing { synchronizing = true }
+            else if synchronizing {
+                if host.connection == .connected { refreshed = host; break }
+                if allowingFailure, case .failed = host.connection { refreshed = host; break }
             }
-            return nil
         }
-        let timeout = Task { try await Task.sleep(for: .seconds(5)); watcher.cancel() }
-        let refreshed = await watcher.value
-        timeout.cancel()
         guard let refreshed else {
             Issue.record("Timed out waiting for the catalog refresh", sourceLocation: sourceLocation)
             throw AnnexTransportError.disconnected
         }
+        if host != refreshed { await Task.yield() }
         try await waitUntil({ host == refreshed }, sourceLocation: sourceLocation)
     }
 

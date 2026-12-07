@@ -319,12 +319,16 @@ actor CompatIO: AnnexIO {
     func wait(_ label: String, steps: Int = maxSteps, _ condition: () async -> Bool) async throws -> Int {
         for step in 0..<steps {
             if await condition() { return step }
-            try await Task.sleep(for: .milliseconds(1))
+            if step < 30 { await Task.yield() } else { try await Task.sleep(for: .milliseconds(1)) }
         }
         throw CompatError.timeout(label)
     }
     /// Lets queued work run without moving the manual clock.
-    func settle(_ steps: Int = 60) async { for _ in 0..<steps { try? await Task.sleep(for: .milliseconds(1)) } }
+    func settle(_ steps: Int = 60) async {
+        for _ in 0..<min(steps, 16) { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(5))
+        for _ in 0..<4 { await Task.yield() }
+    }
     func advance(_ seconds: Double) async {
         manual.advance(by: .milliseconds(Int(seconds * 1000)))
         await settle(5)
