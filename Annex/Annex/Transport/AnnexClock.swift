@@ -2,7 +2,9 @@ import Foundation
 
 /// Wall time, monotonic deadlines and waiting for the transport and the companion store. `.live` is the system clock;
 /// tests inject `AnnexManualClock` so timeouts and retry waits run without real sleeps.
-public struct AnnexClock: Sendable {
+/// Explicitly `nonisolated` so targets compiled with default MainActor isolation never synthesize a
+/// MainActor-isolated struct thunk around `sleep` (which miscompiles 128-bit `Duration` arguments in Swift 6.2.0).
+public nonisolated struct AnnexClock: Sendable {
     public let now: @Sendable () -> Date
     public let sleep: @Sendable (Duration) async throws -> Void
     public let monotonicNow: @Sendable () -> TimeInterval
@@ -15,7 +17,7 @@ public struct AnnexClock: Sendable {
 
 /// A clock that only moves when `advance(by:)` is called. Sleepers wake in deadline order once time
 /// passes their deadline; a cancelled sleeper throws `CancellationError` like `Task.sleep`.
-public final class AnnexManualClock: @unchecked Sendable {
+public nonisolated final class AnnexManualClock: @unchecked Sendable {
     // ARC-only teardown; reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     private struct Sleeper { let deadline: Duration; let continuation: CheckedContinuation<Void, Error> }

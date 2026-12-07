@@ -1601,14 +1601,8 @@ import Observation
         providerV2Flows[target]?.blocksMutations == true
     }
     func helperRouting(hostID: String, projectID: String? = nil, agentID: String? = nil) async throws -> CompanionHelperRouting {
-        guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else { throw CompanionServiceError.unavailable("Connect to the computer to read helper presets.") }
+        guard hosts.first(where: { $0.id == hostID })?.connection.canOperate == true else { throw CompanionServiceError.unavailable("Connect to the computer to read plan limits.") }
         return try await service.helperRouting(hostID: hostID, projectID: projectID, agentID: agentID)
-    }
-    func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String) async throws -> CompanionHelperRouting {
-        guard let host = hosts.first(where: { $0.id == hostID }), host.connection.canOperate, host.canEditHelperPresets else {
-            throw CompanionServiceError.unavailable("Connect to a computer that offers helper preset changes.")
-        }
-        return try await service.updateHelperRouting(update, hostID: hostID, clientCommandID: UUID().uuidString)
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         guard canEditSettings(target) else { throw CompanionServiceError.unavailable("Update Clubhouse on your computer to change agent settings from your device.") }

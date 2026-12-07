@@ -654,7 +654,6 @@
         "properties": {
           "continuation": "AsyncStream < CompanionEvent > . Continuation ?",
           "appUpdateInitialState": "AnnexAppUpdate . State ?",
-          "editedHelperPresets": "CompanionHelperRouting ?",
           "pinnedDecisionStep": "Int ?",
           "sentHosts": "[ CompanionHost ]",
           "showsAppUpdate": "Bool",
@@ -892,7 +891,6 @@
           "readID": "UUID",
           "receivedAt": "ContinuousClock . Instant",
           "refreshID": "UUID",
-          "saving": "Bool",
           "settings": "CompanionHelperRouting ?"
         },
         "storageMacros": [
