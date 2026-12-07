@@ -52,6 +52,37 @@ import SwiftUI
         try await sleeper.value
     }
 
+    /// #1019: a MainActor caller must resume on the main thread after `AnnexClock.sleep`, and the clock must
+    /// receive the exact Duration. A calling-convention mismatch between the field type and the stored closure
+    /// once broke both, and Dispatcher admission and warm-up then touched UIKit off the main thread.
+    func testClockSleepReturnsMainActorCallersToTheMainThreadWithTheirExactDuration() async throws {
+        let manual = ClubhouseGo.AnnexManualClock()
+        let clock = manual.clock
+        let woke = expectation(description: "A 100ms manual sleep woke once the clock reached 100ms")
+        let sleeper = Task { @MainActor () -> Bool in
+            try await clock.sleep(.milliseconds(100))
+            woke.fulfill()
+            return Self.onMainThread()
+        }
+        await waitForSleepers(on: manual)
+        manual.advance(by: .milliseconds(99))
+        XCTAssertEqual(manual.sleeperCount, 1, "A 100ms sleep must not wake after 99ms")
+        manual.advance(by: .milliseconds(1))
+        await fulfillment(of: [woke], timeout: 5)
+        sleeper.cancel()
+        let manualOnMain = try? await sleeper.value
+        XCTAssertEqual(manualOnMain, true, "The manual clock must return a MainActor caller to the main thread")
+
+        let live = Task { @MainActor () -> Bool in
+            try await ClubhouseGo.AnnexClock.live.sleep(.milliseconds(10))
+            return Self.onMainThread()
+        }
+        let liveOnMain = try await live.value
+        XCTAssertTrue(liveOnMain, "The live clock must return a MainActor caller to the main thread")
+    }
+
+    private nonisolated static func onMainThread() -> Bool { Thread.isMainThread }
+
     func testFirstPresentationWaitsForAnAttachedContainerWithoutAnotherUpdate() async throws {
         let clock = ClubhouseGo.AnnexManualClock()
         let owner = CompanionDispatcherPresentationOwner(clock: clock.clock)
