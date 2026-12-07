@@ -323,10 +323,11 @@ import XCTest
             XCTAssertLessThanOrEqual(pixelAligned(circle.maxY), pixelAligned(card.maxY - bottomInset),
                                      "The circle clears the card bottom by \(bottomInset)pt")
         }
-        let leading = options.frame.minX - card.minX
+        let leadingControl = app.buttons["companion-attach"].exists ? app.buttons["companion-attach"] : options
+        let leading = leadingControl.frame.minX - card.minX
         let trailing = card.maxX - send.frame.maxX
-        XCTAssertGreaterThanOrEqual(leading, 6, "Options is inset from the composer card")
-        XCTAssertEqual(leading, trailing, accuracy: 1, "Options and Send mirror each other's inset")
+        XCTAssertGreaterThanOrEqual(leading, 6, "Leading action is inset from the composer card")
+        XCTAssertEqual(leading, trailing, accuracy: 1, "Leading action and Send mirror each other's inset")
         capture(app, "circle \(state)")
         waitAndTap(options, until: app.buttons["companion-permissions-menu"], attempts: 1)
         XCTAssertTrue(app.buttons["companion-model-menu"].exists)
@@ -355,9 +356,11 @@ import XCTest
     }
 
     func testIdleControlsStayCollapsedBeforeAndAfterTyping() throws {
-        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch", "--companion-preview-context-window"], attempts: 1)
+        let app = launchApp(["--companion-preview", "--companion-preview-context-window"], attempts: 1)
+        let river = element(app, "agent-preview-studio-river")
+        XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app))
         let composer = element(app, "companion-composer")
-        XCTAssertTrue(composer.waitForExistence(timeout: 15))
+        waitAndTap(river, until: composer, attempts: 1)
         XCTAssertTrue(app.buttons["companion-level-menu"].label.contains("Chat controls"))
         try assertRow(app, working: false, state: "idle empty unfocused")
         waitAndTap(app.buttons["companion-level-menu"], until: app.buttons["companion-permissions-menu"], attempts: 1)

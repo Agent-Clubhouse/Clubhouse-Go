@@ -489,10 +489,19 @@ private struct CompanionFloatingSurface<S: Shape>: ViewModifier {
     let interactive: Bool
     @Environment(\.companionPalette) private var palette
     func body(content: Content) -> some View {
-        content
-            .background { shape.fill(.clear) }
-            .contentShape(shape)
-            .glassEffect(CompanionFloatingGlass.recipe(palette: palette, interactive: interactive), in: shape)
-            .environment(\.colorScheme, palette.isDark ? .dark : .light)
+        // Apply contentShape only to interactive floating buttons so container cards
+        // don't widen a single child button's AX frame over empty Spacer() space or
+        // interfere with grant-request scroll viewports (Refs #969).
+        if interactive {
+            content
+                .background { shape.fill(.clear) }
+                .contentShape(shape)
+                .glassEffect(CompanionFloatingGlass.recipe(palette: palette, interactive: true), in: shape)
+                .environment(\.colorScheme, palette.isDark ? .dark : .light)
+        } else {
+            content
+                .glassEffect(CompanionFloatingGlass.recipe(palette: palette, interactive: false), in: shape)
+                .environment(\.colorScheme, palette.isDark ? .dark : .light)
+        }
     }
 }
