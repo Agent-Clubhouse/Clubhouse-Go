@@ -107,6 +107,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
                 // reschedule idle work as reports arrive. No owner is held across the sleep.
                 do {
                     while clock.monotonicNow() - quietSince < 1.8 {
+                        guard !Task.isCancelled else { return }
                         guard self?.isQuietForWarmup == true else { self?.warmup = nil; return }
                         try await clock.sleep(.milliseconds(100))
                     }
