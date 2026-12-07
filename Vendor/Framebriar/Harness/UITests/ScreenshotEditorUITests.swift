@@ -8,7 +8,8 @@ final class ScreenshotEditorUITests: XCTestCase {
     override func setUp() { continueAfterFailure = false; XCUIDevice.shared.orientation = .portrait }
     override func tearDown() { XCUIDevice.shared.orientation = .portrait }
 
-    private func openComposer(_ arguments: String...) {
+    private func openComposer(_ arguments: String...) { openComposer(arguments) }
+    private func openComposer(_ arguments: [String]) {
         app = XCUIApplication(); app.launchArguments = ["--callback", "--model-off"] + arguments; app.launch()
         XCTAssertTrue(app.buttons["open-sheet"].waitForExistence(timeout: 15))
         Thread.sleep(forTimeInterval: 0.5)
@@ -64,36 +65,119 @@ final class ScreenshotEditorUITests: XCTestCase {
     private func label(_ id: String) -> String { app.staticTexts[id].label }
 
     /// Uses generated pixels directly, never a shake or screen capture from another app.
-    func testUndoContrastWithBlackHostTint() {
+    func testBarActionContrastWithBlackHostTint() {
         for dark in [false, true] {
             for increased in [false, true] {
+                let appearance = ["--editor-black-tint", dark ? "--editor-dark" : "--editor-light"] + (increased ? ["--editor-high-contrast"] : [])
                 app = XCUIApplication()
-                app.launchArguments = ["--callback", "--no-capture", "--editor-black-tint"]
-                    + (dark ? ["--editor-dark"] : ["--editor-light"])
-                    + (increased ? ["--editor-high-contrast"] : [])
+                app.launchArguments = ["--callback", "--no-capture"] + appearance
                 app.launch()
                 XCTAssertTrue(app.buttons["open-editor"].waitForExistence(timeout: 15))
                 app.buttons["open-editor"].tap()
                 XCTAssertTrue(canvas.waitForExistence(timeout: 5))
                 let mode = "\(dark ? "dark" : "light")-\(increased ? "increased" : "standard")"
+                let cancel = app.buttons["framebriar-editor-cancel"], done = app.buttons["framebriar-editor-done"]
                 XCTAssertFalse(undo.isEnabled)
-                attachUndo(mode + "-disabled")
+                Thread.sleep(forTimeInterval: 1)
+                attach("Black-\(mode)-disabled")
+                XCTAssertGreaterThanOrEqual(Pixels(app).contrast(in: undo.frame), 3, "\(mode): disabled Undo is readable")
                 choose("Pen")
                 drag(from: CGVector(dx: 0.2, dy: 0.2), to: CGVector(dx: 0.8, dy: 0.3))
                 marks("1 mark")
                 XCTAssertTrue(undo.isEnabled && undo.isHittable)
-                attachUndo(mode + "-enabled")
+                Thread.sleep(forTimeInterval: 1)
+                attach("Black-\(mode)-enabled")
+                let editor = Pixels(app)
+                for element in [cancel, undo, done] {
+                    XCTAssertGreaterThanOrEqual(editor.contrast(in: element.frame), 4.5, "\(mode): \(element.label) is readable")
+                }
                 undo.tap()
                 marks("0 marks")
                 XCTAssertFalse(undo.isEnabled)
-                app.buttons["framebriar-editor-cancel"].tap()
+                cancel.tap()
+
+                openComposer(["--tall-image"] + appearance)
+                Thread.sleep(forTimeInterval: 1)
+                attach("Black-\(mode)-composer")
+                let composer = Pixels(app)
+                for element in [app.navigationBars["Send feedback"].buttons["Cancel"], app.buttons["framebriar-send"]] {
+                    XCTAssertGreaterThanOrEqual(composer.contrast(in: element.frame), 4.5, "\(mode): composer \(element.label) is readable")
+                }
             }
         }
     }
 
-    private func attachUndo(_ name: String) {
+    /// Cancel, Undo, Done and the composer's Cancel and Send look alike in the rendered pixels: same surface,
+    /// text color, size, weight and target. Under the default tint and under a themed host.
+    func testUndoCancelDoneAndSendMatch() {
+        continueAfterFailure = true
+        var runs: [(String, [String])] = []
+        for dark in [false, true] {
+            let appearance = [dark ? "--editor-dark" : "--editor-light"], name = dark ? "dark" : "light"
+            runs += [(name + "-standard", appearance), (name + "-increased", appearance + ["--editor-high-contrast"]),
+                     (name + "-themed", appearance + ["--host-theme"])]
+        }
+        for (mode, appearance) in runs {
+            app = XCUIApplication()
+            app.launchArguments = ["--callback", "--no-capture"] + appearance
+            app.launch()
+            XCTAssertTrue(app.buttons["open-editor"].waitForExistence(timeout: 15))
+            app.buttons["open-editor"].tap()
+            XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 1)
+            XCTAssertFalse(undo.isEnabled)
+            attach("Bars-\(mode)-editor-disabled")
+            let disabled = Pixels(app).contrast(in: undo.frame)
+
+            choose("Pen")
+            drag(from: CGVector(dx: 0.2, dy: 0.2), to: CGVector(dx: 0.8, dy: 0.3))
+            marks("1 mark")
+            Thread.sleep(forTimeInterval: 1)
+            attach("Bars-\(mode)-editor-enabled")
+            let editor = Pixels(app)
+            let cancel = editor.action(app.buttons["framebriar-editor-cancel"].frame)
+            let peers = [("Undo", editor.action(undo.frame)), ("Done", editor.action(app.buttons["framebriar-editor-done"].frame))]
+            for (name, peer) in peers {
+                expectSameText(peer, cancel, "\(mode): \(name) and Cancel")
+                XCTAssertEqual(peer.surface, cancel.surface, accuracy: 0.03, "\(mode): \(name)'s surface matches Cancel's")
+                XCTAssertEqual(peer.height, cancel.height, accuracy: 1, "\(mode): \(name)'s target height")
+            }
+            XCTAssertGreaterThanOrEqual(disabled, 3, "\(mode): disabled Undo is readable")
+            XCTAssertLessThan(disabled, peers[0].1.contrast * 0.6, "\(mode): disabled still looks disabled")
+
+            openComposer(["--tall-image"] + appearance)
+            Thread.sleep(forTimeInterval: 1)
+            attach("Bars-\(mode)-composer")
+            XCTAssertTrue(app.buttons["framebriar-send"].isEnabled)
+            let composer = Pixels(app)
+            let send = composer.action(app.buttons["framebriar-send"].frame)
+            let back = composer.action(app.navigationBars["Send feedback"].buttons["Cancel"].frame)
+            expectSameText(send, back, "\(mode): Send and the composer's Cancel")
+            XCTAssertEqual(send.surface, back.surface, accuracy: 0.03, "\(mode): Send's surface")
+            expectSameText(send, cancel, "\(mode): Send and the editor's actions")
+
+            // With nothing to send, Send is dimmed like Undo with nothing to undo.
+            openComposer(["--no-capture"] + appearance)
+            Thread.sleep(forTimeInterval: 1)
+            attach("Bars-\(mode)-composer-disabled")
+            XCTAssertFalse(app.buttons["framebriar-send"].isEnabled)
+            let unsendable = Pixels(app).action(app.buttons["framebriar-send"].frame)
+            XCTAssertGreaterThanOrEqual(unsendable.contrast, 3, "\(mode): disabled Send is readable")
+            XCTAssertLessThan(unsendable.contrast, send.contrast * 0.6, "\(mode): disabled Send looks disabled")
+        }
+    }
+
+    private func expectSameText(_ a: Pixels.Action, _ b: Pixels.Action, _ what: String) {
+        XCTAssertGreaterThanOrEqual(min(a.contrast, b.contrast), 4.5, "\(what) are readable")
+        XCTAssertEqual(a.ink, b.ink, accuracy: 0.05, "\(what): text color")
+        XCTAssertEqual(a.color, b.color, accuracy: 20, "\(what): hue")
+        XCTAssertEqual(a.textHeight, b.textHeight, accuracy: 3, "\(what): text size")
+        XCTAssertEqual(a.stroke, b.stroke, accuracy: 0.6, "\(what): weight")
+    }
+
+    private func attach(_ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Undo-" + name
+        attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
     }
@@ -494,5 +578,80 @@ final class ScreenshotEditorUITests: XCTestCase {
         XCTAssertTrue(attachment.waitForExistence(timeout: 5))
         send()
         XCTAssertGreaterThan(Int(label("delivered-black")) ?? 0, (Int(label("capture-black")) ?? 0) + 10_000)
+    }
+}
+
+/// A portrait screenshot's pixels, to judge what's drawn rather than which colors the source names.
+private struct Pixels {
+    /// How one bar button is drawn.
+    struct Action {
+        var surface = 0.0, ink = 0.0, contrast = 0.0, stroke = 0.0, textHeight = 0.0, color = 0.0, height = 0.0
+    }
+    private let width: Int, height: Int, scale: CGFloat
+    private var bytes: [UInt8]
+
+    init(_ app: XCUIApplication) {
+        let image = app.screenshot().image.cgImage!
+        width = image.width; height = image.height
+        scale = CGFloat(image.width) / app.frame.width
+        bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let (w, h) = (width, height)
+        bytes.withUnsafeMutableBytes { raw in
+            CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+                .draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+    }
+
+    /// Rows of byte offsets in the middle of `frame`, inset past a button's glass edge.
+    private func rows(_ frame: CGRect) -> [[Int]] {
+        let inner = frame.insetBy(dx: min(6, frame.width / 8), dy: frame.height / 5)
+        return (max(0, Int(inner.minY * scale))..<min(height, Int(inner.maxY * scale))).map { y in
+            (max(0, Int(inner.minX * scale))..<min(width, Int(inner.maxX * scale))).map { (y * width + $0) * 4 }
+        }
+    }
+    private func luminance(_ i: Int) -> Double {
+        func linear(_ byte: UInt8) -> Double { let c = Double(byte) / 255; return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(bytes[i]) + 0.7152 * linear(bytes[i + 1]) + 0.0722 * linear(bytes[i + 2])
+    }
+
+    private func saturation(_ i: Int) -> Int {
+        let channels = [bytes[i], bytes[i + 1], bytes[i + 2]].map { Int($0) }
+        return channels.max()! - channels.min()!
+    }
+
+    func contrast(in frame: CGRect) -> Double { action(frame).contrast }
+
+    /// The surface is the median, as text covers well under half of a button. The ink is the farthest from it,
+    /// by the 99th percentile to skip stray antialiasing. Stroke is twice the ink's area over its perimeter, which
+    /// is about a stem's width whatever the letters: semibold comes out some 1.4 pixels over regular.
+    func action(_ frame: CGRect) -> Action {
+        let offsets = rows(frame), values = offsets.map { $0.map(luminance) }
+        let all = values.flatMap { $0 }.sorted()
+        var result = Action()
+        result.surface = all[all.count / 2]
+        func ratio(_ other: Double) -> Double { (max(result.surface, other) + 0.05) / (min(result.surface, other) + 0.05) }
+        let low = all[all.count / 100], high = all[all.count * 99 / 100]
+        result.ink = ratio(low) > ratio(high) ? low : high
+        result.contrast = ratio(result.ink)
+        result.height = frame.height
+        // Halfway as perceived (sRGB), so light and dark text thicken alike.
+        func gamma(_ l: Double) -> Double { pow(l, 1 / 2.2) }
+        let surface = gamma(result.surface), half = (gamma(result.ink) - surface) / 2
+        let ink: [[Double]] = values.map { $0.map { max(0, min(1, (gamma($0) - surface) / (half * 2))) } }
+        var area = 0.0, edge = 0.0, inked: [Int] = []
+        for (y, line) in ink.enumerated() {
+            for (x, value) in line.enumerated() {
+                area += value
+                if x > 0 { edge += abs(value - line[x - 1]) }
+                if y > 0 { edge += abs(value - ink[y - 1][x]) }
+            }
+            if line.contains(where: { $0 >= 0.5 }) { inked.append(y) }
+        }
+        result.stroke = edge > 0 ? 2 * area / edge : 0
+        result.textHeight = inked.isEmpty ? 0 : Double(inked.last! - inked.first! + 1)
+        let colors: [Int] = offsets.flatMap { $0 }.map { saturation($0) }.sorted()
+        result.color = Double(colors[colors.count * 99 / 100])
+        return result
     }
 }

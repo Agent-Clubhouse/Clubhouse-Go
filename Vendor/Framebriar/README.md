@@ -6,12 +6,20 @@ This adapter follows the existing service and the optional incident v1 contract 
 
 ## Add the package
 
-In Xcode, add this `adapters/swift` directory as a local Swift Package and link `Framebriar`; link `FramebriarUI` only if using its views. For an app in a separate repository, vendor this directory with its manifest, Sources, Tests and README, and record the source commit. A Git remote package URL requires a manifest at the repository root; this monorepo subdirectory is not a remotely published package. Do not publish a new package or tag as part of integration.
+In Xcode, add this `adapters/swift` directory as a local Swift Package and link `Framebriar`; link `FramebriarUI` only if using its views. For an app in a separate repository, vendor this directory with its manifest, Sources, Tests, README and LICENSE, and record the source commit. A Git remote package URL requires a manifest at the repository root; this monorepo subdirectory is not a remotely published package. Do not publish a new package or tag as part of integration.
 
-## Source update: screenshot editor Undo
+## Source update: feedback bar actions
 
-Undo now pairs semantic label and background colors instead of inheriting the host tint,
-including in dark mode and Increase Contrast. Its action and disabled conditions are unchanged.
+Cancel, Undo and Done in the screenshot editor, and Cancel, Send and Done in the composer, are now
+drawn alike: plain system bar buttons in the system's label color, with the same size and weight, and
+the same dimming when disabled. Undo moved from the middle of the bar to beside Done. The editor's
+dark canvas background no longer extends under its navigation bar, where it hid the actions in light
+mode. What each action does, and when it's enabled, is unchanged.
+
+**If your app is themed:** these bar buttons no longer take your tint or foreground style. A black
+tint or a themed text color could make them unreadable or unlike each other. Nothing else in the SDK's
+screens changed color.
+
 Adopt this source fix by vendoring the entire adapter at the reviewed immutable commit and
 verifying file hashes; there is no remote SPM package, tag, API deployment or runtime dependency update.
 
@@ -435,7 +443,7 @@ telemetry.recordError(class: "decode_failed", error)  // type name only, never t
 5. **Errors:** `recordError(class:)` with `AnnexDiagnosticFailure` raw values.
 6. **Settings copy:** the SDK `EnrollmentView` shows the required disclosure when `telemetry` is set. If the app has its own enrollment text, add "Connecting also shares performance and diagnostic data with the developer."
 7. **Report diagnostics:** keep the default `.off` while the service's gate for `report.diagnostics` is closed, so the field stays off the wire. Pass `reportDiagnostics: .on` only after the gate opens. Reports already queued keep the bytes they were saved with.
-8. **Owner side (not code):** the registry entry must not have telemetry off (`admin games set clubhouse-annex --telemetry on` if it does), with Mason's go-ahead. Until then the gateway answers 403, and the emitter stops quietly until the next enrollment.
+8. **Owner side (not code):** the registry entry must not have telemetry off (`admin games set clubhouse-annex --telemetry on` if it does), with operator go-ahead. Until then the gateway answers 403, and the emitter stops quietly until the next enrollment.
 
 ### Privacy manifest (PrivacyInfo.xcprivacy)
 
@@ -449,3 +457,7 @@ For each one:
 - **Tracking:** `NSPrivacyCollectedDataTypeTracking = false`.
 
 The SDK itself uses no required-reason APIs. The App Store privacy label should match.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

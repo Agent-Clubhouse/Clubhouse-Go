@@ -2,42 +2,40 @@ import XCTest
 import UIKit
 import Vision
 
-/// Go's real SDK editor, synthetic image, no live service. Sample only OCR-identified Undo text.
+/// Go's real SDK composer and editor, synthetic image, no live service. Undo must be drawn like Cancel, Done and
+/// Send, enabled and disabled, judged from the rendered glyphs of each OCR-identified word.
+///
+/// Increase Contrast is the simulator's setting, which XCTest can't change. To cover it, run these tests after
+/// `xcrun simctl ui <udid> increase_contrast enabled`; the log and attachment names record which one ran.
 @MainActor final class FramebriarUndoContrastUITests: ReliableUITestCase {
-    private var previousAppearance = XCUIDevice.Appearance.unspecified
-    override func setUp() { super.setUp(); previousAppearance = XCUIDevice.shared.appearance }
-    override func tearDown() { XCUIDevice.shared.appearance = previousAppearance; super.tearDown() }
-    func testUndoIsLegibleInLightAppearance() throws { try check(dark: false) }
-    func testUndoIsLegibleInDarkAppearance() throws { try check(dark: true) }
+    private var mode = ""
+    func testBarActionsMatchInLightAppearance() throws { try check(dark: false) }
+    func testBarActionsMatchInDarkAppearance() throws { try check(dark: true) }
+
     private func check(dark: Bool) throws {
-        XCUIDevice.shared.appearance = dark ? .dark : .light
-        let app = launchApp(["--framebriar-shake-ui-testing", "--framebriar-wire-ui-testing", "--framebriar-wire-image"], attempts: 1)
+        mode = "\(dark ? "dark" : "light")-\(UIAccessibility.isDarkerSystemColorsEnabled ? "increased" : "standard")"
+        let app = launchApp(["--framebriar-shake-ui-testing", "--framebriar-wire-ui-testing", "--framebriar-wire-image",
+                             dark ? "--framebriar-appearance-dark" : "--framebriar-appearance-light"], attempts: 1)
+        continueAfterFailure = true // Report every mismatch and keep every state's screenshot.
         let menu = app.buttons["fixture-feedback-menu"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10)); menu.tap()
-        let send = app.buttons["Send feedback"]
-        XCTAssertTrue(send.waitForExistence(timeout: 5)); send.tap()
-        XCTAssertTrue(app.navigationBars["Send feedback"].waitForExistence(timeout: 5))
+        let item = app.buttons["Send feedback"]
+        XCTAssertTrue(item.waitForExistence(timeout: 5)); item.tap()
+        let navigation = app.navigationBars["Send feedback"]
+        XCTAssertTrue(navigation.waitForExistence(timeout: 5))
+        let send = app.buttons["framebriar-send"], back = navigation.buttons["Cancel"]
+        XCTAssertTrue(waitFor(send, NSPredicate(format: "enabled == true"), timeout: 10))
+        let composer = try measure([("Send", send), ("Cancel", back)], in: app, dark: dark, state: "composer-enabled")
+
         let attachment = app.descendants(matching: .any)["framebriar-attachment"]
-        for attempt in 0..<16 {
-            var top = app.navigationBars["Send feedback"].frame.maxY
-            for id in ["framebriar-error", "framebriar-send-reason"] where app.staticTexts[id].exists {
-                top = max(top, app.staticTexts[id].frame.maxY)
-            }
-            let included = app.staticTexts["framebriar-included"]
-            let bottom = included.exists ? included.frame.minY : app.windows.firstMatch.frame.maxY
-            if attachment.exists, attachment.frame.midY > top + 10, attachment.frame.midY < bottom - 10 { break }
-            let form = app.collectionViews.element(boundBy: max(0, app.collectionViews.count - 1))
-            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: form.frame.maxX - 12, dy: (top + bottom) / 2))
-            let delta: CGFloat = attachment.exists ? (attachment.frame.midY < top + 10 ? 110 : -110) : (attempt < 8 ? -110 : 110)
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)))
-        }
-        XCTAssertTrue(attachment.waitForExistence(timeout: 5) && attachment.isHittable)
+        reveal(attachment, in: app)
         attachment.tap()
         let canvas = app.descendants(matching: .any)["framebriar-editor-canvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))
         let undo = app.buttons["framebriar-editor-undo"]
+        let cancel = app.buttons["framebriar-editor-cancel"], done = app.buttons["framebriar-editor-done"]
         XCTAssertFalse(undo.isEnabled)
-        try measure(undo, app: app, dark: dark, enabled: false)
+        let idle = try measure([("Undo", undo)], in: app, dark: dark, state: "editor-disabled")
         app.buttons["Pen"].tap()
         let side = min(canvas.frame.width, canvas.frame.height)
         let origin = canvas.coordinate(withNormalizedOffset: .zero)
@@ -46,47 +44,149 @@ import Vision
             thenDragTo: origin.withOffset(CGVector(dx: x + side * 0.8, dy: y + side * 0.3)))
         XCTAssertTrue(waitFor(canvas, NSPredicate(format: "value BEGINSWITH %@", "1 mark"), timeout: 5))
         XCTAssertTrue(undo.isEnabled && undo.isHittable)
-        try measure(undo, app: app, dark: dark, enabled: true)
+        let editor = try measure([("Undo", undo), ("Cancel", cancel), ("Done", done)], in: app, dark: dark, state: "editor-enabled")
         undo.tap()
         XCTAssertTrue(waitFor(canvas, NSPredicate(format: "value BEGINSWITH %@", "0 marks"), timeout: 5))
         XCTAssertFalse(undo.isEnabled)
-        app.buttons["framebriar-editor-cancel"].tap(); app.buttons["Cancel"].tap()
+        cancel.tap()
+
+        // With the screenshot left out and no note there is nothing to send, so Send is disabled.
+        XCTAssertTrue(navigation.waitForExistence(timeout: 5))
+        let screenshot = app.switches["framebriar-screenshot-switch"]
+        reveal(screenshot, in: app)
+        if screenshot.switches.firstMatch.exists { screenshot.switches.firstMatch.tap() }
+        else { screenshot.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        XCTAssertTrue(waitFor(send, NSPredicate(format: "enabled == false"), timeout: 5))
+        let empty = try measure([("Send", send)], in: app, dark: dark, state: "composer-disabled")
+        back.tap()
+
+        let undoOn = try XCTUnwrap(editor["Undo"]), undoOff = try XCTUnwrap(idle["Undo"])
+        let sendOn = try XCTUnwrap(composer["Send"]), sendOff = try XCTUnwrap(empty["Send"])
+        let editorCancel = try XCTUnwrap(editor["Cancel"]), composerCancel = try XCTUnwrap(composer["Cancel"])
+        for (name, peer) in [("Undo", undoOn), ("Done", try XCTUnwrap(editor["Done"]))] {
+            expectSame(peer, editorCancel, "\(name) and Cancel")
+            XCTAssertEqual(peer.surface, editorCancel.surface, accuracy: 0.03, "\(mode): \(name) and Cancel surface")
+            XCTAssertEqual(peer.targetHeight, editorCancel.targetHeight, accuracy: 1, "\(mode): \(name) and Cancel target height")
+        }
+        expectSame(sendOn, composerCancel, "Send and the composer's Cancel")
+        XCTAssertEqual(sendOn.surface, composerCancel.surface, accuracy: 0.03, "\(mode): Send and Cancel surface")
+        expectSame(undoOn, sendOn, "Undo and Send")
+
+        expectSame(undoOff, sendOff, "disabled Undo and disabled Send", minimumContrast: 3)
+        for (name, off, on) in [("Undo", undoOff, undoOn), ("Send", sendOff, sendOn)] {
+            XCTAssertLessThan(off.contrast, on.contrast * 0.6, "\(mode): disabled \(name) looks disabled")
+            XCTAssertEqual(off.textHeight, on.textHeight, accuracy: 3, "\(mode): disabled \(name) keeps its size")
+            XCTAssertEqual(off.stroke, on.stroke, accuracy: 0.6, "\(mode): disabled \(name) keeps its weight")
+        }
     }
-    private func measure(_ undo: XCUIElement, app: XCUIApplication, dark: Bool, enabled: Bool) throws {
-        let name = "Undo-\(dark ? "dark" : "light")-\(enabled ? "enabled" : "disabled")"
-        XCTAssertTrue(app.frame.contains(undo.frame))
+
+    private func expectSame(_ a: Glyphs, _ b: Glyphs, _ what: String, minimumContrast: Double = 4.5) {
+        XCTAssertGreaterThanOrEqual(min(a.contrast, b.contrast), minimumContrast, "\(mode): \(what) are legible")
+        XCTAssertEqual(a.ink, b.ink, accuracy: 0.05, "\(mode): \(what) text color")
+        XCTAssertEqual(a.saturation, b.saturation, accuracy: 20, "\(mode): \(what) hue")
+        XCTAssertEqual(a.textHeight, b.textHeight, accuracy: 3, "\(mode): \(what) text size")
+        XCTAssertEqual(a.stroke, b.stroke, accuracy: 0.6, "\(mode): \(what) weight")
+    }
+
+    /// Keep taps between the SDK's pinned notices and its summary.
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        for attempt in 0..<16 {
+            var top = app.navigationBars["Send feedback"].frame.maxY
+            for id in ["framebriar-error", "framebriar-send-reason"] where app.staticTexts[id].exists {
+                top = max(top, app.staticTexts[id].frame.maxY)
+            }
+            let included = app.staticTexts["framebriar-included"]
+            let bottom = included.exists ? included.frame.minY : app.windows.firstMatch.frame.maxY
+            if element.exists, element.frame.midY > top + 10, element.frame.midY < bottom - 10 { break }
+            let form = app.collectionViews.element(boundBy: max(0, app.collectionViews.count - 1))
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: form.frame.maxX - 12, dy: (top + bottom) / 2))
+            let delta: CGFloat = element.exists ? (element.frame.midY < top + 10 ? 110 : -110) : (attempt < 8 ? -110 : 110)
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)))
+        }
+        XCTAssertTrue(element.waitForExistence(timeout: 5) && element.isHittable)
+    }
+
+    /// How one bar button's word is drawn: luminances, and sizes in screenshot pixels.
+    private struct Glyphs {
+        var surface = 0.0, ink = 0.0, contrast = 0.0, stroke = 0.0, textHeight = 0.0, saturation = 0.0
+        var targetHeight = 0.0
+    }
+
+    /// One retained screenshot per state. Only the OCR-identified word is sampled, so a capsule edge or a
+    /// neighboring button can't supply its contrast.
+    private func measure(_ buttons: [(String, XCUIElement)], in app: XCUIApplication, dark: Bool, state: String) throws -> [String: Glyphs] {
+        Thread.sleep(forTimeInterval: 1) // Glass bar buttons animate between states.
         let shot = app.screenshot()
-        let attachment = XCTAttachment(screenshot: shot); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = "Bar-\(mode)-\(state)"; attachment.lifetime = .keepAlways; add(attachment)
         XCTAssertEqual(shot.image.imageOrientation, .up)
         let image = try XCTUnwrap(shot.image.cgImage)
         let scale = shot.image.scale
-        let rect = CGRect(x: undo.frame.minX * scale, y: undo.frame.minY * scale,
-                          width: undo.frame.width * scale, height: undo.frame.height * scale).integral
-        let button = try XCTUnwrap(image.cropping(to: rect))
+        var result: [String: Glyphs] = [:]
+        for (word, element) in buttons {
+            XCTAssertTrue(app.frame.contains(element.frame))
+            let rect = CGRect(x: element.frame.minX * scale, y: element.frame.minY * scale,
+                              width: element.frame.width * scale, height: element.frame.height * scale).integral
+            var glyphs = try sample(try XCTUnwrap(image.cropping(to: rect)), word: word)
+            glyphs.targetHeight = element.frame.height
+            print("FRAMEBRIAR_BAR \(mode) \(state) \(word) surface=\(glyphs.surface) ink=\(glyphs.ink) contrast=\(glyphs.contrast) "
+                  + "stroke=\(glyphs.stroke) textHeight=\(glyphs.textHeight) saturation=\(glyphs.saturation) target=\(glyphs.targetHeight)")
+            if dark { XCTAssertLessThan(glyphs.surface, 0.15, "\(mode): \(word) is drawn on a dark bar") }
+            else { XCTAssertGreaterThan(glyphs.surface, 0.6, "\(mode): \(word) is drawn on a light bar") }
+            result[word] = glyphs
+        }
+        return result
+    }
+
+    private func sample(_ button: CGImage, word: String) throws -> Glyphs {
         let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate
         request.recognitionLanguages = ["en-US"]; request.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: button).perform([request])
-        let text = try XCTUnwrap(request.results?.first { $0.topCandidates(1).first?.string.lowercased() == "undo" }, "Undo must be optically readable")
+        let text = try XCTUnwrap(request.results?.first { $0.topCandidates(1).first?.string.lowercased() == word.lowercased() },
+                                 "\(mode): \(word) must be optically readable")
         let box = text.boundingBox
-        let glyphs = try XCTUnwrap(button.cropping(to: CGRect(x: box.minX * CGFloat(button.width),
-            y: (1 - box.maxY) * CGFloat(button.height), width: box.width * CGFloat(button.width), height: box.height * CGFloat(button.height)).integral))
+        let word = CGRect(x: box.minX * CGFloat(button.width), y: (1 - box.maxY) * CGFloat(button.height),
+                          width: box.width * CGFloat(button.width), height: box.height * CGFloat(button.height))
+        let glyphs = try XCTUnwrap(button.cropping(to: word.insetBy(dx: -3, dy: -3).integral))
         let w = glyphs.width, h = glyphs.height
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
         try rgba.withUnsafeMutableBytes { buffer in
             let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8,
-                bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                 bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
             context.draw(glyphs, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
         func linear(_ v: UInt8) -> Double { let n = Double(v) / 255; return n <= 0.04045 ? n / 12.92 : pow((n + 0.055) / 1.055, 2.4) }
-        let values = stride(from: 0, to: rgba.count, by: 4).map { 0.2126 * linear(rgba[$0]) + 0.7152 * linear(rgba[$0 + 1]) + 0.0722 * linear(rgba[$0 + 2]) }.sorted()
-        XCTAssertGreaterThan(values.count, 100)
-        guard values.count > 100 else { return }
-        let low = values[values.count / 50], high = values[values.count * 49 / 50]
-        let background = dark ? low : high
-        if dark { XCTAssertLessThan(background, 0.15) } else { XCTAssertGreaterThan(background, 0.6) }
-        let contrast = (high + 0.05) / (low + 0.05)
-        print("FRAMEBRIAR_UNDO \(name) background=\(background) contrast=\(contrast) pixels=\(values.count)")
-        XCTAssertGreaterThanOrEqual(contrast, enabled ? 4.5 : 3, "Actual Undo glyph/background contrast")
+        let offsets = stride(from: 0, to: rgba.count, by: 4)
+        let values = offsets.map { 0.2126 * linear(rgba[$0]) + 0.7152 * linear(rgba[$0 + 1]) + 0.0722 * linear(rgba[$0 + 2]) }
+        let saturations = offsets.map { Int(max(rgba[$0], rgba[$0 + 1], rgba[$0 + 2])) - Int(min(rgba[$0], rgba[$0 + 1], rgba[$0 + 2])) }.sorted()
+        let sorted = values.sorted()
+        _ = try XCTUnwrap(sorted.count > 100 ? true : nil, "\(mode): too few pixels to judge")
+        var result = Glyphs()
+        // Text covers well under half of the box, so the median is the surface behind it.
+        result.surface = sorted[sorted.count / 2]
+        func ratio(_ other: Double) -> Double { (max(result.surface, other) + 0.05) / (min(result.surface, other) + 0.05) }
+        let low = sorted[sorted.count / 50], high = sorted[sorted.count * 49 / 50]
+        result.ink = ratio(low) > ratio(high) ? low : high
+        result.contrast = ratio(result.ink)
+        result.saturation = Double(saturations[saturations.count * 99 / 100])
+        // Twice the ink's area over its perimeter is about a stem's width whatever the letters, so it compares
+        // weight across words. Ink is normalized to its own color, so dimming doesn't change it.
+        func gamma(_ l: Double) -> Double { pow(l, 1 / 2.2) }
+        let surface = gamma(result.surface), range = gamma(result.ink) - surface
+        var area = 0.0, edge = 0.0, inked: [Int] = []
+        let coverage = values.map { range == 0 ? 0 : max(0, min(1, (gamma($0) - surface) / range)) }
+        for y in 0..<h {
+            for x in 0..<w {
+                let value = coverage[y * w + x]
+                area += value
+                if x > 0 { edge += abs(value - coverage[y * w + x - 1]) }
+                if y > 0 { edge += abs(value - coverage[(y - 1) * w + x]) }
+            }
+            if (0..<w).contains(where: { coverage[y * w + $0] >= 0.5 }) { inked.append(y) }
+        }
+        result.stroke = edge > 0 ? 2 * area / edge : 0
+        result.textHeight = inked.first.map { Double(inked.last! - $0 + 1) } ?? 0
+        return result
     }
 }

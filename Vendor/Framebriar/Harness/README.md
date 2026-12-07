@@ -19,8 +19,14 @@ xcodebuild test -project FramebriarHarness.xcodeproj -scheme FramebriarHarness \
 
 In the shake tests, `count-chain` means the event reached `UIApplication`, past every window, which separates "the hook received it and the chain continued" from "the composer opened" (`count-perform` and the composer's navigation bar).
 
-`ScreenshotEditorUITests/testUndoContrastWithBlackHostTint` opens a generated image directly
-(no shake or capture), checks Undo before/after a pen mark and after Undo, and retains eight
-screenshots in the xcresult: light/dark × standard/increased contrast × enabled/disabled.
-It deliberately injects black host tint; Increase Contrast uses the window's UIKit trait override.
-Run only this test for the appearance regression and inspect the retained rendered pixels.
+`ScreenshotEditorUITests/testBarActionContrastWithBlackHostTint` injects a black host tint and checks, from
+the screenshot's pixels, that every bar action in the editor and composer is readable: light/dark × standard/
+increased contrast. Increase Contrast uses the window's UIKit trait override, and applies to the editor run.
+
+`testUndoCancelDoneAndSendMatch` checks that Cancel, Undo, Done and the composer's Cancel and Send have the
+same text color, size and weight, with the same surface and height within each screen, and that disabled Undo
+and Send are dimmed but readable. It runs light and dark, each standard, increased and under a themed host
+(`--host-theme`, made-up colors). It retains the editor and composer screenshots.
+
+Both open generated images, and need an iPhone in portrait. Run `LargeTextUITests` on an iPhone SE: its short
+landscape test needs a window under 400 points tall.

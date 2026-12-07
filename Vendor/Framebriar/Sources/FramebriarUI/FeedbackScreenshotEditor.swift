@@ -50,7 +50,8 @@ public struct FeedbackScreenshotEditor: View {
             VStack(spacing: 0) {
                 if let image {
                     ScreenshotCanvas(image: image, tool: tool, ink: ink, marks: marks) { marks.append($0) }
-                        .background(Color(white: 0.15)).allowsHitTesting(!flattening)
+                        // Not under the navigation bar, where light mode's dark Cancel and Done would disappear into it.
+                        .background(Color(white: 0.15), ignoresSafeAreaEdges: .horizontal).allowsHitTesting(!flattening)
                 } else {
                     Spacer()
                 }
@@ -58,20 +59,20 @@ public struct FeedbackScreenshotEditor: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onCancel() }.disabled(flattening).accessibilityIdentifier("framebriar-editor-cancel")
+                // Leading and trailing for all three: `principal` and `confirmationAction` are each drawn differently.
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { onCancel() }.feedbackBarAction().disabled(flattening).accessibilityIdentifier("framebriar-editor-cancel")
                 }
-                ToolbarItem(placement: .principal) {
-                    Button("Undo") { _ = marks.popLast() }
-                        // Principal items inherit the host tint, which can be black in dark mode.
-                        // Pair semantic text and surface colors instead of relying on that tint.
-                        .buttonStyle(EditorUndoButtonStyle())
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Undo") { _ = marks.popLast() }.feedbackBarAction()
                         .disabled(marks.isEmpty || flattening)
                         .accessibilityIdentifier("framebriar-editor-undo")
                 }
-                ToolbarItem(placement: .confirmationAction) {
+                // Otherwise iOS 26 joins Undo and Done into one capsule, unlike Cancel.
+                if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+                ToolbarItem(placement: .topBarTrailing) {
                     if flattening { ProgressView() } else {
-                        Button("Done") { finish() }.disabled(image == nil).accessibilityIdentifier("framebriar-editor-done")
+                        Button("Done") { finish() }.feedbackBarAction().disabled(image == nil).accessibilityIdentifier("framebriar-editor-done")
                     }
                 }
             }
@@ -133,19 +134,6 @@ public struct FeedbackScreenshotEditor: View {
             flattening = false
             if let flattened { onDone(flattened, marks) } else { problem = FeedbackDisclosure.editorCannotFinish }
         }
-    }
-}
-
-/// Own the disabled appearance too: inherited styles can dim the label and surface twice.
-private struct EditorUndoButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(Color(uiColor: isEnabled ? .label : .secondaryLabel))
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(Color(uiColor: .systemBackground), in: Capsule())
-            .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
 
