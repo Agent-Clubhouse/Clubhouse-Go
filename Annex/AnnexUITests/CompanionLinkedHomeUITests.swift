@@ -119,7 +119,8 @@ import XCTest
         XCTAssertTrue(searchTab.wait(for: \.isHittable, toEqual: true, timeout: 5))
         searchTab.tap()
         app.tabBars.buttons["Home"].tap()
-        XCTAssertTrue(cached.exists, "Expansion survives tab changes for this session")
+        reveal(offline, in: app)
+        XCTAssertTrue(cached.waitForExistence(timeout: 5), "Expansion survives tab changes for this session")
         app.terminate()
         let relaunched = launchApp(base, attempts: 1)
         let collapsed = relaunched.buttons["project-machine-preview-laptop-notes"]
