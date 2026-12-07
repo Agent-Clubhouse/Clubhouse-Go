@@ -211,6 +211,10 @@ nonisolated extension CompanionHelperQuota {
             bars.append(.init(key: "model:\(model.name)", label: "Weekly, \(cap)", limitName: "\(cap) weekly limit",
                               windowDuration: CompanionQuotaBar.weeklyWindowSeconds, window: model.window))
         }
+        for (index, other) in otherWindows.enumerated() {
+            bars.append(.init(key: "other:\(index)", label: "Other limit", limitName: "limit",
+                              windowDuration: nil, window: other))
+        }
         for code in unreadableWindows where code != "weekly" && code != "fiveHour" {
             let kind = CompanionQuotaBar.windowKind(code)
             bars.append(.init(key: "unreadable:\(code)", label: kind.label, limitName: kind.limitName,
@@ -235,13 +239,41 @@ nonisolated extension CompanionHelperQuota {
         return "as of \(Int(floor(age / CompanionQuotaBar.daySeconds)))d ago"
     }
 
-    /// Desktop clock plus continuous elapsed time since receipt, falling back when no server clock was supplied.
-    static func effectiveNow(serverTime: Date?, receivedAt: ContinuousClock.Instant?,
-                             currentInstant: ContinuousClock.Instant = .now, fallback: Date = .now) -> Date {
-        guard let serverTime, let receivedAt else { return fallback }
+    /// Computer clock plus continuous elapsed time since receipt, or nil when no server clock was supplied.
+    /// The phone's wall clock never determines freshness.
+    static func serverNow(serverTime: Date?, receivedAt: ContinuousClock.Instant?,
+                          currentInstant: ContinuousClock.Instant = .now) -> Date? {
+        guard let serverTime, let receivedAt else { return nil }
         let parts = receivedAt.duration(to: currentInstant).components
         let elapsed = max(0, Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
         return serverTime.addingTimeInterval(elapsed)
+    }
+
+    enum TimestampDisplay: Sendable, Equatable {
+        case asOf(String)
+        case readAt(String)
+        case ageUnavailable
+    }
+
+    /// Single timestamp line for a quota reading:
+    /// - `asOf` only when `receivedAt != nil`, `serverTime != nil`, and `!showsReadingDate`.
+    /// - Otherwise `readAt` when `asOf` is present.
+    /// - Otherwise `ageUnavailable` for live readings without a timestamp, or `nil` for undated historical readings.
+    static func timestampLine(asOf: Date?, serverTime: Date?, receivedAt: ContinuousClock.Instant?,
+                              showsReadingDate: Bool, currentInstant: ContinuousClock.Instant = .now,
+                              locale: Locale = .current, timeZone: TimeZone = .current) -> TimestampDisplay? {
+        if let now = serverNow(serverTime: serverTime, receivedAt: receivedAt, currentInstant: currentInstant),
+           !showsReadingDate {
+            if let text = asOfText(asOf: asOf, now: now) {
+                return .asOf(text)
+            }
+            return .ageUnavailable
+        }
+        if let asOf, asOf.timeIntervalSinceReferenceDate.isFinite {
+            let formatted = asOf.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: timeZone))
+            return .readAt("Read at \(formatted)")
+        }
+        return receivedAt != nil ? .ageUnavailable : nil
     }
 }
 

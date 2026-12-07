@@ -17,17 +17,23 @@ struct CompanionQuotaView: View {
     }
 
     var body: some View {
-        if let receivedAt {
+        if let receivedAt, let serverTime {
             TimelineView(.periodic(from: .now, by: 30)) { _ in
-                content(now: CompanionHelperQuota.effectiveNow(serverTime: serverTime, receivedAt: receivedAt, fallback: referenceDate ?? .now))
+                let instant = ContinuousClock.Instant.now
+                let now = CompanionHelperQuota.serverNow(serverTime: serverTime, receivedAt: receivedAt, currentInstant: instant) ?? serverTime
+                content(now: now, instant: instant)
             }
         } else {
-            content(now: referenceDate ?? quota.asOf ?? .now)
+            content(now: referenceDate ?? quota.asOf ?? .distantPast, instant: .now)
         }
     }
 
-    @ViewBuilder private func content(now: Date) -> some View {
+    @ViewBuilder private func content(now: Date, instant: ContinuousClock.Instant) -> some View {
         let grouped = quota.groupedPlanBars(now: now)
+        let timestamp = CompanionHelperQuota.timestampLine(
+            asOf: quota.asOf, serverTime: serverTime, receivedAt: receivedAt,
+            showsReadingDate: showsReadingDate, currentInstant: instant
+        )
         VStack(alignment: .leading, spacing: 8) {
             if quota.state != "known" {
                 Text(quota.state == "unknown" && grouped.isEmpty ? "unknown" : label("quota", quota.state))
@@ -47,22 +53,22 @@ struct CompanionQuotaView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            if let asOf = quota.asOf, showsReadingDate || receivedAt == nil || serverTime == nil {
-                Text("Read at \(asOf.formatted(date: .abbreviated, time: .shortened))")
+            switch timestamp {
+            case .asOf(let text):
+                Text(text)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            }
-            if receivedAt != nil {
-                if let asOf = CompanionHelperQuota.asOfText(asOf: quota.asOf, now: now) {
-                    Text(asOf)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("helper-quota-age")
-                } else {
-                    Text("Reading age unavailable")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                    .accessibilityIdentifier("helper-quota-age")
+            case .readAt(let text):
+                Text(text)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .ageUnavailable:
+                Text("Reading age unavailable")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case nil:
+                EmptyView()
             }
         }
         .fixedSize(horizontal: false, vertical: showsProgress)

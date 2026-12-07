@@ -144,6 +144,47 @@ import Testing
         #expect(CompanionHelperQuota.asOfText(asOf: nil, now: now) == nil)
     }
 
+    @Test func timestampLineUsesServerClockOnlyAndNeverRendersBothLines() {
+        let received = ContinuousClock.Instant.now
+        let later = received.advanced(by: .seconds(120))
+        let asOf = now.addingTimeInterval(-60)
+
+        // Normal case: receivedAt + serverTime + !showsReadingDate -> single "as of …" line using server clock + elapsed.
+        let normal = CompanionHelperQuota.timestampLine(
+            asOf: asOf, serverTime: now, receivedAt: received,
+            showsReadingDate: false, currentInstant: later, locale: locale, timeZone: zone
+        )
+        #expect(normal == .asOf("as of 3m ago"))
+        #expect(CompanionHelperQuota.serverNow(serverTime: now, receivedAt: received, currentInstant: later) == now.addingTimeInterval(120))
+
+        // serverTime nil: never falls back to phone wall clock; renders only "Read at …".
+        let noServerTime = CompanionHelperQuota.timestampLine(
+            asOf: asOf, serverTime: nil, receivedAt: received,
+            showsReadingDate: false, currentInstant: later, locale: locale, timeZone: zone
+        )
+        #expect(CompanionHelperQuota.serverNow(serverTime: nil, receivedAt: received, currentInstant: later) == nil)
+        if case .readAt(let text) = noServerTime {
+            #expect(text.hasPrefix("Read at "))
+        } else {
+            Issue.record("Expected .readAt when serverTime is nil, got \(String(describing: noServerTime))")
+        }
+
+        // showsReadingDate true: renders only "Read at …", even when serverTime and receivedAt are present.
+        let readingDate = CompanionHelperQuota.timestampLine(
+            asOf: asOf, serverTime: now, receivedAt: received,
+            showsReadingDate: true, currentInstant: later, locale: locale, timeZone: zone
+        )
+        if case .readAt(let text) = readingDate {
+            #expect(text.hasPrefix("Read at "))
+        } else {
+            Issue.record("Expected .readAt when showsReadingDate is true, got \(String(describing: readingDate))")
+        }
+
+        // Live reading with no asOf -> .ageUnavailable; historical undated -> nil.
+        #expect(CompanionHelperQuota.timestampLine(asOf: nil, serverTime: now, receivedAt: received, showsReadingDate: false, currentInstant: later) == .ageUnavailable)
+        #expect(CompanionHelperQuota.timestampLine(asOf: nil, serverTime: nil, receivedAt: nil, showsReadingDate: true, currentInstant: later) == nil)
+    }
+
     @Test func pacePercentAndPaceRemainingMatchDesktop() throws {
         let weeklyReset = now.addingTimeInterval(2 * CompanionQuotaBar.daySeconds)
         let weekly = CompanionQuotaBar(key: "weekly", label: "Weekly", limitName: "weekly limit",
@@ -211,6 +252,48 @@ import Testing
         ])
         let bucketBars = bucketQuota.planBars
         #expect(bucketBars.map(\.label) == ["Weekly", "5-hour", "monthly, First", "monthly, Second"])
+    }
+
+    @Test func bucketsTakePrecedenceOverDuplicateWeeklyFiveHourAndOtherWindows() throws {
+        // Real Antigravity payload shape: same windows reported in weekly/fiveHour/otherWindows AND buckets.
+        // Mirrors desktop `quotaBars` (src/shared/quota-pace.ts): when buckets are present, only buckets render.
+        let reset = "2026-12-08T12:00:00.000Z"
+        let fiveHourReset = "2026-12-05T16:00:00.000Z"
+        let raw: AnnexJSON = .object([
+            "state": .string("known"),
+            "asOf": .string("2026-12-05T12:00:00.000Z"),
+            "weekly": .object(["usedPercent": .integer(80), "resetsAt": .string(reset)]),
+            "fiveHour": .object(["usedPercent": .integer(10), "resetsAt": .string(fiveHourReset)]),
+            "otherWindows": .array([
+                .object(["usedPercent": .integer(80), "resetsAt": .string(reset)]),
+                .object(["usedPercent": .integer(10), "resetsAt": .string(fiveHourReset)]),
+            ]),
+            "buckets": .array([
+                .object(["group": .string("Gemini Models"), "bucket": .string("Weekly Limit Remaining"), "window": .string("weekly"), "usedPercent": .integer(80), "resetsAt": .string(reset)]),
+                .object(["group": .string("Gemini Models"), "bucket": .string("Five Hour Limit Remaining"), "window": .string("5h"), "usedPercent": .integer(10), "resetsAt": .string(fiveHourReset)]),
+            ]),
+        ])
+        let quota = try #require(CompanionHelperQuota(json: raw))
+        #expect(quota.weekly?.usedPercent == 80)
+        #expect(quota.fiveHour?.usedPercent == 10)
+        #expect(quota.otherWindows.count == 2)
+        #expect(quota.buckets.count == 2)
+
+        let bars = quota.planBars
+        #expect(bars.count == 2, "Duplicate windows in weekly/fiveHour/otherWindows must not render alongside buckets")
+        #expect(bars.map(\.label) == ["Weekly", "5-hour"])
+        #expect(bars.map { $0.remainingText(now: now) } == ["20% remaining", "90% remaining"])
+
+        let grouped = quota.groupedPlanBars(now: now)
+        #expect(grouped.ungrouped.isEmpty)
+        #expect(grouped.limiting?.group == "Gemini Models")
+        #expect(grouped.limiting?.bars.count == 2)
+        #expect(grouped.others.isEmpty)
+
+        // When buckets are absent, otherWindows still render once as "Other limit".
+        let otherOnly = CompanionHelperQuota(state: "known", otherWindows: [.init(usedPercent: 25, resetsAt: now.addingTimeInterval(3600))])
+        #expect(otherOnly.planBars.map(\.label) == ["Other limit"])
+        #expect(otherOnly.planBars.map { $0.remainingText(now: now) } == ["75% remaining"])
     }
 
     @Test func normalizedISOTimestampsKeepWholeAndFractionalSeconds() throws {

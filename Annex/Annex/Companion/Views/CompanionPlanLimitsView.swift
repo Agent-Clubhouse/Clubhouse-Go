@@ -81,8 +81,7 @@ private struct CompanionPlanLimitsMachine: View {
                 if providerIDs(in: page).isEmpty { Text("No connected providers reported by this computer.").foregroundStyle(.secondary) }
                 ForEach(providerIDs(in: page), id: \.self) { id in
                     VStack(alignment: .leading, spacing: 8) {
-                        // The desktop catalog supplies displayName/shortName; routing-only IDs have no label in v1.
-                        Text(group.host.providers.first { $0.id == id }?.name ?? id).font(.headline)
+                        Text(CompanionProviderIdentity.label(id, reported: group.host.providers.first { $0.id == id }?.name)).font(.headline)
                         if let quota = page.providers[id]?.quota {
                             if reading?.error == nil || quota.asOf != nil {
                                 if reading?.error != nil { Text("Last reading · refresh failed").font(.caption).foregroundStyle(.secondary) }

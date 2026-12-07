@@ -72,8 +72,13 @@ import XCTest
         waitAndTap(link, until: antigravity)
         // Most-limiting group ("Other Models", 0% remaining) surfaces first; "Gemini Models" starts collapsed.
         let collapsedText = descendantText(antigravity)
+        XCTAssertTrue(collapsedText.contains("Antigravity CLI"), "Known provider id must use display label: \(collapsedText)")
+        XCTAssertTrue(collapsedText.contains("Read at ") && !collapsedText.contains("as of "), "Missing serverTime must render only Read at, never as of: \(collapsedText)")
         XCTAssertTrue(collapsedText.contains("Other Models") && collapsedText.contains("0% remaining") && collapsedText.contains("Resets"), collapsedText)
         XCTAssertFalse(collapsedText.contains("Gemini Models"), "Non-limiting model groups should start collapsed")
+        XCTAssertFalse(antigravity.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch.exists, "Buckets take precedence over duplicate top-level weekly window")
+        XCTAssertFalse(antigravity.descendants(matching: .any).matching(identifier: "quota-bar-fiveHour").firstMatch.exists, "Buckets take precedence over duplicate top-level 5-hour window")
+        XCTAssertFalse(antigravity.descendants(matching: .any).matching(identifier: "quota-bar-other:0").firstMatch.exists, "Buckets take precedence over duplicate otherWindows")
         let toggle = antigravity.buttons["quota-other-groups-toggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         assertMinimumTarget(toggle, "Show other model groups", width: 0)
