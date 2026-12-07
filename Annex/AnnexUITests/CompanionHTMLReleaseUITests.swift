@@ -173,25 +173,52 @@ import CryptoKit
         if ready {
             let rectPattern = try NSRegularExpression(pattern: #"\{\{(-?[0-9.]+), (-?[0-9.]+)\}, \{([0-9.]+), ([0-9.]+)\}\}"#)
             for step in 0..<24 {
-                page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).press(forDuration: 0.05,
-                    thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
+                let x: CGFloat = ProcessInfo.processInfo.environment["GO_HTML_TOUCH_EDGE"] == "1" ? 0.02 : 0.5
+                page.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.85)).press(forDuration: 0.05,
+                    thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.25)))
                 // The first text can belong to a sticky header. Use flow-node ordinals,
                 // and log only numbers; never print or attach the private text tree.
                 let lines = page.debugDescription.components(separatedBy: "\n").filter { $0.contains("StaticText,") }
                 var visible = -1
                 var visibleY: Double = -1
+                var lastVisible = -1
                 let viewport = page.frame
                 for (index, line) in lines.enumerated() {
                     guard let match = rectPattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
                           let range = Range(match.range(at: 2), in: line), let y = Double(line[range]),
                           y > viewport.minY + 160, y < viewport.maxY - 20 else { continue }
-                    visible = index; visibleY = y; break
+                    lastVisible = index
+                    if visible == -1 && index >= 10 { visible = index; visibleY = y }
                 }
-                print("PRIVATE_SAFARI t=\(Date().timeIntervalSince1970) step=\(step) firstVisibleFlowOrdinal=\(visible) flowY=\(visibleY) viewport=\(viewport.height) textCount=\(lines.count)")
+                print("PRIVATE_SAFARI t=\(Date().timeIntervalSince1970) step=\(step) firstVisibleFlowOrdinal=\(visible) flowY=\(visibleY) lastVisible=\(lastVisible) viewport=\(viewport.height) textCount=\(lines.count)")
             }
         }
         safari.terminate()
         XCTAssertTrue(ready, "Private Safari measurement requires a real loaded page")
+    }
+    func testImmediateLocalReportTouch() throws {
+        guard let base = ProcessInfo.processInfo.environment["GO_HTML_PRIVATE_BASE_URL"],
+              let name = ProcessInfo.processInfo.environment["GO_HTML_DIAG_CASE"] else { throw XCTSkip("Local touch diagnosis only") }
+        let app = XCUIApplication()
+        app.launchEnvironment = ["GO_HTML_PRIVATE_BASE_URL": base, "GO_HTML_DIAG_CASE": name]
+        app.launch()
+        let demo = app.buttons["Look around first"]
+        XCTAssertTrue(demo.waitForExistence(timeout: 20)); demo.tap()
+        let river = app.descendants(matching: .any).matching(identifier: "agent-preview-studio-river").firstMatch
+        reveal(river, app: app, direction: .up); river.tap()
+        let chip = app.buttons.matching(identifier: "companion-content-link").matching(NSPredicate(format: "label == %@ OR label == %@", name + ".html", "Preview of " + name + ".html")).firstMatch
+        reveal(chip, app: app, direction: .down)
+        let edge = ProcessInfo.processInfo.environment["GO_HTML_TOUCH_EDGE"] == "1"
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: edge ? 0.02 : 0.5, dy: 0.82))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: edge ? 0.02 : 0.5, dy: 0.24))
+        print("TOUCH_INPUT t=\(Date().timeIntervalSince1970) case=\(name) event=open edge=\(edge)")
+        chip.tap()
+        // Intentionally no DOM/readiness query before the first real touch.
+        for step in 0..<12 {
+            print("TOUCH_INPUT t=\(Date().timeIntervalSince1970) case=\(name) event=drag step=\(step)")
+            start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+        }
+        app.terminate()
     }
     private func openDemoAgent() -> XCUIApplication {
         continueAfterFailure = false

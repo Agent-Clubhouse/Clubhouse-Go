@@ -807,6 +807,10 @@ import ClubhouseTransport
             #endif
             return history
         }
+        let reportsText: String = Self.localDiagnosticReportLinks ?? "Sample reports: `a-cdn-chart.html`, `b-web-font-image.html`, `c-inline-report.html`, `d-agent-dashboard.html`, `e-tall-report.html`, `f-page-reset-control.html`."
+        let sampleReports: [CompanionTimelineItem] = target == Self.target ? [
+            .message(.init(id: "sample-html-reports", role: .assistant, text: reportsText))
+        ] : []
         return .init(items: [
             .notice(id: "preview", text: "Preview conversation · no desktop commands are sent"),
             .message(.init(id: "user-1", role: .user, text: "Make it easy to continue a desktop agent from my phone. Focus on the conversation and the moments that need me.", timestamp: Date().addingTimeInterval(-180), source: "mission")),
@@ -826,10 +830,7 @@ import ClubhouseTransport
             .message(.init(id: "agent-5", role: .assistant, text: Self.longCodeReply, timestamp: Date().addingTimeInterval(-15)))
         ] : []) + (showsLongReply ? [
             .message(.init(id: "agent-6", role: .assistant, text: Self.longReply, timestamp: Date().addingTimeInterval(-10)))
-        ] : []) + (target == Self.target ? [
-            .message(.init(id: "sample-html-reports", role: .assistant,
-                text: "Sample reports: `a-cdn-chart.html`, `b-web-font-image.html`, `c-inline-report.html`, `d-agent-dashboard.html`, `e-tall-report.html`, `f-page-reset-control.html`."))
-        ] : []) + [
+        ] : []) + sampleReports + [
             // Two waiting approvals show "1 of 2"; "Always allow" is a secondary action, confirmed first.
             .approval(.init(id: "approval-1", toolName: "Bash", summary: "Build the iOS application to verify the updated conversation layout.", title: "Run xcodebuild",
                             detail: "xcodebuild -scheme ClubhouseGo -sdk iphonesimulator build", deadline: Date().addingTimeInterval(600), options: [
@@ -954,6 +955,18 @@ import ClubhouseTransport
         return Set(paths)
     }
 
+    private static var localDiagnosticReportLinks: String? {
+        #if PRIVATE_HTML_DIAGNOSIS
+        guard ProcessInfo.processInfo.environment["GO_HTML_PRIVATE_BASE_URL"] != nil,
+              let name = ProcessInfo.processInfo.environment["GO_HTML_DIAG_CASE"], localDiagnosticNames.contains(name + ".html") else { return nil }
+        return "Local report: `" + name + ".html`"
+        #else
+        return nil
+        #endif
+    }
+    #if PRIVATE_HTML_DIAGNOSIS
+    private static let localDiagnosticNames: Set<String> = ["a-original.html", "a-no-backdrop.html", "b-original.html", "b-no-backdrop.html"]
+    #endif
     func content(_ reference: CompanionContentReference, target: CompanionTarget, maximumBytes: Int) async throws -> CompanionContent {
         var result = try await content(reference, target: target)
         if (result.size ?? 0) > maximumBytes || (result.text?.utf8.count ?? 0) > maximumBytes || (result.bytes?.count ?? 0) > maximumBytes {
@@ -974,6 +987,15 @@ import ClubhouseTransport
             return content
         }
         #endif
+        #if PRIVATE_HTML_DIAGNOSIS
+        let localName = (path as NSString).lastPathComponent
+        if target == Self.target, Self.localDiagnosticNames.contains(localName),
+           let base = ProcessInfo.processInfo.environment["GO_HTML_PRIVATE_BASE_URL"], let url = URL(string: base), url.host == "127.0.0.1" {
+            let (data, _) = try await URLSession.shared.data(from: url.appending(path: "touch/" + localName))
+            guard data.count <= 512 * 1024, let text = String(data: data, encoding: .utf8) else { throw previewError }
+            return .init(kind: "text", name: localName, mimeType: "text/html", size: data.count, text: text)
+        }
+        #endif
         let sampleName = (path as NSString).lastPathComponent
         if target == Self.target, let source = CompanionHTMLSamplePages.sources[sampleName] {
             return .init(kind: "text", name: sampleName, mimeType: "text/html", size: source.utf8.count, text: source)
@@ -984,6 +1006,12 @@ import ClubhouseTransport
     }
     func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
         recordPreviewRead("link")
+        #if PRIVATE_HTML_DIAGNOSIS
+        let localName = (href as NSString).lastPathComponent
+        if target == Self.target, Self.localDiagnosticNames.contains(localName), ProcessInfo.processInfo.environment["GO_HTML_PRIVATE_BASE_URL"] != nil {
+            return .file(path: localName, name: localName, kind: "text", size: nil)
+        }
+        #endif
         #if DEBUG && canImport(UIKit)
         if CompanionContentAcceptanceFixture.enabled {
             guard target == Self.target else { throw previewError }

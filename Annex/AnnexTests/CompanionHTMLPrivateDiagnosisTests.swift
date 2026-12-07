@@ -46,6 +46,16 @@ import WebKit
                 if coordinator.retired || (coordinator.document.served && !view.isLoading && view.scrollView.contentSize.height > 1000) { break }
                 try await Task.sleep(for: .milliseconds(100))
             }
+            if ProcessInfo.processInfo.environment["GO_HTML_LAYOUT_SAMPLING"] == "1" {
+                let script = "JSON.stringify({ready:document.readyState,innerWidth,innerHeight,dpr:devicePixelRatio,clientWidth:document.documentElement.clientWidth,domHeight:document.documentElement.scrollHeight,fonts:document.fonts.status,grid:Array.from(document.querySelectorAll('*')).filter(e=>getComputedStyle(e).display==='grid').slice(0,3).map(e=>({width:e.clientWidth,height:e.clientHeight,columns:getComputedStyle(e).gridTemplateColumns}))})"
+                for sample in 0..<4 {
+                    print("DOM_LAYOUT before t=\(Date().timeIntervalSince1970) case=\(name) sample=\(sample) bounds=\(view.bounds.width),\(view.bounds.height) nativeContent=\(view.scrollView.contentSize.width),\(view.scrollView.contentSize.height) zoom=\(view.scrollView.zoomScale) commits=\(probe.commitCount) finishes=\(probe.finishCount)")
+                    if let result = try? await view.evaluateJavaScript(script) as? String {
+                        print("DOM_LAYOUT result t=\(Date().timeIntervalSince1970) case=\(name) sample=\(sample) nativeHeight=\(view.scrollView.contentSize.height) json=\(result)")
+                    }
+                    try await Task.sleep(for: .milliseconds(150))
+                }
+            }
             let originalGeneration = coordinator.generation
             print("PRIVATE_HTML start t=\(Date().timeIntervalSince1970) case=\(name) height=\(view.scrollView.contentSize.height) viewport=\(view.bounds.height) ready=\(coordinator.document.served && !view.isLoading) retired=\(coordinator.retired)")
             for step in 0..<36 {

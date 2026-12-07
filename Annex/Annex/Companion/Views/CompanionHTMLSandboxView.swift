@@ -29,6 +29,9 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         view.allowsLinkPreview = false
         view.accessibilityIdentifier = "companion-html-preview"
         coordinator.webView = view
+        #if PRIVATE_HTML_DIAGNOSIS
+        if scripts { CompanionHTMLTouchTrace.install(view) }
+        #endif
         return view
     }
     func updateUIView(_ view: WKWebView, context: Context) {
@@ -112,6 +115,9 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
             self.ownerID = ownerID; self.stopped = stopped; self.compileRules = compileRules
         }
         func update(source: String, remote: Bool) {
+            #if PRIVATE_HTML_DIAGNOSIS
+            if let webView { CompanionHTMLTouchTrace.record("update", webView, changed: current != source) }
+            #endif
             let permitsRemote = remote && CompanionHTMLPreviewPolicy.remoteContentEnabled
             guard !retired, current != source || self.remote != permitsRemote else { return }
             if !admitted {
@@ -150,6 +156,9 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
                     self.appliedRules = [rules]
                     self.document.url = url; self.document.data = data; self.document.csp = CompanionHTMLPreviewPolicy.csp(remote: permitsRemote); self.document.served = false
                     self.allowedInitial = url
+                    #if PRIVATE_HTML_DIAGNOSIS
+                    CompanionHTMLTouchTrace.record("load", webView)
+                    #endif
                     self.currentNavigation = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
                 } catch { guard !self.retired, self.generation == generation else { return }; self.stop("HTML isolation could not be configured. Source remains available.") }
             }
@@ -199,6 +208,9 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
             return document.url != nil && webView.url == document.url
         }
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            #if PRIVATE_HTML_DIAGNOSIS
+            CompanionHTMLTouchTrace.record("commit", webView)
+            #endif
             guard !retired, isCurrent(navigation, in: webView) else { return }
             awaitingCommit = false; hasCommitted = true
             setupWatchdog?.cancel(); setupWatchdog = nil
@@ -207,11 +219,18 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
             ping()
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            #if PRIVATE_HTML_DIAGNOSIS
+            CompanionHTMLTouchTrace.record("finish", webView)
+            #endif
             guard !retired, isCurrent(navigation, in: webView) else { return }
             if !hasCommitted { self.webView(webView, didCommit: navigation) }
             else { ping() }
         }
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { stop("Page stopped: WebKit ended this preview. Source remains available.") }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            #if PRIVATE_HTML_DIAGNOSIS
+            CompanionHTMLTouchTrace.record("termination", webView)
+            #endif
+            stop("Page stopped: WebKit ended this preview. Source remains available.") }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { stop("This HTML preview couldn't load in isolation. Source remains available.") }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             guard !retired, !navigationAction.shouldPerformDownload, let initial = allowedInitial,
