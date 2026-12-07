@@ -81,20 +81,19 @@ private struct CompanionPlanLimitsMachine: View {
                 if providerIDs(in: page).isEmpty { Text("No connected providers reported by this computer.").foregroundStyle(.secondary) }
                 ForEach(providerIDs(in: page), id: \.self) { id in
                     VStack(alignment: .leading, spacing: 8) {
-                        // The desktop catalog supplies displayName/shortName; routing-only IDs have no label in v1.
-                        Text(group.host.providers.first { $0.id == id }?.name ?? id).font(.headline)
+                        Text(CompanionProviderIdentity.label(id, reported: group.host.providers.first { $0.id == id }?.name)).font(.headline)
                         if let quota = page.providers[id]?.quota {
                             if reading?.error == nil || quota.asOf != nil {
                                 if reading?.error != nil { Text("Last reading · refresh failed").font(.caption).foregroundStyle(.secondary) }
                                 CompanionQuotaView(quota: quota, labels: page.labels, serverTime: page.serverTime, receivedAt: reading?.receivedAt, showsProgress: true, showsReadingDate: reading?.error != nil)
                             } else { Text("No dated reading available.").foregroundStyle(.secondary) }
                         } else {
-                            Text(page.label("quota", "unknown"))
-                            Text(page.label("unknown", "not_read")).font(.subheadline).foregroundStyle(.secondary)
+                            Text("unknown").font(.subheadline).foregroundStyle(.secondary)
+                            Text(page.label("unknown", "not_read")).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .padding(.vertical, 4)
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("plan-limits-\(group.id)-\(id)")
                 }
             } else if reading?.error == nil { ProgressView("Checking plan limits…") }

@@ -18,6 +18,9 @@ extension CompanionPreviewService {
         "antigravity-cli": {
           "autoEligible": false, "cells": {}, "quota": {
             "state": "near_limit", "source": "cli_query", "asOf": "2027-01-14T08:00:00.000Z", "future": true,
+            "weekly": {"usedPercent": 4, "resetsAt": "2027-01-15T08:00:00.000Z"},
+            "fiveHour": {"usedPercent": 10, "resetsAt": "2027-01-14T13:00:00.000Z"},
+            "otherWindows": [{"usedPercent": 4, "resetsAt": "2027-01-15T08:00:00.000Z"}],
             "buckets": [
               {"group": "Gemini Models", "bucket": "Gemini limit", "window": "weekly", "usedPercent": 4, "resetsAt": "2027-01-15T08:00:00.000Z"},
               {"group": "Gemini Models", "bucket": "Daily limit", "window": "daily", "usedPercent": 25, "resetsAt": null},
