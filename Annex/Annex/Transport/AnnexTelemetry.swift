@@ -515,7 +515,7 @@ nonisolated extension AnnexCommand {
         case .create: .createAgent
         case .groupCreate, .handoff: .command
         case .update: .updateAgent
-        case .setModel, .setLevel, .setDispatcherEnabled, .updateHelperRouting, .providerPreviewV2, .providerChangeV2,
+        case .setModel, .setLevel, .setDispatcherEnabled, .providerPreviewV2, .providerChangeV2,
              .updateDispatcher, .setDispatcherModels, .clearDispatcherChat, .forgetDispatcherEverything: .command
         case .helperApprove, .helperDecline: .helperRequest
         case .answerGrant: .grantRequest

@@ -9,15 +9,15 @@ import Testing
         "commands/chat.queue.remove.json", "commands/agent.start.json", "commands/agent.stop.json", "commands/agent.spawn.json",
         "commands/agent.create.json", "commands/agent.update.json", "commands/project.setPinned.json", "commands/project.setInactive.json",
         "commands/helper.approve.json", "commands/helper.decline.json", "commands/chat.setModel.json", "commands/chat.setLevel.json",
-        "commands/quick.dismiss.json", "commands/quick.clear.json", "commands/dispatcher.setEnabled.json", "commands/helperRouting.update.json",
+        "commands/quick.dismiss.json", "commands/quick.clear.json", "commands/dispatcher.setEnabled.json",
         "commands/agent.providerPreview.json", "commands/agent.providerChange.json", "commands/grant.answer.json",
         "commands/dispatcher.update.json", "commands/dispatcher.setModels.json", "commands/dispatcher.clearChat.json",
         "commands/dispatcher.forgetEverything.json", "commands/app.update.request.json", "commands/app.update.cancel.json",
         "commands/app.update.check.json"
     ]
-    // Newly advertised desktop commands stay explicit until their phone implementation lands.
+    // Desktop commands the phone intentionally does not implement (deferred or cut from mobile).
     private static let deferredCommandTypes: Set<String> = [
-        "agent.restart", "dispatcher.restart"
+        "agent.restart", "dispatcher.restart", "helperRouting.update"
     ]
     // Dedicated encoders and original-GET routes are asserted by RemoteWorkflowContractTests.
     private static let workflowCommandTypes: Set<String> = ["group.create", "handoff.offer", "handoff.respond", "handoff.cancel"]
@@ -313,7 +313,6 @@ import Testing
         case "helper.decline": return s("requestId").map { .helperDecline(requestID: $0) }
         case "quick.dismiss": return s("projectId").flatMap { p in s("agentId").map { .dismissFinishedQuick(projectID: p, agentID: $0) } }
         case "quick.clear": return s("projectId").map { .clearFinishedQuick(projectID: $0) }
-        case "helperRouting.update": return (try? r.decode(AnnexHelperRoutingUpdate.self)).map { .updateHelperRouting($0) }
         case "dispatcher.setEnabled": return b("enabled").map { .setDispatcherEnabled($0) }
         case "dispatcher.update":
             let emoji: AnnexAgentUpdate.Clearable? = switch r["emoji"] { case .string(let v)?: .set(v); case .null?: .clear; default: nil }
@@ -390,7 +389,6 @@ import Testing
             .requestAppUpdate,
             .checkAppUpdate,
             .cancelAppUpdate(requestID: "grant_r"),
-            .updateHelperRouting(.init(revision: "r", cells: [.init(provider: "codex-cli", difficulty: "easy", model: "m", effort: nil)], reset: .init(provider: "codex-cli", difficulty: "easy"))),
         ]
         return kinds.map { AnnexCommand(commandID: "c", epoch: "e", kind: $0) }
     }

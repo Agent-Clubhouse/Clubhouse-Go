@@ -723,7 +723,7 @@ import ClubhouseTransport
                      contextWindow: .init(json: receipt.result?["contextWindow"], choice: request.contextWindowChoice))
     }
     func helperRouting(hostID: String, projectID: String? = nil, agentID: String? = nil) async throws -> CompanionHelperRouting {
-        guard capabilities[hostID]?.supportsHelperRouting == true else { throw CompanionServiceError.unavailable("This computer does not offer helper presets.") }
+        guard capabilities[hostID]?.supportsHelperRouting == true else { throw CompanionServiceError.unavailable("This computer does not offer plan limits or helper routing.") }
         let generation = eventGenerations[hostID]
         let revision = hosts[hostID]?.helperRoutingRevision
         let raw = try await transport(for: hostID).read(.helperRouting(projectID: projectID, agentID: agentID))
@@ -731,29 +731,6 @@ import ClubhouseTransport
         guard eventGenerations[hostID] == generation, capabilities[hostID]?.supportsHelperRouting == true else { throw CancellationError() }
         let page = try CompanionHelperRouting(json: raw)
         guard hosts[hostID]?.helperRoutingRevision == revision || hosts[hostID]?.helperRoutingRevision == page.revision else { throw CancellationError() }
-        rememberHelperRouting(page, hostID: hostID)
-        return page
-    }
-    func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String, clientCommandID: String) async throws -> CompanionHelperRouting {
-        guard capabilities[hostID]?.supportsHelperRoutingUpdate == true,
-              let feature = capabilities[hostID]?.helperRouting,
-              feature.scopes.contains(update.scope),
-              (update.auto == nil || feature.modes.contains("auto")),
-              (update.copilotAuto == nil || (feature.copilotAuto == true && update.scope == "app")),
-              ((update.cells == nil && update.reset == nil) || feature.canEditPresets),
-              (update.scope == "app" || (update.scope == "project" && update.projectId != nil && update.auto != nil && update.cells == nil && update.reset == nil)),
-              update.cells?.allSatisfy({ feature.difficulties.contains($0.difficulty) }) != false else {
-            throw CompanionServiceError.unavailable("This computer does not offer these helper preset changes.")
-        }
-        let receipt = try await execute(.updateHelperRouting(update), id: clientCommandID, hostID: hostID, validateReceipt: false)
-        if receipt.status == .rejected, receipt.error?.code == "helper_routing_stale", let raw = receipt.settings {
-            let fresh = try CompanionHelperRouting(json: raw)
-            rememberHelperRouting(fresh, hostID: hostID)
-            throw CompanionHelperRoutingError.stale(fresh, Self.rejectionMessage(receipt.error))
-        }
-        if let error = Self.receiptError(receipt) { throw error }
-        // The result is already fresh. Never repeat a write or follow it with another read.
-        let page = try CompanionHelperRouting(json: receipt.result ?? .null)
         rememberHelperRouting(page, hostID: hostID)
         return page
     }
@@ -1764,7 +1741,6 @@ import ClubhouseTransport
                 hosts[hostID]?.canSetAccess = newCapabilities?.supportsAccess == true
                 hosts[hostID]?.canSetContextWindow = newCapabilities?.supportsContextWindow == true
                 hosts[hostID]?.helperRouting = newCapabilities?.supportsHelperRouting == true ? newCapabilities?.helperRouting : nil
-                hosts[hostID]?.canEditHelperPresets = newCapabilities?.supportsHelperRoutingUpdate == true
                 if newCapabilities?.supportsHelperRouting != true {
                     hosts[hostID]?.helperRoutingLabels = [:]
                     hosts[hostID]?.helperRoutingRevision = nil

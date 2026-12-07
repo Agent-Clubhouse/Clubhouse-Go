@@ -9,6 +9,9 @@ struct CompanionConversationView: View, Equatable {
     var showsActions = true
     /// A parent-managed tab supplies visibility; navigation destinations use their normal appear/disappear lifecycle.
     var isVisible: Bool? = nil
+    /// Hidden idle rendering may use cached history only, with a private reading bookmark.
+    var isPrewarming = false
+    var readingBookmarkOverride: CompanionReadingBookmark? = nil
     /// Review's selected page owns the same identity control, with its place in the pager.
     var reviewPosition: String? = nil
     /// The full-screen Dispatcher supplies Close and Settings; do not add a third, hidden toolbar item.
@@ -49,6 +52,7 @@ struct CompanionConversationView: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         guard lhs.store === rhs.store, lhs.agent == rhs.agent, lhs.showsActions == rhs.showsActions,
               lhs.isVisible == rhs.isVisible, lhs.reviewPosition == rhs.reviewPosition,
+              lhs.isPrewarming == rhs.isPrewarming, lhs.readingBookmarkOverride === rhs.readingBookmarkOverride,
               lhs.hasExternalLeadingControls == rhs.hasExternalLeadingControls else { return false }
         #if DEBUG
         return lhs.initiallyShowsRecoveryDetails == rhs.initiallyShowsRecoveryDetails
@@ -58,7 +62,7 @@ struct CompanionConversationView: View, Equatable {
         #endif
     }
 
-    private var readingBookmark: CompanionReadingBookmark { store.readingBookmark(for: target) }
+    private var readingBookmark: CompanionReadingBookmark { readingBookmarkOverride ?? store.readingBookmark(for: target) }
     private var readingViewport: CompanionReadingViewport { readingBookmark.viewport }
     private var target: CompanionTarget { agent.id }
     private var conversation: CompanionConversationChrome { store.conversationChrome(for: target) }
@@ -109,7 +113,7 @@ struct CompanionConversationView: View, Equatable {
         let _ = CompanionConversationBuildProbe.record?(.body, target)
         #endif
         Group {
-            if isVisible != false { content }
+            if isVisible != false || isPrewarming { content }
             else { Color.clear }
         }
         .onChange(of: isVisible) { _, visible in
@@ -166,7 +170,7 @@ struct CompanionConversationView: View, Equatable {
             }
             if showsAgentTerminal { CompanionAgentTerminalPane(store: store, target: target) }
             else {
-                timeline.companionContentPreviews(store: store, target: target)
+                timeline.companionContentPreviews(store: store, target: target, renderOnly: isPrewarming)
                     .environment(\.companionSenderResolver, CompanionSenderResolver(host: store.host(for: target), hosts: store.hosts))
             }
         }
@@ -319,10 +323,13 @@ struct CompanionConversationView: View, Equatable {
         }
         .sheet(isPresented: $showContextSettings) { CompanionConversationUsageSheet(store: store, target: target) }
         .sheet(isPresented: $showArchive) { CompanionArchiveView(store: store, target: target) }
-        .task(id: target) { await store.loadOnOpen(target) }
-        .task(id: scenePhase == .active && showsActions) {
+        .task(id: CompanionConversationLoadIdentity(target: target, prewarming: isPrewarming)) {
+            guard !isPrewarming else { return }
+            await store.loadOnOpen(target)
+        }
+        .task(id: scenePhase == .active && showsActions && !isPrewarming) {
             // A bounded summary while an open conversation is active. This is scheduling delay, not GPU frame time.
-            guard scenePhase == .active, showsActions else { return }
+            guard scenePhase == .active, showsActions, !isPrewarming else { return }
             let performanceLease = CompanionChatPerformance.start(target: target)
             defer { CompanionChatPerformance.stop(performanceLease) }
             let clock = ContinuousClock()
@@ -346,7 +353,7 @@ struct CompanionConversationView: View, Equatable {
         // the desktop can serve history, before the catalog refresh finishes. Other mounted pages, such as Review's,
         // keep waiting for the connection; skipping the selection here keeps one reload per reconnect.
         .onChange(of: connection) { _, current in
-            if store.selection != target && current.canOperate && conversation.requiresResync && !conversation.isLoading {
+            if !isPrewarming && store.selection != target && current.canOperate && conversation.requiresResync && !conversation.isLoading {
                 Task { await store.load(target, force: true) }
             }
         }
@@ -377,7 +384,7 @@ struct CompanionConversationView: View, Equatable {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20)
                 CompanionConversationComposer(store: store, agent: agent, memory: composerMemory.value,
-                    focusRequests: composerFocusRequests, confirmCancel: $confirmCancel, dismissals: composerDismissals)
+                    focusRequests: composerFocusRequests, isPrewarming: isPrewarming, confirmCancel: $confirmCancel, dismissals: composerDismissals)
                 // Fixed text measures one caption line independently of the activity/tool string.
                 Text(verbatim: "Ag").font(.caption.monospacedDigit()).lineLimit(1).fixedSize()
                     .hidden().accessibilityHidden(true).allowsHitTesting(false)
@@ -511,16 +518,18 @@ struct CompanionConversationView: View, Equatable {
     }
 
     private var timeline: some View {
-        CompanionReadingSeedScope(store: store, target: target) { opening in
+        CompanionReadingSeedScope(store: store, target: target, bookmark: readingBookmarkOverride) { opening in
             CompanionConversationTranscript(store: store, target: target, opening: opening,
-                isVisibilityManaged: isVisible != nil, decisionChatJump: decisionChatJumps.pending,
+                isVisibilityManaged: isVisible != nil, bookmark: readingBookmarkOverride, decisionChatJump: decisionChatJumps.pending,
                 entryCapabilities: agent.capabilities,
                 beginDecisionChatJump: { decisionChatJumps.begin($0) },
                 finishDecisionChatJump: { decisionChatJumps.finish($0) },
                 dismissComposer: dismissComposer,
                 header: { timelineHeader }, entry: { entry, items in timelineEntry(entry, items: items) }).equatable()
         }
-        .id(target)
+        // The hidden renderer owns a private reader. Opening seeds from the current real bookmark,
+        // including a reading choice made elsewhere after the idle render was prepared.
+        .id(CompanionConversationLoadIdentity(target: target, prewarming: isPrewarming))
     }
 
     /// Recovery owns loading/errors above the transcript; archive and settled empty-state content stay here.
@@ -629,8 +638,8 @@ struct CompanionConversationView: View, Equatable {
     nonisolated deinit {}
     let value: CompanionReadingOpening
 
-    init(store: CompanionStore, target: CompanionTarget) {
-        let bookmark = store.readingBookmark(for: target)
+    init(store: CompanionStore, target: CompanionTarget, bookmark: CompanionReadingBookmark? = nil) {
+        let bookmark = bookmark ?? store.readingBookmark(for: target)
         value = CompanionReadingOpening(position: bookmark.position, hasMounted: bookmark.hasMounted,
             initialLimit: Self.initialEntryLimit, rows: store.timelineRows(for: target))
         #if DEBUG
@@ -651,9 +660,9 @@ private struct CompanionReadingSeedScope<Content: View>: View {
     @StateObject private var seed: CompanionReadingSeed
     @ViewBuilder var content: (CompanionReadingOpening) -> Content
 
-    init(store: CompanionStore, target: CompanionTarget,
+    init(store: CompanionStore, target: CompanionTarget, bookmark: CompanionReadingBookmark? = nil,
          @ViewBuilder content: @escaping (CompanionReadingOpening) -> Content) {
-        _seed = StateObject(wrappedValue: CompanionReadingSeed(store: store, target: target))
+        _seed = StateObject(wrappedValue: CompanionReadingSeed(store: store, target: target, bookmark: bookmark))
         self.content = content
     }
     var body: some View { content(seed.value) }
@@ -664,6 +673,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     @Bindable var store: CompanionStore
     let target: CompanionTarget
     let opening: CompanionReadingOpening
+    let readingBookmarkOverride: CompanionReadingBookmark?
     // The entry builder captures the parent's Agent value; capability changes must replace that closure.
     let entryCapabilities: CompanionCapabilities
     let isVisibilityManaged: Bool
@@ -693,7 +703,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     @State private var mountID = UUID()
     @State private var hasInitializedMount = false
 
-    init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, isVisibilityManaged: Bool,
+    init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, isVisibilityManaged: Bool, bookmark: CompanionReadingBookmark? = nil,
          decisionChatJump: CompanionDecisionChatJump?, entryCapabilities: CompanionCapabilities,
          beginDecisionChatJump: @escaping (UUID) -> Bool,
          finishDecisionChatJump: @escaping (UUID) -> Void,
@@ -703,6 +713,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         self.store = store
         self.target = target
         self.opening = opening
+        self.readingBookmarkOverride = bookmark
         self.entryCapabilities = entryCapabilities
         self.isVisibilityManaged = isVisibilityManaged
         self.decisionChatJump = decisionChatJump
@@ -725,11 +736,12 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.store === rhs.store && lhs.target == rhs.target && lhs.opening == rhs.opening
             && lhs.isVisibilityManaged == rhs.isVisibilityManaged
+            && lhs.readingBookmarkOverride === rhs.readingBookmarkOverride
             && lhs.decisionChatJump?.id == rhs.decisionChatJump?.id
             && lhs.entryCapabilities == rhs.entryCapabilities
     }
 
-    private var readingBookmark: CompanionReadingBookmark { store.readingBookmark(for: target) }
+    private var readingBookmark: CompanionReadingBookmark { readingBookmarkOverride ?? store.readingBookmark(for: target) }
     private var readingViewport: CompanionReadingViewport { readingBookmark.viewport }
     private var conversation: CompanionConversation { store.conversation(for: target) }
     /// Only the archive link precedes actual entries.
@@ -948,7 +960,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             // navigation transition can keep the bottom anchor's estimate with no rows laid out, which looks empty.
             // Full history can also reset the offset with unchanged estimated dimensions. Reject that preceding
             // generation's geometry/bookmark writes until this task restores the saved choice and issues its anchor.
-            .task(id: conversation.historyRevision) {
+            .task(id: CompanionReadingLayoutIdentity(revision: conversation.historyRevision, bookmark: ObjectIdentifier(readingBookmark))) {
                 CompanionReadingMountRegistry.active[ObjectIdentifier(viewport)] = mountID
                 #if DEBUG
                 traceOpening(.historyTask, firstEntryID: entries.first?.id)
@@ -1411,3 +1423,13 @@ private struct CompanionReadingFrames: PreferenceKey {
     static var positionController: ((CompanionTarget, @escaping (Double) -> Void) -> Void)?
 }
 #endif
+
+private struct CompanionConversationLoadIdentity: Hashable {
+    let target: CompanionTarget
+    let prewarming: Bool
+}
+
+private struct CompanionReadingLayoutIdentity: Hashable {
+    let revision: UUID
+    let bookmark: ObjectIdentifier
+}
