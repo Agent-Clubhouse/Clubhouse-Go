@@ -17,7 +17,7 @@ import XCTest
                      "--companion-chat-controls-se-width", "--companion-sample-images", "--companion-preview-input-controls"]
         if largest { flags += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         if dispatcher {
-            flags += ["--companion-preview-dispatcher", "--companion-preview-dispatcher-settings", "--companion-preview-start-dispatch"]
+            flags += ["--companion-preview-dispatcher", "--companion-preview-dispatcher-settings", "--companion-preview-dispatcher-chrome", "--companion-preview-start-dispatch"]
             if byHand { flags += ["--companion-preview-dispatcher-models-by-hand"] }
         } else { flags += ["--companion-preview-working-composer", "--companion-preview-assistive-keyboard"] }
         let app = launchApp(flags + arguments, attempts: 1)
@@ -101,20 +101,23 @@ import XCTest
 
     private func behavior(_ largest: Bool, byHand: Bool) {
         let app = open(largest, dispatcher: true, byHand: byHand)
-        let options = app.buttons["companion-level-menu"]
+        let behaviorButton = app.buttons["companion-dispatcher-behavior-menu"]
+        XCTAssertTrue(behaviorButton.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["companion-level-menu"].exists, "Dispatcher composer omits regular agent model/effort/context controls")
         capture(app, largest ? "Dispatcher SE AX XXXL" : "Dispatcher SE")
-        waitValue(options, contains: "Behavior: Standard")
+        waitValue(behaviorButton, contains: "Standard")
         let editor = element(app, "companion-composer")
         editor.tap(); editor.typeText("Keep Dispatcher draft")
         requireVisibleKeyboard(app, for: editor)
         let draft = editor.value as? String
-        for control in [options, element(app, "companion-attach"), element(app, "companion-send")] {
+        for control in [behaviorButton, element(app, "companion-attach"), element(app, "companion-send")] {
             XCTAssertGreaterThanOrEqual(control.frame.width, 43.5)
             XCTAssertGreaterThanOrEqual(control.frame.height, 43.5)
         }
-        waitAndTap(options, until: element(app, "companion-dispatcher-behavior-menu"), attempts: 1)
-        XCTAssertFalse(element(app, "companion-effort-menu").exists, "Dispatcher never offers the provider effort list")
-        waitAndTap(element(app, "companion-dispatcher-behavior-menu"), until: element(app, "companion-dispatcher-behavior-light"), attempts: 1)
+        waitAndTap(behaviorButton, until: element(app, "companion-dispatcher-behavior-light"), attempts: 1)
+        for absent in ["companion-permissions-menu", "companion-model-menu", "companion-context-menu", "companion-effort-menu"] {
+            XCTAssertFalse(element(app, absent).exists, "Dispatcher never offers regular agent control \(absent)")
+        }
         for (id, label) in [("light", "Light"), ("standard", "Standard"), ("thorough", "Thorough")] {
             let choice = element(app, "companion-dispatcher-behavior-\(id)")
             XCTAssertTrue(choice.exists && choice.isEnabled)
@@ -129,7 +132,7 @@ import XCTest
         capture(app, largest ? "Dispatcher Behavior choices AX XXXL by hand" : "Dispatcher Behavior choices")
         let choice = byHand ? "thorough" : "light"
         element(app, "companion-dispatcher-behavior-\(choice)").tap()
-        waitValue(options, contains: "Behavior: \(byHand ? "Thorough" : "Light")")
+        waitValue(behaviorButton, contains: byHand ? "Thorough" : "Light")
         let evidence = element(app, "companion-input-command-evidence")
         waitValue(evidence, contains: "dispatcher.update")
         let command = evidence.value as? String ?? ""
@@ -141,12 +144,12 @@ import XCTest
     }
     func testDispatcherShowsAuthoritativeReceiptWhenRefreshFails() {
         let app = open(dispatcher: true, arguments: ["--companion-input-behavior-receipt-light", "--companion-input-behavior-refresh-fails"])
-        let options = app.buttons["companion-level-menu"]
-        waitValue(options, contains: "Behavior: Standard")
-        waitAndTap(options, until: element(app, "companion-dispatcher-behavior-menu"), attempts: 1)
-        waitAndTap(element(app, "companion-dispatcher-behavior-menu"), until: element(app, "companion-dispatcher-behavior-thorough"), attempts: 1)
+        let behaviorButton = app.buttons["companion-dispatcher-behavior-menu"]
+        XCTAssertTrue(behaviorButton.waitForExistence(timeout: 10))
+        waitValue(behaviorButton, contains: "Standard")
+        waitAndTap(behaviorButton, until: element(app, "companion-dispatcher-behavior-thorough"), attempts: 1)
         element(app, "companion-dispatcher-behavior-thorough").tap()
-        waitValue(options, contains: "Behavior: Light")
+        waitValue(behaviorButton, contains: "Light")
         let evidence = element(app, "companion-input-command-evidence")
         waitValue(evidence, contains: "\"behavior\":\"thorough\"")
         XCTAssertTrue(waitFor(evidence, NSPredicate { _, _ in
@@ -155,9 +158,8 @@ import XCTest
                   let count = prefix.components(separatedBy: ": ").last.flatMap(Int.init) else { return false }
             return count > 0
         }, timeout: 10), "The post-write read actually fails")
-        waitValue(options, contains: "Behavior: Light")
-        waitAndTap(options, until: element(app, "companion-dispatcher-behavior-menu"), attempts: 1)
-        waitAndTap(element(app, "companion-dispatcher-behavior-menu"), until: element(app, "companion-dispatcher-behavior-light"), attempts: 1)
+        waitValue(behaviorButton, contains: "Light")
+        waitAndTap(behaviorButton, until: element(app, "companion-dispatcher-behavior-light"), attempts: 1)
         XCTAssertFalse(app.staticTexts["Sample Behavior refresh failed."].exists, "Refresh failure cannot replace the saved receipt")
         capture(app, "Dispatcher authoritative Behavior receipt after failed refresh")
     }

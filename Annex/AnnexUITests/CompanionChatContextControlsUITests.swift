@@ -30,8 +30,10 @@ import XCTest
                                                         height: rowContentBottom(in: app) - top))
             XCTAssertFalse(visible.isNull)
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: visible.midX, dy: visible.midY)).tap()
-            XCTAssertTrue(app.buttons["companion-level-menu"].waitForExistence(timeout: 10))
-        } else { waitAndTap(row, until: app.buttons["companion-level-menu"]) }
+            XCTAssertTrue(element(app, "companion-composer").waitForExistence(timeout: 10))
+            return app
+        }
+        waitAndTap(row, until: app.buttons["companion-level-menu"])
         let options = app.buttons["companion-level-menu"]
         waitValue(options, contains: "Saved for next start: 500K")
         XCTAssertEqual(options.frame.width, 44, accuracy: 1)
@@ -39,10 +41,9 @@ import XCTest
         return app
     }
 
-    private func openMenu(_ app: XCUIApplication, dispatcher: Bool = false) {
+    private func openMenu(_ app: XCUIApplication) {
         waitAndTap(app.buttons["companion-level-menu"], until: element(app, "companion-context-menu"))
-        for id in ["companion-permissions-menu", "companion-model-menu", "companion-context-menu",
-                   dispatcher ? "companion-dispatcher-behavior-menu" : "companion-effort-menu"] {
+        for id in ["companion-permissions-menu", "companion-model-menu", "companion-context-menu", "companion-effort-menu"] {
             let row = element(app, id)
             XCTAssertTrue(row.exists, "Top-level \(id)")
         }
@@ -51,8 +52,7 @@ import XCTest
         let geometry = XCTAttachment(string: "System-owned Context menu row: \(element(app, "companion-context-menu").frame)")
         geometry.name = "Native menu row geometry"; geometry.lifetime = .keepAlways; add(geometry)
         XCTAssertTrue(element(app, "companion-context-menu").label.hasPrefix("Context:"))
-        XCTAssertTrue(element(app, dispatcher ? "companion-dispatcher-behavior-menu" : "companion-effort-menu")
-            .label.hasPrefix(dispatcher ? "Behavior:" : "Reasoning effort:"))
+        XCTAssertTrue(element(app, "companion-effort-menu").label.hasPrefix("Reasoning effort:"))
     }
 
     private func dismissMenu(_ app: XCUIApplication) {
@@ -88,17 +88,14 @@ import XCTest
         waitValue(app.buttons["companion-level-menu"], contains: "Saved for next start: 300K")
     }
 
-    func testAwakeDispatcherHonorsAlwaysEditableContextMetadata() {
-        let app = openChat(dispatcher: true)
-        openMenu(app, dispatcher: true)
-        waitAndTap(element(app, "companion-context-menu"), until: element(app, "companion-context-choice-300000"))
-        let choice = element(app, "companion-context-choice-300000")
-        XCTAssertTrue(choice.isEnabled, "The desktop permits Dispatcher next-start settings while awake")
-        choice.tap()
-        let command = element(app, "companion-chat-context-command")
-        waitValue(command, contains: "\"contextWindow\":\"300000\"")
-        XCTAssertTrue((command.value as? String ?? "").contains("\"agentId\":\"durable_dispatcher\""))
-        waitValue(app.buttons["companion-level-menu"], contains: "Saved for next start: 300K")
+    func testDispatcherComposerOmitsRegularAgentControlsAndShowsOnlyBehavior() {
+        let app = openChat(dispatcher: true, arguments: ["--companion-preview-dispatcher-settings"])
+        XCTAssertFalse(app.buttons["companion-level-menu"].exists, "Dispatcher composer omits the regular agent controls menu")
+        XCTAssertFalse(element(app, "companion-context-menu").exists, "Dispatcher composer omits context controls")
+        let behavior = app.buttons["companion-dispatcher-behavior-menu"]
+        XCTAssertTrue(behavior.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(behavior.frame.width, 43.5)
+        XCTAssertGreaterThanOrEqual(behavior.frame.height, 43.5)
     }
 
     private func receiptSurvivesRefreshFailure(defaultReceipt: Bool) {
