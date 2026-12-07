@@ -176,7 +176,7 @@ import CryptoKit
             for step in 0..<24 {
                 page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).press(forDuration: 0.05,
                     thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
-                print("PRIVATE_SAFARI step=\(step) anchorDelta=\(initial - first.frame.minY) viewport=\(page.frame.height) textCount=\(page.staticTexts.count)")
+                print("PRIVATE_SAFARI t=\(Date().timeIntervalSince1970) step=\(step) anchorDelta=\(initial - first.frame.minY) viewport=\(page.frame.height) textCount=\(page.staticTexts.count)")
             }
         }
         safari.terminate()

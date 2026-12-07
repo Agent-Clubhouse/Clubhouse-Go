@@ -47,7 +47,7 @@ import WebKit
                 try await Task.sleep(for: .milliseconds(100))
             }
             let originalGeneration = coordinator.generation
-            print("PRIVATE_HTML start case=\(name) height=\(view.scrollView.contentSize.height) viewport=\(view.bounds.height) ready=\(coordinator.document.served && !view.isLoading) retired=\(coordinator.retired)")
+            print("PRIVATE_HTML start t=\(Date().timeIntervalSince1970) case=\(name) height=\(view.scrollView.contentSize.height) viewport=\(view.bounds.height) ready=\(coordinator.document.served && !view.isLoading) retired=\(coordinator.retired)")
             for step in 0..<36 {
                 guard !coordinator.retired else { break }
                 let maximum = max(0, view.scrollView.contentSize.height - view.bounds.height)
@@ -56,10 +56,10 @@ import WebKit
                 view.scrollView.setContentOffset(CGPoint(x: 0, y: requested), animated: true)
                 try await Task.sleep(for: .milliseconds(650))
                 let sameView = find(window) === view
-                print("PRIVATE_HTML step case=\(name) step=\(step) requested=\(requested) offset=\(view.scrollView.contentOffset.y) height=\(view.scrollView.contentSize.height) actions=\(probe.actionCount) commits=\(probe.commitCount) finishes=\(probe.finishCount) terminations=\(probe.terminationCount) sameView=\(sameView) sameGeneration=\(coordinator.generation == originalGeneration)")
+                print("PRIVATE_HTML step t=\(Date().timeIntervalSince1970) case=\(name) step=\(step) requested=\(requested) offset=\(view.scrollView.contentOffset.y) height=\(view.scrollView.contentSize.height) actions=\(probe.actionCount) commits=\(probe.commitCount) finishes=\(probe.finishCount) terminations=\(probe.terminationCount) sameView=\(sameView) sameGeneration=\(coordinator.generation == originalGeneration)")
                 if !sameView { break }
             }
-            print("PRIVATE_HTML end case=\(name) actions=\(probe.actionCount) commits=\(probe.commitCount) finishes=\(probe.finishCount) terminations=\(probe.terminationCount) offset=\(view.scrollView.contentOffset.y) retired=\(coordinator.retired) contentReads=\(service.contentReads)")
+            print("PRIVATE_HTML end t=\(Date().timeIntervalSince1970) case=\(name) actions=\(probe.actionCount) commits=\(probe.commitCount) finishes=\(probe.finishCount) terminations=\(probe.terminationCount) offset=\(view.scrollView.contentOffset.y) retired=\(coordinator.retired) contentReads=\(service.contentReads) terminationY=\(probe.lastTerminationOffset?.y ?? -1)")
         }
     }
 }

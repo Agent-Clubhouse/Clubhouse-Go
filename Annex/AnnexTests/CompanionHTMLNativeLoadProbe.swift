@@ -16,6 +16,7 @@ import WebKit
     private(set) var commitCount = 0
     private(set) var actionCount = 0
     private(set) var terminationCount = 0
+    private(set) var lastTerminationOffset: CGPoint?
     private(set) var sourceFrame: WKFrameInfo?
     private(set) var maximumReadinessGap = Duration.zero
     private(set) var readinessTicks = 0
@@ -103,6 +104,7 @@ import WebKit
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         terminationCount += 1
+        lastTerminationOffset = webView.scrollView.contentOffset
         note("WebContent terminated"); coordinator.webViewWebContentProcessDidTerminate(webView)
     }
 }
