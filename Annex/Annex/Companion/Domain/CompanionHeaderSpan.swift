@@ -21,6 +21,14 @@ struct CompanionHeaderSpan: Equatable, Sendable {
         floor = max(floor, measured)
     }
 
+    /// Records one side's own sample: the leading origin plus one control, or the trailing inset plus two controls and
+    /// their gap. A sample never pairs with the other side's stored value, which may still be from the previous bar
+    /// width (a landscape leading inset read back in portrait would latch a floor too wide for the new bar).
+    mutating func record(side inset: Double, leading: Bool, barWidth: Double) {
+        record(measured: Self.ownSpan(inset: inset, leading: leading), barWidth: barWidth)
+    }
+    static func ownSpan(inset: Double, leading: Bool) -> Double { leading ? inset + 44 : inset + 2 * 44 + 1 }
+
     /// The span to lay out with: the measured one, or the largest settled one for this bar width.
     func span(measured: Double, barWidth: Double) -> Double {
         abs(barWidth - self.barWidth) > 0.5 ? measured : max(measured, floor)

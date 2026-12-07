@@ -92,10 +92,9 @@ struct CompanionConversationView: View, Equatable {
             if abs(headerLeadingOrigin - inset) > 0.25 { headerLeadingOrigin = inset }
         } else if abs(headerTrailingInset - inset) > 0.25 { headerTrailingInset = inset }
         if abs(headerBarWidth - barWidth) > 0.25 { headerBarWidth = barWidth }
-        // From this sample's values, not State read back inside the same update.
-        let leadingOrigin = leading ? inset : headerLeadingOrigin, trailingInset = leading ? headerTrailingInset : inset
+        // Only this side's own span: the other side's State may still hold the previous bar width's inset.
         var span = headerSpan
-        span.record(measured: Double(max(leadingOrigin + 44, trailingInset + 2 * 44 + 1)), barWidth: Double(barWidth))
+        span.record(side: Double(inset), leading: leading, barWidth: Double(barWidth))
         if span != headerSpan { headerSpan = span }
         headerOverflowMonitor.sampleAccepted()
     }

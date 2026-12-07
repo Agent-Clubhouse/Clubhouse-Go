@@ -39,4 +39,35 @@ struct CompanionHeaderSpanTests {
         span.record(measured: 300, barWidth: bar)
         #expect(span.span(measured: 100, barWidth: bar) == 133)
     }
+
+    /// Rotating from landscape to portrait: each side reports separately, and the first portrait sample can arrive
+    /// while the other side's stored inset is still landscape's. Pairing them latched landscape's wide leading inset
+    /// into portrait's floor and roughly halved the title. Each sample records only its own side.
+    @Test func rotationDoesNotCarryTheOtherSidesStaleInset() {
+        let landscape = 874.0, portrait = 402.0
+        // Landscape: a wide leading inset (safe area + Back); portrait: the usual insets.
+        let landscapeLeading = 100.0, portraitLeading = 16.0, portraitTrailing = 16.0
+        var span = CompanionHeaderSpan(), paired = CompanionHeaderSpan()
+        var storedLeading = 0.0, storedTrailing = 0.0
+        func sample(_ inset: Double, leading: Bool, bar: Double) {
+            // The view's stored side insets, read back as the old pairing did.
+            let otherLeading = storedLeading, otherTrailing = storedTrailing
+            if leading { storedLeading = inset } else { storedTrailing = inset }
+            span.record(side: inset, leading: leading, barWidth: bar)
+            let pairedLeading = leading ? inset : otherLeading, pairedTrailing = leading ? otherTrailing : inset
+            paired.record(measured: max(pairedLeading + 44, pairedTrailing + 2 * 44 + 1), barWidth: bar)
+        }
+        sample(landscapeLeading, leading: true, bar: landscape)
+        sample(portraitTrailing, leading: false, bar: landscape)
+        // Rotation: the trailing side reports first in portrait, the leading side's stored inset is still landscape's.
+        sample(portraitTrailing, leading: false, bar: portrait)
+        sample(portraitLeading, leading: true, bar: portrait)
+        let settled = max(portraitLeading + 44, portraitTrailing + 2 * 44 + 1)
+        #expect(span.span(measured: settled, barWidth: portrait) == settled, "Portrait lays out from its own sides")
+        #expect(paired.span(measured: settled, barWidth: portrait) == landscapeLeading + 44,
+                "The old pairing latched landscape's leading inset (shown for contrast)")
+        func title(_ side: Double) -> Double { max(44, portrait - 2 * (side + 16)) }
+        print("HEADER_SPAN_ROTATION title own=\(title(span.span(measured: settled, barWidth: portrait))) paired=\(title(paired.span(measured: settled, barWidth: portrait)))")
+        #expect(title(span.span(measured: settled, barWidth: portrait)) > title(paired.span(measured: settled, barWidth: portrait)))
+    }
 }
