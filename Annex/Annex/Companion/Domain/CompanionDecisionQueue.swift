@@ -16,8 +16,10 @@ import ClubhouseTransport
         var sessionID: String?
         var attemptID: UUID? = nil
         var scopeGeneration: UInt64 = 0
+        var connectionGeneration: UInt64 = 0
         var presentation: CompanionDecisionPresentation {
-            .init(target: target, epoch: epoch, sessionID: sessionID, decision: .approval(approval), attemptID: attemptID, scopeGeneration: scopeGeneration)
+            .init(target: target, epoch: epoch, sessionID: sessionID, decision: .approval(approval), attemptID: attemptID,
+                  scopeGeneration: scopeGeneration, connectionGeneration: connectionGeneration)
         }
         var id: CompanionDecisionPresentation { presentation }
         var allows: Bool { option.kind == .allowOnce }

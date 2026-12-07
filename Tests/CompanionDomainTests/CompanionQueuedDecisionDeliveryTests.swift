@@ -807,6 +807,140 @@ import Testing
         #expect(service.sends.count == (kind == "send" ? 1 : 0))
     }
 
+    private func captured(_ store: CompanionStore, option: CompanionApprovalOption,
+                          request: CompanionApproval? = nil, on agent: CompanionTarget? = nil) -> CompanionDecisionQueue.Pending {
+        let request = request ?? approval, agent = agent ?? target
+        let presentation = store.decisionPresentation(.approval(request), target: agent)
+        return .init(approval: request, option: option, target: agent, agentName: "Agent",
+                     epoch: presentation.epoch, sessionID: presentation.sessionID, attemptID: presentation.attemptID,
+                     scopeGeneration: presentation.scopeGeneration, connectionGeneration: presentation.connectionGeneration)
+    }
+
+    /// Same-epoch, same-session blip: .connected -> .reconnecting -> .connected before the undo window ends.
+    private func blip(_ store: CompanionStore, hosts: [CompanionHost]? = nil) {
+        let connected = hosts ?? [host()]
+        store.apply(.hosts(connected.map { var host = $0; host.connection = .reconnecting; return host }))
+        store.apply(.hosts(connected))
+    }
+
+    @Test(arguments: ["resyncThenRefresh", "alreadyRefreshed"])
+    func aSwipeCapturedBeforeADisconnectNeverReplaysAfterASameEpochReconnect(recovery: String) async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        let clock = AnnexManualClock()
+        let (events, signal) = AsyncStream<CompanionDecisionResponseOutcome>.makeStream()
+        defer { signal.finish() }
+        var commits = events.makeAsyncIterator()
+        let queue = queue(store, clock: clock, signal: signal)
+        let swipe = captured(store, option: allow)
+        queue.schedule(swipe)
+        await clock.waitForSleepers()
+        blip(store)
+        store.apply(.resyncRequired(hostID: target.hostID))
+        if recovery == "alreadyRefreshed" { await refresh(store, service: service, approval: approval) }
+        #expect(store.host(for: target)?.controlEpoch == swipe.epoch)
+        #expect(store.conversation(for: target).sessionID == swipe.sessionID)
+        #expect(store.approvalScopeGeneration(for: target) == swipe.scopeGeneration, "A disconnect is not a removal")
+        #expect(store.approvalConnectionGeneration(hostID: target.hostID) > swipe.connectionGeneration)
+        clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .notSent(.reconnecting))
+        #expect(!CompanionDecisionResponseOutcome.notSent(.reconnecting).canRetry)
+        #expect(queue.pending.isEmpty, "The pre-disconnect answer is dropped, not retained for a retry")
+        #expect(clock.sleeperCount == 0)
+        #expect(service.responses.isEmpty)
+        let notice = store.decisionNotices(for: target).first
+        #expect(notice?.action == .approval(approval.id))
+        #expect(notice?.cause == .reconnecting)
+        #expect(notice?.detail == CompanionDecisionResponseOutcome.NotSentReason.reconnecting.detail)
+        if recovery == "resyncThenRefresh" { await refresh(store, service: service, approval: approval) }
+        #expect(store.canOperate(target))
+        clock.advance(by: .seconds(3))
+        await queue.send(swipe.id)
+        #expect(service.responses.isEmpty, "Readiness returning cannot revive the dropped answer")
+        #expect(await store.respond(swipe.presentation, option: allow) == .notSent(.reconnecting))
+        #expect(service.responses.isEmpty, "The stale presentation stays refused")
+        let fresh = captured(store, option: deny)
+        queue.schedule(fresh)
+        await clock.waitForSleepers()
+        clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .attempted, "A fresh human swipe after the reconnect is delivered")
+        #expect(service.responses.map(\.optionID) == [deny.id])
+        #expect(store.decisionNotices(for: target).isEmpty)
+    }
+
+    @Test func aTimerFiringWhileReconnectingRecordsTheReconnectingNotice() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        let clock = AnnexManualClock()
+        let (events, signal) = AsyncStream<CompanionDecisionResponseOutcome>.makeStream()
+        defer { signal.finish() }
+        var commits = events.makeAsyncIterator()
+        let queue = queue(store, clock: clock, signal: signal)
+        queue.schedule(captured(store, option: allow))
+        await clock.waitForSleepers()
+        store.apply(.hosts([host(connection: .reconnecting)]))
+        clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .notSent(.reconnecting))
+        #expect(queue.pending.isEmpty && service.responses.isEmpty)
+        #expect(store.decisionNotices(for: target).map(\.cause) == [.reconnecting])
+        store.apply(.hosts([host()]))
+        #expect(store.decisionNotices(for: target).map(\.cause) == [.reconnecting], "Answer again stays visible")
+        #expect(service.responses.isEmpty)
+    }
+
+    @Test func anotherComputersReconnectDoesNotRetireThisTargetsSwipe() async {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown() }
+        var otherHost = host()
+        otherHost.id = "other-computer"
+        var otherAgent = otherHost.projects[0].agents[0]
+        otherAgent.id.hostID = otherHost.id
+        otherHost.projects[0].agents = [otherAgent]
+        store.apply(.hosts([host(), otherHost]))
+        let clock = AnnexManualClock()
+        let (events, signal) = AsyncStream<CompanionDecisionResponseOutcome>.makeStream()
+        defer { signal.finish() }
+        var commits = events.makeAsyncIterator()
+        let queue = queue(store, clock: clock, signal: signal)
+        let swipe = captured(store, option: allow)
+        queue.schedule(swipe)
+        await clock.waitForSleepers()
+        var reconnecting = otherHost
+        reconnecting.connection = .reconnecting
+        store.apply(.hosts([host(), reconnecting]))
+        store.apply(.hosts([host(), otherHost]))
+        #expect(store.approvalConnectionGeneration(hostID: target.hostID) == swipe.connectionGeneration)
+        #expect(store.approvalConnectionGeneration(hostID: otherHost.id) > 0)
+        clock.advance(by: .seconds(3))
+        #expect(await commits.next() == .attempted)
+        #expect(service.responses.map(\.optionID) == [allow.id])
+        #expect(service.responses.first?.target == target)
+    }
+
+    @Test(arguments: ["whileReconnecting", "afterReconnect"])
+    func anAnswerInFlightAcrossADisconnectStillSettlesUncertain(settle: String) async throws {
+        let service = QueuedDecisionService(), store = store(service)
+        defer { store.shutdown(); service.finishAllResponses() }
+        service.holdEachResponse = true
+        var calls = service.heldResponseCalls.stream.makeAsyncIterator()
+        let queue = CompanionDecisionQueue { await store.respond($0.presentation, option: $0.option) }
+        let swipe = captured(store, option: allow)
+        queue.schedule(swipe)
+        let sending = Task { await queue.send(swipe.id) }
+        let id = try heldCommandID(await calls.next())
+        store.apply(.hosts([host(connection: .reconnecting)]))
+        if settle == "afterReconnect" { store.apply(.hosts([host()])) }
+        #expect(store.approvalScopeGeneration(for: target) == swipe.scopeGeneration)
+        service.finishResponse(id, error: CompanionServiceError.uncertain("Connection dropped mid-answer"))
+        await sending.value
+        var uncertain = approval; uncertain.resolution = .uncertain
+        #expect(store.conversation(for: target).items == [.approval(uncertain)])
+        #expect(store.conversation(for: target).requiresResync)
+        #expect(!store.pendingCommands.contains(target))
+        #expect(service.responses.count == 1)
+        #expect(queue.pending.isEmpty)
+    }
+
     @Test func timerDoesNotCancelTheTaskThatCommitsTheDecision() async {
         let clock = AnnexManualClock()
         let (events, signal) = AsyncStream<Bool>.makeStream()

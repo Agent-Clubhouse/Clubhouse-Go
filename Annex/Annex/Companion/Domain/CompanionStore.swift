@@ -1093,6 +1093,28 @@ import Observation
     func approvalScopeGeneration(for target: CompanionTarget) -> UInt64 {
         approvalScopeGenerations[target] ?? 0
     }
+    // Per-host lifetime counter, bumped whenever a host that could operate stops being able to.
+    // Never cleared. Kept apart from scope generations, which would fence an in-flight answer's own completion.
+    private var approvalConnectionGenerations: [String: UInt64] = [:]
+    func approvalConnectionGeneration(hostID: String) -> UInt64 {
+        approvalConnectionGenerations[hostID] ?? 0
+    }
+    /// Refuses a captured answer whose host has lost its connection since capture, without a retry.
+    /// The reconnecting check runs first so an answer during reconnecting keeps that notice.
+    func approvalConnectionRefusal(_ presentation: CompanionDecisionPresentation, approval: CompanionApproval,
+                                   option: CompanionApprovalOption) -> CompanionDecisionResponseOutcome? {
+        guard !isShutDown else { return .notSent(.shutDown) }
+        let target = presentation.target
+        let label = "\(option.label) for \(agent(for: target)?.displayName ?? target.agentID)"
+        let action = CompanionDecisionNotice.Action.approval(approval.id)
+        if blockDecisionWhileReconnecting(action, hostID: target.hostID, target: target, label: label) { return .notSent(.reconnecting) }
+        guard presentation.connectionGeneration == approvalConnectionGeneration(hostID: target.hostID) else {
+            recordDecisionNotice(action, hostID: target.hostID, target: target, label: label,
+                                 detail: CompanionDecisionResponseOutcome.NotSentReason.reconnecting.detail, cause: .reconnecting)
+            return .notSent(.reconnecting)
+        }
+        return nil
+    }
     func approvalAttemptID(_ decisionID: String, target: CompanionTarget) -> UUID? {
         approvalAttempts[target]?[decisionID]
     }
@@ -2600,6 +2622,10 @@ import Observation
             appUpdateChecksAlreadyRunning = appUpdateChecksAlreadyRunning.filter { incomingIDs.contains($0.key) }
             appUpdateCheckErrors = appUpdateCheckErrors.filter { incomingIDs.contains($0.key) }
             reconcileAppUpdateAttempts(in: incoming)
+            for host in incoming where !host.connection.canOperate
+                && self.hosts.first(where: { $0.id == host.id })?.connection.canOperate == true {
+                approvalConnectionGenerations[host.id, default: 0] += 1
+            }
             for host in incoming where !host.connection.canOperate {
                 // History can publish a catalog before the socket is connected. That report
                 // does not invalidate its own read; only losing a connection that could serve history does.

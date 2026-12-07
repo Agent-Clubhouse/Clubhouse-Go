@@ -1804,7 +1804,7 @@ struct CompanionNeedsYouView: View {
         let presentation = store.decisionPresentation(.approval(approval), target: item.agent.id)
         decisions.schedule(.init(approval: approval, option: option, target: item.agent.id, agentName: item.agent.name,
                                  epoch: presentation.epoch, sessionID: presentation.sessionID, attemptID: presentation.attemptID,
-                                 scopeGeneration: presentation.scopeGeneration))
+                                 scopeGeneration: presentation.scopeGeneration, connectionGeneration: presentation.connectionGeneration))
     }
 }
 

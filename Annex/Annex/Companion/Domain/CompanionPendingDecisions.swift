@@ -91,12 +91,16 @@ struct CompanionDecisionPresentation: Equatable, Hashable, Sendable {
     let decision: CompanionPendingDecision
     var attemptID: UUID? = nil
     var scopeGeneration: UInt64 = 0
+    /// The host's connection generation when the answer was captured. Losing the connection retires it,
+    /// so a swipe from before a disconnect cannot replay after a same-epoch reconnect.
+    var connectionGeneration: UInt64 = 0
 
     // Equality also compares the entire payload. Colliding hashes for same-ID replacement
     // payloads are safe; dictionaries still require full presentation equality.
     func hash(into hasher: inout Hasher) {
         hasher.combine(target); hasher.combine(epoch); hasher.combine(sessionID)
         hasher.combine(decision.id); hasher.combine(attemptID); hasher.combine(scopeGeneration)
+        hasher.combine(connectionGeneration)
     }
 }
 
@@ -104,7 +108,8 @@ extension CompanionStore {
     func decisionPresentation(_ decision: CompanionPendingDecision, target: CompanionTarget) -> CompanionDecisionPresentation {
         .init(target: target, epoch: host(for: target)?.controlEpoch,
               sessionID: conversationChrome(for: target).sessionID, decision: decision,
-              attemptID: approvalAttemptID(decision.id, target: target), scopeGeneration: approvalScopeGeneration(for: target))
+              attemptID: approvalAttemptID(decision.id, target: target), scopeGeneration: approvalScopeGeneration(for: target),
+              connectionGeneration: approvalConnectionGeneration(hostID: target.hostID))
     }
 
     func currentDecision(for presentation: CompanionDecisionPresentation) -> CompanionPendingDecision? {
@@ -131,6 +136,8 @@ extension CompanionStore {
         guard presentation.attemptID == approvalAttemptID(presentation.decision.id, target: presentation.target) else {
             return .notSent(.alreadyHandled)
         }
+        // After the reconnecting check: an answer captured before a lost connection needs a fresh human answer.
+        if let refused = approvalConnectionRefusal(presentation, approval: approval, option: option) { return refused }
         return await respond(approval, option: option, target: presentation.target)
     }
 
