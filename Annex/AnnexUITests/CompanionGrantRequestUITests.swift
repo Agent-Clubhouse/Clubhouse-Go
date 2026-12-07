@@ -27,7 +27,10 @@ import XCTest
 
     private func revealChatAnswer(_ answer: XCUIElement, in app: XCUIApplication) {
         openReviewIfNeeded(in: app)
-        let viewport = app.scrollViews.containing(.button, identifier: "grant-request-allow").firstMatch
+        let reviewScroll = app.scrollViews["companion-grant-review-scroll"]
+        let viewport = reviewScroll.exists
+            ? reviewScroll
+            : app.scrollViews.containing(.button, identifier: answer.identifier).firstMatch
         func visibleBounds() -> CGRect {
             var bounds = viewport.frame.intersection(app.frame)
             let inReview = app.buttons["companion-grant-review-close"].exists
@@ -169,11 +172,14 @@ import XCTest
         XCTAssertFalse(app.tabBars.firstMatch.isHittable)
         XCTAssertTrue(app.navigationBars["Dispatcher"].exists)
 
-        let allow = app.buttons["app-update-restart-when-idle"]
+        openReviewIfNeeded(in: app)
+        let reviewScroll = app.scrollViews["companion-grant-review-scroll"].firstMatch
+        let scope: XCUIElement = reviewScroll.exists ? reviewScroll : app
+        let allow = scope.buttons["app-update-restart-when-idle"].firstMatch
         revealChatAnswer(allow, in: app)
-        XCTAssertTrue(app.buttons["app-update-restart-now"].exists && app.buttons["app-update-decline"].exists)
-        XCTAssertTrue(app.staticTexts["app-update-working-agents"].exists)
-        XCTAssertFalse(app.buttons["grant-request-allow"].exists, "Updates never offer a generic or lasting Allow")
+        XCTAssertTrue(scope.buttons["app-update-restart-now"].firstMatch.exists && scope.buttons["app-update-decline"].firstMatch.exists)
+        XCTAssertTrue(scope.staticTexts["app-update-working-agents"].firstMatch.exists)
+        XCTAssertFalse(scope.buttons["grant-request-allow"].firstMatch.exists, "Updates never offer a generic or lasting Allow")
         XCTAssertTrue(allow.isEnabled)
         attach(app, "Grant request: desktop update mode in chat")
         waitAndTap(allow, untilGone: allow)

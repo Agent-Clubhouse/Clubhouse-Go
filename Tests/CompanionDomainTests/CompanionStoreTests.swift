@@ -1,4 +1,6 @@
+#if canImport(AnnexTestSupport)
 import AnnexTestSupport
+#endif
 import Foundation
 import Testing
 import ClubhouseTransport

@@ -37,16 +37,6 @@ struct CompanionDispatcherPresence: Decodable, Equatable, Sendable {
         }
 
         var machineState: CompanionMachineState { .init(presenceState: state) }
-        func presentation(now: Date = Date()) -> CompanionMachineStatePresentation {
-            let seen = lastSeen.flatMap {
-                (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0))
-                    ?? (try? Date.ISO8601FormatStyle().parse($0))
-            }
-            return machineState.presentation(lastSeen: seen, linkBlocked: link.blocksReachability, now: now)
-        }
-        func stateText(now: Date = Date()) -> String { presentation(now: now).label }
-        func detailText(now: Date = Date()) -> String { presentation(now: now).detail }
-
         /// Compatibility for RootView's two existing nonoptional Label sites. They will adopt presentation.symbol.
         var symbol: String { machineState.symbol ?? "circle" }
     }

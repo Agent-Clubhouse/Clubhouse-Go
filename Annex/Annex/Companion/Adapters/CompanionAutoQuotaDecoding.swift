@@ -63,6 +63,6 @@ extension CompanionHelperQuota {
 extension CompanionHelperStartWarning {
     nonisolated init?(json: AnnexJSON?) {
         guard let code = json?["code"]?.string, let message = json?["message"]?.string, !message.isEmpty else { return nil }
-        self.init(code: code, asOf: json?["asOf"].flatMap(CompanionLiveService.date(from:)), message: message)
+        self.init(code: code, asOf: json?["asOf"].flatMap(CompanionTimestamp.date(from:)), message: message)
     }
 }

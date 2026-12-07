@@ -273,9 +273,11 @@ import Vision
     private func assertVisibleComposerRefreshes(desktopChange: Bool) async throws {
         let service = SessionModelSettingsService()
         let store = CompanionStore(service: service)
-        let target = CompanionPreviewService.dispatcherTarget
-        var hosts = CompanionPreviewService.hosts(now: Date(), dispatcher: true, contextWindow: true)
-        hosts[0].dispatcher?.agent?.savedModel = "sonnet"
+        let target = CompanionPreviewService.target
+        var hosts = CompanionPreviewService.hosts(now: Date(), contextWindow: true)
+        let project = try XCTUnwrap(hosts[0].projects.firstIndex { $0.id == target.projectID })
+        let agentIndex = try XCTUnwrap(hosts[0].projects[project].agents.firstIndex { $0.id == target })
+        hosts[0].projects[project].agents[agentIndex].savedModel = "sonnet"
         store.apply(.hosts(hosts))
         await store.load(target)
         let agent = try XCTUnwrap(store.agent(for: target))
@@ -297,7 +299,7 @@ import Vision
 
         if desktopChange {
             service.savedModel = "opus"
-            hosts[0].dispatcher?.agent?.savedModel = "opus"
+            hosts[0].projects[project].agents[agentIndex].savedModel = "opus"
             store.apply(.hosts(hosts))
         } else {
             let saved = try await store.updateSettings(.init(model: "opus"), target: target)

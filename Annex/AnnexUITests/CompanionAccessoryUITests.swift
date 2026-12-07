@@ -19,9 +19,8 @@ import XCTest
         for (name, flags) in variants {
             let app = launchApp(["--companion-preview", "--companion-preview-start-home"] + flags, allowance: 360, attempts: 1)
             let review = app.buttons.matching(identifier: "companion-open-review").firstMatch
-            XCTAssertTrue(review.waitForExistence(timeout: 15))
+            XCTAssertTrue(scrollUntilExists(review, in: app) && scrollTo(review, in: app))
             XCTAssertEqual(review.label, "Review")
-            XCTAssertTrue(scrollTo(review, in: app))
             capture(app, "Accessory Home Review \(name)")
             review.tap()
             let close = app.buttons["review-done"]

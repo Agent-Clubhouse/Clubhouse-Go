@@ -59,16 +59,6 @@ enum CompanionMachineState: Equatable, Sendable {
         }
     }
 
-    func presentation(lastSeen: Date? = nil, linkBlocked: Bool = false, now: Date = Date()) -> CompanionMachineStatePresentation {
-        var text = label
-        if self == .offline, let lastSeen {
-            let formatter = RelativeDateTimeFormatter()
-            formatter.unitsStyle = .abbreviated
-            text += " · last seen \(formatter.localizedString(for: min(lastSeen, now), relativeTo: now))"
-        }
-        return .init(label: text, symbol: symbol,
-                     detail: linkBlocked ? "\(text)\n\(CompanionMachineStatePresentation.unreachableFromPhone)" : text)
-    }
 }
 
 struct CompanionMachineStatePresentation: Equatable, Sendable {
@@ -102,9 +92,6 @@ enum CompanionConnection: Equatable, Sendable {
         }
     }
     var label: String { machineState.label }
-    func presentation(lastSeen: Date? = nil, linkBlocked: Bool = false, now: Date = Date()) -> CompanionMachineStatePresentation {
-        machineState.presentation(lastSeen: lastSeen, linkBlocked: linkBlocked, now: now)
-    }
     /// The state as a sentence about one desktop, such as "Looking for Mac…".
     func sentence(hostName name: String) -> String {
         switch self {
@@ -178,7 +165,6 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     var canSetAccess = false
     var canSetContextWindow = false
     var helperRouting: AnnexCapabilities.HelperRouting?
-    var canEditHelperPresets = false
     /// Settings > Dispatcher from the phone: Behavior, models, look, personality, usage and its two resets (`dispatcher.settings` v1).
     var canEditDispatcherSettings = false
     /// The last Settings > Dispatcher read or result. Re-read on `dispatcher:changed` and when the snapshot's Dispatcher changes; nil while it is off.
@@ -623,7 +609,29 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
     var role: Role
     var subagentID: String?
     var isUserFacingAssistant: Bool { role == .assistant && subagentID == nil }
-    var text: String { didSet { updateDisplay() } }
+    var text: String { didSet {
+        if !appendingStreamText { streamRevision = .init(text: text) }
+        updateDisplay()
+    } }
+    private(set) var streamRevision: CompanionStreamRevision
+    private var appendingStreamText = false
+
+    mutating func appendStreamingText(_ delta: String) {
+        appendingStreamText = true
+        defer { appendingStreamText = false }
+        text += delta
+        streamRevision.append(delta)
+    }
+
+    // The witness is cache provenance, not message content. Preserve semantic equality for
+    // independently decoded copies; render requests compare the witness explicitly.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.role == rhs.role && lhs.subagentID == rhs.subagentID
+            && lhs.text == rhs.text && lhs.timestamp == rhs.timestamp && lhs.isStreaming == rhs.isStreaming
+            && lhs.delivery == rhs.delivery && lhs.clientCommandID == rhs.clientCommandID
+            && lhs.queueState == rhs.queueState && lhs.source == rhs.source && lhs.isSteered == rhs.isSteered
+            && lhs.routed == rhs.routed && lhs.display == rhs.display && lhs.images == rhs.images
+    }
     var timestamp: Date?
     var isStreaming = false
     var delivery: Delivery = .confirmed
@@ -652,6 +660,7 @@ struct CompanionMessage: Identifiable, Sendable, Equatable {
          delivery: Delivery = .confirmed, clientCommandID: String? = nil, queueState: QueueState? = nil,
          source: String? = nil, isSteered: Bool = false, routed: [CompanionRoutedMessagePart] = [], images: [CompanionMessageImage] = [], subagentID: String? = nil) {
         self.id = id; self.role = role; self.subagentID = subagentID; self.text = text; self.timestamp = timestamp; self.isStreaming = isStreaming
+        self.streamRevision = .init(text: text)
         self.delivery = delivery; self.clientCommandID = clientCommandID; self.queueState = queueState
         self.source = source; self.isSteered = isSteered; self.routed = routed; self.images = images
         updateDisplay()
@@ -832,7 +841,12 @@ struct CompanionConversation: Equatable, Sendable {
     var itemsRevision = UUID()
     /// A full history replacement has its own layout boundary; streamed items do not advance it.
     var historyRevision = UUID()
-    var items: [CompanionTimelineItem] = [] { didSet { itemsRevision = UUID() } }
+    var items: [CompanionTimelineItem] = [] {
+        didSet {
+            itemsRevision = UUID()
+            if !editingIndexedMessage { rebuildMessageIndices() }
+        }
+    }
     var isLoading = false
     var isLoaded = false
     var error: String?
@@ -840,6 +854,67 @@ struct CompanionConversation: Equatable, Sendable {
     var lastSequence: Int?
     var requiresResync = false
     var sessionID: String?
+    // Both ends preserve the existing first-match delta / last-match assistant-upsert semantics.
+    // This is derived value storage; immutable public snapshots retain their own array and index.
+    private var messageIndices: [String: (first: Int, last: Int)] = [:]
+    private var editingIndexedMessage = false
+
+    init(itemsRevision: UUID = UUID(), historyRevision: UUID = UUID(), items: [CompanionTimelineItem] = [],
+         isLoading: Bool = false, isLoaded: Bool = false, error: String? = nil,
+         hasEarlierMessages: Bool = false, lastSequence: Int? = nil, requiresResync: Bool = false, sessionID: String? = nil) {
+        self.itemsRevision = itemsRevision; self.historyRevision = historyRevision; self.items = items
+        self.isLoading = isLoading; self.isLoaded = isLoaded; self.error = error
+        self.hasEarlierMessages = hasEarlierMessages; self.lastSequence = lastSequence
+        self.requiresResync = requiresResync; self.sessionID = sessionID
+        rebuildMessageIndices()
+    }
+
+    private mutating func rebuildMessageIndices() {
+        messageIndices = [:]
+        for (index, item) in items.enumerated() {
+            if case .message(let message) = item {
+                CompanionStreamWork.record?(.messageIDComparison)
+                let first = messageIndices[message.id]?.first ?? index
+                messageIndices[message.id] = (first, index)
+            }
+        }
+    }
+
+    mutating func appendTextDelta(messageID: String, text: String) {
+        editingIndexedMessage = true
+        defer { editingIndexedMessage = false }
+        if let index = messageIndices[messageID]?.first, case .message(var message) = items[index] {
+            CompanionStreamWork.record?(.messageIDComparison)
+            precondition(message.id == messageID)
+            message.appendStreamingText(text); message.isStreaming = true
+            items[index] = .message(message)
+        } else {
+            let index = items.count
+            items.append(.message(.init(id: messageID, role: .assistant, text: text, isStreaming: true)))
+            messageIndices[messageID] = (index, index)
+        }
+    }
+
+    mutating func finishStream(messageID: String) {
+        guard let index = messageIndices[messageID]?.first, case .message(var message) = items[index] else { return }
+        CompanionStreamWork.record?(.messageIDComparison)
+        precondition(message.id == messageID)
+        editingIndexedMessage = true
+        defer { editingIndexedMessage = false }
+        message.isStreaming = false
+        items[index] = .message(message)
+    }
+
+    mutating func upsertAssistant(_ message: CompanionMessage) {
+        editingIndexedMessage = true
+        defer { editingIndexedMessage = false }
+        if let index = messageIndices[message.id]?.last { items[index] = .message(message) }
+        else {
+            let index = items.count
+            items.append(.message(message))
+            messageIndices[message.id] = (index, index)
+        }
+    }
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.items == rhs.items && lhs.isLoading == rhs.isLoading && lhs.isLoaded == rhs.isLoaded
             && lhs.error == rhs.error && lhs.hasEarlierMessages == rhs.hasEarlierMessages
@@ -1012,7 +1087,6 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     func createOptions(for project: CompanionProjectTarget) async throws -> CompanionCreateOptions
     func create(_ request: CompanionCreateRequest) async throws -> CompanionCreateReceipt
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting
-    func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String, clientCommandID: String) async throws -> CompanionHelperRouting
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings
     func checkExecutionPolicyUpdate(target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings
@@ -1090,10 +1164,7 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     }
 
     func helperRouting(hostID: String, projectID: String?, agentID: String?) async throws -> CompanionHelperRouting {
-        throw CompanionServiceError.unavailable("This computer does not offer helper presets.")
-    }
-    func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String, clientCommandID: String) async throws -> CompanionHelperRouting {
-        throw CompanionServiceError.unavailable("This computer does not offer helper preset changes.")
+        throw CompanionServiceError.unavailable("This computer does not offer plan limits or helper routing.")
     }
     func setDispatcher(enabled: Bool, hostID: String, clientCommandID: String) async throws {
         throw CompanionServiceError.unavailable("Update Clubhouse on your computer to turn the Dispatcher on from your device.")

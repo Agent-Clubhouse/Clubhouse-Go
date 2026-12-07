@@ -137,6 +137,7 @@ nonisolated enum CompanionTextLinks {
                 for child in markup.children { visit(child) }
             }
         }
+        CompanionStreamWork.record?(.parsedBytes(source.utf8.count))
         visit(Document(parsing: source))
         return spans
     }

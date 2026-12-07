@@ -571,17 +571,35 @@
         "storageMacros": []
       }
     },
-    "CompanionMessageSlices.Box": {
+    "CompanionStreamingRenderCache": {
       "policy": "arc_only",
-      "source": "Annex/Annex/Companion/Domain/CompanionMessageSlices.swift",
-      "reason": "Immutable array of message-slice values; NSObject cache wrapper has no UI fields.",
+      "source": "Annex/Annex/Companion/Domain/CompanionStreamingRenderCache.swift",
+      "reason": "Reviewed replacement for CompanionMessageSlices.Box: NSLock plus String-keyed Entry value storage, String LRU order and Int bounds/costs. Entry owns only source String, Bool/Int options and existing Sendable markdown/slice value graphs (AttributedString, URL/String, arrays and enums). No Markup AST, view, callback, task, service or transport is retained. Every access is locked; empty nonisolated deinit performs no cleanup or actor work. Constructors accept only Int limits. Store conversation values add a String-to-(Int,Int) index and Bool edit fence; these add no reference owner or teardown work. The optional append witness contains UUID/UInt64/Int/Bool values only; replacements reset its generation.",
       "surface": {
         "bases": [
-          "NSObject"
+          "@ unchecked Sendable"
         ],
-        "nestedValueProperties": {},
+        "nestedValueProperties": {
+          "CompanionStreamingRenderCache.Entry": {
+            "budget": "Int ?",
+            "cost": "Int",
+            "document": "CompanionMarkdownDocument",
+            "referenceDependent": "Bool",
+            "revision": "CompanionStreamRevision ?",
+            "settled": "[ CompanionMarkdownBlock ]",
+            "settledBytes": "Int",
+            "slices": "[ CompanionMessageSlice ]",
+            "source": "String",
+            "streaming": "Bool ?"
+          }
+        },
         "properties": {
-          "slices": "[ CompanionMessageSlice ]"
+          "entries": "[ String : Entry ]",
+          "lock": "NSLock",
+          "maxBytes": "Int",
+          "maxEntries": "Int",
+          "order": "[ String ]",
+          "retainedBytes": "Int"
         },
         "storageMacros": []
       }
@@ -643,7 +661,6 @@
         "properties": {
           "continuation": "AsyncStream < CompanionEvent > . Continuation ?",
           "appUpdateInitialState": "AnnexAppUpdate . State ?",
-          "editedHelperPresets": "CompanionHelperRouting ?",
           "pinnedDecisionStep": "Int ?",
           "sentHosts": "[ CompanionHost ]",
           "showsAppUpdate": "Bool",
@@ -881,7 +898,6 @@
           "readID": "UUID",
           "receivedAt": "ContinuousClock . Instant",
           "refreshID": "UUID",
-          "saving": "Bool",
           "settings": "CompanionHelperRouting ?"
         },
         "storageMacros": [
@@ -1324,9 +1340,9 @@
     },
     "CompanionDispatcherPresentationOwner": {
       "policy": "main_actor_task",
-      "reason": "Retained native child-host owner for #805. Strong UI-affine storage is the anchor UIView, UIHostingController<AnyView>, erased SwiftUI content, UIViewPropertyAnimator and UIPanGestureRecognizer. The recognizer target has only a weak owner pointer. A MainActor close callback captures root state bindings, never a reference back to this owner. Nonisolated deinit transfers all strong UI fields, the target, close callback and appearance flag into a real MainActor Task; retirement removes the recognizer, awaits and dismisses child-owned sheets, cancels animation, balances appearance, removes containment and clears hosting content. Explicit dismantle captures the same resources before clearing storage; its task captures no self. Admission and animator callbacks capture self weakly; transitionSource is a weak UIView. Other fields are scalar values and an optional String interaction identity. Animation generations fence stale completions. Ordinary close hides the retained child and disables its hit/AX scope. Sign-out, known host removal, store replacement and scene/root teardown dismantle it. Exact surface and deinit body are gated. The injected AnnexClock is a Sendable value: production uses capture-free live clock closures, and tests use the UI-free manual clock. Missing-parent admission sleeps on that clock with a weak owner and cancels on suspension/retirement. During ordinary close the scheduled sheet-dismissal task retains the existing controller on MainActor, never self, before revalidating owner identity and reconciling. Container admission is capped at 120 clock sleeps; at the cap it clears scheduled for later updates. Explicit retirement and deinit capture and cancel the scheduled handle inside their MainActor cleanup task; no UI-affinity teardown is performed in nonisolated deinit.",
+      "reason": "Retained native child-host owner for #805. Strong UI-affine storage is the anchor UIView, UIHostingController<AnyView>, erased SwiftUI content, UIViewPropertyAnimator and UIPanGestureRecognizer. The recognizer target has only a weak owner pointer. A MainActor close callback captures root state bindings, never a reference back to this owner. Nonisolated deinit transfers all strong UI fields, the target, close callback and appearance flag into a real MainActor Task; retirement removes the recognizer, awaits and dismisses child-owned sheets, cancels animation, balances appearance, removes containment and clears hosting content. Explicit dismantle captures the same resources before clearing storage; its task captures no self. Admission and animator callbacks capture self weakly; transitionSource is a weak UIView. Other fields are scalar values and an optional String interaction identity. Animation generations fence stale completions. Ordinary close hides the retained child and disables its hit/AX scope. Sign-out, known host removal, store replacement and scene/root teardown dismantle it. Exact surface and deinit body are gated. The injected AnnexClock is a Sendable value: production uses capture-free live clock closures, and tests use the UI-free manual clock. Missing-parent admission sleeps on that clock with a weak owner and cancels on suspension/retirement. During ordinary close the scheduled sheet-dismissal task retains the existing controller on MainActor, never self, before revalidating owner identity and reconciling. Container admission is capped at 120 clock sleeps; at the cap it clears scheduled for later updates. Explicit retirement and deinit capture and cancel the scheduled handle inside their MainActor cleanup task; no UI-affinity teardown is performed in nonisolated deinit. Idle warm-up stores an optional erased cached-only view, two optional string keys, a Bool and a Task handle. The task captures only a weak owner and the Sendable clock, retains no owner across its 700ms sleep and is cancelled on open, inactivity, identity changes or retirement. MainActor deinit/stop cleanup also retains the warm-up view and cancels its handle. The hidden controller remains noninteractive and AX-hidden. No history preload is performed. Clock provenance is a Bool only: the default constructor chooses AnnexClock.live, while an explicit clock argument marks injection. Opt-in diagnostics compare only numeric clock readings.",
       "source": "Annex/Annex/Companion/Views/CompanionDispatcherPresentation.swift",
-      "deinit": "nonisolated deinit { Task { @ MainActor [ anchor , hosting , content , animator , appearanceInFlight , pan , gestureTarget , closeRequested , scheduled ] in scheduled ? . cancel ( ) await CompanionDispatcherPresentationOwner . retire ( hosting , animator : animator , finishAppearance : appearanceInFlight , anchor : anchor , pan : pan , target : gestureTarget ) withExtendedLifetime ( ( anchor , hosting , content , animator , pan , gestureTarget , closeRequested , scheduled ) ) { } } }",
+      "deinit": "nonisolated deinit { Task { @ MainActor [ anchor , hosting , content , animator , appearanceInFlight , pan , gestureTarget , closeRequested , scheduled , warmup , warmupContent ] in scheduled ? . cancel ( ) ; warmup ? . cancel ( ) await CompanionDispatcherPresentationOwner . retire ( hosting , animator : animator , finishAppearance : appearanceInFlight , anchor : anchor , pan : pan , target : gestureTarget ) withExtendedLifetime ( ( anchor , hosting , content , animator , pan , gestureTarget , closeRequested , scheduled , warmup , warmupContent ) ) { } } }",
       "surface": {
         "bases": [
           "NSObject"
@@ -1339,11 +1355,13 @@
           "appearanceInFlight": "Bool",
           "canDismiss": "Bool",
           "clock": "AnnexClock",
+          "clockIsInjected": "Bool",
           "closeRequested": "@ MainActor ( ) -> Bool",
           "content": "AnyView",
           "dismissalProgress": "CGFloat",
           "disposed": "Bool",
           "gestureTarget": "CompanionDispatcherPanTarget ?",
+          "hasOpened": "Bool",
           "hosting": "UIHostingController < AnyView > ?",
           "interactionID": "String ?",
           "lastProgress": "CGFloat",
@@ -1356,7 +1374,41 @@
           "suspendingGesture": "Bool",
           "transitionKind": "String",
           "transitionSource": "weak UIView ?",
+          "warmedKey": "String ?",
+          "warmup": "Task < Void , Never > ?",
+          "warmupContent": "AnyView ?",
+          "warmupKey": "String ?",
           "working": "Bool"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionDispatcherFrameProbe": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionDispatcherPresentation.swift",
+      "reason": "DEBUG-only opt-in simulator frame sampler. Stored values are numeric counters/timestamps, an open/close String and ObjectIdentifier value, plus weak CADisplayLink and observed UIView references. No presentation owner, Store, UIKit view, task, closure or strong native resource is retained by this class. The run loop owns the display link and its target; the weak return edge cannot form a cycle. MainActor finish explicitly invalidates the link before the trace registry releases the probe. A three-second callback cap also invalidates and unregisters abandoned probes; expired samples cannot pass the measurement audit. Nonisolated empty deinit releases only values and weak storage. Production Release excludes the class entirely.",
+      "surface": {
+        "bases": [
+          "NSObject"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "dropped": "Int",
+          "firstMovedEpoch": "TimeInterval ?",
+          "firstMovementSource": "String ?",
+          "frames": "Int",
+          "initialOpacity": "Float",
+          "initialTransform": "CGAffineTransform",
+          "kind": "String",
+          "link": "weak CADisplayLink ?",
+          "maximumGap": "CFTimeInterval",
+          "movingView": "weak UIView ?",
+          "ownerID": "ObjectIdentifier",
+          "preparationSeconds": "CFTimeInterval",
+          "previous": "CFTimeInterval",
+          "probeSetupMS": "Double",
+          "started": "CFTimeInterval",
+          "startedEpoch": "TimeInterval"
         },
         "storageMacros": []
       }
@@ -1374,6 +1426,87 @@
         "nestedValueProperties": {},
         "properties": {
           "owner": "weak CompanionDispatcherPresentationOwner ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "AnnexClientInfoLock": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Transport/AnnexClientInfoLock.swift",
+      "reason": "Owns only a cached optional String and the platform lock (OSAllocatedUnfairLock on Darwin, NSLock elsewhere). All mutable access occurs inside the lock; synchronous Sendable callbacks never escape or remain stored. No UI object, actor-owned callback, task or teardown resource is retained. Empty nonisolated deinit has no thread-affine work.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "native": "OSAllocatedUnfairLock < String ? >",
+          "mutex": "NSLock",
+          "value": "String ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionStreamByteMeter": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionStreamWork.swift",
+      "reason": "NSLock and Int only. The TaskLocal observer exists only for the synchronous parse call and is not stored on the meter. No UI, service, task, callback or continuation is retained. Empty nonisolated teardown is safe on any executor.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "bytes": "Int",
+          "lock": "NSLock"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionStreamRenderInbox": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionStreamRenderSession.swift",
+      "reason": "NSLock, Bool/UInt64 flags and one optional Submission value. The submission owns only arrays of String, UUID/UInt64/Int/Bool request values. No UI owner, task, continuation, service or callback is stored; offer/take/close are locked and teardown performs no work.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {
+          "CompanionStreamRenderInbox.Submission": {
+            "inputs": "[ CompanionDeferredMarkdown . Input ]",
+            "sequence": "UInt64"
+          }
+        },
+        "properties": {
+          "closed": "Bool",
+          "latest": "Submission ?",
+          "lock": "NSLock",
+          "scheduled": "Bool",
+          "sequence": "UInt64 ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionStreamRenderIntent": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionStreamRenderIntent.swift",
+      "reason": "NSLock plus optional target/session Scope values, a Set and ordering array of String IDs, and one visible frame of immutable Sendable inputs (String and UUID/UInt64/Int/Bool source metadata). No observable publisher, view, callback, task, continuation, Store or UIKit owner. The UI serializes frame preparation; all storage operations are locked and empty nonisolated teardown has no actor affinity.",
+      "surface": {
+        "bases": [
+          "@ unchecked Sendable"
+        ],
+        "nestedValueProperties": {
+          "CompanionStreamRenderIntent.Scope": {
+            "sessionID": "String ?",
+            "target": "CompanionTarget"
+          }
+        },
+        "properties": {
+          "inputs": "[ String : CompanionDeferredMarkdown . Input ]",
+          "lock": "NSLock",
+          "order": "[ String ]",
+          "registered": "Set < String >",
+          "scope": "Scope ?"
         },
         "storageMacros": []
       }

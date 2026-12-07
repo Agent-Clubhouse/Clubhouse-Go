@@ -18,7 +18,20 @@ import Vision
         XCTAssertTrue(send.waitForExistence(timeout: 5)); send.tap()
         XCTAssertTrue(app.navigationBars["Send feedback"].waitForExistence(timeout: 5))
         let attachment = app.descendants(matching: .any)["framebriar-attachment"]
-        XCTAssertTrue(scrollUntilExists(attachment, in: app) && scrollTo(attachment, in: app))
+        for attempt in 0..<16 {
+            var top = app.navigationBars["Send feedback"].frame.maxY
+            for id in ["framebriar-error", "framebriar-send-reason"] where app.staticTexts[id].exists {
+                top = max(top, app.staticTexts[id].frame.maxY)
+            }
+            let included = app.staticTexts["framebriar-included"]
+            let bottom = included.exists ? included.frame.minY : app.windows.firstMatch.frame.maxY
+            if attachment.exists, attachment.frame.midY > top + 10, attachment.frame.midY < bottom - 10 { break }
+            let form = app.collectionViews.element(boundBy: max(0, app.collectionViews.count - 1))
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: form.frame.maxX - 12, dy: (top + bottom) / 2))
+            let delta: CGFloat = attachment.exists ? (attachment.frame.midY < top + 10 ? 110 : -110) : (attempt < 8 ? -110 : 110)
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)))
+        }
+        XCTAssertTrue(attachment.waitForExistence(timeout: 5) && attachment.isHittable)
         attachment.tap()
         let canvas = app.descendants(matching: .any)["framebriar-editor-canvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))

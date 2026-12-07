@@ -88,7 +88,7 @@ import XCTest
         XCTAssertTrue(link.waitForExistence(timeout: 10)); XCTAssertTrue(link.isHittable)
         link.tap()
         XCTAssertTrue(app.navigationBars["Conversation.swift"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["Copy preview"].exists)
+        XCTAssertTrue(app.buttons["Copy exact source"].exists)
         XCTAssertFalse(app.buttons["Save to Files"].exists)
         XCTAssertFalse(app.buttons["Share"].exists)
         XCTAssertEqual(app.staticTexts["mobile-link-open-receipt"].label, "opens=0;url=")

@@ -118,6 +118,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertTrue(scrollUntilExists(personality, in: app, maxSwipes: 8) && scrollTo(personality, in: app))
         let original = personality.value as? String ?? ""
         personality.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.9)).tap()
+        requireVisibleKeyboard(app, for: personality)
         app.typeText(Self.unicodeDraft)
         let draft = original + Self.unicodeDraft
         requireBytes(personality, draft)
@@ -138,7 +139,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
 
     /// iPad exposes its top tabs as buttons outside a UITabBar.
     private func tab(_ app: XCUIApplication, _ title: String) -> XCUIElement {
-        if title == "Dispatch" { return app.buttons["companion-dispatcher-launch"] }
+        if title == "Dispatch" { return companionDispatcherLauncher(in: app) }
         return app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
     }
 
@@ -460,7 +461,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         if app.tabBars.firstMatch.exists {
             let labels = app.tabBars.buttons.allElementsBoundByIndex.map(\.label)
             XCTAssertEqual(Array(labels.prefix(3)), ["Home", "Needs you", "Search"])
-            XCTAssertTrue(app.buttons["companion-dispatcher-launch"].isHittable)
+            XCTAssertTrue(companionDispatcherLauncher(in: app).wait(for: \.isHittable, toEqual: true, timeout: 10))
         }
         app.buttons["Settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
@@ -529,7 +530,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
                                 allowance: 360, attempts: 1)
             XCTAssertTrue(app.navigationBars["Clubhouse"].waitForExistence(timeout: 15))
             for title in ["Home", "Dispatch", "Needs you", "Search"] {
-                XCTAssertTrue(tab(app, title).isHittable, "\(title) is reachable in \(name)")
+                XCTAssertTrue(tab(app, title).wait(for: \.isHittable, toEqual: true, timeout: 10), "\(title) is reachable in \(name)")
             }
             screenshot(app, "Tabs \(name) Home")
             selectCompanionRootTab("Dispatch", in: app)

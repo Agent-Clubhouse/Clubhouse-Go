@@ -42,11 +42,11 @@ import XCTest
                 XCTAssertTrue(app.navigationBars["Needs you"].staticTexts["2 requests"].waitForExistence(timeout: 10))
                 let summary = app.staticTexts["needs-you-availability-summary"]
                 XCTAssertTrue(summary.waitForExistence(timeout: 10))
-                XCTAssertEqual(summary.label, "2 desktops not connected")
+                XCTAssertEqual(summary.label, "2 computers not connected")
                 XCTAssertTrue(summary.isHittable, "Availability is a visible scrolling row, not a clipped native subtitle line")
                 XCTAssertTrue(app.frame.contains(summary.frame), "The entire wrapping summary fits on screen")
             } else {
-                XCTAssertTrue(app.navigationBars["Needs you"].staticTexts.matching(NSPredicate(format: "label CONTAINS '2 requests' AND label CONTAINS '2 desktops not connected'")).firstMatch.waitForExistence(timeout: 10))
+                XCTAssertTrue(app.navigationBars["Needs you"].staticTexts.matching(NSPredicate(format: "label CONTAINS '2 requests' AND label CONTAINS '2 computers not connected'")).firstMatch.waitForExistence(timeout: 10))
                 XCTAssertFalse(app.staticTexts["needs-you-availability-summary"].exists)
             }
             capture(app, "Needs you several requests \(name)")

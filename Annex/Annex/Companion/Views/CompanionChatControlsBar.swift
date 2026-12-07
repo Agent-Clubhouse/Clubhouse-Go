@@ -62,13 +62,15 @@ struct CompanionChatControlsBar: View, Equatable {
 
     var body: some View {
         Group {
-            if compact {
+            if isDispatcher {
+                dispatcherBehaviorControl
+            } else if compact {
                 HStack(spacing: 4) {
                     Menu {
                         levelMenu
                         modelMenu(controls.modelLabel ?? "Model not reported")
                         contextMenu
-                        if isDispatcher { behaviorMenu } else { effortMenu }
+                        effortMenu
                     } label: {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 20))
@@ -86,22 +88,23 @@ struct CompanionChatControlsBar: View, Equatable {
                     .accessibilityLabel(["Chat controls", "Permissions: \(controls.currentLevel.label)", controls.modelLabel.map { "Model: \($0)" }]
                         .compactMap { $0 }.joined(separator: ", "))
                     .accessibilityInputLabels(["Chat controls", "Options"])
-                    .accessibilityValue([contextAccessibilityValue ?? "Context: Not reported", isDispatcher ? "Behavior: \(behaviorValue)" : "Reasoning effort: \(spokenEffortValue)"].joined(separator: ", "))
-                    .accessibilityHint(isDispatcher ? "Permissions, model, context and Dispatcher behavior" : "Permissions, model, context and reasoning effort")
+                    .accessibilityValue([contextAccessibilityValue ?? "Context: Not reported", "Reasoning effort: \(spokenEffortValue)"].joined(separator: ", "))
+                    .accessibilityHint("Permissions, model, context and reasoning effort")
                     .accessibilityIdentifier("companion-level-menu")
                     if !valueSummary.isEmpty {
                         // A plain caption beside the circle, never another pill or a wide glass button.
                         // Keep the full spoken values on the 44pt menu target. Native text still scales;
                         // the shorter spelling wins when the full words don't fit at accessibility sizes.
                         ViewThatFits(in: .horizontal) {
-                            Text(valueSummary).fixedSize()
-                            // Keep the effort/Behavior initial when AX text exhausts the row.
+                            Text(valueSummary).fixedSize(horizontal: true, vertical: false)
+                            // Keep the effort initial when AX text exhausts the row.
                             // Context values remain in the menu, never in the input caption.
                             Text(shortValueSummary).lineLimit(1).minimumScaleFactor(0.5)
                         }
                         .font(.caption2.weight(.medium)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.75)
                         .foregroundStyle(Color(palette.secondaryLabel))
-                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 104 : 84, alignment: .leading)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 104 : 84, maxHeight: 44, alignment: .leading)
                         .layoutPriority(-1)
                         .accessibilityHidden(true)
                         .accessibilityIdentifier("companion-chat-controls-summary")
@@ -111,7 +114,7 @@ struct CompanionChatControlsBar: View, Equatable {
                 HStack(spacing: 8) {
                     levelMenu
                     if let label = controls.modelLabel { modelMenu(label) }
-                    if isDispatcher { behaviorMenu } else if controls.showsEffortChip { effortMenu }
+                    if controls.showsEffortChip { effortMenu }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -157,7 +160,7 @@ struct CompanionChatControlsBar: View, Equatable {
     }
 
     private var shortValueSummary: String {
-        if isDispatcher { return String(behaviorValue.prefix(1)) }
+        if isDispatcher { return String(dispatcherBehaviorDisplayTitle.prefix(1)) }
         return controls.effortReported ? (controls.effort == "xhigh" ? "XH" : String(effortValue.prefix(1))) : ""
     }
 
@@ -325,9 +328,11 @@ struct CompanionChatControlsBar: View, Equatable {
     }
 
     private var behaviorValue: String { dispatcherBehavior?.selected?.label ?? "Not reported" }
+    private var dispatcherBehaviorDisplayTitle: String { dispatcherBehavior?.selected?.label ?? "Behavior" }
 
+    /// Single compact Dispatcher behavior control — no pills, no regular agent model/effort/context controls (#756).
     /// The host owns these choices and their descriptions, including models-by-hand notes.
-    private var behaviorMenu: some View {
+    private var dispatcherBehaviorControl: some View {
         Menu {
             if let behavior = dispatcherBehavior {
                 ForEach(behavior.choices) { choice in
@@ -336,7 +341,9 @@ struct CompanionChatControlsBar: View, Equatable {
                     } label: {
                         if choice.id == behavior.value { Label(choice.label, systemImage: "checkmark") }
                         else { Text(choice.label) }
-                        if let description = choice.description { Text(description) }
+                        if !dynamicTypeSize.isAccessibilitySize, let description = choice.description {
+                            Text(description)
+                        }
                     }
                     .disabled(!canSetBehavior)
                     .accessibilityLabel([choice.label, choice.description].compactMap { $0 }.joined(separator: ", "))
@@ -345,7 +352,8 @@ struct CompanionChatControlsBar: View, Equatable {
                 }
                 if let note = behavior.note {
                     Section {
-                        Text(note).accessibilityIdentifier("companion-dispatcher-behavior-note")
+                        Button(note) {}.disabled(true)
+                            .accessibilityIdentifier("companion-dispatcher-behavior-note")
                     }
                 }
             } else if behaviorLoading { Text("Loading Dispatcher behavior…") }
@@ -357,10 +365,33 @@ struct CompanionChatControlsBar: View, Equatable {
                 }
             }
         } label: {
-            Label(dynamicTypeSize.isAccessibilitySize ? "Behavior" : "Behavior: \(behaviorValue)",
-                  systemImage: "gauge.with.dots.needle.50percent")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    Image(systemName: "gauge.with.dots.needle.50percent").imageScale(.small)
+                    Text(dispatcherBehaviorDisplayTitle).fixedSize()
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                }
+                HStack(spacing: 4) {
+                    Text(dispatcherBehaviorDisplayTitle).fixedSize()
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                }
+                HStack(spacing: 3) {
+                    Text(shortValueSummary).lineLimit(1).minimumScaleFactor(0.5)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                }
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(Color(palette.secondaryLabel))
+            .padding(.horizontal, 8)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .accessibilityLabel("Behavior: \(behaviorValue)")
+        .buttonStyle(.plain)
+        .menuOrder(.fixed)
+        .accessibilityLabel("Dispatcher behavior")
+        .accessibilityInputLabels(["Behavior", "Dispatcher behavior"])
+        .accessibilityValue(behaviorValue)
+        .accessibilityHint("Changes how the Dispatcher chooses models and checks in")
         .accessibilityIdentifier("companion-dispatcher-behavior-menu")
     }
 

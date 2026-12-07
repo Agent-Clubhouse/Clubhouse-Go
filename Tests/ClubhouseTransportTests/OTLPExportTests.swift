@@ -171,3 +171,30 @@ private actor HeldOTLP: AnnexOTLPTransport {
     #expect(AnnexOTLPHTTP.retryAfter("999999999") == 86400)
     #expect(AnnexOTLPHTTP.retryAfter("Thu, 01 Jan 1970 00:01:00 GMT", now: Date(timeIntervalSince1970: 0)) == 60)
 }
+
+
+// JSON object order is unspecified by the existing JSONEncoder. Compare exact
+// canonical bytes, preserving every value, array order and field on the wire.
+// The same test/fixture is run with main's SDK capture and the native buffer.
+@Test func OTLPWireBytesMatchThePreRemovalGolden() throws {
+    let instance = "00000000-0000-4000-8000-000000000001"
+    let trace = "0123456789abcdef0123456789abcdef"
+    let records = [
+        AnnexDiagnosticRecord(serviceName: "clubhouse-go", serviceInstanceID: instance,
+            identifiers: ["annex.connection.id": "00000000-0000-4000-8000-000000000002", "private.path": "secret"],
+            traceID: trace, id: "0123456789abcdef", parentID: "fedcba9876543210", operation: .http,
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000.125), durationMs: 12.5, spanKind: 3,
+            failure: .timeout, measurements: ["bytes": 2.5, "private.prompt": 1],
+            events: ["connected"], eventOffsetsMs: [1]),
+        AnnexDiagnosticRecord(serviceName: "clubhouse-go", serviceInstanceID: instance, identifiers: [:],
+            traceID: trace, id: "fedcba9876543210", parentID: nil, operation: .send,
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000), durationMs: 0, spanKind: 1,
+            failure: .none, measurements: [:], events: [], eventOffsetsMs: [])
+    ]
+    let raw = try AnnexOTLPJSON.encode(records)
+    let canonical = try JSONSerialization.data(withJSONObject: JSONSerialization.jsonObject(with: raw), options: [.sortedKeys])
+    let url = try #require(Bundle.module.url(forResource: "otlp-records-golden", withExtension: "json", subdirectory: "Fixtures"))
+    let golden = Data(try Data(contentsOf: url).dropLast()) // fixture's final newline is not a JSON byte
+    #expect(canonical == golden)
+    #expect(!String(decoding: raw, as: UTF8.self).contains("secret"))
+}
