@@ -16,11 +16,11 @@ import ClubhouseTransport
         try await fixture.wait { !fixture.homeVisible && fixture.store.selection == fixture.dispatcher && fixture.chatBodies > 0 }
         let hidden = fixture.expensiveCounts
         for batch in 0..<10 {
-            let rendered = fixture.chatBodies
+            let rendered = fixture.streamedRows
             for chunk in 0..<10 {
                 fixture.store.apply(.textDelta(fixture.dispatcher, messageID: "perf-stream", text: " x", sequence: batch * 10 + chunk + 1))
             }
-            try await fixture.wait { fixture.chatBodies > rendered }
+            try await fixture.wait { fixture.streamedRows > rendered }
             XCTAssertEqual(fixture.expensiveCounts, hidden, "Rendered batch \(batch) must not build offscreen Home")
         }
         XCTAssertEqual(fixture.store.conversation(for: fixture.dispatcher).items.compactMap { item -> String? in
@@ -74,11 +74,11 @@ import ClubhouseTransport
         let before = fixture.expensiveCounts
         let ownerBefore = fixture.counts[.owner, default: 0]
         for batch in 0..<10 {
-            let rendered = fixture.chatBodies
+            let rendered = fixture.streamedRows
             for chunk in 0..<10 {
                 fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " route", sequence: batch * 10 + chunk + 1))
             }
-            try await fixture.wait { fixture.chatBodies > rendered }
+            try await fixture.wait { fixture.streamedRows > rendered }
             XCTAssertEqual(fixture.expensiveCounts, before, "Every row/menu counter must stay fixed for rendered pushed batch \(batch)")
         }
         XCTAssertEqual(fixture.store.conversation(for: target).lastSequence, 100)
@@ -116,9 +116,9 @@ import ClubhouseTransport
         XCTAssertGreaterThan(fixture.counts[.linkedRows, default: 0], 0)
         let linked = fixture.expensiveCounts
         let linkedOwnerBefore = fixture.counts[.owner, default: 0]
-        let rendered = fixture.chatBodies
+        let rendered = fixture.streamedRows
         fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " linked", sequence: 101))
-        try await fixture.wait { fixture.chatBodies > rendered }
+        try await fixture.wait { fixture.streamedRows > rendered }
         XCTAssertEqual(fixture.expensiveCounts, linked, "The All-scope linked-row body is frozen too")
         fixture.attachStreamingCounters("Linked pushed chunk", before: linked, ownerBefore: linkedOwnerBefore)
         fixture.hosts[1].connection = .offline
@@ -165,11 +165,11 @@ import ClubhouseTransport
         let constructionKinds: Set<CompanionHomeBuildProbe.Kind> = [.content, .layout, .header, .quiet, .snapshot]
         let construction = before.filter { constructionKinds.contains($0.key) }
         for batch in 0..<10 {
-            let rendered = fixture.chatBodies
+            let rendered = fixture.streamedRows
             for chunk in 0..<10 {
                 fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " route", sequence: batch * 10 + chunk + 1))
             }
-            try await fixture.wait { fixture.chatBodies > rendered }
+            try await fixture.wait { fixture.streamedRows > rendered }
             XCTAssertEqual(fixture.expensiveCounts.filter { constructionKinds.contains($0.key) }, construction, "Layout/content construction stays fixed for rendered pushed batch \(batch)")
         }
         XCTAssertEqual(fixture.store.conversation(for: target).lastSequence, 100)
@@ -203,9 +203,9 @@ import ClubhouseTransport
         fixture.assertPushCost()
         XCTAssertGreaterThan(fixture.counts[.linkedRows, default: 0], 0)
         let linkedLayout = fixture.counts[.layout, default: 0]
-        let rendered = fixture.chatBodies
+        let rendered = fixture.streamedRows
         fixture.store.apply(.textDelta(target, messageID: "perf-stream", text: " linked", sequence: 101))
-        try await fixture.wait { fixture.chatBodies > rendered }
+        try await fixture.wait { fixture.streamedRows > rendered }
         XCTAssertEqual(fixture.counts[.layout, default: 0], linkedLayout, "The linked snapshot reuses its computed layout")
         XCTAssertEqual(fixture.store.conversation(for: target).lastSequence, 101)
         fixture.hosts[1].connection = .offline
@@ -542,6 +542,9 @@ import ClubhouseTransport
         var projection: CompanionHomeLayout?
         var counts: [CompanionHomeBuildProbe.Kind: Int] = [:]
         var chatBodies = 0
+        /// Renders of the streamed transcript row. Since #926 a text delta rebuilds only the changed row and
+        /// timeline, never the chat body, so this is the evidence that each batch was actually rendered.
+        var streamedRows = 0
         var streamTarget: CompanionTarget?
         var isFrozen = false
         var frames: [(Bool, String)] = []
@@ -617,6 +620,9 @@ import ClubhouseTransport
             CompanionConversationBuildProbe.record = { [weak self] kind, target in
                 guard case .body = kind, target == (self?.streamTarget ?? self?.dispatcher) else { return }
                 self?.chatBodies += 1
+            }
+            CompanionConversationBuildProbe.recordMessage = { [weak self] id in
+                if id == "perf-stream" { self?.streamedRows += 1 }
             }
             let root = CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {})
             if let dynamicTypeSize {
@@ -800,7 +806,7 @@ import ClubhouseTransport
             frozenSettings = nil; frozenWake = nil; frozenTerminal = nil
             CompanionHomeBuildProbe.frozenRowInputs = nil; frozenMenuInputs = nil
             CompanionHomeBuildProbe.navigation = nil; CompanionHomeBuildProbe.state = nil
-            CompanionConversationBuildProbe.record = nil
+            CompanionConversationBuildProbe.record = nil; CompanionConversationBuildProbe.recordMessage = nil
             navigation = nil; scope = nil; projection = nil
             window.isHidden = true; window.rootViewController = nil; previous?.makeKey()
             store.shutdown(); defaults.removePersistentDomain(forName: suite)
