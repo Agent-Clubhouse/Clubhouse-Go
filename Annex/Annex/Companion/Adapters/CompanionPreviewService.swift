@@ -164,15 +164,6 @@ import ClubhouseTransport
                 let hostID = hosts[1].id
                 hosts[1].dispatcher?.agent?.id.hostID = hostID
                 #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
-                    hosts[0].dispatcherSettings?.models.byHand = true
-                    hosts[0].dispatcherSettings?.behavior.setsModels = false
-                    hosts[0].dispatcherSettings?.behavior.note = "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in."
-                    hosts[0].dispatcherSettings?.behavior.choices = [
-                        .init(id: "light", label: "Light", description: "Doesn’t check in on its own. Keeps usage low."),
-                        .init(id: "standard", label: "Standard", description: "Checks in on your agents occasionally."),
-                        .init(id: "thorough", label: "Thorough", description: "Checks in on your agents frequently.")]
-                }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-named-dispatchers") {
                     hosts[0].dispatcher?.agent?.name = "Navi"
                     hosts[1].dispatcher?.agent?.name = "Echo"
@@ -186,16 +177,6 @@ import ClubhouseTransport
                 #endif
             }
             #if DEBUG
-            // Exercise the real cross-agent banner when the other desktop has no Dispatcher.
-            if ProcessInfo.processInfo.arguments.contains("--companion-preview-laptop-needs-you") {
-                for project in hosts[0].projects.indices {
-                    for agent in hosts[0].projects[project].agents.indices where hosts[0].projects[project].agents[agent].status.needsYou {
-                        hosts[0].projects[project].agents[agent].status = .idle
-                    }
-                }
-                hosts[1].connection = .connected
-                hosts[1].projects[0].agents[0].status = .approval
-            }
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-home-five-desktops") {
                 hosts += [
                     .init(id: "preview-office", name: "Office Mac", endpoint: "", connection: .connected, projects: []),
@@ -337,6 +318,15 @@ import ClubhouseTransport
                 hosts[0].canEditDispatcherSettings = true
                 hosts[0].dispatcherSettings = Self.previewDispatcherSettings
                 #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
+                    hosts[0].dispatcherSettings?.models.byHand = true
+                    hosts[0].dispatcherSettings?.behavior.setsModels = false
+                    hosts[0].dispatcherSettings?.behavior.note = "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in."
+                    hosts[0].dispatcherSettings?.behavior.choices = [
+                        .init(id: "light", label: "Light", description: "Doesn’t check in on its own. Keeps usage low."),
+                        .init(id: "standard", label: "Standard", description: "Checks in on your agents occasionally."),
+                        .init(id: "thorough", label: "Thorough", description: "Checks in on your agents frequently.")]
+                }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-named-dispatchers") {
                     hosts[0].dispatcherSettings?.identity.name = "Navi"
                 }
@@ -534,8 +524,7 @@ import ClubhouseTransport
                                      kind: .read, location: "Tests/Fixture\(index).swift"))
             }
             if showsReadingScenario {
-                continuation?.yield(.upsert(Self.target, .message(.init(id: "reading-live", role: .assistant,
-                    text: String(repeating: "Streaming preview reply. ", count: step + (showsLongReply ? 100 : 0)), isStreaming: true)), sequence: nil))
+                continuation?.yield(.textDelta(Self.target, messageID: "reading-live", text: "Streaming preview reply. ", sequence: nil))
             }
             for tool in updates {
                 guard case .enqueued = continuation?.yield(.upsert(Self.target, .tool(tool), sequence: nil)) else { return }
@@ -805,7 +794,9 @@ import ClubhouseTransport
                 text: "Reading marker \($0).\n\nA stable preview paragraph for testing history, keyboard and streaming position.")) } + [
                     .tool(.init(id: "reading-failure", name: "Preview command", summary: "swift test", output: (1...12).map { "Failure output line \($0)" }.joined(separator: "\n") + "\nPreview error: build failed", state: .failed, exitCode: 2)),
                     .message(.init(id: "reading-helper", role: .assistant, text: "Preview helper streamed update.", isStreaming: true, subagentID: "preview-helper"))
-                ])
+                ] + (streamsUpdates && showsLongReply ? [
+                    .message(.init(id: "reading-live", role: .assistant, text: String(repeating: "Streaming preview reply. ", count: 100), isStreaming: true))
+                ] : []))
             #if DEBUG
             // Separate archive-activation proof only; recording fixtures and normal preview keep their original history.
             if ProcessInfo.processInfo.arguments.contains("--companion-reading-equality-archive") {

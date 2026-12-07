@@ -341,29 +341,38 @@ struct AnnexReadRouteRecord: Sendable, Equatable {
     /// It follows the service's own events, subscribed before the resync: the host goes synchronizing, then
     /// connected once the refresh has applied everything. Then it waits for the store to show that same host.
     /// Read counts or the store's view alone can't say this: the store may still show the connection from before.
-    func refreshCatalog(allowingFailure: Bool = false, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    func refreshCatalog(allowingFailure: Bool = false, timeout: Duration = .seconds(45), sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let events = service.events()
         await transport.emit(.resyncRequired(.reconnected))
-        let watcher = Task { @MainActor () -> CompanionHost? in
+        enum Outcome { case refreshed(CompanionHost), failed(String), timedOut }
+        let watcher = Task { @MainActor () -> Outcome in
             var synchronizing = false
             for await event in events {
                 guard case .hosts(let hosts) = event, let host = hosts.first(where: { $0.id == Self.hostID }) else { continue }
                 if host.connection == .synchronizing { synchronizing = true }
                 else if synchronizing {
-                    if host.connection == .connected { return host }
-                    if allowingFailure, case .failed = host.connection { return host }
+                    if host.connection == .connected { return .refreshed(host) }
+                    if case .failed(let message) = host.connection {
+                        return allowingFailure ? .refreshed(host) : .failed(message)
+                    }
                 }
             }
-            return nil
+            return .timedOut
         }
-        let timeout = Task { try await Task.sleep(for: .seconds(5)); watcher.cancel() }
-        let refreshed = await watcher.value
-        timeout.cancel()
-        guard let refreshed else {
+        let timer = Task { try await Task.sleep(for: timeout); watcher.cancel() }
+        let outcome = await watcher.value
+        timer.cancel()
+        switch outcome {
+        case .refreshed(let refreshed):
+            if host != refreshed { await Task.yield() }
+            try await waitUntil({ host == refreshed }, sourceLocation: sourceLocation)
+        case .failed(let message):
+            Issue.record("Catalog refresh failed unexpectedly: \(message)", sourceLocation: sourceLocation)
+            throw AnnexTransportError.disconnected
+        case .timedOut:
             Issue.record("Timed out waiting for the catalog refresh", sourceLocation: sourceLocation)
             throw AnnexTransportError.disconnected
         }
-        try await waitUntil({ host == refreshed }, sourceLocation: sourceLocation)
     }
 
     /// A chat snapshot for `session` with one assistant message, so commands have a session to address.
