@@ -23,6 +23,9 @@ struct CompanionConversationView: View, Equatable {
     var debugReadingJump: CompanionDecisionChatJump? = nil
     #endif
     @State private var confirmCancel = false
+    /// Keeps the activity line's room for a while after a turn ends (#555), so the transcript doesn't drop a line the
+    /// moment the agent stops, then rise again when the next turn starts.
+    @State private var activityGraceUntil: Date?
     @State private var confirmSleep = false
     @State private var showDispatcherRecovery = false
     @State private var showArchive = false
@@ -376,11 +379,26 @@ struct CompanionConversationView: View, Equatable {
     @ViewBuilder private func composerBar(compactHeight: Bool) -> some View {
         if agent.runsInTerminal { if !showsAgentTerminal { terminalNotice } } else {
             CompanionActivityComposerLayout {
-                CompanionFooterActivityVisibility(status: agent.status) {
+                CompanionFooterActivityVisibility(status: agent.status, reserving: reservesActivityLine) {
                     if agent.status != .approval || CompanionPendingDecision.pending(in: conversation.decisionItems).isEmpty {
-                        activityLine
+                        ZStack(alignment: .leading) {
+                            // One caption line of room while a turn runs, is being sent, or just ended.
+                            if reservesActivityLine {
+                                Text(verbatim: "Ag").font(.caption.monospacedDigit()).lineLimit(1)
+                                    .hidden().accessibilityHidden(true)
+                            }
+                            activityLine
+                        }
                     }
                 }
+                    .onChange(of: Self.inTurn(agent.status)) { wasInTurn, inTurn in
+                        activityGraceUntil = wasInTurn && !inTurn ? Date().addingTimeInterval(Self.activityGrace) : nil
+                    }
+                    .task(id: activityGraceUntil) {
+                        guard let until = activityGraceUntil else { return }
+                        try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+                        if !Task.isCancelled, activityGraceUntil == until { activityGraceUntil = nil }
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20)
                 CompanionConversationComposer(store: store, agent: agent, memory: composerMemory.value,
@@ -428,6 +446,16 @@ struct CompanionConversationView: View, Equatable {
         .accessibilityValue(agent.contextUsage?.percent.map { "Latest reported context: \($0)% full" } ?? "Context usage unknown")
         .accessibilityHint("Opens this agent’s context and plan limits")
         .accessibilityIdentifier(agent.contextUsage?.percent == nil ? "companion-context-settings" : "companion-context-usage")
+    }
+
+    /// How long the activity line's room outlasts a turn. Replies usually come within this, so a back-and-forth
+    /// never moves the composer; a chat left idle gives the line back.
+    static let activityGrace: TimeInterval = 60
+    static func inTurn(_ status: CompanionAgentStatus) -> Bool { [.working, .approval, .waiting].contains(status) }
+    /// The line's room is kept during a turn, while a message is being sent (the turn is about to start), and for
+    /// `activityGrace` after a turn ends. Idle chats otherwise reserve no line.
+    private var reservesActivityLine: Bool {
+        Self.inTurn(agent.status) || store.pendingCommands.contains(target) || activityGraceUntil != nil
     }
 
     /// A slim worker/activity footer stays above the composer; idle chats reserve no footer line.
