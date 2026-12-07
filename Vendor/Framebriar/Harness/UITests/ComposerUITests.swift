@@ -265,6 +265,7 @@ final class LargeTextUITests: XCTestCase {
         expectOnScreen(clear, "Clear edits under Redact")
         draw(CGVector(dx: 0.2, dy: 0.3), CGVector(dx: 0.8, dy: 0.7))
         marks("5 marks")
+        XCTAssertEqual(undo.frame.height, done.frame.height, accuracy: 1, "Undo's target matches Done's at the largest type")
         undo.tap()
         marks("4 marks")
         clear.tap()

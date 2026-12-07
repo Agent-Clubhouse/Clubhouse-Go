@@ -1,0 +1,12 @@
+{
+  "tag": null,
+  "commit": "b8f479f3617ffc0cc36124a31b18e1c3ad4e623a",
+  "tree": "d81a90e6bc1b28481429d423f11f088258215f2e",
+  "manifestURL": null,
+  "comparison": "The git tree of Vendor/Framebriar without SOURCE.json equals adapters/swift at this commit in a fresh clone.",
+  "files": 49,
+  "changed": [],
+  "missing": [],
+  "added": [],
+  "result": "PASS"
+}

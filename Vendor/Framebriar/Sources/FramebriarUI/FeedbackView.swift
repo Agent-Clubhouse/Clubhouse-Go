@@ -78,12 +78,12 @@ public struct FeedbackView: View {
         .toolbar {
             switch phase {
             case .composing, .saving:
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { close() }.disabled(phase == .saving) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") { send() }.disabled(sendBlock != nil || draft == nil).accessibilityIdentifier("framebriar-send")
+                ToolbarItem(placement: .topBarLeading) { Button("Cancel") { close() }.feedbackBarAction().disabled(phase == .saving) }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Send") { send() }.feedbackBarAction().disabled(sendBlock != nil || draft == nil).accessibilityIdentifier("framebriar-send")
                 }
             case .sending, .finished:
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { close() }.accessibilityIdentifier("framebriar-done") }
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { close() }.feedbackBarAction().accessibilityIdentifier("framebriar-done") }
             }
         }
         // A swipe must not throw away typed text or interrupt the local commit. Cancel stays explicit.
@@ -274,6 +274,24 @@ public struct FeedbackView: View {
                 phase = .composing
             }
         }
+    }
+}
+
+extension View {
+    /// The one look for every action in the feedback screens' bars, so Cancel, Undo, Done and Send are peers.
+    /// Apply it inside `disabled`, which it reads.
+    func feedbackBarAction() -> some View { modifier(FeedbackBarAction()) }
+}
+
+/// The system's label colors for both tint and text, because a host's tint (black in dark mode) or foreground
+/// style (a themed app) otherwise reaches the bar. An explicit style isn't dimmed for being disabled, so
+/// that's done here, once.
+private struct FeedbackBarAction: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        let color = Color(uiColor: isEnabled ? .label : .secondaryLabel)
+        content.tint(color).foregroundStyle(color)
     }
 }
 #endif

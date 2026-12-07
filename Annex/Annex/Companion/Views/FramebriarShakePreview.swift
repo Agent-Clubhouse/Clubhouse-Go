@@ -66,6 +66,7 @@ struct FramebriarShakePreview: View {
     }
     var body: some View {
         fixtureRoot
+        .onAppear { Self.applyForcedAppearance() }
         .companionFeedbackShake(presenter, enabled: enabled, captureScreen: captureScreen)
         .companionFeedbackEntryPoints(presenter)
         .sheet(item: $settingsCapture.releasingFeedbackScreenshot) { capture in
@@ -106,6 +107,18 @@ struct FramebriarShakePreview: View {
                     do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
                 }
             }
+        }
+    }
+
+    /// `--framebriar-appearance-dark` / `-light`: set on the window, so the UIKit-presented composer and its
+    /// editor take it too. Changing the simulator's appearance from a UI test doesn't reliably reach the app.
+    private static func applyForcedAppearance() {
+        let arguments = ProcessInfo.processInfo.arguments
+        let style: UIUserInterfaceStyle = arguments.contains("--framebriar-appearance-dark") ? .dark
+            : arguments.contains("--framebriar-appearance-light") ? .light : .unspecified
+        guard style != .unspecified else { return }
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows { window.overrideUserInterfaceStyle = style }
         }
     }
 

@@ -274,7 +274,7 @@ struct RootView: View {
         .fullScreenCover(isPresented: $showEditor) {
             if let png = tallImage() {
                 FeedbackScreenshotEditor(png: png, onDone: { _ in showEditor = false }, onCancel: { showEditor = false })
-                    .tint(ProcessInfo.processInfo.arguments.contains("--editor-black-tint") ? Color.black : nil) // Hostile regression fixture tint.
+                    .modifier(FixtureHostStyle())
                     .preferredColorScheme(ProcessInfo.processInfo.arguments.contains("--editor-dark") ? .dark : ProcessInfo.processInfo.arguments.contains("--editor-light") ? .light : nil)
                     .onAppear {
                         for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
@@ -300,6 +300,19 @@ struct RootView: View {
             } else {
                 base.shakeToOpenFeedback(model: model, enabled: true, captureScreen: capture)
             }
+        }
+    }
+}
+
+/// What a host can set around the SDK's screens. `--editor-black-tint` is the hostile case. `--host-theme` is a
+/// themed app, which sets its own tint and text color (as Clubhouse Go does); the colors here are made up.
+struct FixtureHostStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--host-theme") {
+            content.tint(Color.purple).foregroundStyle(Color.orange)
+        } else {
+            content.tint(arguments.contains("--editor-black-tint") ? Color.black : nil)
         }
     }
 }
@@ -340,7 +353,9 @@ func squareImageSide() -> Int? {
                                 screenshotUnavailable: ProcessInfo.processInfo.arguments.contains("--unavailable-secure") ? .secureField : event.screenshotUnavailable)
         let host = UIHostingController(rootView: NavigationStack {
             if ProcessInfo.processInfo.arguments.contains("--loading-image") { view.preparingImage() } else { view }
-        })
+        }.modifier(FixtureHostStyle()))
+        if ProcessInfo.processInfo.arguments.contains("--editor-dark") { host.overrideUserInterfaceStyle = .dark }
+        if ProcessInfo.processInfo.arguments.contains("--editor-light") { host.overrideUserInterfaceStyle = .light }
         top?.present(host, animated: true)
         if ProcessInfo.processInfo.arguments.contains("--reenroll-after-open") {
             Task {
