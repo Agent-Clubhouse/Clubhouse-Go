@@ -266,7 +266,6 @@ Checked entries identify callbacks adopted by the API or app-owned leaf follow-u
 | [ ] | [CompanionReviewView.swift:199](../Annex/Annex/Companion/Views/CompanionReviewView.swift#L199) | Follow-up owner to assign | `Button("Show everyone") { filters.needsYouOnly = false }` |
 | [x] | [CompanionDispatcherChips.swift](../Annex/Annex/Companion/Views/CompanionDispatcherChips.swift) | #444 | Explicit chip and collapsed-menu selection records `dispatcher/selectDesktop`. |
 | [ ] | [CompanionDispatcherChips.swift](../Annex/Annex/Companion/Views/CompanionDispatcherChips.swift) | #433 follow-up | Native collapsed switcher Menu opening; AX-preserving hook experiment remains deferred. |
-| [ ] | [CompanionDispatcherChips.swift](../Annex/Annex/Companion/Views/CompanionDispatcherChips.swift) | #433 follow-up | Explicit “Show Dispatcher chips” and “Collapse Dispatchers” callbacks need dedicated enum-only controls. |
 | [ ] | [CompanionRootView.swift:343](../Annex/Annex/Companion/Views/CompanionRootView.swift#L343) | Root lane | `Button("Pair a desktop", action: onPair).buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large)` |
 | [ ] | [CompanionRootView.swift:369](../Annex/Annex/Companion/Views/CompanionRootView.swift#L369) | Root lane | `Button("OK", role: .cancel) {}` |
 | [ ] | [CompanionRootView.swift:374](../Annex/Annex/Companion/Views/CompanionRootView.swift#L374) | Root lane | `Button("Settings", systemImage: "gearshape", action: onSettings)` |
