@@ -193,7 +193,8 @@ import UIKit
     func testLargestTextWithoutPreviewBannerKeepsSafetyStatusAndControlsReachable() { largestText(hidePreviewBanner: true) }
 
     private func largestText(hidePreviewBanner: Bool) {
-        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch", "--companion-preview-context-window",
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-dispatcher-settings",
+                             "--companion-preview-start-dispatch", "--companion-preview-context-window",
                              "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
                             + (hidePreviewBanner ? ["--companion-preview-hide-banner"] : []))
         let composer = element(app, "companion-composer")
@@ -201,8 +202,12 @@ import UIKit
         let header = element(app, "companion-chat-header")
         XCTAssertTrue(header.label.contains("Full access") && !header.label.contains("Auto or Full access") && !header.label.contains("Free Agent"), header.label)
         XCTAssertLessThanOrEqual(header.frame.maxX, app.frame.maxX)
-        XCTAssertTrue(app.buttons["companion-level-menu"].isHittable)
-        assertMinimumTarget(app.buttons["companion-level-menu"], "Chat controls at XXXL")
+        // #989: the Dispatcher composer's only chat control is Behavior; regular agent controls are absent.
+        let behavior = app.buttons["companion-dispatcher-behavior-menu"]
+        XCTAssertTrue(behavior.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["companion-level-menu"].exists, "Dispatcher omits the regular agent controls menu")
+        XCTAssertTrue(behavior.isHittable)
+        assertMinimumTarget(behavior, "Dispatcher Behavior at XXXL")
         XCTAssertTrue(app.buttons["companion-context-usage"].isHittable)
         focus(composer, in: app)
         let transcript = app.scrollViews["companion-transcript"].frame.intersection(app.frame)
@@ -212,8 +217,8 @@ import UIKit
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Chat chrome largest accessibility text \(hidePreviewBanner ? "without preview banner" : "with preview banner")"
         shot.lifetime = .keepAlways; add(shot)
-        XCTAssertTrue(app.buttons["companion-level-menu"].isHittable)
-        assertMinimumTarget(app.buttons["companion-level-menu"], "Chat controls while editing at XXXL")
+        XCTAssertTrue(behavior.isHittable)
+        assertMinimumTarget(behavior, "Dispatcher Behavior while editing at XXXL")
         XCTAssertTrue(app.buttons["companion-send"].exists)
         XCTAssertTrue(header.label.contains("Full access") && !header.label.contains("Auto or Full access") && !header.label.contains("Free Agent"), "Safety stays visible while editing")
         XCTAssertTrue(app.buttons["View River, needs you"].isHittable, "The compact other-agent notice stays actionable")
