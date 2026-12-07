@@ -368,6 +368,8 @@ fixed-origin elapsed time. The manual closure owns only the already reviewed loc
 
 The untested in-app diagnostic launch routes were removed under #842. Standalone runtime-control scripts and the real hosted ownership regressions remain; reviewed teardown policies are unchanged. The deleted offline diagnostic no longer contributes constructor-capture records.
 
+The Runtime pairing invitation is a Sendable value with an in-memory confirmation handle. The handle owns only a lock, immutable target values and two locked Booleans; it has no UIKit, callback or actor-bound teardown. Runtime keeps its existing deferred MainActor teardown.
+
 #822 adds an injected Sendable clock and value-only presentation in-flight reservations to `CompanionDecisionQueue`. Its production clock is the capture-free live clock; timer closures retain Queue weakly. The commit still captures only the reviewed Store graph and now returns a value-only outcome. Expired timers release their task handle without cancelling the committing task; Undo/manual-send cancels a waiting timer. Only preflight deferrals are requeued, never a service invocation. The empty nonisolated deinit and all existing affinity policies remain unchanged.
 
 #822 review: Queue timer/Undo/reservation keys compare the full target, epoch, session, request payload and UUID attempt witness. Store retains only the last UUID per answered request in a value-only target/String map; every service invocation advances it, including refused direct/raw answers. Chat removal and shutdown clear these values. No new UI reference, callback, task owner or deinit action is introduced. The common duplicate-callback guard checks the entire payload within its current session.

@@ -49,7 +49,6 @@
     "Annex/Annex/Companion/Domain/CompanionModels.swift",
     "Annex/Annex/Companion/Domain/CompanionNavigation.swift",
     "Annex/Annex/Companion/Domain/CompanionOrchestration.swift",
-    "Annex/Annex/Companion/Domain/CompanionPairingLink.swift",
     "Annex/Annex/Companion/Domain/CompanionPendingDecisions.swift",
     "Annex/Annex/Companion/Domain/CompanionPlanLimits.swift",
     "Annex/Annex/Companion/Domain/CompanionProjectAgentSections.swift",

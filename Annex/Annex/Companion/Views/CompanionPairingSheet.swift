@@ -5,8 +5,6 @@ import ClubhouseTransport
 
 struct CompanionPairingSheet: View {
     let runtime: CompanionRuntime
-    /// A scanned or opened QR invitation. When set, the sheet confirms it instead of showing manual pairing.
-    @State private var invitation: CompanionPairingLink?
     @State private var scanning = false
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
@@ -26,23 +24,21 @@ struct CompanionPairingSheet: View {
     @FocusState private var focused: Field?
     private enum Field { case address, pin }
 
-    init(runtime: CompanionRuntime, link: CompanionPairingLink? = nil) {
-        self.runtime = runtime
-        _invitation = State(initialValue: link)
-    }
+    init(runtime: CompanionRuntime) { self.runtime = runtime }
 
     var body: some View {
         NavigationStack {
-            if let invitation {
-                CompanionInvitationView(runtime: runtime, link: invitation,
-                                        onScanAgain: { self.invitation = nil; scanning = true }, onPaired: { dismiss() })
+            if let invitation = runtime.pairingInvitation {
+                CompanionInvitationView(runtime: runtime, invitation: invitation,
+                                        onScanAgain: { runtime.cancelInvitation(); scanning = true }, onCancel: { runtime.cancelInvitation(); dismiss() }, onPaired: { dismiss() })
+                    .id(invitation.id)
             } else {
                 manualPairing
             }
         }
         .companionTelemetryScreen(.pairing)
         .fullScreenCover(isPresented: $scanning) {
-            CompanionQRScannerView(onFound: { link in invitation = link; scanning = false }, onCancel: { scanning = false })
+            CompanionQRScannerView(onFound: { link in runtime.receiveInvitation(link, origin: .camera); scanning = false }, onCancel: { scanning = false })
         }
     }
 

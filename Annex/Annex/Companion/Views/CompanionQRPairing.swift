@@ -104,16 +104,25 @@ private struct CompanionCodeScanner: UIViewControllerRepresentable {
     }
 }
 
-/// After a scan: one card, no fingerprints to compare, since the code already proved who the desktop is.
+/// Review the proposed desktop and the app-recorded invitation source before pairing.
 struct CompanionInvitationView: View {
     let runtime: CompanionRuntime
-    let link: CompanionPairingLink
+    let invitation: CompanionPairingInvitation
+    private var link: CompanionPairingLink { invitation.link }
     var onScanAgain: () -> Void
+    var onCancel: () -> Void
     var onPaired: () -> Void
-    @State private var remember = true
+    @State private var remember: Bool
+    @State private var pairingTask: Task<Void, Never>?
     @State private var isPairing = false
     @State private var error: String?
     @Environment(\.companionPalette) private var palette
+
+    init(runtime: CompanionRuntime, invitation: CompanionPairingInvitation, onScanAgain: @escaping () -> Void, onCancel: @escaping () -> Void, onPaired: @escaping () -> Void) {
+        self.runtime = runtime; self.invitation = invitation
+        self.onScanAgain = onScanAgain; self.onCancel = onCancel; self.onPaired = onPaired
+        _remember = State(initialValue: invitation.rememberByDefault)
+    }
 
     var body: some View {
         ScrollView {
@@ -124,9 +133,26 @@ struct CompanionInvitationView: View {
                     Text(link.name ?? "Your computer").font(.title2.bold()).multilineTextAlignment(.center)
                     Text("\(link.hosts[0]) · port \(String(link.port))").font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
                 }
-                Label("Identity checked from the code you scanned.", systemImage: "lock.fill")
-                    .font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16).background(Color(palette.card), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                VStack(alignment: .leading, spacing: 10) {
+                    Label(invitation.origin == .camera ? "Scanned pairing code" : "Unverified invitation", systemImage: "qrcode")
+                        .font(.subheadline.weight(.semibold)).accessibilityIdentifier("invitation-origin")
+                    Text(invitation.origin == .camera
+                         ? "Continue only if you scanned this code from Clubhouse on the computer you intend to pair. A code alone doesn't verify who owns the computer."
+                         : "Compare these fingerprints with Settings → Annex on the computer you intend to pair. The name and address in this invitation are unverified.")
+                        .font(.caption)
+                    Text("Identity").font(.caption)
+                    Text(invitation.identityFingerprint).font(.caption.monospaced()).textSelection(.enabled).accessibilityIdentifier("invitation-identity")
+                    Text("Certificate SHA-256").font(.caption)
+                    Text(invitation.certificateFingerprint).font(.caption.monospaced()).textSelection(.enabled).accessibilityIdentifier("invitation-certificate")
+                    if invitation.origin == .externalLink {
+                        Toggle("I compared both fingerprints on my computer", isOn: Binding(get: { invitation.comparisonConfirmed }, set: {
+                            runtime.compareInvitation(invitation.id, confirmed: $0)
+                        })).accessibilityIdentifier("invitation-comparison")
+                        Text("This is your confirmation to continue, not an independent identity check.").font(.caption)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16).background(Color(palette.card), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 VStack(alignment: .leading, spacing: 6) {
                     Text("This device").font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     CompanionDeviceNameField(preferences: runtime.preferences).font(.body)
@@ -139,6 +165,7 @@ struct CompanionInvitationView: View {
                         CompanionUIActions.record(.toggleRememberDesktop, on: .pairing)
                         remember = $0
                     }))
+                    .accessibilityIdentifier("invitation-remember")
                     Text(remember ? "Reconnects on its own next time." : "Pairing ends when you close the app.")
                         .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                 }
@@ -151,11 +178,14 @@ struct CompanionInvitationView: View {
                 }
                 Button {
                     CompanionUIActions.record(.pairDesktop, on: .pairing)
-                    Task { await pair() }
+                    pairingTask = Task { await pair() }
                 } label: {
                     Group { if isPairing { ProgressView() } else { Text("Pair") } }.frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large).disabled(isPairing)
+                .buttonStyle(.glassProminent).companionProminentLabel().controlSize(.large).disabled(isPairing || !invitation.canPair).accessibilityIdentifier("invitation-pair")
+                Button("Cancel") {
+                    pairingTask?.cancel(); runtime.cancelInvitation(invitation.id); onCancel()
+                }.accessibilityIdentifier("invitation-cancel")
                 Button("Scan again") {
                     CompanionUIActions.record(.scanPairingCode, on: .pairing)
                     onScanAgain()
@@ -167,12 +197,15 @@ struct CompanionInvitationView: View {
         .navigationTitle("Confirm")
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(isPairing)
+        .onDisappear {
+            if runtime.pairingInvitation?.id == invitation.id { pairingTask?.cancel(); runtime.cancelInvitation(invitation.id) }
+        }
     }
 
     private func pair() async {
         isPairing = true; error = nil
         defer { isPairing = false }
-        do { try await runtime.pair(link: link, remember: remember); onPaired() }
+        do { try await runtime.pair(invitationID: invitation.id, remember: remember); if runtime.pairingInvitation == nil { onPaired() } }
         catch { self.error = CompanionLiveService.readableError(error) }
     }
 }
