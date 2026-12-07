@@ -1,9 +1,9 @@
 # Required Linux package tests and the Mac remainder
 
 CI builds byte-identical whole files listed in `scope.json`: 77 Domain files,
-30 Transport files and 23 Adapter files. UIKit-gated fixtures and Darwin-only
+30 Transport files and 24 Adapter files. UIKit-gated fixtures and Darwin-only
 localized presentation methods provide no Linux runtime coverage. The selected
-55 Domain and 18 Transport test/helper files contain 573 test declarations;
+56 Domain and 18 Transport test/helper files contain 577 test declarations;
 the receipt records actual discovery and execution, including parameterized cases.
 The closure includes the real Store, projector, markdown, decoding and value logic.
 The Foundation-only `CompanionStreamWork` counter and `CompanionStreamRevision` append witness are included for the selected Store, model and text-link sources.

@@ -32,13 +32,13 @@ import XCTest
         attachment.name = "Single project info — read only"
         attachment.lifetime = .keepAlways
         add(attachment)
-        app.navigationBars["Project info"].buttons["Done"].tap()
+        app.navigationBars["Project info"].buttons["sheet-dismiss"].tap()
         XCTAssertTrue(app.buttons["project-page-options"].waitForExistence(timeout: 5))
     }
 
     func testLinkedProjectInfoKeepsEachDesktopAndDoesNotInventUnsupportedDefaults() {
         let app = openInfo(linked: true)
-        XCTAssertTrue(app.staticTexts["2 linked desktops"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["2 linked computers"].waitForExistence(timeout: 5))
         let access = element(app, "project-info-access-preview-studio-clubhouse")
         XCTAssertTrue(access.waitForExistence(timeout: 10))
         XCTAssertTrue(access.label.contains("Ask first"), access.label)

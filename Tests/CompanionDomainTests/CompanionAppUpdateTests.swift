@@ -20,6 +20,7 @@ private actor UpdateDesktop: AnnexTransporting {
     var holdCapabilities = false
     var capabilityGate: CheckedContinuation<Void, Never>?
     var includesSnapshotEpoch = true
+    var latestSeq: Int64 = 0
     var holdReceipt = false
     var receiptGate: CheckedContinuation<Void, Never>?
     init() throws {
@@ -65,7 +66,7 @@ private actor UpdateDesktop: AnnexTransporting {
             dispatcher["enabled"] = .bool(dispatcherEnabled)
             payload["dispatcher"] = .object(dispatcher)
         }
-        var envelope = AnnexEnvelope(type: "snapshot", payload: .object(payload), epoch: includesSnapshotEpoch ? epoch : nil)
+        var envelope = AnnexEnvelope(type: "snapshot", payload: .object(payload), lastSeq: latestSeq, epoch: includesSnapshotEpoch ? epoch : nil)
         envelope.controlEpoch = epoch
         continuation?.yield(.message(envelope))
     }
@@ -104,6 +105,7 @@ private actor UpdateDesktop: AnnexTransporting {
         fields["epoch"] = .string(epoch)
         var frame = try AnnexJSON.object(fields).decode(AnnexEnvelope.self)
         frame.controlEpoch = epoch
+        if let seq = frame.seq { latestSeq = max(latestSeq, seq) }
         update = try #require(frame.payload)
         continuation?.yield(.message(frame))
     }
@@ -119,6 +121,7 @@ private actor UpdateDesktop: AnnexTransporting {
     func withdrawUpdateCapability() { supportsUpdate = false }
     func restart(version: String) {
         epoch = "new-epoch"
+        latestSeq = 0
         update = .object(["state": .string("none"), "currentVersion": .string(version), "availableVersion": .null,
                           "downloadProgress": .integer(0), "reason": .null, "request": .null])
         rows = .array([])
@@ -1136,7 +1139,7 @@ private actor UpdateDesktop: AnnexTransporting {
             }
             return nil
         }
-        let timeout = Task { try await Task.sleep(for: .seconds(5)); reconnected.cancel() }
+        let timeout = Task { try await Task.sleep(for: .seconds(45)); reconnected.cancel() }
         await service.reconnect(hostID: Self.id)
         let host = try #require(await reconnected.value)
         timeout.cancel()

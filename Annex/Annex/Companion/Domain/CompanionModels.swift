@@ -4,7 +4,7 @@ import ClubhouseTransport
 #endif
 
 /// Identity includes the host and project: desktop-local IDs are not globally unique.
-struct CompanionTarget: Hashable, Codable, Sendable, Identifiable {
+nonisolated struct CompanionTarget: Hashable, Codable, Sendable, Identifiable {
     var hostID: String
     var projectID: String
     var agentID: String

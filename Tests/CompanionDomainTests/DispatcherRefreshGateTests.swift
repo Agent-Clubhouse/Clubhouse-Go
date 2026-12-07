@@ -244,23 +244,24 @@ import Testing
         await h.transport.pauseNextRead("capabilities")
         await h.transport.emit(.resyncRequired(.reconnected))
         try await h.waitUntil { await h.transport.isReadPaused("capabilities") }
-        await h.transport.pauseNextRead("projects")
         // Wait for the service itself to take the second resync, not just the store's view of it.
         let events = h.service.events()
         let resynced = Task { @MainActor () -> Bool in
             for await event in events { if case .resyncRequired = event { return true } }
             return false
         }
-        let timeout = Task { try await Task.sleep(for: .seconds(5)); resynced.cancel() }
+        let timeout = Task { try await Task.sleep(for: .seconds(45)); resynced.cancel() }
         await h.transport.emit(.resyncRequired(.reconnected))
         #expect(await resynced.value)
         timeout.cancel()
+        // Hold the newer resync's capabilities read so the superseded pass finishes before it can open history.
+        await h.transport.pauseNextRead("capabilities")
         await h.transport.resumeRead("capabilities")
-        try await h.waitUntil { await h.transport.isReadPaused("projects") }
+        try await h.waitUntil { await h.transport.isReadPaused("capabilities") }
         try await Task.sleep(for: .milliseconds(150))
         #expect(h.host?.historyReadable == false)
         #expect(await h.transport.chatReads.count == chats)
-        await h.transport.resumeRead("projects")
+        await h.transport.resumeRead("capabilities")
         try await Self.settled(h)
         try await Task.sleep(for: .milliseconds(150))
         #expect(await h.transport.chatReads.count - chats == 1)

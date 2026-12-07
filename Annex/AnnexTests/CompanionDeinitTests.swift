@@ -63,7 +63,7 @@ private enum DeinitTestLocal { @TaskLocal static var marker = 0 }
     }
 
     @inline(never) private static func releaseHolders(includeProviderFlow: Bool = false) {
-        let queue = CompanionDecisionQueue { _ in }
+        let queue = CompanionDecisionQueue { _ in .attempted }
         let transcript = CompanionTranscriptExpansion()
         let part = transcript.part(messageID: "fixture", index: 0)
         let holder = CompanionStateLifetime { queue }

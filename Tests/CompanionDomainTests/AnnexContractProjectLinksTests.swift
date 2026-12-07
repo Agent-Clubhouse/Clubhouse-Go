@@ -30,8 +30,15 @@ import Testing
         let linked = try #require(store.projectEntries.first)
         #expect(linked.members.map(\.host.id) == machines)
         #expect(Set(linked.project.agents.map(\.id.hostID)) == Set(machines))
+        // Fixture frames were recorded as linked (165), keptSeparate (166), unlinked (168); keep replay monotonic.
+        var nextSequence: Int64 = 166
         for key in ["keptSeparate", "linked", "unlinked"] {
-            try transports[0].emit(try #require(fixture[key]))
+            let recorded = try #require(fixture[key])
+            _ = try JSONDecoder().decode(AnnexEnvelope.self, from: JSONEncoder().encode(recorded))
+            guard case .object(var frame) = recorded else { throw AnnexTransportError.malformedResponse }
+            frame["seq"] = .integer(nextSequence)
+            nextSequence += 1
+            try transports[0].emit(.object(frame))
             let expected = key == "linked" ? 3 : 4
             try await waitUntil { store.projectEntries.count == expected }
         }

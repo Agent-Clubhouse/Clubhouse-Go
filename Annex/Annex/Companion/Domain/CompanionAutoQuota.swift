@@ -38,6 +38,7 @@ nonisolated struct CompanionHelperQuota: Sendable, Equatable {
     var fiveHour: Window?
     var unreadableWindows: [String] = []
     var modelWindows: [ModelWindow] = []
+    var otherWindows: [Window] = []
     var buckets: [Bucket] = []
     var refreshAfterSeconds: Double?
 

@@ -275,6 +275,7 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
         scrollUntilExists(fold, in: app)
         expandFold(fold, revealing: juniper, in: app)
         XCTAssertTrue(juniper.waitForExistence(timeout: 15))
+        XCTAssertTrue(scrollToWholeRow(juniper, in: app))
         let settings = app.buttons["Agent settings"]
         longPressUntilMenu(juniper, shows: settings, "The agent row's long-press menu offers its settings")
 
@@ -317,6 +318,7 @@ final class CompanionAgentSheetsTests: ReliableUITestCase {
         scrollUntilExists(fold, in: app)
         expandFold(fold, revealing: juniper, in: app)
         XCTAssertTrue(juniper.waitForExistence(timeout: 15))
+        XCTAssertTrue(scrollToWholeRow(juniper, in: app))
         let settings = app.buttons["Agent settings"]
         longPressUntilMenu(juniper, shows: settings, "The agent row's long-press menu offers its settings")
         waitAndTap(settings, until: app.textFields["agent-settings-name"], timeout: 10)

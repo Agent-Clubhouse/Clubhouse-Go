@@ -108,7 +108,11 @@ import Testing
         try await harness.waitUntil { harness.host?.dispatcher?.enabled == false }
         #expect(harness.store.agent(for: target) == nil)
 
-        let on = try JSONDecoder().decode(AnnexEnvelope.self, from: JSONEncoder().encode(frames[0]))
+        // Both recorded examples in dispatcher-changed.json carry seq 1000; advance the second frame monotonically.
+        _ = try JSONDecoder().decode(AnnexEnvelope.self, from: JSONEncoder().encode(frames[0]))
+        guard case .object(var onFrame) = frames[0] else { throw AnnexTransportError.malformedResponse }
+        onFrame["seq"] = .integer((off.seq ?? 1000) + 1)
+        let on = try JSONDecoder().decode(AnnexEnvelope.self, from: JSONEncoder().encode(AnnexJSON.object(onFrame)))
         await harness.transport.setFeature("dispatcher", .object(["version": .integer(1), "enabled": .bool(true), "flagOn": .bool(true)]))
         await harness.transport.emit(.message(on))
         try await harness.waitUntil { harness.host?.dispatcher?.isLoading == true }
