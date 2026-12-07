@@ -58,6 +58,7 @@
     "Annex/Annex/Companion/Domain/CompanionProviderReason.swift",
     "Annex/Annex/Companion/Domain/CompanionProviderV2Flow.swift",
     "Annex/Annex/Companion/Domain/CompanionQuotaBuckets.swift",
+    "Annex/Annex/Companion/Domain/CompanionQuotaProjection.swift",
     "Annex/Annex/Companion/Domain/CompanionReadingPosition.swift",
     "Annex/Annex/Companion/Domain/CompanionReadingPresentation.swift",
     "Annex/Annex/Companion/Domain/CompanionRecoveryStatus.swift",

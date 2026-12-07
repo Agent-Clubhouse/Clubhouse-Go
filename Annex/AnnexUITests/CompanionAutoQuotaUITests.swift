@@ -32,6 +32,8 @@ import XCTest
         let studioText = descendantText(weekly)
         XCTAssertTrue(studioText.contains("Claude Code") && studioText.contains("as of "), studioText)
         XCTAssertFalse(studioText.contains("Read at") || studioText.contains("% used"), studioText)
+        // Without the computer's `projections` (older computers), no rate line appears anywhere.
+        XCTAssertFalse(studioText.contains("rate"), "No projection without the field: \(studioText)")
         let offline = element(app, "plan-limits-unavailable-preview-laptop")
         XCTAssertTrue(scrollUntilExists(offline, in: app) && scrollTo(offline, in: app))
         XCTAssertTrue(offline.label.contains("offline"))
@@ -140,6 +142,35 @@ import XCTest
         XCTAssertTrue(warning.label.contains("Warning when requested") && warning.label.contains("started on it anyway"))
         XCTAssertTrue(app.buttons.matching(identifier: "helper-request-approve").firstMatch.isEnabled)
         capture(app, "Request-time warning (preview)")
+    }
+
+    /// Clubhouse #5044 projections, worded exactly as the computer's Settings › Usage, on the computer's clock.
+    func testPlanLimitsShowTheComputersBurnRateProjections() {
+        let appearances: [(String, [String])] = [
+            ("plan-limits-projections-light", ["--companion-preview-light"]),
+            ("plan-limits-projections-dark", ["--companion-preview-dark"]),
+            ("plan-limits-projections-ax-xxxl", ["--companion-preview-light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]),
+        ]
+        for (name, flags) in appearances {
+            let app = launchApp(["--companion-preview", "--companion-preview-auto-quota", "--companion-preview-quota-projections"] + flags, attempts: 1)
+            let link = element(app, "settings-plan-limits")
+            waitAndTap(app.buttons["Settings"], until: app.navigationBars["Settings"])
+            XCTAssertTrue(scrollUntilExists(link, in: app) && scrollTo(link, in: app), "Plan limits row must be reachable in Settings")
+            let studio = element(app, "plan-limits-preview-studio-claude-code")
+            waitAndTap(link, until: studio)
+            let weekly = studio.descendants(matching: .any).matching(identifier: "quota-bar-weekly").firstMatch
+            XCTAssertTrue(weekly.waitForExistence(timeout: 5))
+            XCTAssertEqual(weekly.value as? String, "59% remaining")
+            XCTAssertTrue(weekly.label.hasSuffix(", At the last 2 hours’ rate, weekly limit reached ~2 days early, At the last 24 hours’ rate, ~12% left at reset"),
+                          weekly.label)
+            let fable = studio.descendants(matching: .any).matching(identifier: "quota-bar-model:Fable").firstMatch
+            XCTAssertTrue(fable.waitForExistence(timeout: 5))
+            XCTAssertTrue(fable.label.hasSuffix(", At the last 2 hours’ rate, Fable weekly limit reached about when it resets"), fable.label)
+            XCTAssertFalse(fable.label.contains("24 hours"), "A projection whose newest reading is over 30 minutes old must not show: \(fable.label)")
+            _ = scrollTo(weekly, in: app)
+            capture(app, name)
+            app.terminate()
+        }
     }
 
     func testPlanLimitsAppearancesAndAccessibilityXXXL() {

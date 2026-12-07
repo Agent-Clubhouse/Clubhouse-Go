@@ -41,6 +41,8 @@ nonisolated struct CompanionHelperQuota: Sendable, Equatable {
     var otherWindows: [Window] = []
     var buckets: [Bucket] = []
     var refreshAfterSeconds: Double?
+    /// The computer's burn-rate projections by window key, from the provider entry. Empty from older computers.
+    var projections: [String: [CompanionQuotaProjection]] = [:]
 
     static func nextRefreshDelay(_ quotas: [Self]) -> Double? {
         quotas.compactMap(\.refreshAfterSeconds).filter { $0.isFinite && $0 >= 0 }.min().map { max(5, $0) }
