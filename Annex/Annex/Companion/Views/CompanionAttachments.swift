@@ -9,6 +9,7 @@ struct CompanionAttachButton: View {
     let limits: CompanionAttachmentLimits
     @State private var selection: [PhotosPickerItem] = []
     @State private var processing = false
+    @Environment(\.companionPalette) private var palette
 
     /// UI tests can't drive the system picker: a preview launch with `--companion-sample-images` adds a generated image per tap.
     /// So does a DEBUG launch with the live suite's test invitation, so a real desktop receives the image.
@@ -47,8 +48,9 @@ struct CompanionAttachButton: View {
 
     private var icon: some View {
         Group {
-            if processing { ProgressView() } else { Image(systemName: "photo.badge.plus").font(.system(size: 22)) }
+            if processing { ProgressView() } else { Image(systemName: "photo.badge.plus").font(.system(size: 20)) }
         }
+        .foregroundStyle(Color(palette.secondaryLabel))
         .frame(width: 36, height: 36)
         // Both PhotosPicker and the preview button use this label as their interaction region.
         .frame(minWidth: 44, minHeight: 44)

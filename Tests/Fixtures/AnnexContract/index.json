@@ -63,7 +63,6 @@
     "commands/handoff.respond.json",
     "commands/helper.approve.json",
     "commands/helper.decline.json",
-    "commands/helperRouting.update.json",
     "commands/project.setInactive.json",
     "commands/project.setPinned.json",
     "commands/quick.clear.json",

@@ -260,7 +260,6 @@
     "Tests/Fixtures/AnnexContract/commands/handoff.respond.json",
     "Tests/Fixtures/AnnexContract/commands/helper.approve.json",
     "Tests/Fixtures/AnnexContract/commands/helper.decline.json",
-    "Tests/Fixtures/AnnexContract/commands/helperRouting.update.json",
     "Tests/Fixtures/AnnexContract/commands/project.setInactive.json",
     "Tests/Fixtures/AnnexContract/commands/project.setPinned.json",
     "Tests/Fixtures/AnnexContract/commands/quick.clear.json",

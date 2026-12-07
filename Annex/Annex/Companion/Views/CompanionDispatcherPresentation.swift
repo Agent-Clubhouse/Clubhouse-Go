@@ -1,10 +1,13 @@
 import SwiftUI
 import UIKit
+import os
 
 /// Native child containment leaves the app's existing sheet/alert presenter in charge.
 /// Known removals and store identity changes dismantle this owner; additions keep existing editors.
 struct CompanionDispatcherPresentation: UIViewRepresentable {
     let content: AnyView
+    var warmupContent: AnyView? = nil
+    var warmupKey: String? = nil
     let presented: Bool
     let reduceMotion: Bool
     let ready: Bool
@@ -17,7 +20,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView { context.coordinator.anchor }
     func updateUIView(_ view: UIView, context: Context) {
         guard ready else { return }
-        context.coordinator.update(content: content, presented: presented, reduceMotion: reduceMotion, active: active, canDismiss: canDismiss, interactionID: interactionID, close: close)
+        context.coordinator.update(content: content, presented: presented, reduceMotion: reduceMotion, active: active, canDismiss: canDismiss, interactionID: interactionID, close: close, warmupContent: warmupContent, warmupKey: warmupKey)
     }
     static func dismantleUIView(_ view: UIView, coordinator: CompanionDispatcherPresentationOwner) { coordinator.stop() }
 }
@@ -29,6 +32,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         return view
     }()
     private let clock: AnnexClock
+    private let clockIsInjected: Bool
     private(set) var hosting: UIHostingController<AnyView>?
     private(set) var transitionKind = "crossFade"
     private var content = AnyView(EmptyView())
@@ -51,32 +55,80 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     private(set) var animator: UIViewPropertyAnimator?
     private(set) var scheduled: Task<Void, Never>?
     private weak var transitionSource: UIView?
+    private(set) var warmup: Task<Void, Never>?
+    private var warmupContent: AnyView?
+    private var warmupKey: String?
+    private var warmedKey: String?
+    private var hasOpened = false
 
-    init(clock: AnnexClock = .live) { self.clock = clock; super.init() }
+    init(clock: AnnexClock? = nil) { self.clock = clock ?? .live; self.clockIsInjected = clock != nil; super.init() }
 
     nonisolated deinit {
         // Keep UIKit/SwiftUI owners alive until a real MainActor task (#349), never isolated deinit.
-        Task { @MainActor [anchor, hosting, content, animator, appearanceInFlight, pan, gestureTarget, closeRequested, scheduled] in
-            scheduled?.cancel()
+        Task { @MainActor [anchor, hosting, content, animator, appearanceInFlight, pan, gestureTarget, closeRequested, scheduled, warmup, warmupContent] in
+            scheduled?.cancel(); warmup?.cancel()
             await CompanionDispatcherPresentationOwner.retire(hosting, animator: animator, finishAppearance: appearanceInFlight, anchor: anchor, pan: pan, target: gestureTarget)
-            withExtendedLifetime((anchor, hosting, content, animator, pan, gestureTarget, closeRequested, scheduled)) {}
+            withExtendedLifetime((anchor, hosting, content, animator, pan, gestureTarget, closeRequested, scheduled, warmup, warmupContent)) {}
         }
     }
 
-    func update(content: AnyView, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }) {
+    func update(content: AnyView, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
         guard !disposed else { return }
+        #if DEBUG
+        CompanionDispatcherWarmupDiagnostics.record(stage: 0, flags: ["active": active, "presented": presented, "content": warmupContent != nil, "key": warmupKey != nil, "opened": hasOpened, "hasTask": warmup != nil, "sameKey": self.warmupKey == warmupKey, "completed": warmedKey != nil, "canDismiss": canDismiss, "clockInjected": clockIsInjected], clock: self.clock)
+        #endif
         self.content = content; self.presented = presented; self.reduceMotion = reduceMotion
         self.canDismiss = canDismiss; self.closeRequested = close
+        if self.interactionID != interactionID { warmedKey = nil; self.warmupKey = nil }
         if self.interactionID != interactionID || !canDismiss || !active {
             suspendingGesture = true; pan?.isEnabled = false; suspendingGesture = false
             self.dismissalProgress = 0; cancelAnimation(); lastProgress = 0
             snapToVisibility(shown)
         }
         self.interactionID = interactionID
+        let newStructure = warmupKey != nil && self.warmupKey != warmupKey
+        if !presented, newStructure { warmedKey = nil }
+        if presented || !active || !canDismiss || warmupKey == nil || newStructure {
+            warmup?.cancel(); warmup = nil
+            self.warmupContent = nil
+            // Keep the attempted and completed keys through suspension or a temporarily busy root.
+            // The same structural opportunity is one-shot, including an aborted attempt.
+        }
+        if !presented, active, canDismiss, !hasOpened, let warmupContent, let warmupKey,
+           self.warmupKey != warmupKey, warmedKey != warmupKey, warmup == nil {
+            self.warmupContent = warmupContent; self.warmupKey = warmupKey
+            warmup = Task(priority: .background) { @MainActor [weak self, clock] in
+                // Let launch/catalog work and the first interaction settle. Never retain the owner across sleep.
+                #if DEBUG
+                CompanionDispatcherWarmupDiagnostics.record(stage: 4, flags: ["owner": self != nil, "cancelled": Task.isCancelled], clock: clock)
+                #endif
+                let quietSince = clock.monotonicNow()
+                // Abort this opportunity on any observed interaction; never extend or repeatedly
+                // reschedule idle work as reports arrive. No owner is held across the sleep.
+                do {
+                    while clock.monotonicNow() - quietSince < 1.8 {
+                        guard !Task.isCancelled else { return }
+                        guard self?.isQuietForWarmup == true else { self?.warmup = nil; return }
+                        try await clock.sleep(.milliseconds(100))
+                    }
+                } catch {
+                    #if DEBUG
+                    CompanionDispatcherWarmupDiagnostics.record(stage: 6, flags: ["owner": self != nil, "cancelled": Task.isCancelled], clock: clock)
+                    #endif
+                    return
+                }
+                #if DEBUG
+                CompanionDispatcherWarmupDiagnostics.record(stage: 5, flags: ["owner": self != nil, "cancelled": Task.isCancelled], clock: clock)
+                #endif
+                guard !Task.isCancelled else { return }
+                self?.prepareCachedContent()
+                self?.warmup = nil
+            }
+        }
         installPanIfNeeded()
         pan?.isEnabled = active && presented && canDismiss
         // Keep the currently visible graph through zoom-out; install the hidden snapshot after completion.
-        if presented || (!shown && !working) { hosting?.rootView = content }
+        if presented || (!shown && !working && warmedKey == nil) { updateHostedContent() }
         if !active {
             scheduled?.cancel(); scheduled = nil
             cancelAnimation(); lastProgress = 0
@@ -140,11 +192,11 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         }
     }
 
-    private func reconcile() {
+    func reconcile() {
         guard !disposed else { return }
         guard let parent = parentController() ?? hosting?.parent else { return }
         if !presented && !shown {
-            hosting?.rootView = content
+            updateHostedContent()
             cacheSource(in: anchor)
             return
         }
@@ -169,9 +221,11 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             if shown, let view = hosting?.view { anchor.bringSubviewToFront(view) }
             return
         }
+        CompanionDispatcherMotionTrace.begin(self, appearing: presented)
         if hosting == nil { hosting = UIHostingController(rootView: content) }
         guard let hosting else { return }
         let appearing = presented
+        var firstLayoutSeconds: CFTimeInterval = 0
         if appearing && !shown {
             cacheSource(in: anchor)
             let attaching = hosting.parent == nil
@@ -188,6 +242,15 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             anchor.isUserInteractionEnabled = true; anchor.accessibilityElementsHidden = false
             hosting.beginAppearanceTransition(true, animated: true)
             appearanceInFlight = true
+            if !hasOpened && warmedKey == nil {
+                // Prepare the real full-size graph before the native transform starts. Otherwise
+                // SwiftUI's first layout is deferred into the first animated display transaction.
+                firstLayoutSeconds = CompanionDispatcherMotionTrace.prepareLayout(self, view: hosting.view)
+            }
+            hasOpened = true
+            // The warm graph is protected only until it is consumed. Ordinary close must
+            // install the hidden snapshot so conversation tasks and its performance lease stop.
+            warmedKey = nil
             applyProgress(1, in: anchor)
         } else if !appearing {
             cacheSource(in: anchor) // Rotation/sidebar adaptation may have moved the return slot.
@@ -211,6 +274,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         }
         animation.addCompletion { [weak self, weak parent] _ in
             guard let self, !self.disposed, self.animationGeneration == generation else { return }
+            CompanionDispatcherMotionTrace.end(self, appearing: appearing)
             self.animator = nil; self.working = false
             self.finishAppearance()
             self.hosting?.view.isUserInteractionEnabled = self.shown
@@ -223,7 +287,69 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
             UIAccessibility.post(notification: .screenChanged, argument: self.shown ? self.hosting?.view : self.sourceView())
             self.reconcile()
         }
+        #if DEBUG
+        CompanionDispatcherMotionTrace.startFrames(self, appearing: appearing, preparationSeconds: firstLayoutSeconds)
+        #else
+        _ = firstLayoutSeconds
+        #endif
         animation.startAnimation()
+    }
+
+    private var isQuietForWarmup: Bool {
+        guard !disposed, !presented, !shown, !working, !hasOpened,
+              warmupContent != nil, let parent = parentController(),
+              parent.presentedViewController == nil, anchor.window?.isKeyWindow == true,
+              anchor.bounds.width > 0 else { return false }
+        func interacting(_ view: UIView) -> Bool {
+            guard !view.isHidden, view.alpha > 0, let window = view.window,
+                  view.convert(view.bounds, to: window).intersects(window.bounds) else { return false }
+            if view.isFirstResponder || (view as? UIControl)?.isTracking == true { return true }
+            if let scroll = view as? UIScrollView,
+               scroll.isTracking || scroll.isDragging || scroll.isDecelerating { return true }
+            return view.subviews.contains(where: interacting)
+        }
+        return !interacting(parent.view)
+    }
+
+    private func prepareCachedContent() {
+        #if DEBUG
+        CompanionDispatcherWarmupDiagnostics.record(stage: 2, flags: ["disposed": disposed, "presented": presented, "shown": shown, "working": working, "opened": hasOpened,
+            "content": warmupContent != nil, "key": warmupKey != nil, "parent": parentController() != nil, "keyWindow": anchor.window?.isKeyWindow == true, "hasSize": anchor.bounds.width > 0])
+        #endif
+        guard !disposed, !presented, !shown, !working, !hasOpened,
+              let warmupContent, let key = warmupKey,
+              let parent = parentController(), parent.presentedViewController == nil,
+              anchor.window?.isKeyWindow == true, anchor.bounds.width > 0 else { return }
+        guard isQuietForWarmup else { return }
+        let started = CACurrentMediaTime()
+        let id = OSSignpostID(log: CompanionDispatcherMotionTrace.log, object: self)
+        os_signpost(.begin, log: CompanionDispatcherMotionTrace.log, name: "DispatcherIdleWarmup", signpostID: id)
+        if hosting == nil { hosting = UIHostingController(rootView: warmupContent) }
+        guard let hosting else { return }
+        hosting.view.alpha = 0
+        hosting.view.isUserInteractionEnabled = false
+        hosting.view.accessibilityElementsHidden = true
+        hosting.rootView = warmupContent
+        if hosting.parent == nil {
+            parent.addChild(hosting)
+            hosting.view.frame = anchor.bounds
+            hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            hosting.view.backgroundColor = .clear
+            hosting.view.alpha = 0
+            hosting.view.isUserInteractionEnabled = false
+            hosting.view.accessibilityElementsHidden = true
+            anchor.addSubview(hosting.view)
+            hosting.didMove(toParent: parent)
+        }
+        hosting.view.isHidden = false
+        UIView.performWithoutAnimation { hosting.view.layoutIfNeeded() }
+        hosting.view.isHidden = true; hosting.view.alpha = 1
+        warmedKey = key
+        self.warmupContent = nil
+        os_signpost(.end, log: CompanionDispatcherMotionTrace.log, name: "DispatcherIdleWarmup", signpostID: id)
+        #if DEBUG
+        CompanionDispatcherMotionTrace.recordWarmup(seconds: CACurrentMediaTime() - started)
+        #endif
     }
 
     private func applyProgress(_ progress: CGFloat, in container: UIView) {
@@ -241,6 +367,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         view.alpha = 1 - progress
     }
     private func cancelAnimation() {
+        if working { CompanionDispatcherMotionTrace.end(self, appearing: shown) }
         animationGeneration &+= 1
         if let animator, animator.state == .active { animator.stopAnimation(true) }
         animator = nil; working = false
@@ -261,10 +388,16 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         hosting.view.accessibilityElementsHidden = !visible
         if !visible {
             hosting.view.transform = .identity; hosting.view.alpha = 1
-            hosting.rootView = content
+            updateHostedContent()
         }
         hosting.parent?.setNeedsStatusBarAppearanceUpdate()
     }
+    private func updateHostedContent() {
+        // Keep the prepared graph mounted until the first open; unrelated root reports must not unmount it.
+        guard presented || shown || working || warmedKey == nil, let hosting else { return }
+        CompanionDispatcherMotionTrace.updateContent(self) { hosting.rootView = content }
+    }
+
     private func finishAppearance() {
         guard appearanceInFlight else { return }
         hosting?.endAppearanceTransition(); appearanceInFlight = false
@@ -306,9 +439,13 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     }
 
     @discardableResult func stop() -> Task<Void, Never> {
+        #if DEBUG
+        CompanionDispatcherWarmupDiagnostics.record(stage: 7, flags: ["opened": hasOpened, "hasTask": warmup != nil])
+        #endif
+        if working { CompanionDispatcherMotionTrace.end(self, appearing: shown) }
         disposed = true; animationGeneration &+= 1
-        let retiredAdmission = scheduled
-        scheduled = nil
+        let retiredAdmission = scheduled, retiredWarmup = warmup, retainedWarmupContent = warmupContent
+        scheduled = nil; warmup = nil; warmupContent = nil
         let retired = hosting, retiredAnimator = animator, retainedContent = content
         let retiredPan = pan, retiredTarget = gestureTarget, retainedClose = closeRequested, retainedAnchor = anchor
         pan = nil; gestureTarget = nil; closeRequested = { false }
@@ -317,9 +454,9 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         anchor.isUserInteractionEnabled = false; anchor.accessibilityElementsHidden = true; anchor.accessibilityViewIsModal = false
         hosting = nil; animator = nil; content = AnyView(EmptyView()); transitionSource = nil
         return Task { @MainActor in
-            retiredAdmission?.cancel()
+            retiredAdmission?.cancel(); retiredWarmup?.cancel()
             await CompanionDispatcherPresentationOwner.retire(retired, animator: retiredAnimator, finishAppearance: retiringAppearance, anchor: retainedAnchor, pan: retiredPan, target: retiredTarget)
-            withExtendedLifetime((retainedAnchor, retired, retiredAnimator, retainedContent, retiredPan, retiredTarget, retainedClose, retiredAdmission)) {}
+            withExtendedLifetime((retainedAnchor, retired, retiredAnimator, retainedContent, retiredPan, retiredTarget, retainedClose, retiredAdmission, retiredWarmup, retainedWarmupContent)) {}
         }
     }
     private static func retire(_ controller: UIHostingController<AnyView>?, animator: UIViewPropertyAnimator?, finishAppearance: Bool, anchor: UIView, pan: UIPanGestureRecognizer?, target: CompanionDispatcherPanTarget?) async {
@@ -367,3 +504,188 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
     }
     @MainActor func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
 }
+
+/// Status-only native intervals: no content, host identity or retained presentation owner.
+@MainActor private enum CompanionDispatcherMotionTrace {
+    static let log = OSLog(subsystem: "com.Agent-Clubhouse.Go", category: "DispatcherMotion")
+    static func begin(_ owner: AnyObject, appearing: Bool) {
+        let id = OSSignpostID(log: log, object: owner)
+        if appearing { os_signpost(.animationBegin, log: log, name: "DispatcherOpen", signpostID: id) }
+        else { os_signpost(.animationBegin, log: log, name: "DispatcherClose", signpostID: id) }
+    }
+    static func end(_ owner: AnyObject, appearing: Bool) {
+        let id = OSSignpostID(log: log, object: owner)
+        if appearing { os_signpost(.end, log: log, name: "DispatcherOpen", signpostID: id) }
+        else { os_signpost(.end, log: log, name: "DispatcherClose", signpostID: id) }
+        #if DEBUG
+        probes.removeValue(forKey: ObjectIdentifier(owner))?.finish()
+        #endif
+    }
+    static func updateContent(_ owner: AnyObject, _ update: () -> Void) {
+        let id = OSSignpostID(log: log, object: owner)
+        os_signpost(.begin, log: log, name: "DispatcherContentUpdate", signpostID: id)
+        update()
+        os_signpost(.end, log: log, name: "DispatcherContentUpdate", signpostID: id)
+    }
+    static func prepareLayout(_ owner: AnyObject, view: UIView) -> CFTimeInterval {
+        let id = OSSignpostID(log: log, object: owner)
+        os_signpost(.begin, log: log, name: "DispatcherPrepareLayout", signpostID: id)
+        let started = CACurrentMediaTime()
+        UIView.performWithoutAnimation { view.layoutIfNeeded() }
+        let elapsed = CACurrentMediaTime() - started
+        os_signpost(.end, log: log, name: "DispatcherPrepareLayout", signpostID: id)
+        return elapsed
+    }
+    #if DEBUG
+    static func recordWarmup(seconds: CFTimeInterval) {
+        guard ProcessInfo.processInfo.arguments.contains("--dispatcher-motion-probe") else { return }
+        let row: [String: Any] = ["mainThreadWallMS": seconds * 1_000, "finishedEpochMS": Date().timeIntervalSince1970 * 1_000]
+        guard let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else { return }
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("DispatcherWarmupMetrics.jsonl")
+        if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            do { try handle.seekToEnd(); try handle.write(contentsOf: data + Data([10])) } catch { }
+        }
+    }
+    private static var probes: [ObjectIdentifier: CompanionDispatcherFrameProbe] = [:]
+    static func startFrames(_ owner: AnyObject, appearing: Bool, preparationSeconds: CFTimeInterval = 0) {
+        guard ProcessInfo.processInfo.arguments.contains("--dispatcher-motion-probe") else { return }
+        let key = ObjectIdentifier(owner)
+        probes.removeValue(forKey: key)?.finish(expired: true)
+        probes[key] = CompanionDispatcherFrameProbe(dispatcherMotionKind: appearing ? "open" : "close", ownerID: key, preparationSeconds: preparationSeconds, movingView: (owner as? CompanionDispatcherPresentationOwner)?.hosting?.view)
+    }
+    static func expire(_ probe: CompanionDispatcherFrameProbe, key: ObjectIdentifier) {
+        guard probes[key] === probe else { return }
+        probes.removeValue(forKey: key)?.finish(expired: true)
+    }
+    #endif
+}
+
+#if DEBUG
+/// Opt-in simulator fallback when XCTest exports no animation hitch metrics. Samples main-run-loop
+/// display callbacks, not render-server/GPU presentation. Never enabled in production Release builds.
+@MainActor private final class CompanionDispatcherFrameProbe: NSObject {
+    private let kind: String
+    private let ownerID: ObjectIdentifier
+    private let preparationSeconds: CFTimeInterval
+    private var started: CFTimeInterval = 0
+    private var startedEpoch: TimeInterval = 0
+    private var firstMovedEpoch: TimeInterval?
+    private var firstMovementSource: String?
+    private var probeSetupMS: Double = 0
+    private let initialTransform: CGAffineTransform
+    private let initialOpacity: Float
+    private weak var movingView: UIView?
+    private var previous: CFTimeInterval
+    private var frames = 0
+    private var dropped = 0
+    private var maximumGap: CFTimeInterval = 0
+    // The run loop retains the link, whose target retains this probe. The probe has only a WEAK
+    // return edge. finish invalidates that link before releasing the trace registry's ownership.
+    private weak var link: CADisplayLink?
+
+    init(dispatcherMotionKind: String, ownerID: ObjectIdentifier, preparationSeconds: CFTimeInterval, movingView: UIView?) {
+        let setupStarted = CACurrentMediaTime()
+        kind = dispatcherMotionKind
+        self.movingView = movingView
+        initialTransform = movingView?.transform ?? .identity
+        initialOpacity = movingView?.layer.opacity ?? 0
+        self.ownerID = ownerID
+        self.preparationSeconds = preparationSeconds
+        previous = CACurrentMediaTime()
+        super.init()
+        let displayLink = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        displayLink.preferredFramesPerSecond = 60
+        link = displayLink
+        displayLink.add(to: .main, forMode: .common)
+        // Link registration is instrumentation, not an animation frame. Start after it completes.
+        started = CACurrentMediaTime(); previous = started
+        startedEpoch = Date().timeIntervalSince1970
+        probeSetupMS = (started - setupStarted) * 1_000
+    }
+    // Only scalars, a String and a weak reference are released here; all invalidation is explicit.
+    nonisolated deinit {}
+
+    @objc private func tick(_ displayLink: CADisplayLink) {
+        sample(at: displayLink.timestamp)
+        observeMovement(source: "displayLink")
+        frames += 1
+        // Even owner release without a completion cannot leave this opt-in diagnostic ticking.
+        // An expired row is rejected by the measurement audit rather than called a complete sample.
+        if displayLink.timestamp - started >= 3 { CompanionDispatcherMotionTrace.expire(self, key: ownerID) }
+    }
+    private func sample(at timestamp: CFTimeInterval) {
+        guard timestamp > previous else { return }
+        let gap = timestamp - previous
+        maximumGap = max(maximumGap, gap)
+        // Requested 60 Hz. Round to the nearest nominal slot to tolerate callback timestamp noise.
+        dropped += max(0, Int((gap * 60).rounded()) - 1)
+        previous = timestamp
+    }
+    private func observeMovement(source: String) {
+        guard firstMovedEpoch == nil, let layer = movingView?.layer.presentation(),
+              layer.affineTransform() != initialTransform || layer.opacity != initialOpacity else { return }
+        firstMovedEpoch = Date().timeIntervalSince1970
+        firstMovementSource = source
+    }
+    func finish(expired: Bool = false) {
+        observeMovement(source: "completionUpperBound")
+        let ended = CACurrentMediaTime()
+        // Include a final main-thread stall even if completion runs before another display callback.
+        sample(at: ended)
+        link?.invalidate(); link = nil
+        var row: [String: Any] = [
+            "case": ProcessInfo.processInfo.environment["GO_DISPATCHER_MOTION_CASE"] ?? "unknown",
+            "kind": kind, "seconds": ended - started, "callbacks": frames,
+            "estimatedDroppedFrames": dropped, "maximumGapMS": maximumGap * 1_000,
+            "requestedFPS": 60, "expired": expired, "prepareLayoutMS": preparationSeconds * 1_000,
+            "startedEpochMS": startedEpoch * 1_000, "endedEpochMS": Date().timeIntervalSince1970 * 1_000,
+            "probeSetupMS": probeSetupMS
+        ]
+        if let firstMovedEpoch {
+            row["firstMovedEpochMS"] = firstMovedEpoch * 1_000
+            row["firstMovementSource"] = firstMovementSource
+        }
+        // Numeric-only synthetic measurements, written after sampling has stopped, outside motion.
+        // No host, transcript, draft, identity or other app data enters the file.
+        do {
+            var data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+            data.append(0x0a)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("DispatcherMotionFrames.jsonl")
+            if !FileManager.default.fileExists(atPath: url.path) { try Data().write(to: url) }
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.seekToEnd(); try handle.write(contentsOf: data)
+        } catch {
+            // The benchmark validates the exact sample count; missing diagnostics cannot pass it.
+            os_log(.error, log: CompanionDispatcherMotionTrace.log, "Dispatcher frame probe write failed")
+        }
+    }
+}
+#endif
+
+#if DEBUG
+/// Opt-in readiness diagnostics only: booleans and fixed stage numbers, no identity or content.
+@MainActor enum CompanionDispatcherWarmupDiagnostics {
+    static func record(stage: Int, flags: [String: Bool], clock: AnnexClock? = nil) {
+        guard ProcessInfo.processInfo.arguments.contains("--dispatcher-warmup-readiness") else { return }
+        var row: [String: Any] = flags
+        row["stage"] = stage
+        row["uptimeMS"] = CACurrentMediaTime() * 1_000
+        if let clock {
+            row["clockEpochMS"] = clock.now().timeIntervalSince1970 * 1_000
+            row["wallEpochMS"] = Date().timeIntervalSince1970 * 1_000
+            row["clockMonotonicMS"] = clock.monotonicNow() * 1_000
+            row["systemUptimeMS"] = ProcessInfo.processInfo.systemUptime * 1_000
+        }
+        guard var data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else { return }
+        data.append(10)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("DispatcherWarmupReadiness.jsonl")
+        if !FileManager.default.fileExists(atPath: url.path) { try? Data().write(to: url) }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? handle.close() }
+        try? handle.seekToEnd(); try? handle.write(contentsOf: data)
+    }
+}
+#endif

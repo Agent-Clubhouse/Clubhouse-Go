@@ -71,7 +71,6 @@ import ClubhouseTransport
     private let showsQuestions: Bool
     private var pinnedDecisionStep: Int?
     private let showsContextWindow: Bool
-    private var editedHelperPresets: CompanionHelperRouting?
     /// The hosts last sent, so a Dispatcher settings change can send them again.
     private var sentHosts: [CompanionHost] = []
     #if DEBUG
@@ -164,15 +163,6 @@ import ClubhouseTransport
                 let hostID = hosts[1].id
                 hosts[1].dispatcher?.agent?.id.hostID = hostID
                 #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
-                    hosts[0].dispatcherSettings?.models.byHand = true
-                    hosts[0].dispatcherSettings?.behavior.setsModels = false
-                    hosts[0].dispatcherSettings?.behavior.note = "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in."
-                    hosts[0].dispatcherSettings?.behavior.choices = [
-                        .init(id: "light", label: "Light", description: "Doesn’t check in on its own. Keeps usage low."),
-                        .init(id: "standard", label: "Standard", description: "Checks in on your agents occasionally."),
-                        .init(id: "thorough", label: "Thorough", description: "Checks in on your agents frequently.")]
-                }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-named-dispatchers") {
                     hosts[0].dispatcher?.agent?.name = "Navi"
                     hosts[1].dispatcher?.agent?.name = "Echo"
@@ -327,6 +317,15 @@ import ClubhouseTransport
                 hosts[0].canEditDispatcherSettings = true
                 hosts[0].dispatcherSettings = Self.previewDispatcherSettings
                 #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--companion-preview-dispatcher-models-by-hand") {
+                    hosts[0].dispatcherSettings?.models.byHand = true
+                    hosts[0].dispatcherSettings?.behavior.setsModels = false
+                    hosts[0].dispatcherSettings?.behavior.note = "You choose its models in Settings > Dispatcher. Behavior sets how often it checks in."
+                    hosts[0].dispatcherSettings?.behavior.choices = [
+                        .init(id: "light", label: "Light", description: "Doesn’t check in on its own. Keeps usage low."),
+                        .init(id: "standard", label: "Standard", description: "Checks in on your agents occasionally."),
+                        .init(id: "thorough", label: "Thorough", description: "Checks in on your agents frequently.")]
+                }
                 if ProcessInfo.processInfo.arguments.contains("--companion-preview-named-dispatchers") {
                     hosts[0].dispatcherSettings?.identity.name = "Navi"
                 }
@@ -596,7 +595,6 @@ import ClubhouseTransport
         ]
         if helperPresets {
             hosts[0].helperRouting = Self.helperRoutingCapability
-            hosts[0].canEditHelperPresets = true
             hosts[0].helperRoutingRevision = Self.helperPresets.revision
             hosts[0].helperRoutingLabels = Self.helperPresets.labels
             hosts[0].providers.append(.init(id: "codex-cli", name: "Codex CLI"))
@@ -1343,29 +1341,7 @@ import ClubhouseTransport
         }
         #endif
         if showsAutoQuota && hostID == "preview-work" { return Self.planLimitsPage }
-        return showsAutoQuota ? Self.autoQuotaPage(projectID: projectID, agentID: agentID) : editedHelperPresets ?? Self.helperPresets
-    }
-    func updateHelperRouting(_ update: AnnexHelperRoutingUpdate, hostID: String, clientCommandID: String) async throws -> CompanionHelperRouting {
-        guard !showsAutoQuota, showsHelperPresets,
-              ProcessInfo.processInfo.arguments.contains("--companion-preview-helper-preset-edits") else { throw previewError }
-        var page = editedHelperPresets ?? Self.helperPresets
-        if let reset = update.reset {
-            for id in page.providers.keys where reset.provider == nil || reset.provider == id {
-                for level in page.providers[id]?.cells.keys.sorted() ?? [] where reset.difficulty == nil || reset.difficulty == level {
-                    page.providers[id]?.cells[level] = Self.helperPresets.providers[id]?.cells[level]
-                }
-            }
-        }
-        for edit in update.cells ?? [] {
-            guard var cell = page.providers[edit.provider]?.cells[edit.difficulty] else { continue }
-            cell.custom = .init(model: edit.model, effort: edit.effort)
-            cell.effective = cell.custom; cell.follows = nil; cell.source = "custom"; cell.state = "valid"
-            cell.staleReason = nil; cell.fallback = nil
-            page.providers[edit.provider]?.cells[edit.difficulty] = cell
-        }
-        page.revision += ".edit"
-        editedHelperPresets = page
-        return page
+        return showsAutoQuota ? Self.autoQuotaPage(projectID: projectID, agentID: agentID) : Self.helperPresets
     }
     func settings(for target: CompanionTarget) async throws -> CompanionAgentSettings {
         if target == Self.dispatcherTarget {

@@ -17,7 +17,7 @@ import XCTest
                      "--companion-chat-controls-se-width", "--companion-sample-images", "--companion-preview-input-controls"]
         if largest { flags += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         if dispatcher {
-            flags += ["--companion-preview-dispatcher", "--companion-preview-dispatcher-settings", "--companion-preview-start-dispatch"]
+            flags += ["--companion-preview-dispatcher", "--companion-preview-dispatcher-settings", "--companion-preview-dispatcher-chrome", "--companion-preview-start-dispatch"]
             if byHand { flags += ["--companion-preview-dispatcher-models-by-hand"] }
         } else { flags += ["--companion-preview-working-composer", "--companion-preview-assistive-keyboard"] }
         let app = launchApp(flags + arguments, attempts: 1)
@@ -50,22 +50,31 @@ import XCTest
         }
         visit(try app.snapshot()); return result
     }
-    private func imageOutside(_ largest: Bool) throws {
+    private func imageInside(_ largest: Bool) throws {
         let app = open(largest)
         let editor = element(app, "companion-composer")
-        editor.tap(); editor.typeText("Keep this draft")
+        editor.tap()
+        let draftText = "Keep this draft\nSecond line wrapping across the full width of the composer without overlapping the photo button"
+        editor.typeText(draftText)
         requireVisibleKeyboard(app, for: editor)
         capture(app, largest ? "SE AX XXXL keyboard" : "SE default keyboard")
         let state = try geometry(app)
         let card = try XCTUnwrap(state.frames["companion-composer-card-bounds"])
         let attach = try XCTUnwrap(state.frames["companion-attach"])
+        let editorFrame = try XCTUnwrap(state.frames["companion-composer"])
+        let controls = try XCTUnwrap(state.frames["companion-level-menu"])
         XCTAssertLessThanOrEqual(card.width, 343.5, "Exercise SE-class width")
-        XCTAssertLessThanOrEqual(attach.maxX + 6, card.minX, "Image attachment is outside the text/composer lens")
-        XCTAssertFalse(card.intersects(attach), "No image control inside the text box")
-        for id in ["companion-level-menu", "companion-attach", "companion-interrupt", "companion-send", "companion-dismiss-keyboard"] {
+        XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(attach), "Image attachment sits inside the full-width composer card")
+        XCTAssertGreaterThanOrEqual(attach.minX - card.minX, 5, "Image attachment clears the card's leading edge")
+        XCTAssertLessThanOrEqual(attach.minX - card.minX, 12, "Image attachment is left-justified inside the composer card")
+        XCTAssertLessThanOrEqual(attach.maxX, controls.minX + 1, "Image attachment sits to the left of chat controls without overlap")
+        XCTAssertLessThanOrEqual(editorFrame.maxY, attach.minY + 1, "Typed text stays above the action row and never overlaps the photo button")
+        XCTAssertGreaterThanOrEqual(editorFrame.width, card.width * 0.85, "Text box keeps the full composer width")
+        for id in ["companion-attach", "companion-level-menu", "companion-interrupt", "companion-send", "companion-dismiss-keyboard"] {
             let rect = try XCTUnwrap(state.frames[id])
             XCTAssertGreaterThanOrEqual(rect.width, 43.5, id)
             XCTAssertGreaterThanOrEqual(rect.height, 43.5, id)
+            XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(rect), "\(id) stays inside the full-width card")
         }
         XCTAssertEqual(state.counts["companion-composer"], 1)
         XCTAssertEqual(state.values["companion-chat-controls-bounds"], "High", "Only effort, not context size, is visible beside the circle")
@@ -77,8 +86,8 @@ import XCTest
         XCTAssertTrue(editor.debugDescription.contains("Keyboard Focused"), "Adding the sample image preserves native editing focus")
         capture(app, largest ? "SE AX XXXL attached draft" : "SE attached draft")
     }
-    func testImageControlOutsideComposerAtSEWidth() throws { try imageOutside(false) }
-    func testImageControlOutsideComposerAtSEWidthAXXXXL() throws { try imageOutside(true) }
+    func testImageControlInsideComposerAtSEWidth() throws { try imageInside(false) }
+    func testImageControlInsideComposerAtSEWidthAXXXXL() throws { try imageInside(true) }
 
     func testContextWindowSizeRemovedFromVisibleInputCaption() {
         let app = open()
@@ -92,20 +101,23 @@ import XCTest
 
     private func behavior(_ largest: Bool, byHand: Bool) {
         let app = open(largest, dispatcher: true, byHand: byHand)
-        let options = app.buttons["companion-level-menu"]
+        let behaviorButton = app.buttons["companion-dispatcher-behavior-menu"]
+        XCTAssertTrue(behaviorButton.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["companion-level-menu"].exists, "Dispatcher composer omits regular agent model/effort/context controls")
         capture(app, largest ? "Dispatcher SE AX XXXL" : "Dispatcher SE")
-        waitValue(options, contains: "Behavior: Standard")
+        waitValue(behaviorButton, contains: "Standard")
         let editor = element(app, "companion-composer")
         editor.tap(); editor.typeText("Keep Dispatcher draft")
         requireVisibleKeyboard(app, for: editor)
         let draft = editor.value as? String
-        for control in [options, element(app, "companion-attach"), element(app, "companion-send")] {
+        for control in [behaviorButton, element(app, "companion-attach"), element(app, "companion-send")] {
             XCTAssertGreaterThanOrEqual(control.frame.width, 43.5)
             XCTAssertGreaterThanOrEqual(control.frame.height, 43.5)
         }
-        waitAndTap(options, until: element(app, "companion-dispatcher-behavior-menu"), attempts: 1)
-        XCTAssertFalse(element(app, "companion-effort-menu").exists, "Dispatcher never offers the provider effort list")
-        waitAndTap(element(app, "companion-dispatcher-behavior-menu"), until: element(app, "companion-dispatcher-behavior-light"), attempts: 1)
+        waitAndTap(behaviorButton, until: element(app, "companion-dispatcher-behavior-light"), attempts: 1)
+        for absent in ["companion-permissions-menu", "companion-model-menu", "companion-context-menu", "companion-effort-menu"] {
+            XCTAssertFalse(element(app, absent).exists, "Dispatcher never offers regular agent control \(absent)")
+        }
         for (id, label) in [("light", "Light"), ("standard", "Standard"), ("thorough", "Thorough")] {
             let choice = element(app, "companion-dispatcher-behavior-\(id)")
             XCTAssertTrue(choice.exists && choice.isEnabled)
@@ -120,7 +132,7 @@ import XCTest
         capture(app, largest ? "Dispatcher Behavior choices AX XXXL by hand" : "Dispatcher Behavior choices")
         let choice = byHand ? "thorough" : "light"
         element(app, "companion-dispatcher-behavior-\(choice)").tap()
-        waitValue(options, contains: "Behavior: \(byHand ? "Thorough" : "Light")")
+        waitValue(behaviorButton, contains: byHand ? "Thorough" : "Light")
         let evidence = element(app, "companion-input-command-evidence")
         waitValue(evidence, contains: "dispatcher.update")
         let command = evidence.value as? String ?? ""
@@ -132,12 +144,12 @@ import XCTest
     }
     func testDispatcherShowsAuthoritativeReceiptWhenRefreshFails() {
         let app = open(dispatcher: true, arguments: ["--companion-input-behavior-receipt-light", "--companion-input-behavior-refresh-fails"])
-        let options = app.buttons["companion-level-menu"]
-        waitValue(options, contains: "Behavior: Standard")
-        waitAndTap(options, until: element(app, "companion-dispatcher-behavior-menu"), attempts: 1)
-        waitAndTap(element(app, "companion-dispatcher-behavior-menu"), until: element(app, "companion-dispatcher-behavior-thorough"), attempts: 1)
+        let behaviorButton = app.buttons["companion-dispatcher-behavior-menu"]
+        XCTAssertTrue(behaviorButton.waitForExistence(timeout: 10))
+        waitValue(behaviorButton, contains: "Standard")
+        waitAndTap(behaviorButton, until: element(app, "companion-dispatcher-behavior-thorough"), attempts: 1)
         element(app, "companion-dispatcher-behavior-thorough").tap()
-        waitValue(options, contains: "Behavior: Light")
+        waitValue(behaviorButton, contains: "Light")
         let evidence = element(app, "companion-input-command-evidence")
         waitValue(evidence, contains: "\"behavior\":\"thorough\"")
         XCTAssertTrue(waitFor(evidence, NSPredicate { _, _ in
@@ -146,9 +158,8 @@ import XCTest
                   let count = prefix.components(separatedBy: ": ").last.flatMap(Int.init) else { return false }
             return count > 0
         }, timeout: 10), "The post-write read actually fails")
-        waitValue(options, contains: "Behavior: Light")
-        waitAndTap(options, until: element(app, "companion-dispatcher-behavior-menu"), attempts: 1)
-        waitAndTap(element(app, "companion-dispatcher-behavior-menu"), until: element(app, "companion-dispatcher-behavior-light"), attempts: 1)
+        waitValue(behaviorButton, contains: "Light")
+        waitAndTap(behaviorButton, until: element(app, "companion-dispatcher-behavior-light"), attempts: 1)
         XCTAssertFalse(app.staticTexts["Sample Behavior refresh failed."].exists, "Refresh failure cannot replace the saved receipt")
         capture(app, "Dispatcher authoritative Behavior receipt after failed refresh")
     }
