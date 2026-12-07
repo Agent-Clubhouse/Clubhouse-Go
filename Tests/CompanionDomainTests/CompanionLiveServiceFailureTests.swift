@@ -335,12 +335,7 @@ import Testing
 
         await harness.transport.setCapability("terminal", .object(["version": .integer(1), "projectShell": .bool(true),
                                                                      "agentShell": .bool(false), "agentAttach": .bool(false)]))
-        var refreshed = false
-        await withKnownIssue("Catalog refresh intermittently times out with .disconnected on CI (#983)", isIntermittent: true) {
-            try await harness.refreshCatalog()
-            refreshed = true
-        }
-        guard refreshed else { return }
+        try await harness.refreshCatalog()
         let channel = try harness.service.terminal(shell)
         #expect(channel is CompanionLiveTerminalChannel)
         do {

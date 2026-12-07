@@ -78,17 +78,14 @@ import Testing
 /// grace period and reaps the exit: cancellation never cuts cleanup short.
 @Test(.timeLimit(.minutes(1))) func stoppingSurvivesAThrowAndACancellationMidGrace() async throws {
     struct Thrown: Error {}
-    let thrown = try FixtureProcess(executableURL: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "echo ready; exec /bin/sleep 30"])
+    let thrown = try FixtureProcess(executableURL: URL(fileURLWithPath: "/usr/bin/perl"), arguments: ["-e", "$|=1; print \"ready\\n\"; sleep 3600"])
     await #expect(throws: Thrown.self) {
         try await thrown.stopping {
             #expect(try await thrown.readLine() == Data("ready".utf8))
             throw Thrown()
         }
     }
-    #expect(!thrown.process.isRunning)
-    withKnownIssue("Fixture process timing can change thrown-body SIGTERM classification on CI (#961)", isIntermittent: true) {
-        #expect(thrown.process.terminationReason == .uncaughtSignal && thrown.process.terminationStatus == SIGTERM)
-    }
+    #expect(!thrown.process.isRunning && thrown.process.terminationReason == .uncaughtSignal && thrown.process.terminationStatus == SIGTERM)
 
     let ignoring = try FixtureProcess(executableURL: URL(fileURLWithPath: "/bin/sh"),
                                       arguments: ["-c", "trap '' TERM; echo ready; while :; do sleep 0.05; done"])
