@@ -30,6 +30,14 @@ import ClubhouseTransport
     var statusRefreshInterval: Duration = .seconds(3)
     private var lastStatusRefresh: [String: ContinuousClock.Instant] = [:]
     private var trailingStatusRefresh: [String: Task<Void, Never>] = [:]
+    /// The last catalog each host applied (projects, agents, quick agents, meta). A status event patches its row here
+    /// and re-applies it, so the row comes from the same mapping as a catalog read.
+    private var lastCatalog: [String: AnnexJSON] = [:]
+    /// Status fields from events, by agent, with the order they arrived in. A catalog read re-applies those that arrived
+    /// after it began, so a read already in flight can't put back an older status.
+    private var statusPatches: [String: [String: (sequence: UInt64, fields: [String: AnnexJSON])]] = [:]
+    private var statusPatchSequence: UInt64 = 0
+    private var pendingCatalogRebuilds: Set<String> = []
     /// Renewed each time a host starts synchronizing. A refresh marks history readable only for the token it began
     /// with, so an older pass that finishes after a newer resync cannot reopen chat reads for the newer one.
     private var historyReadTokens: [String: UUID] = [:]
@@ -1228,6 +1236,9 @@ import ClubhouseTransport
         capabilities.removeValue(forKey: hostID)
         knownCapabilities.remove(hostID)
         quickCatalog.removeValue(forKey: hostID)
+        lastCatalog.removeValue(forKey: hostID)
+        statusPatches.removeValue(forKey: hostID)
+        pendingCatalogRebuilds.remove(hostID)
         needsCatchUp.remove(hostID)
         buffers = buffers.filter { $0.key.hostID != hostID }
         bufferHostSequences = bufferHostSequences.filter { $0.key.hostID != hostID }
@@ -1692,6 +1703,7 @@ import ClubhouseTransport
                 guard eventGenerations[hostID] == generation, projectionOrder[hostID]?.token == token, hosts[hostID] != nil else { return }
                 iconCatalog[hostID] = icons
                 hosts[hostID]?.snapshotTruncationNotice = CompanionIconCatalog.omissionNotice(envelope)
+                statusPatches.removeValue(forKey: hostID)
                 applyCatalog(payload, hostID: hostID)
                 // Only the WebSocket snapshot lists helper requests; a REST refresh keeps the last list.
                 if let requests = payload["helperRequests"] { hosts[hostID]?.helperRequests = Self.helperRequests(from: requests, hostID: hostID).filter { !consumedHelperRequests.contains($0.slot) } }
@@ -1751,7 +1763,7 @@ import ClubhouseTransport
             case "agent:status", "agent:completed":
                 if envelope.type == "agent:completed" { rememberExit(payload, hostID: hostID) }
                 rememberDispatcherStatus(payload, hostID: hostID)
-                if let agentID = payload["id"]?.string, let target = target(agentID: agentID, hostID: hostID) {
+                if let agentID = Self.statusAgentID(payload), let target = target(agentID: agentID, hostID: hostID) {
                     let status = CompanionChatProjector.status(payload["status"]?.string, detailed: payload["detailedStatus"])
                     // Desktop lifecycle status is coarser than the chat stream.
                     // Keep an outstanding question/approval visible until its
@@ -1768,13 +1780,12 @@ import ClubhouseTransport
                     } else if !pendingInteraction || (status != .working && status != .idle) {
                         projections[target]?.status = status
                     }
-                    // Show the new status now; the throttled catalog refresh fills in the rest of the row.
-                    if applyEventStatus(status, raw: payload["status"]?.string, detailed: payload["detailedStatus"], target: target) { emitHosts() }
                 }
-                // A completion can change more than the status (a quick agent's exit), and an agent not yet in the
-                // catalog has no row to update: both refresh at once.
-                let known = payload["id"]?.string.flatMap { target(agentID: $0, hostID: hostID) } != nil
-                if envelope.type == "agent:completed" || !known { scheduleRefresh(hostID: hostID) } else { scheduleStatusRefresh(hostID: hostID) }
+                // Show the new status now, from the cached catalog row; the throttled refresh fills in the rest. A
+                // completion can change more than the status (a quick agent's exit), and an agent with no cached row
+                // has nothing to patch: both refresh at once.
+                let patched = envelope.type == "agent:status" && patchCatalogStatus(payload, hostID: hostID)
+                if patched { scheduleStatusRefresh(hostID: hostID) } else { scheduleRefresh(hostID: hostID) }
             case "agent:deleted": scheduleRefresh(hostID: hostID)
             case "dispatcher:changed":
                 applyDispatcherChange(enabled: payload["enabled"].boolValue == true,
@@ -1927,13 +1938,21 @@ import ClubhouseTransport
             }
             refreshToken = projectionOrder[hostID]?.token
             let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
+            let patchMark = statusPatchSequence
             let rawProjects = try await transport.read(.projects)
             let projects = rawProjects["projects"] ?? rawProjects
             let agents = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
             if projectionOrder[hostID]?.snapshotRevision == snapshotRevision, !hasPendingSnapshot(hostID: hostID) {
-                applyCatalog(.object(["projects": projects, "agents": .object(agents), "quickAgents": quickCatalog[hostID] ?? .object([:])]), hostID: hostID)
+                // Status events that arrived during the read are newer than it; older ones it already reflects.
+                let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
+                statusPatches[hostID] = newer
+                var catalog: AnnexJSON = .object(["projects": projects, "agents": .object(agents), "quickAgents": quickCatalog[hostID] ?? .object([:])])
+                for (agentID, patch) in newer.sorted(by: { $0.value.sequence < $1.value.sequence }) {
+                    catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
+                }
+                applyCatalog(catalog, hostID: hostID)
             }
             if needsCatchUp.contains(hostID) {
                 // A failed catch-up keeps the catalog's statuses and runs again on the next refresh.
@@ -2205,6 +2224,9 @@ import ClubhouseTransport
 
     private func applyCatalog(_ payload: AnnexJSON, hostID: String) {
         guard var host = hosts[hostID] else { return }
+        var cached: [String: AnnexJSON] = [:]
+        for key in ["projects", "agents", "quickAgents", "agentsMeta"] { if let value = payload[key] { cached[key] = value } }
+        lastCatalog[hostID] = .object(cached)
         var projects: [CompanionProject] = []
         let previousProjects = Dictionary(host.projects.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let projectIcons = iconCatalog[hostID]?.projects
@@ -2359,20 +2381,68 @@ import ClubhouseTransport
         emit(projection.liveUpdate(for: event, target: target, previousSessionID: oldSession))
         if changed { emitHosts() }
     }
-    /// A status event's status on the cached row, as the next catalog read would set it.
-    private func applyEventStatus(_ status: CompanionAgentStatus, raw: String?, detailed: AnnexJSON?, target: CompanionTarget) -> Bool {
-        let projected = projections[target].map { updateAgent(target, projection: $0) } ?? false
-        guard var agent = hosts[target.hostID]?.agent(for: target) else { return projected }
-        let previous = agent
-        if projections[target] == nil { agent.status = status }
-        Self.applyLifecycle(raw, detailed: detailed, to: &agent)
-        guard agent != previous else { return projected }
-        if hosts[target.hostID]?.dispatcher?.agent?.id == target { hosts[target.hostID]?.dispatcher?.agent = agent; return true }
-        guard let projectIndex = hosts[target.hostID]?.projects.firstIndex(where: { $0.id == target.projectID }),
-              let agentIndex = hosts[target.hostID]?.projects[projectIndex].agents.firstIndex(where: { $0.id == target }) else { return projected }
-        hosts[target.hostID]?.projects[projectIndex].agents[agentIndex] = agent
+    /// The agent a status event names; some desktop status events say `agentId`.
+    nonisolated static func statusAgentID(_ payload: AnnexJSON) -> String? { payload["id"]?.string ?? payload["agentId"]?.string }
+    /// The lifecycle fields a status event carries, as a catalog row names them.
+    nonisolated static let statusFields = ["status", "detailedStatus", "lastActivityAt"]
+
+    /// Patches a status event's fields onto the agent's cached catalog row (or the Dispatcher's record) and re-applies
+    /// the cached catalog. False when there is no cached row to patch; the caller refreshes instead.
+    private func patchCatalogStatus(_ payload: AnnexJSON, hostID: String) -> Bool {
+        guard let agentID = Self.statusAgentID(payload) else { return false }
+        var fields: [String: AnnexJSON] = [:]
+        for key in Self.statusFields { if let value = payload[key] { fields[key] = value } }
+        // An event without a detailed status has none, as a catalog row without one does; don't keep the old one.
+        if payload["detailedStatus"] == nil { fields["detailedStatus"] = .null }
+        statusPatchSequence += 1
+        statusPatches[hostID, default: [:]][agentID] = (statusPatchSequence, fields)
+        if let quick = quickCatalog[hostID] { quickCatalog[hostID] = Self.patching(projectLists: quick, agentID: agentID, fields: fields)?.value ?? quick }
+        let isDispatcher = dispatcherCatalog[hostID]?["agent"]?["id"]?.string == agentID
+        guard let catalog = lastCatalog[hostID] else { return false }
+        let rows = Self.patching(catalog, agentID: agentID, fields: fields)
+        if let rows { lastCatalog[hostID] = rows }
+        guard rows != nil || isDispatcher else { return false }
+        scheduleCatalogRebuild(hostID: hostID)
         return true
     }
+
+    /// One re-apply for a burst of patches that arrive together.
+    private func scheduleCatalogRebuild(hostID: String) {
+        guard pendingCatalogRebuilds.insert(hostID).inserted else { return }
+        Task { [weak self] in
+            await Task.yield()
+            guard let self, self.pendingCatalogRebuilds.remove(hostID) != nil, let catalog = self.lastCatalog[hostID] else { return }
+            self.applyCatalog(catalog, hostID: hostID)
+            self.emitHosts()
+        }
+    }
+
+    /// A catalog with one agent's fields replaced in its `agents` and `quickAgents` project lists; nil when no row matches.
+    nonisolated static func patching(_ catalog: AnnexJSON, agentID: String, fields: [String: AnnexJSON]) -> AnnexJSON? {
+        guard case .object(var object) = catalog else { return nil }
+        var found = false
+        for key in ["agents", "quickAgents"] {
+            guard let lists = object[key], let result = patching(projectLists: lists, agentID: agentID, fields: fields) else { continue }
+            object[key] = result.value
+            found = true
+        }
+        return found ? .object(object) : nil
+    }
+    nonisolated static func patching(projectLists: AnnexJSON, agentID: String, fields: [String: AnnexJSON]) -> (value: AnnexJSON, found: Bool)? {
+        guard case .object(var projects) = projectLists else { return nil }
+        var found = false
+        for (projectID, list) in projects {
+            guard case .array(var rows) = list else { continue }
+            for index in rows.indices {
+                guard case .object(var row) = rows[index], row["id"]?.string == agentID else { continue }
+                for (key, value) in fields { row[key] = value == .null ? nil : value }
+                rows[index] = .object(row); found = true
+            }
+            projects[projectID] = .array(rows)
+        }
+        return found ? (.object(projects), true) : nil
+    }
+
     @discardableResult private func updateAgent(_ target: CompanionTarget, projection: CompanionChatProjector) -> Bool {
         guard var agent = hosts[target.hostID]?.agent(for: target) else { return false }
         let previous = agent
@@ -3069,10 +3139,9 @@ import ClubhouseTransport
     }
     /// Its live status, kept on the remembered entry: REST refreshes never carry the Dispatcher, and the next snapshot may be a while.
     private func rememberDispatcherStatus(_ payload: AnnexJSON, hostID: String) {
-        guard let id = payload["id"]?.string, case .object(var dispatcher)? = dispatcherCatalog[hostID],
+        guard let id = Self.statusAgentID(payload), case .object(var dispatcher)? = dispatcherCatalog[hostID],
               case .object(var agent)? = dispatcher["agent"], agent["id"]?.string == id else { return }
-        if let status = payload["status"] { agent["status"] = status }
-        if let detailed = payload["detailedStatus"] { agent["detailedStatus"] = detailed }
+        for key in Self.statusFields { if let value = payload[key] { agent[key] = value } }
         dispatcher["agent"] = .object(agent)
         dispatcherCatalog[hostID] = .object(dispatcher)
     }
