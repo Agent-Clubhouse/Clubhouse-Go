@@ -1136,7 +1136,7 @@ private actor UpdateDesktop: AnnexTransporting {
             }
             return nil
         }
-        let timeout = Task { try await Task.sleep(for: .seconds(5)); reconnected.cancel() }
+        let timeout = Task { try await Task.sleep(for: .seconds(45)); reconnected.cancel() }
         await service.reconnect(hostID: Self.id)
         let host = try #require(await reconnected.value)
         timeout.cancel()
