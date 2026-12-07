@@ -17,9 +17,17 @@ import WebKit
             let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let window = UIWindow(windowScene: scene)
             window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-            window.rootViewController = UIHostingController(rootView: CompanionHTMLFileView(content: .init(kind: "text", name: name + ".html", text: source), identity: nil))
+            let service = PrivateHTMLDiagnosisService(source: source)
+            let store = CompanionStore(service: service)
+            store.start()
+            for _ in 0..<100 {
+                if store.richContentAvailable(for: CompanionPreviewService.target) { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            window.rootViewController = UIHostingController(rootView: CompanionContentView(reference: .file(name + ".html"), store: store,
+                target: CompanionPreviewService.target, archiveRoots: .init(anyPath: true), loaded: { _ in }, close: {}))
             window.makeKeyAndVisible()
-            defer { window.isHidden = true; window.rootViewController = nil }
+            defer { window.isHidden = true; window.rootViewController = nil; store.shutdown() }
             func find(_ root: UIView) -> WKWebView? {
                 if let web = root as? WKWebView { return web }
                 return root.subviews.lazy.compactMap { find($0) }.first
@@ -51,7 +59,27 @@ import WebKit
                 print("PRIVATE_HTML step case=\(name) step=\(step) requested=\(requested) offset=\(view.scrollView.contentOffset.y) height=\(view.scrollView.contentSize.height) actions=\(probe.actionCount) commits=\(probe.commitCount) finishes=\(probe.finishCount) terminations=\(probe.terminationCount) sameView=\(sameView) sameGeneration=\(coordinator.generation == originalGeneration)")
                 if !sameView { break }
             }
-            print("PRIVATE_HTML end case=\(name) actions=\(probe.actionCount) commits=\(probe.commitCount) finishes=\(probe.finishCount) terminations=\(probe.terminationCount) offset=\(view.scrollView.contentOffset.y) retired=\(coordinator.retired)")
+            print("PRIVATE_HTML end case=\(name) actions=\(probe.actionCount) commits=\(probe.commitCount) finishes=\(probe.finishCount) terminations=\(probe.terminationCount) offset=\(view.scrollView.contentOffset.y) retired=\(coordinator.retired) contentReads=\(service.contentReads)")
         }
     }
+}
+
+@MainActor private final class PrivateHTMLDiagnosisService: CompanionService {
+    private let preview = CompanionPreviewService()
+    private let source: String
+    private(set) var contentReads = 0
+    init(source: String) { self.source = source }
+    func events() -> AsyncStream<CompanionEvent> { preview.events() }
+    func history(for target: CompanionTarget) async throws -> CompanionHistory { try await preview.history(for: target) }
+    func content(_ reference: CompanionContentReference, target: CompanionTarget) async throws -> CompanionContent {
+        contentReads += 1
+        return .init(kind: "text", name: reference.label, mimeType: "text/html", size: source.utf8.count, text: source)
+    }
+    func resolveLink(_ href: String, target: CompanionTarget) async throws -> CompanionLinkTarget {
+        .file(path: href, name: href, kind: "text", size: source.utf8.count)
+    }
+    func send(_ request: CompanionSendRequest) async throws -> CompanionCommandReceipt {
+        throw CompanionServiceError.unavailable("Read-only local diagnosis")
+    }
+    func cancel(_ target: CompanionTarget, clientCommandID: String) async throws {}
 }
