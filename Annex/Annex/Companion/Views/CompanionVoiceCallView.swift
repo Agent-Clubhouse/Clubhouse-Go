@@ -17,6 +17,7 @@ extension EnvironmentValues {
     @Entry var companionVoiceStart: CompanionVoiceStartAction? = nil
     /// The app's voice controller, for the experimental settings.
     @Entry var companionVoiceController: CompanionVoiceController? = nil
+    @Entry var companionVoiceReturn: CompanionVoiceReturnAffordance? = nil
 }
 
 struct CompanionVoiceSettingsSection: View {
@@ -637,7 +638,14 @@ struct CompanionVoiceRoutePicker: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-/// Shown above the app while a call continues behind the app (Hide, or Open in chat).
+/// Root-owned call state injected into the actual navigation stacks, never a root overlay.
+struct CompanionVoiceReturnAffordance {
+    let voice: CompanionVoiceController
+    let name: String
+    let show: () -> Void
+}
+
+/// A bounded capsule in the current stack's bottom safe-area inset, above its tab bar.
 struct CompanionVoiceReturnBar: View {
     @Bindable var voice: CompanionVoiceController
     let name: String
@@ -645,20 +653,38 @@ struct CompanionVoiceReturnBar: View {
     var body: some View {
         HStack(spacing: 8) {
             Button(action: show) {
-                Label(voice.phase == .reconnecting ? "\(name) call reconnecting… Return to call"
-                      : voice.attention.isEmpty ? "Call with \(name). Return to call" : "Approval waiting. Return to call",
-                      systemImage: voice.attention.isEmpty ? "waveform" : "hand.raised.fill")
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                Label {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(voice.phase == .reconnecting ? "\(name) reconnecting…"
+                             : voice.attention.isEmpty ? "Call with \(name)" : "Approval waiting")
+                            .lineLimit(1)
+                        Text("Return to call").fontWeight(.semibold).lineLimit(1)
+                    }
+                } icon: {
+                    Image(systemName: voice.attention.isEmpty ? "waveform" : "hand.raised.fill")
+                }
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .accessibilityIdentifier("voice-return")
             Button(role: .destructive) { voice.end() } label: {
-                Label("End call", systemImage: "phone.down.fill").labelStyle(.iconOnly).frame(width: 44, height: 44)
+                Label("End call", systemImage: "phone.down.fill").labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .foregroundStyle(.red)
             }
             .accessibilityLabel("End call with \(name)")
             .accessibilityIdentifier("voice-return-end")
         }
-        .padding(.horizontal, 12)
-        .background(.regularMaterial, in: .rect(cornerRadius: 12))
+        .font(.subheadline)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(.regularMaterial, in: Capsule())
+        .contentShape(Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("voice-return-pill")
         .padding(.horizontal, 12)
     }
 }
@@ -694,11 +720,8 @@ struct CompanionVoiceHost: ViewModifier {
                                        openChat: { chat in minimized = true; store.selection = chat },
                                        minimize: { minimized = true })
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if voice.phase.holdsMicrophone && minimized {
-                    CompanionVoiceReturnBar(voice: voice, name: name, show: { minimized = false })
-                }
-            }
+            .environment(\.companionVoiceReturn, voice.phase.holdsMicrophone && minimized
+                ? CompanionVoiceReturnAffordance(voice: voice, name: name, show: { minimized = false }) : nil)
             .environment(\.companionVoiceController, voice)
             .onChange(of: enabled) { _, on in if !on { voice.settingDisabled() } }
             .onChange(of: voice.phase.isFinished) { _, finished in

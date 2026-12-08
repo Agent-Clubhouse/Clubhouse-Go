@@ -4,6 +4,7 @@ import ClubhouseTransport
 /// Home, Needs you and ordinary Search, with a separate Dispatcher launch slot and iPad sidebar.
 /// Each tab keeps its own navigation stack; `store.selection` mirrors the agent on screen.
 struct CompanionRootView: View {
+    @Environment(\.companionVoiceReturn) private var voiceReturn
     @Bindable var store: CompanionStore
     var preferences: CompanionPreferences
     var onPair: () -> Void
@@ -331,6 +332,14 @@ struct CompanionRootView: View {
                     CompanionProjectPage(store: store, preferences: preferences, project: project, onNewAgent: { spawnLaunch = .init(project: $0) })
                         .companionTheme(preferences.theme(forHost: project.hostID, hosts: store.hosts))
                 }
+            }
+        }
+        // Inset the real stack, not the outer TabView/Dispatcher overlay. Its navigation and tab
+        // bars keep their system positions; pushed content scrolls clear and sheets present above.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !readOnly, let voiceReturn {
+                CompanionVoiceReturnBar(voice: voiceReturn.voice, name: voiceReturn.name, show: voiceReturn.show)
+                    .padding(.vertical, 8)
             }
         }
     }
