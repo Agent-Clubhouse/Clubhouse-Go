@@ -328,18 +328,21 @@ import ClubhouseTransport
             let pixels = CGRect(x: frame.minX * scale, y: frame.minY * scale,
                                 width: frame.width * scale, height: frame.height * scale).integral
             guard let crop = image.cropping(to: pixels) else { return false }
-            var rgba = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
-            return rgba.withUnsafeMutableBytes { bytes in
-                guard let context = CGContext(data: bytes.baseAddress, width: crop.width, height: crop.height,
-                    bitsPerComponent: 8, bytesPerRow: crop.width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-                context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+            let width = crop.width, height = crop.height
+            let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            var rgba = [UInt8](repeating: 0, count: width * height * 4)
+            return rgba.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
+                guard let context = CGContext(data: bytes.baseAddress, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: bitmapInfo) else { return false }
+                context.draw(crop, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
                 let channels = bytes.bindMemory(to: UInt8.self)
-                let red = stride(from: 0, to: channels.count, by: 4).filter {
-                    Int(channels[$0]) > 180 && Int(channels[$0]) > Int(channels[$0 + 1]) + 60 &&
-                        Int(channels[$0]) > Int(channels[$0 + 2]) + 60
-                }.count
-                return red > crop.width * crop.height / 4
+                var red = 0
+                for offset in stride(from: 0, to: channels.count, by: 4) {
+                    let r = Int(channels[offset]), g = Int(channels[offset + 1]), b = Int(channels[offset + 2])
+                    if r > 180 && r > g + 60 && r > b + 60 { red += 1 }
+                }
+                return red > width * height / 4
             }
         }
         func renderedBadgeCount(_ view: UIView, clippedTo clip: CGRect, image: CGImage) -> Int {
