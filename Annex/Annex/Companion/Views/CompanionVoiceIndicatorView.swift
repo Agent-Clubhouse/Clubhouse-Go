@@ -8,6 +8,8 @@ struct CompanionVoiceIndicatorView: View {
     @Bindable var voice: CompanionVoiceController
     let agent: CompanionAgent?
     let name: String
+    /// Defaults to Cosmic V2 (#1044). Kept toggleable to `v1Body` for easy revert and V1-specific tests.
+    private let useV1: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.scenePhase) private var scenePhase
@@ -17,8 +19,8 @@ struct CompanionVoiceIndicatorView: View {
     @State private var visible = false
     @State private var inViewport = false
 
-    init(voice: CompanionVoiceController, agent: CompanionAgent?, name: String, model: CompanionVoiceIndicatorModel? = nil) {
-        self.voice = voice; self.agent = agent; self.name = name
+    init(voice: CompanionVoiceController, agent: CompanionAgent?, name: String, model: CompanionVoiceIndicatorModel? = nil, useV1: Bool = false) {
+        self.voice = voice; self.agent = agent; self.name = name; self.useV1 = useV1
         _model = State(initialValue: model)
     }
 
@@ -32,9 +34,18 @@ struct CompanionVoiceIndicatorView: View {
     private var attention: Bool { !voice.attention.isEmpty }
     private var running: Bool { visible && inViewport && scenePhase == .active }
 
-    // `body` is split into explicitly typed pieces: as one nested expression the Release (optimised) build could
-    // not type-check it in reasonable time. The view tree, modifiers and their order are unchanged.
+    // `body` hosts Cosmic V2 (#1044) by default; `v1Body` stays split into explicitly typed pieces so
+    // Xcode 26.0.1 Release builds type-check cleanly and reverting is one line.
+    @ViewBuilder
     var body: some View {
+        if useV1 {
+            v1Body
+        } else {
+            CompanionCosmicV2View(voice: voice, agent: agent, name: name, model: model)
+        }
+    }
+
+    private var v1Body: some View {
         observingLifecycle(accessibleIndicator)
     }
 
