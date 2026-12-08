@@ -132,23 +132,20 @@ import Vision
     private enum SamplingError: Error { case unreadableWord(String) }
 
     /// A fresh simulator can display a system notification over the toolbar (observed with the
-    /// Apple Intelligence ready banner). Wait at most ten seconds for every word to be visible.
+    /// Apple Intelligence ready banner). Allow up to ten captures for every word to be visible.
     /// Retain every capture, and retry only missing OCR words: styling assertions are never retried.
     private func measure(_ buttons: [(String, XCUIElement)], in app: XCUIApplication, dark: Bool, state: String) throws -> [String: Glyphs] {
-        let deadline = Date().addingTimeInterval(10)
-        var attempt = 0
-        while true {
-            attempt += 1
+        var missingWord = ""
+        for attempt in 1...10 {
             do {
                 return try measureCapture(buttons, in: app, dark: dark, state: "\(state)-capture-\(attempt)")
             } catch SamplingError.unreadableWord(let word) {
                 print("FRAMEBRIAR_BAR \(mode) \(state) capture=\(attempt) missing OCR word=\(word)")
-                guard Date() < deadline else {
-                    XCTFail("\(mode): \(word) must be optically readable after waiting for toolbar visibility")
-                    throw SamplingError.unreadableWord(word)
-                }
+                missingWord = word
             }
         }
+        XCTFail("\(mode): \(missingWord) must be optically readable within the ten-capture budget")
+        throw SamplingError.unreadableWord(missingWord)
     }
 
     /// Only the OCR-identified word is sampled, so capsule edges and neighboring buttons cannot supply ink.
