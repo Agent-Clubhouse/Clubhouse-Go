@@ -26,7 +26,7 @@ struct CompanionVoiceSettingsSection: View {
         } header: {
             Text("Experimental")
         } footer: {
-            Text("Adds a microphone button to your Dispatcher. Your computer keeps the voice service key and starts each call; audio goes from this phone straight to the voice service. Approvals still need a tap.")
+            Text("Adds a microphone button to your Dispatcher. Your computer keeps the voice service key and starts each call; audio goes from this device straight to the voice service. Approvals still need a tap.")
         }
     }
 }
@@ -162,9 +162,9 @@ struct CompanionVoiceCallView: View {
         let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
         layout {
             if voice.isInterrupted {
-                control("Resume", symbol: "play.fill", id: "voice-resume") { voice.resumeAfterInterruption() }
+                control("Resume", systemImage: "play.fill", id: "voice-resume") { voice.resumeAfterInterruption() }
             } else {
-                control(voice.isMuted ? "Unmute" : "Mute", symbol: voice.isMuted ? "mic.slash.fill" : "mic.fill", id: "voice-mute") { voice.toggleMute() }
+                control(voice.isMuted ? "Unmute" : "Mute", systemImage: voice.isMuted ? "mic.slash.fill" : "mic.fill", id: "voice-mute") { voice.toggleMute() }
             }
             // The system picker lists iPhone, Speaker, AirPods and car audio.
             HStack(spacing: 6) {
@@ -180,10 +180,10 @@ struct CompanionVoiceCallView: View {
             .accessibilityHint("Choose iPhone, Speaker, AirPods or car audio.")
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("voice-route")
-            control("End", symbol: "phone.down.fill", id: "voice-end", role: .destructive) { voice.end() }
+            control("End", systemImage: "phone.down.fill", id: "voice-end", role: .destructive) { voice.end() }
             #if DEBUG
             if CompanionVoiceMockScenario.isRequested {
-                control("Switch network", symbol: "antenna.radiowaves.left.and.right", id: "voice-switch-network") {
+                control("Switch network", systemImage: "antenna.radiowaves.left.and.right", id: "voice-switch-network") {
                     CompanionVoiceMockScenario.mockPath?.change()
                 }
             }
@@ -191,9 +191,9 @@ struct CompanionVoiceCallView: View {
         }
     }
 
-    private func control(_ title: String, symbol: String, id: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
+    private func control(_ title: String, systemImage: String, id: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
         Button(role: role, action: action) {
-            Label(title, systemImage: symbol).frame(maxWidth: .infinity, minHeight: 44)
+            Label(title, systemImage: systemImage).frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10))
         .tint(role == .destructive ? .red : nil)
@@ -232,7 +232,12 @@ struct CompanionVoiceCallView: View {
         }()
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Label(message, systemImage: failure == nil ? "phone.down" : "exclamationmark.triangle")
+                Label {
+                    Text(message)
+                } icon: {
+                    if failure == nil { Label("Call ended", systemImage: "phone.down").labelStyle(.iconOnly) }
+                    else { Image(systemName: "exclamationmark.triangle") }
+                }
                     .font(.headline).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("voice-finished-message")
                 if failure == .microphoneDenied, let url = URL(string: UIApplication.openSettingsURLString) {
@@ -431,7 +436,7 @@ struct CompanionVoiceReturnBar: View {
             }
             .accessibilityIdentifier("voice-return")
             Button(role: .destructive) { voice.end() } label: {
-                Image(systemName: "phone.down.fill").frame(width: 44, height: 44)
+                Label("End call", systemImage: "phone.down.fill").labelStyle(.iconOnly).frame(width: 44, height: 44)
             }
             .accessibilityLabel("End call with \(name)")
             .accessibilityIdentifier("voice-return-end")

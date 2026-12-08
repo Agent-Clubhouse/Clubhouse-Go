@@ -25,7 +25,7 @@ nonisolated enum CompanionVoiceEndReason: Equatable, Sendable {
         case .providerError: "The voice service had a problem. Try again in a moment."
         case .replaced: "This call moved to a newer session."
         case .lostConnection: "Lost the connection to the voice service."
-        case .stoppedOnPhone: "Call ended on this phone."
+        case .stoppedOnPhone: "Call ended on this device."
         case .other: "Call ended."
         }
     }
@@ -50,9 +50,9 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
         case .voiceOff: "Voice is off on your computer. Turn it on in Clubhouse on your computer."
         case .keyMissing: "Your computer has no voice service key set up yet."
         case .disclosureRequired: "Review how voice works before starting a call."
-        case .busy: "Voice is already in use for this phone. End the other call first."
+        case .busy: "Voice is already in use for this device. End the other call first."
         case .rateLimited(let seconds): "Too many calls just now. Try again in \(Self.duration(seconds))."
-        case .notPaired: "This phone isn't paired with that computer any more. Pair it again in Settings."
+        case .notPaired: "This device isn't paired with that computer any more. Pair it again in Settings."
         case .sessionGone: "The call ended on your computer."
         case .renegotiateUnsupported: "Couldn't move the call to the new network."
         case .resumeRefused: "Couldn't continue the call."
@@ -213,7 +213,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     static let disclosureVersion = 1
     /// Labels use the Dispatcher's own name; the voice speaks as that Dispatcher and hands work to it.
-    static let disclosureText = "Voice sends your speech from this phone straight to the voice service your computer uses, and plays its replies here. Your computer keeps the service key and starts each call; it never sends the key to this phone. Approvals always need a tap: voice can't approve or deny anything."
+    static let disclosureText = "Voice sends your speech from this device straight to the voice service your computer uses, and plays its replies here. Your computer keeps the service key and starts each call; it never sends the key to this device. Approvals always need a tap: voice can't approve or deny anything."
     static let maximumLines = 200
     /// The desktop resumes a session at most this long after it ended; later, a fresh session starts instead.
     static let resumeWindow: TimeInterval = 60
