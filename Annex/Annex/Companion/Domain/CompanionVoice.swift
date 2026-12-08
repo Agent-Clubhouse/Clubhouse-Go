@@ -222,7 +222,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 /// Drives one call at a time. All state changes happen on the main actor; every await is fenced by `attempt`
 /// so a late reply from a superseded attempt can never revive or reconfigure a newer call.
 @MainActor @Observable final class CompanionVoiceController {
-    // ARC-only teardown: no tasks or observers outlive their owner here; see docs/isolated-deinit.md.
+    // Runtime retains this graph in its deferred MainActor cleanup and calls shutdown before releasing it.
+    // Empty deinit avoids the isolated-deinit runtime bug; it does not perform media cleanup.
     nonisolated deinit {}
 
     static let disclosureVersion = 1
@@ -352,7 +353,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         // Cancelling a re-shown disclosure ends a call that had already reached the computer.
         if phase == .disclosure, !callSessionIDs.isEmpty { finalize(.ended(.stoppedOnPhone)) }
         phase = .idle
-        attention = []
+        transcript.clear(); attention = []
         // Closing the after-call screen forgets what was read for it.
         afterCall.clear()
     }
@@ -408,6 +409,15 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// The app is terminating: best-effort hang-up, then release everything.
     func terminate() { stopOnPhone() }
 
+    /// Explicit owner teardown; fences permission, broker and peer callbacks before releasing the graph.
+    func shutdown() {
+        stopOnPhone()
+        attempt += 1
+        releaseMedia()
+        audio.onEvent = nil
+        pathMonitor.onChange = nil
+    }
+
     /// While a call holds the mic, the paired connection stays up in the background for its events.
     var keepsConnectionInBackground: Bool { phase.holdsMicrophone }
 
@@ -415,7 +425,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     func handle(_ event: CompanionVoiceEvent, hostID eventHost: String) {
         guard eventHost == hostID, phase.holdsMicrophone else { return }
-        // A resume ends the old session with `replaced`. That is bookkeeping, never a hang-up.
+        // TODO(contract): current behavior ignores id-less replaced even while live (not only reconnecting).
+        // The broker owner must settle event identity requirements; explicit current-session ends still apply.
         if case .ended(.replaced, let id) = event, id == nil || replacedSessions.contains(id!) || phase == .reconnecting { return }
         if let id = event.sessionID, let sessionID, id != sessionID { return }
         switch event {
@@ -562,7 +573,9 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         guard phase == .live, let hostID, let sessionID, let peer else { return }
         outage = .init(lostAt: clock.now())
         phase = .reconnecting
-        // Resume is the primary path: the broker refuses re-offers unless the provider supports them.
+        connectDeadline?.cancel(); connectDeadline = nil
+        // TODO(contract): currently PUT is once per outage, skipped for the rest of the call only after
+        // renegotiate_unsupported; the adopted wording says once per call. Broker owner must reconcile.
         guard !reofferUnsupported else { await nextStep(after: nil); return }
         attempt += 1
         let current = attempt
@@ -581,6 +594,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             let failure = (error as? CompanionVoiceFailure) ?? .network
             if failure == .renegotiateUnsupported { reofferUnsupported = true }
             switch failure {
+            case .rateLimited:
+                await stepFailed(failure, fresh: false)
             case .notPaired, .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy: fail(failure, hostID: hostID)
             default: await nextStep(after: nil)
             }
@@ -649,6 +664,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             fail(failure, hostID: hostID)
         case .rateLimited(let seconds):
             guard outage?.rateLimitWaited == false else { fail(failure, hostID: hostID); return }
+            // One bounded wait per outage. Never shorten Retry-After or start a fresh call because it
+            // exceeded the resume window. PUT falls through to resume, never a busy PUT retry.
+            let remaining = Self.resumeWindow - clock.now().timeIntervalSince(outage?.lostAt ?? clock.now())
+            guard seconds > 0, Double(seconds) < remaining else { fail(failure, hostID: hostID); return }
             // Honour Retry-After, then make one more attempt of the same kind.
             outage?.rateLimitWaited = true
             if fresh { outage?.freshUsed = false } else { outage?.resumeTried = false }

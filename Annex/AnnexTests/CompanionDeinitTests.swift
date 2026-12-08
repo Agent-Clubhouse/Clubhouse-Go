@@ -62,6 +62,70 @@ private enum DeinitTestLocal { @TaskLocal static var marker = 0 }
         }
     }
 
+    /// The real root owner disappears while voice is suspended or live. Retain only voice to deliver
+    /// hostile late callbacks: cleanup must come from Runtime, not the controller's ARC lifetime.
+    func testVoiceOwnerReleaseFencesLateCallbacks() async throws {
+        for scenario in ["permission", "start", "live", "resume"] {
+            let broker = CompanionMockVoiceBroker()
+            let audio = CompanionMockVoiceAudio()
+            let path = CompanionMockVoicePath()
+            var peers: [CompanionMockVoicePeer] = []
+            let voice = CompanionVoiceController(broker: broker, makePeer: {
+                let peer = CompanionMockVoicePeer(); peers.append(peer); return peer
+            }, audio: audio, pathMonitor: path,
+               disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion))
+            var records: [CompanionVoiceCallRecord] = []
+            voice.onFinalized = { records.append($0) }
+            var owner: CompanionStateLifetime<CompanionRuntime>? = CompanionStateLifetime {
+                CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, voice: voice)
+            }
+            weak var runtime = owner?.value
+            audio.permissionNotDetermined = scenario == "permission"
+            broker.holdStart = scenario == "start"
+            let starting = Task { await voice.start(hostID: "host-a", hostName: "Mac", targetName: "Dispatcher") }
+            for _ in 0..<500 {
+                if audio.isAskingPermission || broker.heldCount > 0 || voice.phase == .live { break }
+                await Task.yield()
+            }
+            var resuming: Task<Void, Never>?
+            if scenario == "resume" {
+                await starting.value
+                broker.reofferResults = [.fail(.renegotiateUnsupported)]
+                broker.holdStart = true
+                resuming = Task { await voice.reconnect() }
+                for _ in 0..<500 where broker.heldCount == 0 { await Task.yield() }
+                XCTAssertEqual(broker.heldCount, 1)
+            }
+            let latePeer = peers.last?.onStateChange
+            let latePath = path.onChange
+            let lateAudio = audio.onEvent
+            owner = nil
+            for _ in 0..<500 where records.isEmpty { await Task.yield() }
+            XCTAssertNil(runtime, scenario)
+            XCTAssertEqual(records.count, 1, scenario)
+            XCTAssertFalse(audio.active, scenario)
+            XCTAssertFalse(path.running, scenario)
+            XCTAssertTrue(peers.allSatisfy { $0.closed && !$0.microphoneEnabled }, scenario)
+            audio.answerPermission(true)
+            broker.release()
+            await starting.value
+            await resuming?.value
+            latePeer?(.connected); latePeer?(.failed); latePath?()
+            lateAudio?(.reset)
+            voice.handle(.transcript(speaker: .person, text: "late", itemID: nil, isFinal: true, sessionID: nil), hostID: "host-a")
+            voice.shutdown()
+            for _ in 0..<20 { await Task.yield() }
+            XCTAssertEqual(records.count, 1, scenario)
+            XCTAssertFalse(audio.active, scenario)
+            XCTAssertFalse(path.running, scenario)
+            XCTAssertTrue(voice.lines.isEmpty, scenario)
+            XCTAssertTrue(peers.allSatisfy { $0.closed && !$0.microphoneEnabled }, scenario)
+            if scenario == "permission" { XCTAssertTrue(broker.starts.isEmpty) }
+            if scenario == "start" { XCTAssertEqual(broker.hangUps, ["mock-session-1"]) }
+            if scenario == "resume" { XCTAssertEqual(Set(broker.hangUps), ["mock-session-1", "mock-session-2"]) }
+        }
+    }
+
     @inline(never) private static func releaseHolders(includeProviderFlow: Bool = false) {
         let queue = CompanionDecisionQueue { _ in .attempted }
         let transcript = CompanionTranscriptExpansion()
