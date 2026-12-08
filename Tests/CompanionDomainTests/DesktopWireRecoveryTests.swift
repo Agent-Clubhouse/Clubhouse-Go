@@ -181,6 +181,16 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         try await result.wait { await io.sockets.count == 1 }
         try await beforeInitialHistory?(result)
         if terminalAckBytes != nil { try await result.waitForInitialCatalog() }
+        // The service's subscription reports the transport's initial `.disconnected` before `.connecting`, and the
+        // store can still be showing that first report when the socket opens. A read then is deferred by design and
+        // only the selected conversation reloads on reconnect; this harness selects none, as no conversation is on
+        // screen. Read once the store has the connecting (or later) state the history read actually starts from.
+        try await result.wait {
+            switch result.host?.connection {
+            case .connecting?, .synchronizing?, .connected?: true
+            default: false
+            }
+        }
         await store.load(result.target)
         #expect(store.conversation(for: result.target).lastSequence == 7)
         return result
@@ -229,15 +239,16 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     }
     /// History returns directly, but agent status arrives through Store's separate
     /// event consumer. Join the published value, not an assumed success status.
+    /// A catalog refresh still running can publish a newer agent after any earlier
+    /// report, and the store rightly converges on that one, so every check compares
+    /// with the service's current report rather than pinning its first.
     func waitForPublishedAgent() async throws {
-        var reports = service.events().makeAsyncIterator()
-        guard case .hosts(let hosts)? = await reports.next(),
-              let expected = hosts.first(where: { $0.id == target.hostID })?.agent(for: target) else {
+        guard await servicePublishedAgent() != nil else {
             Issue.record("Recovery service did not publish the target agent")
             throw AnnexTransportError.disconnected
         }
         try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { [self, expected] in try await observePublishedAgent(expected) }
+            group.addTask { [self] in try await observePublishedAgent() }
             group.addTask {
                 try await Task.sleep(for: .seconds(5))
                 Issue.record("Store did not consume the published recovery agent within 5 seconds")
@@ -248,15 +259,24 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         }
     }
 
-    private func observePublishedAgent(_ expected: CompanionAgent) async throws {
+    /// A new subscription's first report is the service's hosts as they are now.
+    private func servicePublishedAgent() async -> CompanionAgent? {
+        var reports = service.events().makeAsyncIterator()
+        guard case .hosts(let hosts)? = await reports.next() else { return nil }
+        return hosts.first(where: { $0.id == target.hostID })?.agent(for: target)
+    }
+
+    /// The store consumes every report the service publishes, so a later report
+    /// changes the store's host and wakes this check again.
+    private func observePublishedAgent() async throws {
         let (changes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         defer { wake.finish() }
         var iterator = changes.makeAsyncIterator()
         while true {
             let received = withObservationTracking {
-                host?.agent(for: target) == expected
+                host?.agent(for: target)
             } onChange: { wake.yield(()) }
-            if received { return }
+            if let received, received == (await servicePublishedAgent()) { return }
             guard await iterator.next() != nil else { throw CancellationError() }
         }
     }
