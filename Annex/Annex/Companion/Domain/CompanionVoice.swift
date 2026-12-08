@@ -219,7 +219,6 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     static let resumeWindow: TimeInterval = 60
     /// The desktop allows about five resumes per chain; past this, start a fresh chain.
     static let maximumChainResumes = 5
-    static let defaultRetryAfter = 60
     static let connectTimeout: Duration = .seconds(20)
 
     private(set) var phase: CompanionVoicePhase = .idle

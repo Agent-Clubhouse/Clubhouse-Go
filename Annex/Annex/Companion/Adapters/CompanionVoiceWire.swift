@@ -7,6 +7,9 @@ import ClubhouseTransport
 /// shift slightly, so decoding accepts a few spellings per field and ignores anything it doesn't know.
 /// Nothing here logs: SDP, tokens and transcript text never reach telemetry, spans or Framebriar.
 nonisolated enum CompanionVoiceWire {
+    /// Seconds to wait after `rate_limited` without a Retry-After header.
+    static let defaultRetryAfter = 60
+
     // MARK: Requests
 
     static func startBody(_ request: CompanionVoiceStartRequest) -> Data {
@@ -90,7 +93,7 @@ nonisolated enum CompanionVoiceWire {
     }
 
     private static func retrySeconds(_ value: Int?) -> Int {
-        min(3600, max(1, value ?? CompanionVoiceController.defaultRetryAfter))
+        min(3600, max(1, value ?? defaultRetryAfter))
     }
 
     // MARK: Events
