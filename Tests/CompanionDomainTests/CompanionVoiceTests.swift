@@ -800,3 +800,132 @@ import Testing
         #expect(t.lines.isEmpty)
     }
 }
+
+// MARK: After-call summary (proposed contract; DEBUG mock only)
+
+@Suite @MainActor struct CompanionVoiceAfterCallTests {
+    private let clock = AnnexManualClock(origin: Date(timeIntervalSince1970: 1_800_000_000))
+    private func record(_ ids: [String] = ["s1", "s2"]) -> CompanionVoiceCallRecord {
+        .init(hostID: "host-a", sessionIDs: ids, outcome: .ended(.hangup))
+    }
+    private func until(_ condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() { await Task.yield() }
+    }
+
+    /// The shipped source sends nothing and shows no card.
+    @Test func theUnavailableSourceDoesNothing() async {
+        let afterCall = CompanionVoiceAfterCall(source: CompanionUnavailableVoiceSummarySource(), clock: clock.clock)
+        afterCall.callFinalized(record())
+        await afterCall.loadTranscript()
+        #expect(afterCall.card == nil)
+        #expect(afterCall.transcript == .notLoaded)
+    }
+
+    @Test func readsTheLastSessionsSummaryUntilWritten() async {
+        let source = CompanionMockVoiceSummarySource()
+        source.summaryResults = [.status(.pending), .status(.written("Done."))]
+        let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
+        afterCall.callFinalized(record())
+        await until { afterCall.card?.summary == .pending }
+        #expect(source.summaryReads == ["s2"])
+        await clock.waitForSleepers()
+        clock.advance(by: CompanionVoiceAfterCall.summaryReadInterval)
+        await until { afterCall.card?.summary == .written("Done.") }
+        #expect(afterCall.card?.summary == .written("Done."))
+        #expect(source.summaryReads == ["s2", "s2"])
+    }
+
+    /// Bounded: after the last read it says unavailable and stops; it never resubmits anything.
+    @Test func aSummaryThatStaysPendingEndsUnavailableAfterBoundedReads() async {
+        let source = CompanionMockVoiceSummarySource()
+        source.summaryResults = [.status(.pending)]
+        let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
+        afterCall.callFinalized(record())
+        for _ in 1..<CompanionVoiceAfterCall.summaryReads {
+            await clock.waitForSleepers()
+            clock.advance(by: CompanionVoiceAfterCall.summaryReadInterval)
+        }
+        await until { afterCall.card?.summary == .unavailable }
+        #expect(afterCall.card?.summary == .unavailable)
+        #expect(source.summaryReads.count == CompanionVoiceAfterCall.summaryReads)
+    }
+
+    @Test func sessionGoneShowsGoneAndBlocksTheTranscript() async {
+        let source = CompanionMockVoiceSummarySource()
+        source.summaryResults = [.fail(.sessionGone)]
+        let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
+        afterCall.callFinalized(record())
+        await until { afterCall.card?.summary == .gone }
+        #expect(afterCall.card?.summary == .gone)
+        await afterCall.loadTranscript()
+        #expect(source.transcriptReads.isEmpty)
+    }
+
+    @Test func transcriptPagesFollowTheOpaqueCursorAndStop() async {
+        let source = CompanionMockVoiceSummarySource.scenario()
+        source.summaryResults = [.status(.unavailable)]
+        let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
+        afterCall.callFinalized(record())
+        await until { afterCall.card?.summary == .unavailable }
+        // The transcript stays readable when there's no summary.
+        await afterCall.loadTranscript()
+        await afterCall.loadTranscript()
+        await afterCall.loadTranscript()
+        #expect(source.transcriptReads == [nil, "mock-cursor-2"])
+        guard case .loaded(let turns, let next) = afterCall.transcript else { Issue.record("not loaded"); return }
+        #expect(turns.count == 3 && next == nil)
+    }
+
+    @Test func aFailedPageKeepsWhatWasReadAndCanRetry() async {
+        let source = CompanionMockVoiceSummarySource.scenario()
+        let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
+        afterCall.callFinalized(record())
+        await afterCall.loadTranscript()
+        source.transcriptFailure = .network
+        await afterCall.loadTranscript()
+        guard case .loaded(let turns, let next) = afterCall.transcript else { Issue.record("lost the first page"); return }
+        #expect(turns.count == 2 && next == "mock-cursor-2")
+        source.transcriptFailure = nil
+        await afterCall.loadTranscript()
+        #expect(source.transcriptReads == [nil, "mock-cursor-2", "mock-cursor-2"])
+    }
+
+    /// Closing the card forgets it; a late read for the old card can't bring it back.
+    @Test func clearForgetsAndFencesLateReads() async {
+        let source = CompanionMockVoiceSummarySource()
+        source.summaryResults = [.status(.pending), .status(.written("late"))]
+        let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
+        afterCall.callFinalized(record())
+        await until { afterCall.card?.summary == .pending }
+        afterCall.clear()
+        clock.advance(by: CompanionVoiceAfterCall.summaryReadInterval)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(afterCall.card == nil)
+        #expect(source.summaryReads.count == 1)
+    }
+
+    /// A call with no session (it never reached the computer) has no card.
+    @Test func aCallWithoutASessionHasNoCard() async {
+        let source = CompanionMockVoiceSummarySource()
+        let afterCall = CompanionVoiceAfterCall(source: source, clock: clock.clock)
+        afterCall.callFinalized(record([]))
+        #expect(afterCall.card == nil)
+        #expect(source.summaryReads.isEmpty)
+    }
+
+    /// Wiring: the controller's single finalization drives exactly one card for the call's last session.
+    @Test func theControllerFinalizationDrivesOneCard() async {
+        let source = CompanionMockVoiceSummarySource()
+        source.summaryResults = [.status(.written("ok"))]
+        let controller = CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(), makePeer: { CompanionMockVoicePeer() }, audio: CompanionMockVoiceAudio(),
+            pathMonitor: CompanionMockVoicePath(), disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion),
+            clock: clock.clock, summarySource: source)
+        await controller.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
+        controller.end()
+        controller.end()
+        await until { controller.afterCall.card?.summary == .written("ok") }
+        #expect(controller.afterCall.card?.sessionID == "mock-session-1")
+        #expect(source.summaryReads == ["mock-session-1"])
+    }
+}

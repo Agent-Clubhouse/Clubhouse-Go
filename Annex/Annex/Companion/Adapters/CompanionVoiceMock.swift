@@ -100,6 +100,48 @@ import ClubhouseTransport
     func change() { onChange?() }
 }
 
+/// Models the PROPOSED after-call summary/transcript shape (see CompanionVoiceAfterCall.swift). This is a fixture,
+/// not backend acceptance: the broker contract isn't agreed and the shipped source is unavailable.
+@MainActor final class CompanionMockVoiceSummarySource: CompanionVoiceSummarySource {
+    nonisolated deinit {}
+    enum SummaryResult { case status(CompanionVoiceSummaryStatus), fail(CompanionVoiceFailure) }
+    var isAvailable = true
+    /// Each read pops the next result; the last one repeats.
+    var summaryResults: [SummaryResult] = [.status(.pending), .status(.written("Checked the build: step 3 of 5, tests next. River asked to run the tests."))]
+    /// Pages by cursor: nil is the first page.
+    var pages: [String?: CompanionVoiceTranscriptPage] = [:]
+    var transcriptFailure: CompanionVoiceFailure?
+    private(set) var summaryReads: [String] = []
+    private(set) var transcriptReads: [String?] = []
+
+    func summary(hostID: String, sessionID: String) async throws -> CompanionVoiceSummaryStatus {
+        summaryReads.append(sessionID)
+        let result = summaryResults.count > 1 ? summaryResults.removeFirst() : summaryResults.first ?? .status(.unavailable)
+        switch result {
+        case .status(let status): return status
+        case .fail(let failure): throw failure
+        }
+    }
+    func transcript(hostID: String, sessionID: String, cursor: String?) async throws -> CompanionVoiceTranscriptPage {
+        transcriptReads.append(cursor)
+        if let transcriptFailure { throw transcriptFailure }
+        return pages[cursor] ?? .init(turns: [], nextCursor: nil)
+    }
+
+    /// The `--voice-mock` scenario: the summary is written on the second read; the transcript has two pages.
+    static func scenario() -> CompanionMockVoiceSummarySource {
+        let source = CompanionMockVoiceSummarySource()
+        source.pages = [
+            nil: .init(turns: [.init(at: nil, speaker: .person, text: "What is the build doing?"),
+                               .init(at: nil, speaker: .voice, text: "The build agent is on step 3 of 5. Tests are next.")],
+                       nextCursor: "mock-cursor-2"),
+            "mock-cursor-2": .init(turns: [.init(at: nil, speaker: .voice, text: "River wants to run the tests; I've put the approval on your screen.")],
+                                   nextCursor: nil),
+        ]
+        return source
+    }
+}
+
 @MainActor final class CompanionMemoryVoiceDisclosure: CompanionVoiceDisclosureStore {
     nonisolated deinit {}
     var acceptedVersion: Int
@@ -123,7 +165,8 @@ import ClubhouseTransport
         let path = CompanionMockVoicePath()
         let controller = CompanionVoiceController(
             broker: broker, makePeer: { CompanionMockVoicePeer() }, audio: CompanionMockVoiceAudio(), pathMonitor: path,
-            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: arguments.contains("--voice-mock-accepted") ? CompanionVoiceController.disclosureVersion : 0))
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: arguments.contains("--voice-mock-accepted") ? CompanionVoiceController.disclosureVersion : 0),
+            summarySource: CompanionMockVoiceSummarySource.scenario())
         broker.onStarted = { [weak controller] hostID, session in
             Task { @MainActor in
                 let script: [CompanionVoiceEvent] = [

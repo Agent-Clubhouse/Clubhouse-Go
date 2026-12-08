@@ -262,6 +262,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// A crash or force-quit runs no code here; the computer notices the call is gone on its side.
     var onFinalized: (@MainActor (CompanionVoiceCallRecord) -> Void)?
 
+    /// The after-call card. Reads the computer's summary for a finalized call; unavailable in shipped builds.
+    let afterCall: CompanionVoiceAfterCall
     private let broker: any CompanionVoiceBroker
     private let makePeer: @MainActor () -> any CompanionVoicePeer
     private let audio: any CompanionVoiceAudio
@@ -286,7 +288,9 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     init(broker: any CompanionVoiceBroker, makePeer: @escaping @MainActor () -> any CompanionVoicePeer,
          audio: any CompanionVoiceAudio, pathMonitor: any CompanionVoicePathMonitoring,
          disclosure: any CompanionVoiceDisclosureStore, clock: AnnexClock = .live,
-         makeID: @escaping @MainActor () -> String = { UUID().uuidString.lowercased() }) {
+         makeID: @escaping @MainActor () -> String = { UUID().uuidString.lowercased() },
+         summarySource: any CompanionVoiceSummarySource = CompanionUnavailableVoiceSummarySource()) {
+        self.afterCall = CompanionVoiceAfterCall(source: summarySource, clock: clock)
         self.broker = broker; self.makePeer = makePeer; self.audio = audio; self.pathMonitor = pathMonitor
         self.disclosure = disclosure; self.clock = clock; self.makeID = makeID
         audio.onEvent = { [weak self] event in self?.handle(audio: event) }
@@ -417,6 +421,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         transcript.clear(); attention = []
         chainResumes = 0; replacedSessions = []; outage = nil; reofferUnsupported = false
         callSessionIDs = []; finalized = false
+        afterCall.clear()
     }
 
     private func connect() async {
@@ -703,7 +708,9 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private func finalize(_ outcome: CompanionVoicePhase) {
         guard !finalized, let hostID else { return }
         finalized = true
-        onFinalized?(.init(hostID: hostID, sessionIDs: callSessionIDs, outcome: outcome))
+        let record = CompanionVoiceCallRecord(hostID: hostID, sessionIDs: callSessionIDs, outcome: outcome)
+        afterCall.callFinalized(record)
+        onFinalized?(record)
     }
 
     private func releaseMedia() {
