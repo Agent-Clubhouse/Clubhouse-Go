@@ -260,7 +260,14 @@ import SwiftUI
         let fits = CompanionVoiceReturnPlacement(active: true, available: size, compactHeight: false, capsuleHeight: 64, footerExceedsStack: false)
         XCTAssertFalse(fits.beside); XCTAssertEqual(fits.reservedHeight, 64); XCTAssertNil(fits.capsuleMaximumWidth)
         let overflow = CompanionVoiceReturnPlacement(active: true, available: size, compactHeight: false, capsuleHeight: 64, footerExceedsStack: true)
-        XCTAssertTrue(overflow.beside); XCTAssertEqual(overflow.reservedHeight, 0); XCTAssertEqual(overflow.capsuleMaximumWidth, 201)
+        // Narrow portrait never goes beside: half of 402pt cannot hold the composer's action row (review P2).
+        XCTAssertFalse(overflow.beside); XCTAssertEqual(overflow.reservedHeight, 64); XCTAssertNil(overflow.capsuleMaximumWidth)
+        let wideOverflow = CompanionVoiceReturnPlacement(active: true, available: CGSize(width: 820, height: 700), compactHeight: false,
+                                                         capsuleHeight: 64, footerExceedsStack: true)
+        XCTAssertTrue(wideOverflow.beside); XCTAssertEqual(wideOverflow.reservedHeight, 0); XCTAssertEqual(wideOverflow.capsuleMaximumWidth, 410)
+        let narrowLandscape = CompanionVoiceReturnPlacement(active: true, available: CGSize(width: 600, height: 300), compactHeight: true,
+                                                            capsuleHeight: 64, footerExceedsStack: false)
+        XCTAssertTrue(narrowLandscape.beside, "true landscape keeps the capsule beside regardless of width")
         let landscape = CompanionVoiceReturnPlacement(active: true, available: CGSize(width: 750, height: 300), compactHeight: true,
                                                       capsuleHeight: 105, footerExceedsStack: false)
         XCTAssertTrue(landscape.beside); XCTAssertEqual(landscape.reservedHeight, 0); XCTAssertEqual(landscape.capsuleMaximumWidth, 375)

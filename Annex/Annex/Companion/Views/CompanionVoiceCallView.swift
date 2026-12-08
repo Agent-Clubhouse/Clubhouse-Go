@@ -729,21 +729,26 @@ struct CompanionVoiceReturnBar: View {
 
 /// Where a conversation's bottom bar puts the minimized-call capsule (#1041).
 /// Stacked below the footer costs the footer the capsule's height, so it is chosen only when the footer's
-/// whole measured content still fits above the capsule. True landscape (compact height) and any overflow
-/// put the capsule beside the footer instead, where it takes width, never height. The decision is stable:
-/// the footer is narrower beside, so content that fits there also fits when stacked at full width.
+/// whole measured content still fits above the capsule. True landscape (compact height), and overflow on a
+/// wide regular-height layout, put the capsule beside the footer instead, where it takes width, never height.
+/// Narrow portrait always stacks: half its width cannot hold the composer's action row, so an overflowing
+/// footer scrolls within the height left above the capsule instead.
 struct CompanionVoiceReturnPlacement: Equatable {
     let beside: Bool
     /// Height the footer must leave for a stacked capsule.
     let reservedHeight: CGFloat
     /// Beside the footer the capsule keeps at most half the width; its texts truncate, its 44pt targets stay.
     let capsuleMaximumWidth: CGFloat?
+    /// Below this width in regular height, half the width is too narrow for the composer's action row
+    /// (up to six 44pt controls with VoiceOver, plus its paddings), so the capsule stacks.
+    static let minimumBesideWidth: CGFloat = 680
 
     /// `footerExceedsStack`: the footer's content is taller than `available.height - capsuleHeight`.
     init(active: Bool, available: CGSize, compactHeight: Bool, capsuleHeight: CGFloat, footerExceedsStack: Bool,
          forcesStacked: Bool = false) {
         let fitsStacked = !compactHeight && !footerExceedsStack
-        beside = active && !forcesStacked && !fitsStacked
+        let roomBeside = compactHeight || available.width >= Self.minimumBesideWidth
+        beside = active && !forcesStacked && !fitsStacked && roomBeside
         reservedHeight = active && !beside ? capsuleHeight : 0
         capsuleMaximumWidth = beside ? min(420, max(132, available.width * 0.5)) : nil
     }

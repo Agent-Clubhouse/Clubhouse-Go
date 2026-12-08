@@ -1867,7 +1867,6 @@ struct CompanionAttentionCard: View {
     var multipleHosts: Bool
     @Environment(\.companionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.companionVoiceReturn) private var voiceReturn
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
