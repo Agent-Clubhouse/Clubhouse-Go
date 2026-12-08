@@ -18,8 +18,10 @@ xcodebuild -project Annex/Annex.xcodeproj -scheme ClubhouseGo \
 deferral, retained revocations and unlock/foreground retries. Unlocked background failures and
 credential-store failures still surface. Option A applies locked revocations after unlock, not
 immediately; immediate in-memory retirement is tracked in #1057. The package races cover
-snapshots, re-pairing, forgetting and route-only changes during a retry; `CompanionDeinitTests`
-covers an unlock observer queued just before its runtime owner is released.
+snapshots, re-pairing, forgetting, restore and route-only changes during a retry, drain order in
+both directions, revocations from several desktops, the bounded union, a leave interrupted
+partway and a retry once a busy desktop is released; `CompanionDeinitTests` covers an unlock
+observer queued just before its runtime owner is released.
 
 The synthetic `CompanionChatHeaderVisualUITests` matrix checks screen-centered identity with and without a Back
 button, long names and accessibility text, plus light/dark and Catppuccin Latte/Mocha desktop palettes. Header
