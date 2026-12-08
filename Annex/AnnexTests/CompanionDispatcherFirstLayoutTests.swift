@@ -298,14 +298,14 @@ import ClubhouseTransport
         func tabController(_ controller: UIViewController) -> UITabBarController? {
             (controller as? UITabBarController) ?? controller.children.lazy.compactMap { tabController($0) }.first
         }
-        func dispatcherTab() -> UITab? {
-            tabController(root)?.tabs.first { $0.title == "Dispatcher" }
+        func dispatcherItem() -> UITabBarItem? {
+            tabController(root)?.viewControllers?.first { $0.tabBarItem.title == "Dispatcher" }?.tabBarItem
         }
-        // sidebarAdaptable need not mount a UITabBar on iPad. UITab carries the badge
-        // for both native presentations; wait for SwiftUI to install it instead of a fixed delay.
-        for _ in 0..<250 where dispatcherTab() == nil { try await Task.sleep(for: .milliseconds(20)) }
+        // sidebarAdaptable mounts a floating bar on iPad, not a UITabBar in this hierarchy.
+        // Read each child controller's native item, shared by the bar and sidebar, once installed.
+        for _ in 0..<250 where dispatcherItem() == nil { try await Task.sleep(for: .milliseconds(20)) }
         let tabs = try XCTUnwrap(tabController(root))
-        _ = try XCTUnwrap(dispatcherTab())
+        _ = try XCTUnwrap(dispatcherItem())
         if showsSidebar {
             tabs.mode = .tabSidebar
             tabs.sidebar.isHidden = false
@@ -313,8 +313,8 @@ import ClubhouseTransport
             XCTAssertFalse(tabs.sidebar.isHidden)
         }
         store.apply(.upsert(target, .message(.init(id: "unread-arrival", role: .assistant, text: "New cached reply", timestamp: Date())), sequence: 2))
-        for _ in 0..<250 where dispatcherTab()?.badgeValue != "1" { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertEqual(try XCTUnwrap(dispatcherTab()).badgeValue, "1")
+        for _ in 0..<250 where dispatcherItem()?.badgeValue != "1" { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(try XCTUnwrap(dispatcherItem()).badgeValue, "1")
         // The real root owns both the native warm-up and the unread checkpoint. Require
         // actual preparation so a skipped warm-up cannot make this assertion vacuously pass.
         func preparedController(_ controller: UIViewController) -> UIHostingController<AnyView>? {
@@ -328,7 +328,7 @@ import ClubhouseTransport
         XCTAssertNotNil(preparedController(root))
         XCTAssertTrue(window.isKeyWindow, "The fixture must stay eligible through preparation")
         // Re-read the currently installed tab, since SwiftUI may replace native tab objects.
-        XCTAssertEqual(try XCTUnwrap(dispatcherTab()).badgeValue, "1", "Hidden preparation cannot acknowledge an unread reply")
+        XCTAssertEqual(try XCTUnwrap(dispatcherItem()).badgeValue, "1", "Hidden preparation cannot acknowledge an unread reply")
         if showsSidebar { XCTAssertFalse(tabs.sidebar.isHidden) }
         XCTAssertNil(store.selection)
         XCTAssertEqual(service.historyReads, 1)
