@@ -215,13 +215,13 @@ import ClubhouseTransport
         deferredNetworkReapplyRequested = true
         guard !reapplyingDeferredNetworkSync else { return }
         reapplyingDeferredNetworkSync = true
+        // Weak between passes, strong only within one.
         Task { [weak self] in
-            guard let self else { return }
-            while self.deferredNetworkReapplyRequested, self.isProtectedDataAvailable() {
-                self.deferredNetworkReapplyRequested = false
-                await self.reapplyDeferredNetworkSync()
+            while let runtime = self, runtime.deferredNetworkReapplyRequested, runtime.isProtectedDataAvailable() {
+                runtime.deferredNetworkReapplyRequested = false
+                await runtime.reapplyDeferredNetworkSync()
             }
-            self.reapplyingDeferredNetworkSync = false
+            self?.reapplyingDeferredNetworkSync = false
         }
     }
     private func reapplyDeferredNetworkSync() async {
@@ -291,6 +291,11 @@ import ClubhouseTransport
             } catch { self.networkSyncError = CompanionLiveService.readableError(error) }
         }
         service.prepareResume = { [weak self] in await self?.switchToAnsweringRoutes() ?? [] }
+        // An interrupted re-apply, or a sync kept while its computer was busy, retries without
+        // waiting for the next unlock or foreground.
+        await registry.setDeferredNetworkRetryHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.scheduleDeferredNetworkReapply() }
+        }
         defer { isRestoring = false }
         // Captured before the registry is read: a re-pair during the restore makes these registrations stale.
         let restoreSnapshot = service.pairingSnapshot()

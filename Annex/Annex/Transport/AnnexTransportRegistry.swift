@@ -34,7 +34,14 @@ public actor AnnexTransportRegistry {
     }
     public enum Persistence: Sendable { case sessionOnly, persistent }
     private let pairings: (any AnnexPairingStore)?
-    private var busyHosts: Set<String> = []
+    private var busyHosts: Set<String> = [] {
+        // A deferred sync kept because its host was busy is retried once the hold clears.
+        didSet {
+            if !deferredNetworkSyncs.isEmpty, oldValue.subtracting(busyHosts).contains(where: { deferredNetworkSyncs[$0] != nil }) {
+                requestDeferredNetworkRetry()
+            }
+        }
+    }
     private var revision = UUID()
     private let credentials: any AnnexCredentialStore
     private let sessionCredentials = MemoryAnnexCredentialStore()
@@ -68,6 +75,13 @@ public actor AnnexTransportRegistry {
     private var networkStates: [String: AnnexNetworkState] = [:]
     private var networkRefusals: Set<String> = []
     private var deferredNetworkSyncs: [String: DeferredNetworkSync] = [:]
+    /// Bounds the in-memory union of deferred removals per host (see `boundedDeferredRemovals`).
+    static let maximumDeferredRemovals = 1024
+    private var deferredNetworkRetryHandler: (@Sendable () -> Void)?
+    private var reapplyingDeferredNetworkSync = false
+    private var deferredNetworkRetryRequested = false
+    /// Pairing incarnations replaced by a re-pair; their deferred views are dropped, not folded.
+    private var repairedIncarnations: [UUID] = []
     private var networkQueue: [QueuedNetworkSnapshot] = []
     private var applyingNetwork = false
     private var activeNetworkSyncs = 0
@@ -213,6 +227,9 @@ public actor AnnexTransportRegistry {
         networkStates[host.hostID] = pending.network
         networkRefusals.remove(host.hostID)
         deferredNetworkSyncs.removeValue(forKey: host.hostID)
+        // A deliberate re-pair supersedes everything the old pairing deferred, including views
+        // still being applied for it.
+        if let old = registrations[host.hostID] { markRepaired(old.pairingIncarnation) }
         identities[host.hostID] = pending.identity
         invitationConfirmations[host.hostID] = pending.confirmation
         registrations[host.hostID] = registration
@@ -461,7 +478,8 @@ public actor AnnexTransportRegistry {
         invitationConfirmations.removeValue(forKey: hostID)
         networkStates.removeValue(forKey: hostID)
         networkRefusals.remove(hostID)
-        deferredNetworkSyncs.removeValue(forKey: hostID)
+        // Its pending revocations stay with a desktop still in the network.
+        if let entry = deferredNetworkSyncs.removeValue(forKey: hostID) { foldOrphanedRemovals(entry.snapshot, from: entry.incarnation) }
         identities.removeValue(forKey: hostID)
         alternates.removeValue(forKey: hostID)
     }
@@ -556,48 +574,159 @@ extension AnnexTransportRegistry {
     private func pendingSnapshotMerged(with snapshot: AnnexNetworkSnapshot, hostID: String, incarnation: UUID) -> AnnexNetworkSnapshot {
         guard let existing = deferredNetworkSyncs[hostID] else { return snapshot }
         guard existing.incarnation == incarnation else {
+            // An older pairing's view: only its revocations still apply.
             deferredNetworkSyncs.removeValue(forKey: hostID)
-            return snapshot
+            guard !repairedIncarnations.contains(existing.incarnation) else { return snapshot }
+            return Self.coalesceNetworkSnapshot(previous: Self.removalsOnly(Self.validRemovals(existing.snapshot?.removals ?? [])), latest: snapshot)
         }
         return Self.coalesceNetworkSnapshot(previous: existing.snapshot, latest: snapshot)
     }
+    /// Takes over the revocations of an entry left by an older pairing of the same host, so
+    /// replacing it never drops them. Members of the older view are not kept.
+    private func mergingStaleRemovals(hostID: String, into snapshot: AnnexNetworkSnapshot?) -> AnnexNetworkSnapshot? {
+        guard let stale = deferredNetworkSyncs.removeValue(forKey: hostID), !repairedIncarnations.contains(stale.incarnation) else { return snapshot }
+        let removals = Self.validRemovals(stale.snapshot?.removals ?? [])
+        guard !removals.isEmpty else { return snapshot }
+        guard let snapshot else { return Self.removalsOnly(removals) }
+        return Self.coalesceNetworkSnapshot(previous: Self.removalsOnly(removals), latest: snapshot)
+    }
     /// The applied view already included the deferred one, and the host answered, so an older
-    /// deferred refusal from it is stale too.
-    private func clearDeferredSnapshot(hostID: String) {
-        deferredNetworkSyncs.removeValue(forKey: hostID)
+    /// deferred refusal from it is stale too. Removals deferred to this host while the view was
+    /// being applied (folded from another source) were not part of it and stay for another pass.
+    private func clearDeferredSnapshot(hostID: String, incarnation: UUID, applied: AnnexNetworkSnapshot) {
+        guard var existing = deferredNetworkSyncs[hostID], existing.incarnation == incarnation else { return }
+        if existing.refusal, !Self.isAnswer(applied) {
+            let remaining = Self.validRemovals(existing.snapshot?.removals ?? []).filter { !applied.removals.contains($0) }
+            existing.snapshot = remaining.isEmpty ? nil : Self.removalsOnly(remaining)
+            setDeferred(existing, for: hostID)
+            requestDeferredNetworkRetry()
+            return
+        }
+        let remaining = Self.validRemovals(existing.snapshot?.removals ?? []).filter { !applied.removals.contains($0) }
+        guard !remaining.isEmpty else {
+            deferredNetworkSyncs.removeValue(forKey: hostID)
+            return
+        }
+        existing.snapshot = Self.removalsOnly(remaining)
+        if Self.isAnswer(applied) { existing.refusal = false }
+        setDeferred(existing, for: hostID)
+        requestDeferredNetworkRetry()
+    }
+    private static func validRemovals(_ removals: [AnnexNetworkRemoval]) -> [AnnexNetworkRemoval] {
+        var result: [AnnexNetworkRemoval] = []
+        for removal in removals where removal.isValid && !result.contains(removal) { result.append(removal) }
+        return result
+    }
+    /// A desktop's own view always lists it; a view without members is only revocations folded
+    /// locally, so it is not an answer from the host and leaves its refusal state alone.
+    private static func isAnswer(_ snapshot: AnnexNetworkSnapshot) -> Bool { !snapshot.members.isEmpty }
+    /// Carries revocations only: no member, so it can never add or update trust.
+    private static func removalsOnly(_ removals: [AnnexNetworkRemoval]) -> AnnexNetworkSnapshot {
+        AnnexNetworkSnapshot(version: 1, joined: true, members: [], removals: removals)
+    }
+    /// Keeps the in-memory union bounded. Removals that can end a pairing this phone holds or
+    /// has observed (or its own leave) are kept first; the rest fill the remaining room in a
+    /// stable order. Saved journals are unchanged.
+    private func boundedDeferredRemovals(_ removals: [AnnexNetworkRemoval]) -> [AnnexNetworkRemoval] {
+        guard removals.count > Self.maximumDeferredRemovals else { return removals }
+        var known = Set(registrations.keys.map { $0.lowercased() })
+        for state in networkStates.values { known.formUnion((state.observations ?? [:]).keys.map { $0.lowercased() }) }
+        for identity in identities.values {
+            if let phone = try? AnnexPairingIdentity.fingerprint(publicKeyBase64: identity.pairingIdentity.publicKeyBase64) { known.insert(phone.lowercased()) }
+        }
+        let actionable = removals.filter { known.contains($0.fingerprint.lowercased()) }
+        let rest = removals.filter { !known.contains($0.fingerprint.lowercased()) }
+            .sorted { ($0.fingerprint, $0.pairingId ?? "", $0.joinedAt ?? "", $0.removedAt) < ($1.fingerprint, $1.pairingId ?? "", $1.joinedAt ?? "", $1.removedAt) }
+        return Array((actionable + rest).prefix(Self.maximumDeferredRemovals))
+    }
+    private func setDeferred(_ entry: DeferredNetworkSync, for hostID: String) {
+        var entry = entry
+        if let snapshot = entry.snapshot, snapshot.removals.count > Self.maximumDeferredRemovals {
+            entry.snapshot = AnnexNetworkSnapshot(version: snapshot.version, joined: snapshot.joined, members: snapshot.members,
+                                                  removals: boundedDeferredRemovals(snapshot.removals))
+        }
+        deferredNetworkSyncs[hostID] = entry
+    }
+    private func markRepaired(_ incarnation: UUID) {
+        repairedIncarnations.append(incarnation)
+        if repairedIncarnations.count > 64 { repairedIncarnations.removeFirst(repairedIncarnations.count - 64) }
+    }
+    /// A view whose source can no longer hold it (removed, or its registration replaced without a
+    /// re-pair, for example by restore) keeps its valid revocations on a desktop still in this
+    /// network. Removals are self-scoped by fingerprint and pairing stamp, and members are
+    /// dropped, so this adds no trust. A re-pair discards the old pairing's view. After leaving
+    /// the network there is no such desktop and nothing is left to revoke.
+    private func foldOrphanedRemovals(_ snapshot: AnnexNetworkSnapshot?, from incarnation: UUID) {
+        let removals = Self.validRemovals(snapshot?.removals ?? [])
+        // Prefer a desktop that can apply them now; a busy or unapproved one keeps them until it can.
+        let candidates = networkStates.keys.sorted().filter { registrations[$0] != nil }
+        guard !removals.isEmpty, !repairedIncarnations.contains(incarnation),
+              let target = candidates.first(where: { networkAuthorized($0) }) ?? candidates.first,
+              let targetIncarnation = registrations[target]?.pairingIncarnation else { return }
+        retainDeferredSync(hostID: target, incarnation: targetIncarnation, snapshot: Self.removalsOnly(removals), refusal: false)
+        requestDeferredNetworkRetry()
+    }
+    /// Asks for another re-apply pass: inside a running re-apply it is served by that call;
+    /// otherwise the app's retry handler schedules one (it re-applies only while unlocked).
+    private func requestDeferredNetworkRetry() {
+        deferredNetworkRetryRequested = true
+        guard !reapplyingDeferredNetworkSync else { return }
+        deferredNetworkRetryHandler?()
+    }
+    /// Called (on the registry's executor, without waiting) when a deferred sync should be
+    /// re-applied without waiting for the next unlock or foreground.
+    public func setDeferredNetworkRetryHandler(_ handler: (@Sendable () -> Void)?) {
+        deferredNetworkRetryHandler = handler
     }
     /// Keeps a sync for a later retry. Only the same pairing incarnation may hold it; a host that is
-    /// momentarily busy (for example relocating) keeps it, because a repair, removal or leave drops it.
+    /// momentarily busy (for example relocating) keeps it, and is retried when the hold clears.
     private func retainDeferredSync(hostID: String, incarnation: UUID, snapshot: AnnexNetworkSnapshot?, refusal: Bool) {
-        guard registrations[hostID]?.pairingIncarnation == incarnation, networkStates[hostID] != nil else { return }
+        guard registrations[hostID]?.pairingIncarnation == incarnation, networkStates[hostID] != nil else {
+            foldOrphanedRemovals(snapshot, from: incarnation)
+            return
+        }
         guard var existing = deferredNetworkSyncs[hostID], existing.incarnation == incarnation else {
-            deferredNetworkSyncs[hostID] = DeferredNetworkSync(incarnation: incarnation, snapshot: snapshot, refusal: refusal)
+            let merged = mergingStaleRemovals(hostID: hostID, into: snapshot)
+            setDeferred(DeferredNetworkSync(incarnation: incarnation, snapshot: merged, refusal: refusal), for: hostID)
             return
         }
         if let snapshot {
             existing.snapshot = existing.snapshot.map { Self.coalesceNetworkSnapshot(previous: snapshot, latest: $0) } ?? snapshot
         }
         existing.refusal = existing.refusal || refusal
-        deferredNetworkSyncs[hostID] = existing
+        setDeferred(existing, for: hostID)
     }
     private func deferNetworkSnapshot(_ snapshot: AnnexNetworkSnapshot, from hostID: String, incarnation: UUID) {
-        guard registrations[hostID]?.pairingIncarnation == incarnation, networkStates[hostID] != nil else { return }
+        guard registrations[hostID]?.pairingIncarnation == incarnation, networkStates[hostID] != nil else {
+            foldOrphanedRemovals(snapshot, from: incarnation)
+            return
+        }
         if var existing = deferredNetworkSyncs[hostID], existing.incarnation == incarnation {
             existing.snapshot = Self.coalesceNetworkSnapshot(previous: existing.snapshot, latest: snapshot)
             // The host answered with a view after its refusal, so that refusal is stale.
-            existing.refusal = false
-            deferredNetworkSyncs[hostID] = existing
+            if Self.isAnswer(snapshot) { existing.refusal = false }
+            setDeferred(existing, for: hostID)
         } else {
-            deferredNetworkSyncs[hostID] = DeferredNetworkSync(incarnation: incarnation, snapshot: snapshot, refusal: false)
+            let merged = mergingStaleRemovals(hostID: hostID, into: snapshot)
+            setDeferred(DeferredNetworkSync(incarnation: incarnation, snapshot: merged, refusal: false), for: hostID)
         }
     }
     private func deferNetworkRefusal(hostID: String, incarnation: UUID) {
-        guard registrations[hostID]?.pairingIncarnation == incarnation, networkStates[hostID] != nil else { return }
+        guard registrations[hostID]?.pairingIncarnation == incarnation, networkStates[hostID] != nil else {
+            // A leave interrupted after removing the refusing desktop is kept on another desktop
+            // that had also refused, so the rest of the leave is retried rather than lost.
+            if let other = networkStates.keys.sorted().first(where: { registrations[$0] != nil && networkRefusals.contains($0) }),
+               let otherIncarnation = registrations[other]?.pairingIncarnation {
+                retainDeferredSync(hostID: other, incarnation: otherIncarnation, snapshot: nil, refusal: true)
+            }
+            return
+        }
         if var existing = deferredNetworkSyncs[hostID], existing.incarnation == incarnation {
             existing.refusal = true
-            deferredNetworkSyncs[hostID] = existing
+            setDeferred(existing, for: hostID)
         } else {
-            deferredNetworkSyncs[hostID] = DeferredNetworkSync(incarnation: incarnation, snapshot: nil, refusal: true)
+            let merged = mergingStaleRemovals(hostID: hostID, into: nil)
+            setDeferred(DeferredNetworkSync(incarnation: incarnation, snapshot: merged, refusal: true), for: hostID)
         }
     }
     /// Locked pairing store, or any storage failure: the sync is kept so its removals are not lost.
@@ -607,12 +736,14 @@ extension AnnexTransportRegistry {
         return false
     }
     public func hasDeferredNetworkSync() -> Bool { !deferredNetworkSyncs.isEmpty }
+    func deferredNetworkRemovalCount() -> Int { deferredNetworkSyncs.values.reduce(0) { $0 + ($1.snapshot?.removals.count ?? 0) } }
     /// Only views delivered through an authenticated, pinned network host can add
     /// trust. A stale view can never undo a saved removal, including after restart.
     /// When `deferWhenLocked` is true, a pairing-store `errSecInteractionNotAllowed` (-25308)
     /// is coalesced per host/pairing-incarnation (preserving all valid removals) and deferred
     /// for a re-apply on unlock/foreground. Any other storage failure is thrown, and the view is
-    /// still kept for that retry. Returns `false` when skipped or deferred.
+    /// still kept for that retry. An apply interrupted by another registry operation is kept
+    /// and retried too. Returns `false` when skipped, deferred or interrupted.
     @discardableResult
     public func reconcileNetwork(_ snapshot: AnnexNetworkSnapshot, from hostID: String, deferWhenLocked: Bool = false) async throws -> Bool {
         guard snapshot.version == 1, snapshot.joined,
@@ -632,7 +763,10 @@ extension AnnexTransportRegistry {
         // Every queued view is applied or kept; one failure never discards the views queued behind it.
         while !networkQueue.isEmpty {
             let item = networkQueue.removeFirst()
-            guard registrations[item.hostID]?.pairingIncarnation == item.incarnation, networkStates[item.hostID] != nil else { continue }
+            guard registrations[item.hostID]?.pairingIncarnation == item.incarnation, networkStates[item.hostID] != nil else {
+                foldOrphanedRemovals(item.snapshot, from: item.incarnation)
+                continue
+            }
             guard networkAuthorized(item.hostID) else {
                 if deferredNetworkSyncs[item.hostID] != nil || !item.snapshot.removals.isEmpty {
                     deferNetworkSnapshot(item.snapshot, from: item.hostID, incarnation: item.incarnation)
@@ -640,14 +774,33 @@ extension AnnexTransportRegistry {
                 continue
             }
             let effective = pendingSnapshotMerged(with: item.snapshot, hostID: item.hostID, incarnation: item.incarnation)
+            let applyRevision = revision
             do {
-                try await applyNetwork(effective, from: item.hostID, deferWhenLocked: item.deferWhenLocked)
-                clearDeferredSnapshot(hostID: item.hostID)
-                anyApplied = true
+                if try await applyNetwork(effective, from: item.hostID, deferWhenLocked: item.deferWhenLocked) {
+                    clearDeferredSnapshot(hostID: item.hostID, incarnation: item.incarnation, applied: effective)
+                    anyApplied = true
+                } else {
+                    // Interrupted (another operation changed the registry) or not authorized:
+                    // keep the whole view, including any earlier deferred one. An interruption
+                    // is retried now; anything else waits for the next trigger.
+                    deferNetworkSnapshot(effective, from: item.hostID, incarnation: item.incarnation)
+                    if revision != applyRevision { requestDeferredNetworkRetry() }
+                }
             } catch is LockedPairingStoreError {
                 deferNetworkSnapshot(effective, from: item.hostID, incarnation: item.incarnation)
             } catch {
-                if Self.isStorageFailure(error) { deferNetworkSnapshot(effective, from: item.hostID, incarnation: item.incarnation) }
+                if Self.isStorageFailure(error) {
+                    deferNetworkSnapshot(effective, from: item.hostID, incarnation: item.incarnation)
+                } else {
+                    // The view is rejected (for example a member's pin conflicts), but its
+                    // revocations, and any deferred or folded ones merged into it, still apply.
+                    // Without members the retry cannot fail the same way.
+                    let removals = Self.validRemovals(effective.removals)
+                    if !removals.isEmpty {
+                        retainDeferredSync(hostID: item.hostID, incarnation: item.incarnation, snapshot: Self.removalsOnly(removals), refusal: false)
+                        requestDeferredNetworkRetry()
+                    }
+                }
                 if firstError == nil { firstError = error }
             }
         }
@@ -655,13 +808,48 @@ extension AnnexTransportRegistry {
         return anyApplied
     }
     /// Re-applies deferred network syncs after protected data becomes available or the app returns
-    /// to the foreground. Each entry is taken exactly once and applied exclusively; an entry whose
-    /// host was removed or re-paired is dropped. A storage failure keeps the entry for the next
-    /// trigger and is thrown; it is never retried inside the same call.
+    /// to the foreground. Each entry is applied exclusively. A storage failure keeps the entry for
+    /// the next trigger and is thrown; it is never retried inside the same call. An entry kept
+    /// because its apply was interrupted, or revocations folded from a source that was removed or
+    /// replaced meanwhile, are served by another pass in the same call (bounded); anything still
+    /// left asks the retry handler. A busy host keeps its entry until its hold clears.
     @discardableResult
     public func reapplyDeferredNetworkSync() async throws -> Bool {
         await waitForActiveNetworkSyncs()
-        guard !deferredNetworkSyncs.isEmpty else { return false }
+        guard !reapplyingDeferredNetworkSync else {
+            deferredNetworkRetryRequested = true
+            return false
+        }
+        reapplyingDeferredNetworkSync = true
+        var failed = true
+        defer {
+            reapplyingDeferredNetworkSync = false
+            // A failed call already surfaced; its entries wait for the next unlock or foreground.
+            if !failed, deferredNetworkRetryRequested, !deferredNetworkSyncs.isEmpty { deferredNetworkRetryHandler?() }
+        }
+        var processedAny = false
+        var rejected: Error?
+        for _ in 0..<Self.maximumDeferredReapplyPasses {
+            deferredNetworkRetryRequested = false
+            await waitForActiveNetworkSyncs()
+            guard !deferredNetworkSyncs.isEmpty else { break }
+            do {
+                if try await reapplyDeferredNetworkPass() { processedAny = true }
+            } catch {
+                // A storage failure keeps its entries for the next trigger. A rejected view kept
+                // only its revocations, which the next pass can still apply.
+                if Self.isStorageFailure(error) { throw error }
+                processedAny = true
+                if rejected == nil { rejected = error }
+            }
+            guard deferredNetworkRetryRequested else { break }
+        }
+        if let rejected { throw rejected }
+        failed = false
+        return processedAny
+    }
+    static let maximumDeferredReapplyPasses = 4
+    private func reapplyDeferredNetworkPass() async throws -> Bool {
         let pending = deferredNetworkSyncs
         deferredNetworkSyncs.removeAll()
         var processedAny = false
@@ -670,7 +858,12 @@ extension AnnexTransportRegistry {
             guard let entry = pending[hostID] else { continue }
             // Lead the sync so this entry is never queued behind, and discarded with, another one.
             await waitForActiveNetworkSyncs()
-            guard registrations[hostID]?.pairingIncarnation == entry.incarnation, networkStates[hostID] != nil else { continue }
+            guard registrations[hostID]?.pairingIncarnation == entry.incarnation, networkStates[hostID] != nil else {
+                // Removed (possibly by an earlier entry in this pass) or replaced: its members no
+                // longer apply, but its revocations do.
+                foldOrphanedRemovals(entry.snapshot, from: entry.incarnation)
+                continue
+            }
             guard networkAuthorized(hostID) else {
                 retainDeferredSync(hostID: hostID, incarnation: entry.incarnation, snapshot: entry.snapshot, refusal: entry.refusal)
                 continue
@@ -680,7 +873,7 @@ extension AnnexTransportRegistry {
                 do {
                     _ = try await reconcileNetwork(snapshot, from: hostID, deferWhenLocked: false)
                 } catch {
-                    if firstError == nil { firstError = error }
+                    firstError = Self.surfaced(firstError, error)
                 }
             }
             if entry.refusal {
@@ -693,16 +886,21 @@ extension AnnexTransportRegistry {
                 do {
                     _ = try await networkPeerNotPaired(hostID: hostID, deferWhenLocked: false)
                 } catch {
-                    if firstError == nil { firstError = error }
+                    firstError = Self.surfaced(firstError, error)
                 }
             }
         }
         if let firstError { throw firstError }
         return processedAny
     }
+    /// The first error, except that a storage failure wins so the call stops for the next trigger.
+    private static func surfaced(_ current: Error?, _ error: Error) -> Error {
+        guard let current else { return error }
+        return isStorageFailure(error) && !isStorageFailure(current) ? error : current
+    }
 
-    private func applyNetwork(_ view: AnnexNetworkSnapshot, from source: String, deferWhenLocked: Bool) async throws {
-        guard networkAuthorized(source), let own = networkStates[source], let identity = identities[source] else { return }
+    private func applyNetwork(_ view: AnnexNetworkSnapshot, from source: String, deferWhenLocked: Bool) async throws -> Bool {
+        guard networkAuthorized(source), let own = networkStates[source], let identity = identities[source] else { return false }
         let networkRevision = revision
         // One malformed tombstone cannot suppress another valid revocation.
         let removals = view.removals.filter(\.isValid)
@@ -710,9 +908,9 @@ extension AnnexTransportRegistry {
         // Leaving takes nothing else from this view (#3107), especially new hosts.
         if removals.contains(where: { $0.fingerprint.lowercased() == phone && $0.ends(pairingID: own.pairing.id, joinedAt: own.pairing.joinedAt) }) {
             try await forgetNetwork(deferWhenLocked: deferWhenLocked)
-            return
+            return true
         }
-        networkRefusals.remove(source)
+        if Self.isAnswer(view) { networkRefusals.remove(source) }
         // Only approved desktops that no other operation holds contribute evidence or receive the merged result.
         let approved = Set(authorizedNetworkStates().keys)
         var journal: [AnnexNetworkRemoval] = []
@@ -778,7 +976,7 @@ extension AnnexTransportRegistry {
                     if networkStates[id] == updated { networkStates[id] = previous }
                     throw error
                 }
-                guard networkRevision == revision else { return }
+                guard networkRevision == revision else { return false }
             }
         }
         observations = Self.bounded(observations, knownHosts: approved)
@@ -802,18 +1000,18 @@ extension AnnexTransportRegistry {
                 if networkStates[id] == updated { networkStates[id] = previous }
                 throw error
             }
-            guard networkRevision == revision else { return }
+            guard networkRevision == revision else { return false }
         }
         for id in Array(networkStates.keys) where networkAuthorized(id) {
             guard let state = networkStates[id] else { continue }
             let stamp = (members[id] ?? state.member).map { AnnexNetworkPairing(id: $0.pairingId ?? "", joinedAt: $0.joinedAt) } ?? state.serverPairing
             if let stamp, journal.contains(where: { $0.fingerprint.lowercased() == id && $0.ends(pairingID: stamp.id.isEmpty ? nil : stamp.id, joinedAt: stamp.joinedAt) }) {
                 try await removeRegistration(hostID: id, deferWhenLocked: deferWhenLocked)
-                guard networkRevision == revision else { return }
+                guard networkRevision == revision else { return false }
             }
         }
         for id in members.keys.sorted() {
-            guard networkRevision == revision else { return }
+            guard networkRevision == revision else { return false }
             guard let member = members[id] else { continue }
             if registrations[id] != nil {
                 try await learnRoutes(hostID: id, member.endpoints, deferWhenLocked: deferWhenLocked)
@@ -835,13 +1033,13 @@ extension AnnexTransportRegistry {
                                   deferWhenLocked: deferWhenLocked)
             guard networkRevision == revision else {
                 try await removePairing(hostID: id, deferWhenLocked: deferWhenLocked)
-                return
+                return false
             }
             try await credentials.save(credential, for: id)
             guard networkRevision == revision else {
                 try await removePairing(hostID: id, deferWhenLocked: deferWhenLocked)
                 try await credentials.remove(for: id)
-                return
+                return false
             }
             let transport = AnnexTransport(host: host, credentials: credentials, clientIdentity: identity, io: pairingIO(host, identity))
             registrations[id] = Registration(clientIdentity: identity, host: host, alias: member.name, transport: transport)
@@ -849,6 +1047,7 @@ extension AnnexTransportRegistry {
             networkStates[id] = state
             setAlternates(member.endpoints, hostID: id)
         }
+        return networkRevision == revision
     }
 
     /// Saves only for a desktop no other operation holds, checked before and after loading,
