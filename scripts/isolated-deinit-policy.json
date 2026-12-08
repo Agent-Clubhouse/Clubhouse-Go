@@ -1,5 +1,35 @@
 {
   "classes": {
+    "CompanionAnimatedImageUIView": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionAnimatedImage.swift",
+      "reason": "UIView owning a UIImageView, decoded GIF frames and an optional CADisplayLink. Stop, window removal, background and dismantle invalidate the link on MainActor. Keep main-thread destruction of the view graph; no ARC-only exemption."
+    },
+    "CompanionAnimatedImageTarget": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionAnimatedImage.swift",
+      "reason": "NSObject display-link target stores only a weak view pointer supplied by its constructor. The view owns and invalidates the link on MainActor; the selector delegates synchronously there. No retained UI owner, closure capture or deinit cleanup.",
+      "surface": {
+        "bases": [
+          "NSObject"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "view": "weak CompanionAnimatedImageUIView ?"
+        },
+        "storageMacros": []
+      }
+    },
+    "CompanionMediaRemovalView": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
+      "reason": "UIView retains the page's CompanionMediaPlayback owner and the exact AVPlayer shown by this mount, plus a Bool removal marker. Both references require MainActor destruction, as does the UIKit superclass. Constructor receives those owners directly with no closures, tasks or callback captures. Dismantle clears only the matching current player on MainActor; synthesized isolated teardown is retained, with no ARC-only exemption."
+    },
+    "CompanionMediaPlayback": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
+      "reason": "Preview page owner of an AVPlayer and its protected temporary media file (#1032). Matching mounted-player dismantle explicitly pauses the player, clears its item and deletes its file on MainActor; isolated deinit retains cleanup as a fallback. Keep isolated teardown."
+    },
     "CompanionStore": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionStore.swift",
