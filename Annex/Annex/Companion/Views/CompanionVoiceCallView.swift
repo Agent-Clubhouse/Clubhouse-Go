@@ -604,27 +604,85 @@ struct CompanionVoiceRoundFace: View {
     }
 }
 
-/// Speaker and audio route. The system picker lists iPhone, Speaker, AirPods and car audio; the face shows
-/// the current route, inverted while it isn't the phone's earpiece.
+/// Dependable Speaker toggle plus visible native system route picker (#1045).
+/// `AVRoutePickerView` does not expose built-in Speaker under `.playAndRecord` + `.voiceChat`, so the
+/// primary round button directly toggles Speaker via `CompanionVoiceController.setSpeaker(_:)` while
+/// showing the active route, and the adjacent native `AVRoutePickerView` stays visible and >= 44 pt
+/// for AirPods, Bluetooth and car audio.
 struct CompanionVoiceRouteControl: View {
     let route: CompanionVoiceRoute
+    var onSetSpeaker: ((Bool) -> Void)? = nil
+    @Environment(\.companionVoiceController) private var voice
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @ScaledMetric(relativeTo: .title2) private var diameter = CompanionVoiceControlStyle.diameter
     @ScaledMetric(relativeTo: .title2) private var iconSize = CompanionVoiceControlStyle.iconSize
+
+    private var isSpeaker: Bool { route == .speaker }
+    private var isExternal: Bool { route == .bluetooth || route == .car || route == .headphones }
+    private var active: Bool { route != .receiver }
+
+    private var faceTitle: String {
+        route == .receiver ? "Speaker" : route.label
+    }
+
+    private var faceIcon: String {
+        isExternal ? CompanionVoiceControlStyle.routeIcon(route) : CompanionVoiceControlStyle.routeIcon(.speaker)
+    }
+
+    private var speakerAccessibilityValue: String {
+        switch route {
+        case .speaker: "On, Speaker"
+        case .receiver: "Off, iPhone"
+        default: route.label
+        }
+    }
+
+    private var speakerAccessibilityHint: String {
+        isSpeaker ? "Returns audio to iPhone or connected audio device." : "Switches call audio to Speaker."
+    }
+
     var body: some View {
+        let layout = verticalSizeClass == .compact
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+            : AnyLayout(VStackLayout(spacing: 6))
+        layout {
+            speakerButton
+            routePickerButton
+        }
+    }
+
+    private var speakerButton: some View {
         let style = CompanionVoiceControlStyle.self
-        let away = route != .receiver
-        CompanionVoiceRoundFace(title: route.label, systemImage: style.routeIcon(route),
-                                fill: away ? style.activeFill : style.neutralFill,
-                                foreground: away ? style.activeForeground : style.neutralForeground,
-                                diameter: diameter, iconSize: iconSize)
-            // The real picker sits on top, nearly transparent, so a tap anywhere opens the system list.
-            .overlay { CompanionVoiceRoutePicker().opacity(0.02) }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Speaker and audio route")
-            .accessibilityValue(route.label)
-            .accessibilityHint("Choose iPhone, Speaker, AirPods or car audio.")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityIdentifier("voice-route")
+        return Button {
+            let next = !isSpeaker
+            if let onSetSpeaker {
+                onSetSpeaker(next)
+            } else {
+                voice?.setSpeaker(next)
+            }
+        } label: {
+            CompanionVoiceRoundFace(
+                title: faceTitle,
+                systemImage: faceIcon,
+                fill: active ? style.activeFill : style.neutralFill,
+                foreground: active ? style.activeForeground : style.neutralForeground,
+                diameter: diameter,
+                iconSize: iconSize
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isExternal ? "Audio route" : "Speaker")
+        .accessibilityValue(speakerAccessibilityValue)
+        .accessibilityHint(speakerAccessibilityHint)
+        .accessibilityAddTraits(isSpeaker ? [.isToggle, .isSelected] : .isToggle)
+        .accessibilityIdentifier("voice-route")
+    }
+
+    private var routePickerButton: some View {
+        CompanionVoiceRoutePicker()
+            .frame(width: 44, height: 44)
+            .background(CompanionVoiceControlStyle.neutralFill, in: .circle)
+            .accessibilityIdentifier("voice-route-picker")
     }
 }
 
@@ -632,6 +690,11 @@ struct CompanionVoiceRoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.prioritizesVideoDevices = false
+        view.tintColor = .label
+        view.activeTintColor = .systemBlue
+        view.accessibilityLabel = "Choose audio device"
+        view.accessibilityHint = "Opens the system audio route picker for iPhone, AirPods, Bluetooth and car audio."
+        view.accessibilityIdentifier = "voice-route-picker"
         return view
     }
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}

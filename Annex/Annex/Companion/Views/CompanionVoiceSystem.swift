@@ -140,87 +140,129 @@ import WebRTC
     }
 }
 
-/// `.playAndRecord` + `.voiceChat` (echo cancellation), Bluetooth HFP for AirPods and cars, A2DP output fallback.
+/// `.playAndRecord` + `.voiceChat` (echo cancellation), Bluetooth HFP for AirPods and cars, CarPlay,
+/// and reliable built-in Speaker override that survives WebRTC audio-unit reconfigures and interruptions.
 @MainActor final class CompanionSystemVoiceAudio: CompanionVoiceAudio {
     nonisolated deinit {}
     var onEvent: (@MainActor (CompanionVoiceAudioEvent) -> Void)?
-    private var observers: [NSObjectProtocol] = []
-    private var speakerOn = false
+    private let backend: any CompanionVoiceAudioSessionBackend
+    private(set) var speakerOn = false
+    private var isActive = false
+    private var isApplyingOverride = false
+    private var lastReportedRoute: CompanionVoiceRoute?
+
+    init(backend: (any CompanionVoiceAudioSessionBackend)? = nil) {
+        // Default is constructed inside MainActor init, not as a default argument (which evaluates nonisolated).
+        let resolved = backend ?? CompanionLiveVoiceAudioBackend()
+        self.backend = resolved
+        resolved.onInterruption = { [weak self] event in self?.handleInterruption(event) }
+        resolved.onRouteChange = { [weak self] reason in self?.handleRouteChange(reason) }
+        resolved.onMediaServicesReset = { [weak self] in self?.handleMediaReset() }
+        resolved.onWebRTCReconfigure = { [weak self] in self?.handleWebRTCReconfigure() }
+    }
 
     var route: CompanionVoiceRoute {
-        guard let output = AVAudioSession.sharedInstance().currentRoute.outputs.first else { return .other }
-        switch output.portType {
-        case .builtInReceiver: return .receiver
-        case .builtInSpeaker: return .speaker
-        case .bluetoothHFP, .bluetoothA2DP, .bluetoothLE: return .bluetooth
-        case .carAudio: return .car
-        case .headphones, .usbAudio, .lineOut: return .headphones
-        default: return .other
-        }
+        backend.currentOutputPort.voiceRoute
     }
 
     func requestMicrophone() async -> Bool {
-        switch AVAudioApplication.shared.recordPermission {
-        case .granted: return true
-        case .denied: return false
-        default: return await AVAudioApplication.requestRecordPermission()
-        }
+        await backend.requestMicrophone()
     }
 
     func activate() throws {
-        let session = AVAudioSession.sharedInstance()
-        let rtc = RTCAudioSession.sharedInstance()
-        rtc.lockForConfiguration()
-        defer { rtc.unlockForConfiguration() }
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .allowBluetoothA2DP])
-        try session.setActive(true)
-        try session.overrideOutputAudioPort(speakerOn ? .speaker : .none)
-        rtc.audioSessionDidActivate(session)
-        rtc.isAudioEnabled = true
-        observe()
+        isApplyingOverride = true
+        defer { isApplyingOverride = false }
+        try backend.activateSession(speakerOverride: speakerOn)
+        isActive = true
+        backend.startObserving()
+        publishRoute(deviceRemoved: false)
     }
 
     func deactivate() {
-        observers.forEach(NotificationCenter.default.removeObserver)
-        observers = []
+        isActive = false
         speakerOn = false
-        let session = AVAudioSession.sharedInstance()
-        let rtc = RTCAudioSession.sharedInstance()
-        rtc.isAudioEnabled = false
-        rtc.audioSessionDidDeactivate(session)
-        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        lastReportedRoute = nil
+        backend.deactivateSession()
     }
 
     func setSpeaker(_ on: Bool) {
         speakerOn = on
-        try? AVAudioSession.sharedInstance().overrideOutputAudioPort(on ? .speaker : .none)
+        guard isActive else { return }
+        applyOverrideSafely(on)
+        publishRoute(deviceRemoved: false)
     }
 
-    private func observe() {
-        guard observers.isEmpty else { return }
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
-            let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-            MainActor.assumeIsolated {
-                switch type {
-                case .began: self?.onEvent?(.interruptionBegan)
-                case .ended: self?.onEvent?(.interruptionEnded(shouldResume: options.contains(.shouldResume)))
-                default: break
-                }
+    private func publishRoute(deviceRemoved: Bool) {
+        let current = route
+        guard deviceRemoved || current != lastReportedRoute else { return }
+        lastReportedRoute = current
+        onEvent?(.routeChanged(current, deviceRemoved: deviceRemoved))
+    }
+
+    private func applyOverrideSafely(_ on: Bool) {
+        guard !isApplyingOverride else { return }
+        isApplyingOverride = true
+        defer { isApplyingOverride = false }
+        try? backend.applySpeakerOverride(on)
+    }
+
+    private func handleInterruption(_ event: CompanionVoiceInterruptionEvent) {
+        switch event {
+        case .began:
+            onEvent?(.interruptionBegan)
+        case .ended(let shouldResume):
+            onEvent?(.interruptionEnded(shouldResume: shouldResume))
+        }
+    }
+
+    private func handleRouteChange(_ reason: CompanionVoiceRouteChangeReason) {
+        let port = backend.currentOutputPort
+        switch reason {
+        case .oldDeviceUnavailable:
+            // External route disconnected: never blast audio onto loudspeaker; reset to receiver and notify.
+            speakerOn = false
+            publishRoute(deviceRemoved: true)
+
+        case .newDeviceAvailable:
+            // Newly connected AirPods / Bluetooth / car / wired headset takes over; drop any stale speaker desire.
+            speakerOn = false
+            publishRoute(deviceRemoved: false)
+
+        case .categoryChange, .routeConfigurationChange:
+            // WebRTC / iOS category reconfigures can wipe overrideOutputAudioPort(.speaker) back to receiver.
+            if isActive, speakerOn, port == .builtInReceiver {
+                applyOverrideSafely(true)
+            } else if port.isExternal {
+                speakerOn = false
             }
-        })
-        observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
-            let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if reason == .oldDeviceUnavailable { self.speakerOn = false }
-                self.onEvent?(.routeChanged(self.route, deviceRemoved: reason == .oldDeviceUnavailable))
+            publishRoute(deviceRemoved: false)
+
+        case .override:
+            // Explicit override (our own setSpeaker or user choosing iPhone/device in AVRoutePickerView).
+            if !isApplyingOverride {
+                speakerOn = (port == .builtInSpeaker)
             }
-        })
-        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.onEvent?(.reset) }
-        })
+            publishRoute(deviceRemoved: false)
+
+        case .other:
+            if port.isExternal { speakerOn = false }
+            publishRoute(deviceRemoved: false)
+        }
+    }
+
+    private func handleWebRTCReconfigure() {
+        guard isActive else { return }
+        let port = backend.currentOutputPort
+        if speakerOn, port == .builtInReceiver {
+            applyOverrideSafely(true)
+        } else if port.isExternal {
+            speakerOn = false
+        }
+        publishRoute(deviceRemoved: false)
+    }
+
+    private func handleMediaReset() {
+        onEvent?(.reset)
     }
 }
 
