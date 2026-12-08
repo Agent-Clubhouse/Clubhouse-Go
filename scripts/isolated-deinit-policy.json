@@ -274,7 +274,7 @@
           "latest": "Task < Void , Never > ?",
           "records": "@ Sendable ( ) -> [ AnnexDiagnosticRecord ]",
           "runs": "[ UUID : Run ]",
-          "sleep": "@ Sendable ( Duration ) async throws -> Void"
+          "sleep": "@ concurrent @ Sendable ( Duration ) async throws -> Void"
         },
         "storageMacros": []
       }
