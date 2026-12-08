@@ -659,11 +659,17 @@ struct CompanionVoiceReturnBar: View {
     var body: some View {
         HStack(spacing: 8) {
             Button(action: show) {
-                Label(voice.phase == .reconnecting ? "\(name) call reconnecting… Return to call"
-                      : voice.attention.isEmpty ? "Call with \(name). Return to call" : "Approval waiting. Return to call",
-                      systemImage: voice.attention.isEmpty ? "waveform" : "hand.raised.fill")
-                    .lineLimit(2)
-                    .frame(minHeight: 44, alignment: .leading)
+                Label {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(voice.phase == .reconnecting ? "\(name) reconnecting…"
+                             : voice.attention.isEmpty ? "Call with \(name)" : "Approval waiting")
+                            .lineLimit(1)
+                        Text("Return to call").fontWeight(.semibold).lineLimit(1)
+                    }
+                } icon: {
+                    Image(systemName: voice.attention.isEmpty ? "waveform" : "hand.raised.fill")
+                }
+                .frame(minHeight: 44, alignment: .leading)
             }
             .accessibilityIdentifier("voice-return")
             Button(role: .destructive) { voice.end() } label: {

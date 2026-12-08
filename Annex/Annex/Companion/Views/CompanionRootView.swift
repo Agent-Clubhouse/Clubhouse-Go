@@ -336,10 +336,10 @@ struct CompanionRootView: View {
         }
         // Inset the real stack, not the outer TabView/Dispatcher overlay. Its navigation and tab
         // bars keep their system positions; pushed content scrolls clear and sheets present above.
-        .safeAreaInset(edge: .bottom, spacing: 8) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if !readOnly, let voiceReturn {
                 CompanionVoiceReturnBar(voice: voiceReturn.voice, name: voiceReturn.name, show: voiceReturn.show)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 8)
             }
         }
     }
