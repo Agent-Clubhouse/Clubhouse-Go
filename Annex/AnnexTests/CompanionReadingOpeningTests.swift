@@ -72,6 +72,18 @@ import UIKit
                                       offset: 0, shownEntries: 300)
             bookmark.hasMounted = true
         }
+        /// The reading scenario ends with a streaming helper reply. Since #959 its parsed snapshot is published by the
+        /// off-main worker after arrival; that layout change below the anchor re-saves the unchanged bookmark. Save-count
+        /// contracts about handoff and idle finish the reply first, so they observe only the saves they specify.
+        func finishStreamingTail(_ index: Int = 0) {
+            let target = agents[index].id
+            store.apply(.upsert(target, .message(.init(id: "reading-helper", role: .assistant,
+                text: "Preview helper streamed update.", subagentID: "preview-helper")), sequence: nil))
+            #expect(!store.conversation(for: target).items.contains {
+                if case .message(let message) = $0 { return message.isStreaming }
+                return false
+            }, "No streaming row may publish a deferred render receipt during the measured opening")
+        }
         func wait(_ condition: () -> Bool) async throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             while !condition(), ContinuousClock.now < deadline {
@@ -428,6 +440,7 @@ import UIKit
         let f = try await Fixture()
         defer { f.close() }
         f.pause(distance: 40)
+        f.finishStreamingTail()
         var samples: [CompanionReadingOpeningProbe.Sample] = []
         CompanionReadingOpeningProbe.record = { samples.append($0) }
         f.mount()
@@ -460,6 +473,29 @@ import UIKit
         #expect(samples.filter { $0.phase == .saved }.count == 1,
                 "Only the original arrival save is allowed; the marker handoff adds none")
         #expect(viewport.restoration?.attempts == 0)
+    }
+
+    /// #959: a streaming tail's parsed snapshot may land after arrival and re-save, but never moves the bookmark.
+    @Test func streamingTailReceiptAfterArrivalKeepsTheSavedBookmark() async throws {
+        let f = try await Fixture()
+        defer { f.close(); CompanionConversationBuildProbe.recordRenderReceipt = nil }
+        f.pause(distance: 40)
+        let target = f.agents[0].id
+        let bookmark = f.store.readingBookmark(for: target)
+        var saved: [CompanionReadingPosition] = []
+        CompanionReadingOpeningProbe.record = { if $0.target == target && $0.phase == .saved { saved.append(bookmark.position) } }
+        var receipts = 0
+        CompanionConversationBuildProbe.recordRenderReceipt = { if $0 == target && $1["message:reading-helper"] != nil { receipts += 1 } }
+        f.mount()
+        try await f.wait { bookmark.viewport.restoration?.outcome == .arrived && receipts > 0 }
+        try await f.settle()
+        let arrival = try #require(saved.first)
+        #expect(arrival.entryID == "message:reading-90" && !arrival.followsLatest)
+        for position in saved.dropFirst() {
+            #expect(position.entryID == arrival.entryID && position.followsLatest == arrival.followsLatest)
+            #expect(abs(position.distanceFromEntry - arrival.distanceFromEntry) <= 0.5)
+            #expect(abs(position.offset - arrival.offset) <= 0.5)
+        }
     }
 
     /// #569 can still trim on an open reload; bookmark-first remounts themselves must retain their boundary.
@@ -571,6 +607,7 @@ import UIKit
         let f = try await Fixture()
         defer { f.close() }
         f.pause(distance: 40)
+        f.finishStreamingTail()
         var samples: [CompanionReadingOpeningProbe.Sample] = []
         CompanionReadingOpeningProbe.record = { samples.append($0) }
         var drivePhase: ((ScrollPhase) -> Void)?
