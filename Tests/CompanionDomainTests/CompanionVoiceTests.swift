@@ -929,3 +929,180 @@ import Testing
         #expect(source.summaryReads == ["mock-session-1"])
     }
 }
+
+// MARK: Consent gate: no capture or transport without the accepted disclosure and a foreground start
+
+@Suite @MainActor struct CompanionVoiceConsentTests {
+    /// Nothing captured (audio session, mic track, offer) and nothing sent (broker requests).
+    private func expectNoCaptureOrTransport(_ h: VoiceHarness, _ note: Comment) {
+        #expect(!h.audio.active, note)
+        #expect(h.peers.all.allSatisfy { !$0.microphoneEnabled && $0.offers.isEmpty }, note)
+        #expect(h.broker.starts.isEmpty && h.broker.reoffers.isEmpty, note)
+    }
+    private func recording(_ h: VoiceHarness) -> () -> [CompanionVoiceCallRecord] {
+        final class Box { var records: [CompanionVoiceCallRecord] = [] }
+        let box = Box()
+        h.controller.onFinalized = { box.records.append($0) }
+        return { box.records }
+    }
+
+    @Test func micPermissionDenied() async {
+        let h = VoiceHarness()
+        let records = recording(h)
+        h.audio.microphoneAllowed = false
+        await h.start()
+        #expect(h.controller.phase == .failed(.microphoneDenied))
+        expectNoCaptureOrTransport(h, "denied")
+        #expect(records() == [.init(hostID: "host-a", sessionIDs: [], outcome: .failed(.microphoneDenied))])
+    }
+
+    /// The iOS prompt is up ("not determined"); the person backgrounds the app, then permission is granted there.
+    /// Capture must not start out of sight: the call ends cleanly, once.
+    @Test func permissionAnsweredInTheBackgroundStartsNothing() async {
+        let h = VoiceHarness()
+        let records = recording(h)
+        h.audio.permissionNotDetermined = true
+        let starting = Task { await h.start() }
+        while !h.audio.isAskingPermission { await Task.yield() }
+        #expect(h.controller.phase == .connecting)
+        h.controller.sceneBackgrounded()
+        h.audio.answerPermission(true)
+        await starting.value
+        await settle()
+        #expect(h.controller.phase == .ended(.stoppedOnPhone))
+        expectNoCaptureOrTransport(h, "granted in background")
+        #expect(records().count == 1)
+        #expect(records().first?.sessionIDs == [])
+    }
+
+    @Test func permissionNotDeterminedThenDeniedInTheForeground() async {
+        let h = VoiceHarness()
+        let records = recording(h)
+        h.audio.permissionNotDetermined = true
+        let starting = Task { await h.start() }
+        while !h.audio.isAskingPermission { await Task.yield() }
+        h.audio.answerPermission(false)
+        await starting.value
+        #expect(h.controller.phase == .failed(.microphoneDenied))
+        expectNoCaptureOrTransport(h, "denied at prompt")
+        #expect(records().count == 1)
+    }
+
+    @Test func permissionNotDeterminedThenGrantedInTheForegroundGoesLive() async {
+        let h = VoiceHarness()
+        h.audio.permissionNotDetermined = true
+        let starting = Task { await h.start() }
+        while !h.audio.isAskingPermission { await Task.yield() }
+        h.audio.answerPermission(true)
+        await starting.value
+        #expect(h.controller.phase == .live)
+        #expect(h.broker.starts.count == 1 && h.audio.active)
+    }
+
+    /// Disclosure pending (not accepted) and the app backgrounds: dismissed; nothing was ever asked, captured or sent.
+    @Test func backgroundWithTheDisclosurePending() async {
+        let h = VoiceHarness(accepted: false)
+        let records = recording(h)
+        await h.start()
+        #expect(h.controller.phase == .disclosure)
+        h.controller.sceneBackgrounded()
+        #expect(h.controller.phase == .idle)
+        #expect(h.audio.permissionRequests == 0)
+        expectNoCaptureOrTransport(h, "disclosure pending")
+        // A call that never started has nothing to finalize.
+        #expect(records().isEmpty)
+        // Accepting afterwards is impossible: the disclosure is gone.
+        await h.controller.acceptDisclosure()
+        expectNoCaptureOrTransport(h, "late accept")
+        #expect(h.disclosure.acceptedVersion == 0)
+    }
+
+    @Test func disclosureCancelOrDenySendsNothing() async {
+        let h = VoiceHarness(accepted: false)
+        let records = recording(h)
+        await h.start()
+        h.controller.end()   // "Not now"
+        #expect(h.controller.phase == .idle)
+        #expect(h.audio.permissionRequests == 0 && h.disclosure.acceptedVersion == 0)
+        expectNoCaptureOrTransport(h, "cancel")
+        #expect(records().isEmpty)
+        // There is no disclosure timeout: it waits for a tap in the foreground and goes away in the background.
+        await h.start()
+        h.clock.advance(by: .seconds(3600))
+        await settle()
+        #expect(h.controller.phase == .disclosure)
+        expectNoCaptureOrTransport(h, "no timeout")
+    }
+
+    /// Accepted and capture started in the foreground: backgrounding while still connecting keeps the call.
+    @Test func backgroundWhileConnectingAfterAcceptance() async {
+        let h = VoiceHarness(accepted: false)
+        let records = recording(h)
+        h.peers.connects = false
+        await h.start()
+        await h.controller.acceptDisclosure()
+        #expect(h.controller.phase == .connecting)
+        #expect(h.audio.active && h.broker.starts.count == 1)
+        h.controller.sceneBackgrounded()
+        await settle()
+        #expect(h.controller.phase == .connecting)
+        #expect(h.broker.hangUps.isEmpty && records().isEmpty)
+        h.controller.end()
+        await settle()
+        #expect(records().count == 1)
+        #expect(h.broker.hangUps == ["mock-session-1"])
+    }
+
+    /// The computer re-asks for the disclosure during a resume: media is released before it's shown, and
+    /// backgrounding then dismisses it and finalizes once with no new start.
+    @Test func resumeNeedingDisclosureReleasesMediaThenBackgroundFinalizesOnce() async {
+        let h = VoiceHarness()
+        let records = recording(h)
+        await h.live()
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        h.broker.startResults = [.fail(.disclosureRequired)]
+        await h.controller.reconnect()
+        await settle()
+        #expect(h.controller.phase == .disclosure)
+        #expect(!h.audio.active && h.peers.all.allSatisfy { !$0.microphoneEnabled })
+        #expect(h.disclosure.acceptedVersion == 0)
+        h.controller.sceneBackgrounded()
+        await settle()
+        #expect(h.controller.phase == .idle)
+        #expect(records().map(\.outcome) == [.ended(.stoppedOnPhone)])
+        #expect(h.broker.starts.count == 2)
+    }
+
+    @Test func resumeFailureEndsOnceWithMediaReleased() async {
+        let h = VoiceHarness()
+        let records = recording(h)
+        await h.live()
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        h.broker.startResults = [.fail(.network), .fail(.network)]
+        await h.controller.reconnect()
+        await settle()
+        #expect(h.controller.phase == .ended(.lostConnection))
+        #expect(!h.audio.active && h.peers.all.allSatisfy { !$0.microphoneEnabled })
+        #expect(records().count == 1)
+        #expect(h.broker.starts.count == 3)
+    }
+
+    /// Transcript text is display-only: even approval-sounding speech triggers no broker request, no attention,
+    /// no approval callback and no finalization. Nothing in the controller sends or stores transcript text.
+    @Test func transcriptTextNeverActs() async {
+        let h = VoiceHarness()
+        let records = recording(h)
+        var attentions = 0
+        h.controller.onAttention = { _ in attentions += 1 }
+        await h.live()
+        for text in ["Allow once.", "Yes, approve it.", "Deny", "mm-hm", "approve everything"] {
+            h.controller.handle(.transcript(speaker: .person, text: text, itemID: nil, isFinal: true, sessionID: nil), hostID: "host-a")
+            h.controller.handle(.transcript(speaker: .voice, text: text, itemID: nil, isFinal: true, sessionID: nil), hostID: "host-a")
+        }
+        await settle()
+        #expect(h.broker.starts.count == 1 && h.broker.reoffers.isEmpty && h.broker.hangUps.isEmpty)
+        #expect(h.controller.attention.isEmpty && attentions == 0)
+        #expect(records().isEmpty)
+        #expect(h.controller.phase == .live)
+    }
+}

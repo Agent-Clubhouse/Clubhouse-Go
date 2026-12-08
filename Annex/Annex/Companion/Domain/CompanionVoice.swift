@@ -283,6 +283,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private var reofferUnsupported = false
     /// Session ids this call has used, and whether its one finalization has run. A new call resets both.
     private var callSessionIDs: [String] = []
+    /// The app is in the background: no new capture may start (see `sceneBackgrounded`).
+    private(set) var inBackground = false
     private var finalized = true
 
     init(broker: any CompanionVoiceBroker, makePeer: @escaping @MainActor () -> any CompanionVoicePeer,
@@ -381,12 +383,18 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     func settingDisabled() { stopOnPhone() }
     /// A computer was forgotten or its session pairing ended.
     func hostRemoved(_ id: String) { if hostID == id { stopOnPhone() } }
-    /// The app went to the background. A call the person started keeps running, connecting included: its audio
-    /// session is active, so iOS shows the mic indicator and keeps the app running (background audio). Only a
-    /// pending disclosure goes away, since no call has started and nothing may capture out of sight.
+    /// The app went to the background.
+    /// - Disclosure showing (not accepted): it is dismissed. Nothing has been requested, captured or sent; a
+    ///   disclosure the computer re-asked for mid-call has already released the mic and peer (`fail`).
+    /// - Connecting, still waiting for the iOS mic permission answer: capture hasn't started, and it won't start out
+    ///   of sight. `connect` ends the call cleanly when the answer arrives in the background.
+    /// - Connecting with capture already started in the foreground, live or reconnecting: the call continues under
+    ///   background audio with the system mic indicator. The person already accepted the disclosure and started it.
     func sceneBackgrounded() {
+        inBackground = true
         if phase == .disclosure { dismiss() }
     }
+    func sceneForegrounded() { inBackground = false }
     /// The app is terminating: best-effort hang-up, then release everything.
     func terminate() { stopOnPhone() }
 
@@ -436,6 +444,9 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             finish(.failed(.microphoneDenied)); return
         }
         guard current == attempt, phase == .connecting else { return }
+        // Consent gate: capture and SDP transport start only after the disclosure was accepted (start/acceptDisclosure)
+        // and only in the foreground. A permission answer that arrives in the background ends the call instead.
+        guard disclosure.acceptedVersion >= Self.disclosureVersion, !inBackground else { finish(.ended(.stoppedOnPhone)); return }
         do { try audio.activate() } catch { finish(.failed(.audioUnavailable)); return }
         route = audio.route
         let peer = newPeer()

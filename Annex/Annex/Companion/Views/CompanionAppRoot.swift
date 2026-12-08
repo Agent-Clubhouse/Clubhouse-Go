@@ -184,6 +184,7 @@ import ClubhouseTransport
     }
     func enterForeground() {
         isInBackground = false
+        voice.sceneForegrounded()
         backgroundDeferredForVoice = false
         lifecycle.update(.active)
     }

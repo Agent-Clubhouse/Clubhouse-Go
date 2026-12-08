@@ -81,7 +81,21 @@ import ClubhouseTransport
     var activationFails = false
     private(set) var active = false
     private(set) var permissionRequests = 0
-    func requestMicrophone() async -> Bool { permissionRequests += 1; return microphoneAllowed }
+    /// "Not determined": the iOS prompt stays up until `answerPermission` is called.
+    var permissionNotDetermined = false
+    private var pendingPermission: CheckedContinuation<Bool, Never>?
+    var isAskingPermission: Bool { pendingPermission != nil }
+    func requestMicrophone() async -> Bool {
+        permissionRequests += 1
+        guard permissionNotDetermined else { return microphoneAllowed }
+        return await withCheckedContinuation { pendingPermission = $0 }
+    }
+    func answerPermission(_ allowed: Bool) {
+        permissionNotDetermined = false
+        microphoneAllowed = allowed
+        let pending = pendingPermission; pendingPermission = nil
+        pending?.resume(returning: allowed)
+    }
     func activate() throws {
         if activationFails { throw CompanionVoiceFailure.audioUnavailable }
         active = true
