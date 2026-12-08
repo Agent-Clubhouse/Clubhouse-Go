@@ -9,16 +9,19 @@ import ClubhouseTransport
     nonisolated deinit {
         // Keep owned subtrees alive until a real main-actor task, avoiding the iOS 26.0
         // isolated-deinit task-local runtime bug during UIKit's deferred root destruction.
-        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle] in
+        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle, voice, terminationCleanup] in
+            terminationCleanup?()
+            voice.shutdown()
             feedbackPresenter.stop()
             store.shutdown()
             appTelemetry?.stop()
             await lifecycle.settle()
             await service.shutdown()
-            withExtendedLifetime((feedback, appTelemetry, feedbackPresenter, store, lifecycle)) {}
+            withExtendedLifetime((feedback, appTelemetry, feedbackPresenter, store, lifecycle, voice)) {}
         }
     }
 
+    private let terminationNotifications: NotificationCenter
     let telemetryExporter: AnnexOTLPExporter
     /// Owns the exporter's sessions, including the one bounded best-effort flush on entering the background.
     let telemetryPump: CompanionTelemetryPump
@@ -31,6 +34,16 @@ import ClubhouseTransport
     let registry: AnnexTransportRegistry
     let lifecycle: CompanionLifecycle
     let preferences: CompanionPreferences
+    /// Voice prototype (#1024). Idle unless the person starts a call from the Dispatcher composer.
+    let voice: CompanionVoiceController
+    var voiceTarget: CompanionTarget?
+    var voiceMinimized = false
+    /// The scene is in the background but a live call keeps the paired connection up for its events.
+    private var backgroundDeferredForVoice = false
+    private var isInBackground = false
+    // Assigned once by guarded MainActor start; the strong method call prevents final release
+    // during the write. The deinit only copies it into the MainActor cleanup task.
+    nonisolated(unsafe) private var terminationCleanup: (@MainActor @Sendable () -> Void)?
     var pairingInvitation: CompanionPairingInvitation?
     func receiveInvitation(_ link: CompanionPairingLink, origin: CompanionPairingInvitation.Origin) {
         pairingInvitation?.cancel()
@@ -72,7 +85,8 @@ import ClubhouseTransport
     private var nextRediscovery: [String: Date] = [:]
     private var syncingNetworkRegistrations = false
 
-    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true) {
+    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, terminationNotifications: NotificationCenter = .default) {
+        self.terminationNotifications = terminationNotifications
         let telemetryExporter = AnnexOTLPExporter()
         self.telemetryExporter = telemetryExporter
         self.telemetryPump = CompanionTelemetryPump(exporter: telemetryExporter, backgroundTasks: CompanionUIKitBackgroundTasks())
@@ -96,6 +110,17 @@ import ClubhouseTransport
         #endif
         let service = CompanionLiveService(appearanceCache: self.preferences.appearanceCache)
         self.service = service
+        #if DEBUG
+        if let voice {
+            self.voice = voice
+        } else if CompanionVoiceMockScenario.isRequested {
+            self.voice = CompanionVoiceMockScenario.makeController()
+        } else {
+            self.voice = Self.makeLiveVoice(service: service)
+        }
+        #else
+        self.voice = Self.makeLiveVoice(service: service)
+        #endif
         self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
             if active { await service.resume() }
             else { await service.suspend() }
@@ -115,9 +140,72 @@ import ClubhouseTransport
         CompanionSceneTestSupport.didCreateRuntime?(self)
         #endif
     }
+    private static func makeLiveVoice(service: CompanionLiveService) -> CompanionVoiceController {
+        CompanionVoiceController(
+            broker: CompanionLiveVoiceBroker(binding: { [weak service] hostID in service?.voiceBinding(hostID: hostID) }) { [weak service] binding, route, body in
+                guard let service else { throw AnnexTransportError.disconnected }
+                return try await service.voice(binding: binding, route: route, body: body)
+            },
+            makePeer: { CompanionWebRTCVoicePeer() }, audio: CompanionSystemVoiceAudio(),
+            pathMonitor: CompanionSystemVoicePath(), disclosure: CompanionVoiceDefaultsDisclosure())
+    }
+
+    /// Mic tap: notification permission is only useful during a call, so it's asked for here, not at launch.
+    func voiceWillStart() {
+        #if DEBUG
+        if CompanionVoiceMockScenario.isRequested { return }
+        #endif
+        CompanionVoiceNotifications.prepare()
+    }
+
+    private func wireVoice() {
+        service.onVoiceEvent = { [weak self] hostID, event in self?.voice.handle(event, hostID: hostID) }
+        // Every registration path (pairing, restore, membership sync, relocation) goes through service.register,
+        // which calls this before installing a transport that does not continue the current pairing.
+        service.onVoicePairingReplaced = { [weak self] hostID in self?.voice.pairingReplaced(hostID) }
+        voice.onAttention = { [weak self] item in
+            guard let self, self.isInBackground else { return }
+            let host = self.store.hosts.first { $0.id == item.hostID }
+            let name = host?.allAgents.first { $0.id.agentID == item.agentID }?.displayName ?? "An agent"
+            CompanionVoiceNotifications.approvalNeeded(agentName: name, hostName: host?.name ?? "your computer",
+                                                       hostID: item.hostID, agentID: item.agentID)
+        }
+        voice.onReleased = { [weak self] in
+            // The call kept the connection up in the background; now let the normal suspension run.
+            guard let self, self.backgroundDeferredForVoice else { return }
+            self.backgroundDeferredForVoice = false
+            self.lifecycle.update(.background)
+        }
+        CompanionVoiceNotifications.onOpen = { [weak self] in
+            // A tapped approval notification opens straight to the call screen and its card.
+            guard let self, self.voice.isPresented else { return }
+            self.voiceMinimized = false
+        }
+        let terminationObserver = terminationNotifications.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.voice.shutdown() }
+        }
+        let notifications = terminationNotifications
+        terminationCleanup = { notifications.removeObserver(terminationObserver) }
+    }
+
+    /// Background: a call the person started keeps running with the paired connection up; never a hang-up.
+    func enterBackground() {
+        isInBackground = true
+        voice.sceneBackgrounded()
+        if voice.keepsConnectionInBackground { backgroundDeferredForVoice = true }
+        else { lifecycle.update(.background) }
+    }
+    func enterForeground() {
+        isInBackground = false
+        voice.sceneForegrounded()
+        backgroundDeferredForVoice = false
+        lifecycle.update(.active)
+    }
+
     func start() async {
         guard !started else { return }
         started = true; isRestoring = true
+        wireVoice()
         #if DEBUG
         launchKeychainDiagnostic = .probe()
         #endif
@@ -144,6 +232,8 @@ import ClubhouseTransport
         }
         service.prepareResume = { [weak self] in await self?.switchToAnsweringRoutes() ?? [] }
         defer { isRestoring = false }
+        // Captured before the registry is read: a re-pair during the restore makes these registrations stale.
+        let restoreSnapshot = service.pairingSnapshot()
         do {
             #if DEBUG
             let restored: [AnnexTransportRegistry.Registration]
@@ -156,7 +246,9 @@ import ClubhouseTransport
             #if DEBUG
             launchKeychainDiagnostic?.restored()
             #endif
-            for registration in restored { await service.register(await answeringRoute(for: registration)) }
+            for registration in restored {
+                await service.register(await answeringRoute(for: registration), observedBefore: restoreSnapshot)
+            }
         } catch {
             #if DEBUG
             launchKeychainDiagnostic?.failed(error)
@@ -171,12 +263,16 @@ import ClubhouseTransport
         // Re-read after every pass: another membership callback or re-pair may
         // replace a registration while service.register is suspended.
         while true {
+            // Captured before the registry is read: a re-pair while this pass suspends makes its reads stale.
+            let snapshot = service.pairingSnapshot()
             let registrations = await registry.all()
             let current = Set(registrations.map { $0.host.hostID })
             let removed = service.registeredHostIDs.subtracting(current)
-            let changed = registrations.filter { !service.hasRegistration($0) }
+            // A host being paired is installed by its pairing (or by the re-sync when that pairing ends).
+            let changed = registrations.filter { !service.hasRegistration($0) && !service.isPairing(hostID: $0.host.hostID) }
             guard !removed.isEmpty || !changed.isEmpty else { return }
             for id in removed {
+                voice.hostRemoved(id)
                 service.remove(hostID: id)
                 restoredHostIDs?.remove(id)
                 sessionHosts.remove(id)
@@ -186,7 +282,7 @@ import ClubhouseTransport
                 restoredHostIDs?.insert(registration.host.hostID)
                 // Rebinding the sender cancels its old event/refresh task. The
                 // replacement must connect outside that cancelled caller task.
-                await Task { [service] in await service.register(registration) }.value
+                await Task { [service] in await service.register(registration, observedBefore: snapshot) }.value
             }
         }
     }
@@ -225,8 +321,21 @@ import ClubhouseTransport
         try await pair(host: host, pin: pin, names: CompanionPairingNames(deviceName: preferences.pairingAlias, desktopName: name), remember: remember)
     }
     private func pair(host: TrustedAnnexHost, pin: String, names: CompanionPairingNames, routes: [AnnexEndpoint] = [], remember: Bool, confirmation: AnnexPairingConfirmation? = nil, invitationID: UUID? = nil) async throws {
+        // The registry may store the new credential before this registration reaches the service, and an
+        // installed transport reads its credential at send time. So the host's installed transport is retired
+        // for the whole pairing, and on every exit (including cancellation or a throw after the registry
+        // committed) the service is re-synchronised from the registry unless the committed registration is the
+        // one installed. That re-sync runs outside this (possibly cancelled) task.
+        service.beginPairing(hostID: host.hostID)
+        var committed: AnnexTransportRegistry.Registration?
+        defer {
+            if service.finishPairing(hostID: host.hostID, committed: committed) {
+                Task { [weak self] in await self?.syncNetworkRegistrations() }
+            }
+        }
         var registration = try await registry.pair(host: host, pin: pin, alias: names.alias, label: names.desktopLabel, routes: routes,
                                                    persistence: remember ? .persistent : .sessionOnly, confirmation: confirmation)
+        if confirmation == nil { committed = registration }
         try confirmation?.check(host)
         try Task.checkCancellation()
         if let confirmation {
@@ -234,6 +343,7 @@ import ClubhouseTransport
             try confirmation.complete(host)
             pairingInvitation = nil
             registration = try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: confirmation)
+            committed = registration
         }
         store.invalidateFileStatsForPairing(hostID: host.hostID, inProgress: true)
         defer { store.invalidateFileStatsForPairing(hostID: host.hostID) }
@@ -246,7 +356,7 @@ import ClubhouseTransport
         // Start with this verified host only; cached identities remain untrusted.
         if restoredHostIDs == nil { restoredHostIDs = [] }
         restoredHostIDs?.insert(host.hostID)
-        await service.register(registration)
+        await service.register(registration, duringPairing: true)
     }
     /// Uses only the currently presented, app-owned invitation decision.
     func pair(invitationID: UUID, remember: Bool) async throws {
@@ -314,6 +424,7 @@ import ClubhouseTransport
         }
     }
     func forget(hostID: String) async throws {
+        voice.hostRemoved(hostID)
         try await registry.remove(hostID: hostID)
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
@@ -321,6 +432,7 @@ import ClubhouseTransport
         if store.selection?.hostID == hostID { store.selection = nil }
     }
     func endSession(hostID: String) async throws {
+        voice.hostRemoved(hostID)
         try await registry.revokeSessionAndRemove(hostID: hostID)
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
@@ -337,6 +449,7 @@ struct CompanionAppRoot: View {
     @State private var diagnostics = AnnexDiagnosticSettings.shared
     @AppStorage(CompanionFeedback.shakePreferenceKey) private var shakeFeedbackEnabled = true
     @AppStorage(CompanionFeedback.shakeScreenshotPreferenceKey) private var shakeAttachesScreenshot = true
+    @AppStorage(CompanionVoiceSetting.key) private var voiceEnabled = false
     /// Set once someone moves past the welcome screen; deleting the app shows it again.
     @AppStorage("companion.welcomeDone") private var welcomeDone = false
     @State private var showDemo = false
@@ -347,6 +460,14 @@ struct CompanionAppRoot: View {
         .init(phase: scenePhase == .active ? .active : scenePhase == .background ? .background : .inactive,
               consent: .init(destination: diagnostics.destination, enabled: diagnostics.remoteEnabled && diagnostics.mode != .off,
                              revision: diagnostics.revision))
+    }
+
+    private static var voiceMockEnabled: Bool {
+        #if DEBUG
+        CompanionVoiceMockScenario.isRequested
+        #else
+        false
+        #endif
     }
 
     init(runtimeLifetime: CompanionStateLifetime<CompanionRuntime>) {
@@ -367,6 +488,10 @@ struct CompanionAppRoot: View {
                                 && settingsCapture == nil && !showPairing && !showDemo && !externalLaunchDismissal,
                               externalLaunchRestoreFailed: runtime.externalLaunchRestorationFailed)
                 .environment(\.companionDispatcherLaunchDiagnostics, runtime.externalLaunchDiagnosticJSON)
+                .modifier(CompanionVoiceHost(voice: runtime.voice, store: runtime.store, enabled: voiceEnabled || Self.voiceMockEnabled,
+                                             target: Binding(get: { runtime.voiceTarget }, set: { runtime.voiceTarget = $0 }),
+                                             minimized: Binding(get: { runtime.voiceMinimized }, set: { runtime.voiceMinimized = $0 }),
+                                             willStart: runtime.voiceWillStart))
                 .companionFeedbackEntryPoints(runtime.feedbackPresenter)
             if showsWelcome && !welcomeDone && runtime.store.hosts.isEmpty && !runtime.isRestoring {
                 CompanionWelcomeView(onPair: { welcomeDone = true; showPairing = true }, onDemo: { showDemo = true })
@@ -462,13 +587,13 @@ struct CompanionAppRoot: View {
                     #if DEBUG
                     AnnexTelemetry.shared.record(.foreground, event: .scenePhaseObserved)
                     #endif
-                    runtime.lifecycle.update(.active)
+                    runtime.enterForeground()
                 case .background:
                     runtime.store.flushDrafts()
                     #if DEBUG
                     AnnexTelemetry.shared.record(.background, event: .scenePhaseObserved)
                     #endif
-                    runtime.lifecycle.update(.background)
+                    runtime.enterBackground()
                 default: runtime.lifecycle.update(.inactive)
                 }
             }
@@ -515,6 +640,7 @@ struct CompanionSettingsSheet: View {
                     feedback: runtime.feedback, initialCapture: initialCapture, exporter: runtime.telemetryExporter,
                     sessionHosts: runtime.sessionHosts, removingHostID: removingHostID, operationError: error, pair: pair,
                     forget: { hostToForget = $0 }, endSession: { hostToEnd = $0 })
+                    .environment(\.companionVoiceController, runtime.voice)
                 if let error { Section { Text(error).foregroundStyle(.red) } }
                 CompanionBuildInfoSection()
             }

@@ -57,6 +57,14 @@
 	<!-- The image preview's Share button offers "Save Image"; iOS requires this string for it. -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Clubhouse Go saves images you choose to share from your agents' conversations to your photo library.</string>
+	<!-- Voice prototype (#1024): asked only on the first mic tap, with the setting on. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Clubhouse Go uses the microphone only during a voice call you start with your Dispatcher.</string>
+	<!-- Keeps a voice call you started running while the screen is locked. Nothing else plays or records in the background. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_clubhouse-annex._tcp</string>

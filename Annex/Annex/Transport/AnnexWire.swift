@@ -138,6 +138,37 @@ nonisolated public enum AnnexReadRoute: Sendable {
     case gitDiff(projectID: String, filePath: String, staged: Bool)
 }
 
+/// The voice prototype's broker routes on the paired computer. Only SDP travels here; the provider key stays
+/// on the computer and audio goes from the phone straight to the voice service. Bodies are opaque to the
+/// transport (the Companion voice wire adapter owns their shape) and are never logged or traced.
+nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
+    /// `POST /api/v1/mobile/voice/session`
+    case start
+    /// `PUT /api/v1/mobile/voice/session/{id}/offer`, an ICE-restart re-offer.
+    case reoffer(sessionID: String)
+    /// `DELETE /api/v1/mobile/voice/session/{id}`
+    case hangUp(sessionID: String)
+
+    public static let maximumBodyBytes = 64 * 1024
+    public static let maximumResponseBytes = 128 * 1024
+
+    var method: String {
+        switch self { case .start: "POST"; case .reoffer: "PUT"; case .hangUp: "DELETE" }
+    }
+    var path: [String]? {
+        let base = ["api", "v1", "mobile", "voice", "session"]
+        switch self {
+        case .start: return base
+        case .reoffer(let id): return Self.validSessionID(id) ? base + [id, "offer"] : nil
+        case .hangUp(let id): return Self.validSessionID(id) ? base + [id] : nil
+        }
+    }
+    static func validSessionID(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 256 && id.unicodeScalars.allSatisfy { $0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0) || "-_.:".unicodeScalars.contains($0)) }
+            && id != "." && id != ".."
+    }
+}
+
 /// A gateway can implement this interface later without weakening direct-host trust.
 nonisolated public protocol AnnexTransporting: Sendable {
     func events() async -> AsyncThrowingStream<AnnexTransportEvent, Error>
@@ -165,6 +196,8 @@ nonisolated public protocol AnnexTransporting: Sendable {
     /// answer isn't known (not connected, or capabilities not read yet), which is not "no".
     func desktopClientInfo() async -> AnnexPeerClientInfo?
     func supportsShellReattach() async -> Bool?
+    /// One voice broker request with an opaque JSON body. Returns the raw response, including 4xx, for the caller to map.
+    func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse
 }
 
 nonisolated public extension AnnexTransporting {
@@ -186,6 +219,7 @@ nonisolated public extension AnnexTransporting {
     func terminalEvents() async -> AsyncStream<AnnexTerminalEvent> { AsyncStream { $0.finish() } }
     func sendTerminal(_ frame: AnnexTerminalFrame) async throws { throw AnnexTransportError.unsupportedCapability("terminal") }
     func supportsShellReattach() async -> Bool? { false }
+    func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("voice") }
 }
 
 nonisolated extension AnnexReadRoute {

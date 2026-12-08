@@ -63,6 +63,7 @@ struct CompanionConversationComposer: View {
     @Environment(\.companionPermissionMenuKeyboardVisible) private var permissionMenuKeyboardVisible
     @Environment(\.companionDispatcherFocus) private var externalDispatcherFocus
     @Environment(\.companionPalette) private var palette
+    @Environment(\.companionVoiceStart) private var voiceStart
     /// A generous estimate of the composer's line height, so one line can be centred in the send row at every text size.
     @ScaledMetric(relativeTo: .body) private var composerLineHeight: CGFloat = 24
 
@@ -171,6 +172,11 @@ struct CompanionConversationComposer: View {
                     }
                     chatControls.frame(height: actionRowHeight)
                     Spacer(minLength: 0)
+                    if let voiceStart, store.isDispatcher(target) {
+                        // Voice prototype (#1024): only on the Dispatcher, only with the setting on.
+                        CompanionVoiceMicButton(target: target, name: agent.displayName, action: voiceStart)
+                            .frame(height: actionRowHeight)
+                    }
                     HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 0 : 6) {
                         if agent.status == .working {
                             // Interrupt remains a separate confirmed action beside Send, never a replacement for it.

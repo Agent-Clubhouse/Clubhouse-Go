@@ -129,15 +129,21 @@ private actor NetworkRuntimeIO: AnnexIO {
     let desktop: AnnexClientIdentity
     let hostID: String
     let showsDispatcher: Bool
+    /// Each pairing gets its own fixture bearer ("fixture-1", "fixture-2", ...) so tests can tell pairings apart.
+    let distinctPairingTokens: Bool
     var view: AnnexNetworkSnapshot
     private(set) var identityReads = 0
     private(set) var pairRequests = 0
+    /// Voice broker requests with the bearer they carried (fixture tokens only).
+    struct VoiceRequest: Equatable, Sendable { let method: String; let path: String; let authorization: String? }
+    private(set) var voiceRequests: [VoiceRequest] = []
     private var socket: NetworkRuntimeSocket?
-    init(desktop: AnnexClientIdentity, view: AnnexNetworkSnapshot, showsDispatcher: Bool = false) throws {
+    init(desktop: AnnexClientIdentity, view: AnnexNetworkSnapshot, showsDispatcher: Bool = false, distinctPairingTokens: Bool = false) throws {
         self.desktop = desktop
         self.hostID = try desktop.fingerprint
         self.view = view
         self.showsDispatcher = showsDispatcher
+        self.distinctPairingTokens = distinctPairingTokens
     }
     private func localized(_ view: AnnexNetworkSnapshot) -> AnnexNetworkSnapshot {
         let members = view.members.map { member in
@@ -153,9 +159,17 @@ private actor NetworkRuntimeIO: AnnexIO {
     func perform(_ request: URLRequest) throws -> AnnexHTTPResponse {
         let path = request.url?.path ?? ""
         let value: AnnexJSON
+        if path.hasPrefix("/api/v1/mobile/voice/") {
+            voiceRequests.append(.init(method: request.httpMethod ?? "", path: path, authorization: request.value(forHTTPHeaderField: "Authorization")))
+            switch request.httpMethod {
+            case "POST": return .init(status: 200, data: Data(#"{"sessionId":"native-s\#(voiceRequests.count)","answerSdp":"v=0 answer"}"#.utf8))
+            case "PUT": return .init(status: 200, data: Data(#"{"answerSdp":"v=0 reanswer"}"#.utf8))
+            default: return .init(status: 204, data: Data())
+            }
+        }
         if path == "/pair" {
             pairRequests += 1
-            value = .object(["token": .string("fixture-only"), "publicKey": .string(desktop.pairingIdentity.publicKeyBase64), "fingerprint": .string(try desktop.fingerprint),
+            value = .object(["token": .string(distinctPairingTokens ? "fixture-\(pairRequests)" : "fixture-only"), "publicKey": .string(desktop.pairingIdentity.publicKeyBase64), "fingerprint": .string(try desktop.fingerprint),
                 "alias": .string("Studio"), "tlsCertificateFingerprint": .string(desktop.certificateFingerprint), "mobileProtocolVersion": .integer(1),
                 "pairingMode": .string("persistent"), "network": .integer(1),
                 "pairing": .object(["id": .string("phone"), "joinedAt": .string("2026-11-08T10:00:00.000Z")]),
@@ -585,5 +599,364 @@ extension CompanionNetworkTests {
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         _ = try XCTUnwrap(condition() ? true : nil, "The actual runtime and mounted root must advance the recovery handoff")
+    }
+}
+
+/// The real runtime's registration paths end a voice call only for an actual re-pair of the call's own desktop:
+/// AppRoot pair() and the membership-sync "changed" loop both reach voice before the new transport is installed.
+/// A same-pairing relocation and another desktop's re-pair leave the call alone.
+@MainActor final class CompanionVoiceRepairRuntimeTests: XCTestCase {
+    private func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<300 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    func testRuntimeRepairEndsVoiceButRelocateAndOtherDesktopsKeepIt() async throws {
+        let a = try AnnexClientIdentity.ephemeral(), b = try AnnexClientIdentity.ephemeral()
+        func member(_ identity: AnnexClientIdentity, isSelf: Bool) throws -> AnnexNetworkMember {
+            .init(fingerprint: try identity.fingerprint, publicKey: identity.pairingIdentity.publicKeyBase64, name: "Desktop", icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
+                  certFingerprint: identity.certificateFingerprint, certPem: "-----BEGIN CERTIFICATE-----\n" + identity.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+                  online: true, isSelf: isSelf, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        }
+        let memberA = try member(a, isSelf: true), memberB = try member(b, isSelf: false)
+        let view = AnnexNetworkSnapshot(version: 1, joined: true, members: [memberA, memberB], removals: [])
+        let ioA = try NetworkRuntimeIO(desktop: a, view: view), ioB = try NetworkRuntimeIO(desktop: b, view: view)
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(),
+                                              pairingIO: { host, _ in host.hostID == memberA.fingerprint ? ioA : ioB })
+        let broker = CompanionMockVoiceBroker(), audio = CompanionMockVoiceAudio(), path = CompanionMockVoicePath()
+        var peers: [CompanionMockVoicePeer] = []
+        let voice = CompanionVoiceController(broker: broker, makePeer: { let peer = CompanionMockVoicePeer(); peers.append(peer); return peer },
+            audio: audio, pathMonitor: path, disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion))
+        var records: [CompanionVoiceCallRecord] = []
+        voice.onFinalized = { records.append($0) }
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, voice: voice)
+        addTeardownBlock { @MainActor in
+            voice.shutdown()
+            runtime.store.shutdown()
+            await runtime.service.shutdown()
+            await registry.disconnectAll()
+        }
+        await runtime.start()
+        try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        let connected = await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } }
+        XCTAssertTrue(connected)
+
+        // A live call on desktop A.
+        await voice.start(hostID: memberA.fingerprint, hostName: "Studio", targetName: "Dispatcher")
+        XCTAssertEqual(voice.phase, .live)
+        voice.handle(.transcript(speaker: .voice, text: "Kept", itemID: nil, isFinal: true, sessionID: "mock-session-1"), hostID: memberA.fingerprint)
+
+        // Same pairing, new route (network move): the call stays live.
+        let registeredBefore = await registry.all()
+        let before = try XCTUnwrap(registeredBefore.first { $0.host.hostID == memberA.fingerprint })
+        let moved = await runtime.switchToAnsweringRoutes(resolveRoute: { registration in
+            guard registration.host.hostID == memberA.fingerprint else { return registration }
+            return (try? await registry.relocate(hostID: registration.host.hostID, to: AnnexEndpoint(host: "localhost", port: 7432, route: .localNetwork))) ?? registration
+        })
+        XCTAssertEqual(moved, [memberA.fingerprint])
+        let registeredAfter = await registry.all()
+        let after = try XCTUnwrap(registeredAfter.first { $0.host.hostID == memberA.fingerprint })
+        XCTAssertNotEqual(after.transportID, before.transportID)
+        XCTAssertTrue(after.continuesPairing(of: before))
+        XCTAssertTrue(runtime.service.hasRegistration(after))
+        XCTAssertEqual(voice.phase, .live)
+        XCTAssertEqual(voice.lines.map(\.text), ["Kept"])
+        XCTAssertTrue(records.isEmpty)
+
+        // Another desktop re-paired and picked up by the membership-sync loop: A's call is unaffected.
+        let replacementB = try await registry.pair(host: memberB.trustedHost(), pin: "123456", alias: "Phone", persistence: .persistent)
+        try await ioA.change(view)
+        let syncedB = await eventually {
+            guard let current = await registry.all().first(where: { $0.host.hostID == memberB.fingerprint }) else { return false }
+            return current.transportID == replacementB.transportID && runtime.service.hasRegistration(current)
+        }
+        XCTAssertTrue(syncedB)
+        XCTAssertEqual(voice.phase, .live)
+        XCTAssertEqual(voice.lines.map(\.text), ["Kept"])
+        XCTAssertTrue(records.isEmpty)
+
+        // AppRoot pair() of the call's own desktop: a new pairing incarnation ends the call, without a DELETE.
+        let hangUpsBefore = broker.hangUps
+        try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        XCTAssertEqual(voice.phase, .ended(.stoppedOnPhone))
+        XCTAssertTrue(voice.lines.isEmpty)
+        XCTAssertEqual(records.count, 1)
+        XCTAssertFalse(audio.active || path.running)
+        XCTAssertTrue(peers.allSatisfy { $0.closed && !$0.microphoneEnabled })
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(broker.hangUps, hangUpsBefore, "The re-pair end sends no DELETE")
+        XCTAssertEqual(broker.starts.count, 1, "No automatic fresh call or resume")
+
+        // Membership-sync path: a call on B ends when B's re-pair is registered by the "changed" loop.
+        voice.dismiss()
+        await voice.start(hostID: memberB.fingerprint, hostName: "Desktop", targetName: "Dispatcher")
+        XCTAssertEqual(voice.phase, .live)
+        let repairedB = try await registry.pair(host: memberB.trustedHost(), pin: "123456", alias: "Phone", persistence: .persistent)
+        try await ioA.change(view)
+        let ended = await eventually { voice.phase == .ended(.stoppedOnPhone) }
+        XCTAssertTrue(ended)
+        let syncedRepair = await eventually {
+            guard let current = await registry.all().first(where: { $0.host.hostID == memberB.fingerprint }) else { return false }
+            return current.transportID == repairedB.transportID && runtime.service.hasRegistration(current)
+        }
+        XCTAssertTrue(syncedRepair)
+        XCTAssertEqual(records.count, 2)
+        XCTAssertEqual(records.last?.hostID, memberB.fingerprint)
+        XCTAssertFalse(audio.active || path.running)
+        XCTAssertEqual(broker.starts.count, 2)
+    }
+}
+
+/// Holds the pairing store's next save after `armed` returns true, so a test can cancel pair() inside the
+/// registry's commit: after the desktop answered the pairing, before the new registration reaches the service.
+private actor HeldPairingStore: AnnexPairingStore {
+    private let base = MemoryAnnexPairingStore()
+    private var armed: (@Sendable () async -> Bool)?
+    private var held: CheckedContinuation<Void, Never>?
+    var isHeld: Bool { held != nil }
+    func holdNextSave(when condition: @escaping @Sendable () async -> Bool) { armed = condition }
+    func release() { held?.resume(); held = nil }
+    func loadAll() async -> [AnnexSavedPairing] { await base.loadAll() }
+    func save(_ pairing: AnnexSavedPairing) async {
+        if let armed, await armed() {
+            self.armed = nil
+            await withCheckedContinuation { held = $0 }
+        }
+        await base.save(pairing)
+    }
+    func remove(hostID: String) async { await base.remove(hostID: hostID) }
+}
+
+/// Saves, then holds after the next save once `armed` returns true: the registry has stored the NEW credential and
+/// not yet replaced its registration, so any transport still installed for the host would send the new bearer.
+private actor HeldCredentialStore: AnnexCredentialStore {
+    private let base = MemoryAnnexCredentialStore()
+    private var armed: (@Sendable () async -> Bool)?
+    private var held: CheckedContinuation<Void, Never>?
+    var isHeld: Bool { held != nil }
+    func holdAfterNextSave(when condition: @escaping @Sendable () async -> Bool) { armed = condition }
+    func release() { held?.resume(); held = nil }
+    func credential(for hostID: String) async -> AnnexCredential? { await base.credential(for: hostID) }
+    func save(_ credential: AnnexCredential, for hostID: String) async {
+        await base.save(credential, for: hostID)
+        if let armed, await armed() {
+            self.armed = nil
+            await withCheckedContinuation { held = $0 }
+        }
+    }
+    func remove(for hostID: String) async { await base.remove(for: hostID) }
+}
+
+/// Every request on every route the registry builds (one tag per `pairingIO` call, i.e. per pairing/restore
+/// transport) with the bearer it carried. Labelled fixture tokens only.
+private final class TaggedRequestLog: @unchecked Sendable {
+    struct Entry: Equatable, Sendable { let route: Int; let path: String; let authorization: String? }
+    private let lock = NSLock()
+    private var routes = 0
+    private var log: [Entry] = []
+    var entries: [Entry] { lock.withLock { log } }
+    var routeCount: Int { lock.withLock { routes } }
+    func io(_ base: NetworkRuntimeIO) -> TaggedRuntimeIO {
+        let route = lock.withLock { routes += 1; return routes }
+        return TaggedRuntimeIO(base: base, route: route, log: self)
+    }
+    func record(_ route: Int, _ request: URLRequest) {
+        let entry = Entry(route: route, path: request.url?.path ?? "", authorization: request.value(forHTTPHeaderField: "Authorization"))
+        lock.withLock { log.append(entry) }
+    }
+}
+
+private struct TaggedRuntimeIO: AnnexIO {
+    let base: NetworkRuntimeIO
+    let route: Int
+    let log: TaggedRequestLog
+    func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse {
+        log.record(route, request)
+        return try await base.perform(request)
+    }
+    func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket {
+        log.record(route, request)
+        return await base.openWebSocket(request)
+    }
+}
+
+/// F1: a re-pair that the registry commits but whose pair() is cancelled before the service installs it.
+/// The real runtime, registry, transports and live voice broker; the desktop records every voice request's bearer.
+@MainActor final class CompanionVoiceRepairCancelRuntimeTests: XCTestCase {
+    private func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<300 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    func testCancelledRepairAfterCommitNeverSendsTheNewBearerForTheOldSession() async throws {
+        let a = try AnnexClientIdentity.ephemeral()
+        let memberA = AnnexNetworkMember(fingerprint: try a.fingerprint, publicKey: a.pairingIdentity.publicKeyBase64, name: "Desktop", icon: "computer", color: "indigo",
+            kind: "desktop", hosts: ["127.0.0.1"], port: 7432, certFingerprint: a.certificateFingerprint,
+            certPem: "-----BEGIN CERTIFICATE-----\n" + a.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+            online: true, isSelf: true, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        let io = try NetworkRuntimeIO(desktop: a, view: .init(version: 1, joined: true, members: [memberA], removals: []), distinctPairingTokens: true)
+        let store = HeldPairingStore(), credentials = HeldCredentialStore(), log = TaggedRequestLog()
+        let registry = AnnexTransportRegistry(credentials: credentials, pairings: store, pairingIO: { _, _ in log.io(io) })
+        // The live voice graph exactly as CompanionRuntime.makeLiveVoice builds it, bound to the runtime's service.
+        final class ServiceRef { weak var service: CompanionLiveService? }
+        let ref = ServiceRef()
+        let broker = CompanionLiveVoiceBroker(binding: { ref.service?.voiceBinding(hostID: $0) }) { binding, route, body in
+            guard let service = ref.service else { throw AnnexTransportError.disconnected }
+            return try await service.voice(binding: binding, route: route, body: body)
+        }
+        let audio = CompanionMockVoiceAudio(), path = CompanionMockVoicePath()
+        var peers: [CompanionMockVoicePeer] = []
+        let voice = CompanionVoiceController(broker: broker, makePeer: { let peer = CompanionMockVoicePeer(); peers.append(peer); return peer },
+            audio: audio, pathMonitor: path, disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion))
+        var records = 0
+        voice.onFinalized = { _ in records += 1 }
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, voice: voice)
+        ref.service = runtime.service
+        addTeardownBlock { @MainActor in
+            await store.release()
+            await credentials.release()
+            voice.shutdown()
+            runtime.store.shutdown()
+            await runtime.service.shutdown()
+            await registry.disconnectAll()
+        }
+        await runtime.start()
+        try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        let connected = await eventually { runtime.store.hosts.first?.connection == .connected }
+        XCTAssertTrue(connected)
+
+        await voice.start(hostID: memberA.fingerprint, hostName: "Studio", targetName: "Dispatcher")
+        XCTAssertEqual(voice.phase, .live)
+        let sessionID = try XCTUnwrap(voice.sessionID)
+        voice.handle(.transcript(speaker: .voice, text: "Before", itemID: nil, isFinal: true, sessionID: sessionID), hostID: memberA.fingerprint)
+        let started = await io.voiceRequests
+        XCTAssertEqual(started.map(\.authorization), ["Bearer fixture-1"])
+        let target = CompanionTarget(hostID: memberA.fingerprint, projectID: "project", agentID: "agent")
+        _ = try? await runtime.service.history(for: target)
+        // The routes (transports) of the first pairing; every later route belongs to a later pairing.
+        let oldRoutes = log.routeCount
+        XCTAssertTrue(log.entries.contains { $0.route <= oldRoutes && $0.path.hasSuffix("/chat") && $0.authorization == "Bearer fixture-1" },
+                      "The non-voice probe reaches the old route before the re-pair")
+
+        // Re-pair the call's own desktop; hold the registry's commit right AFTER it stored the new credential (and
+        // before it replaced its registration), cancel pair() there, then let the commit finish.
+        await credentials.holdAfterNextSave(when: { await io.pairRequests >= 2 })
+        let pairing = Task { @MainActor in try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true) }
+        let held = await eventually { await credentials.isHeld }
+        XCTAssertTrue(held, "The second pairing must reach the registry commit")
+        // The pairing's start retired the installed transport and ended the call (fail closed).
+        XCTAssertEqual(voice.phase, .ended(.stoppedOnPhone))
+        XCTAssertNil(runtime.service.voiceBinding(hostID: memberA.fingerprint))
+        // A shared non-voice route while the new credential is already stored: nothing may go out on the old route.
+        _ = try? await runtime.service.history(for: target)
+        pairing.cancel()
+        await credentials.release()
+        do { try await pairing.value; XCTFail("pair() must observe the cancellation after the commit") }
+        catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+
+        // The registry committed the new pairing; pair() was cancelled before installing it. The service had no
+        // transport for the host from the pairing's start, and the re-sync then installs the committed pairing.
+        let registered = await registry.all()
+        let committed = try XCTUnwrap(registered.first { $0.host.hostID == memberA.fingerprint })
+        let pairRequests = await io.pairRequests
+        XCTAssertEqual(pairRequests, 2)
+        let installed = await eventually { runtime.service.hasRegistration(committed) }
+        XCTAssertTrue(installed, "The re-sync installs the committed pairing")
+
+        // The call ended once, transcript cleared, capture released.
+        XCTAssertEqual(voice.phase, .ended(.stoppedOnPhone))
+        XCTAssertTrue(voice.lines.isEmpty)
+        XCTAssertEqual(records, 1)
+        XCTAssertFalse(audio.active || path.running)
+        XCTAssertTrue(peers.allSatisfy { $0.closed && !$0.microphoneEnabled })
+
+        // Everything that could still act for the old session.
+        voice.end()
+        peers.last?.drop(); path.change()
+        await broker.hangUp(hostID: memberA.fingerprint, sessionID: sessionID)
+        _ = try? await broker.reoffer(hostID: memberA.fingerprint, sessionID: sessionID, offerSDP: "v=0 late")
+        _ = try? await broker.start(hostID: memberA.fingerprint, .init(offerSDP: "v=0 late", clientSessionID: "late", disclosureVersion: 1, resumeOf: sessionID))
+        for _ in 0..<50 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(100))
+
+        let sent = await io.voiceRequests
+        XCTAssertFalse(sent.contains { $0.authorization == "Bearer fixture-2" }, "Zero requests carry the new bearer for the old session: \(sent)")
+        let onOldRoutes = log.entries.filter { $0.route <= oldRoutes }
+        XCTAssertFalse(onOldRoutes.contains { $0.authorization == "Bearer fixture-2" }, "No route of the old pairing ever carries the new bearer: \(onOldRoutes)")
+        XCTAssertEqual(sent, started, "Nothing sent for the old session after the commit")
+        XCTAssertEqual(records, 1)
+        XCTAssertEqual(peers.count, 1, "Capture never reopens")
+        XCTAssertFalse(audio.active)
+
+        // A new call the person starts uses the installed new pairing.
+        voice.dismiss()
+        await voice.start(hostID: memberA.fingerprint, hostName: "Studio", targetName: "Dispatcher")
+        XCTAssertEqual(voice.phase, .live)
+        let after = await io.voiceRequests
+        XCTAssertEqual(after.count, started.count + 1)
+        XCTAssertEqual(after.last?.method, "POST")
+        XCTAssertEqual(after.last?.authorization, "Bearer fixture-2")
+        XCTAssertEqual(records, 1)
+        // The non-voice probe now goes over the installed new pairing.
+        _ = try? await runtime.service.history(for: target)
+        XCTAssertTrue(log.entries.contains { $0.route > oldRoutes && $0.path.hasSuffix("/chat") && $0.authorization == "Bearer fixture-2" })
+        XCTAssertFalse(log.entries.contains { $0.route <= oldRoutes && $0.authorization == "Bearer fixture-2" })
+    }
+
+    /// A1: the launch restore read R0; the person re-pairs while restore is still running (pairing is not gated on
+    /// restoring) and R1 commits and installs; then the restore loop reaches R0. It is refused without teardown:
+    /// R1 stays installed and no route of R0 ever carries the new bearer, voice or not.
+    func testStaleRestoreSnapshotAfterCompletedRepairIsRefused() async throws {
+        let a = try AnnexClientIdentity.ephemeral()
+        let memberA = AnnexNetworkMember(fingerprint: try a.fingerprint, publicKey: a.pairingIdentity.publicKeyBase64, name: "Desktop", icon: "computer", color: "indigo",
+            kind: "desktop", hosts: ["127.0.0.1"], port: 7432, certFingerprint: a.certificateFingerprint,
+            certPem: "-----BEGIN CERTIFICATE-----\n" + a.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+            online: true, isSelf: true, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        let io = try NetworkRuntimeIO(desktop: a, view: .init(version: 1, joined: true, members: [memberA], removals: []), distinctPairingTokens: true)
+        let log = TaggedRequestLog()
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(), pairingIO: { _, _ in log.io(io) })
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false)
+        final class Launch { var stale: AnnexTransportRegistry.Registration?; var oldRoutes = 0; var repaired = false }
+        let launch = Launch()
+        addTeardownBlock { @MainActor in
+            CompanionSceneTestSupport.restoreRegistrations = nil
+            runtime.store.shutdown()
+            await runtime.service.shutdown()
+            await registry.disconnectAll()
+        }
+        CompanionSceneTestSupport.restoreRegistrations = { @MainActor in
+            // What the launch read from the registry: the first pairing (R0).
+            let stale = try await registry.pair(host: memberA.trustedHost(), pin: "123456", alias: "Studio", persistence: .persistent)
+            launch.stale = stale; launch.oldRoutes = log.routeCount
+            // The person re-pairs before the restore loop reaches this host: R1 commits and is installed.
+            try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+            launch.repaired = true
+            return [stale]
+        }
+        await runtime.start()
+        XCTAssertTrue(launch.repaired)
+        let stale = try XCTUnwrap(launch.stale)
+        let registered = await registry.all()
+        let current = try XCTUnwrap(registered.first { $0.host.hostID == memberA.fingerprint })
+        XCTAssertNotEqual(current.transportID, stale.transportID)
+        let connected = await eventually { runtime.store.hosts.first?.connection == .connected }
+        XCTAssertTrue(connected)
+        XCTAssertTrue(runtime.service.hasRegistration(current), "The completed re-pair stays installed")
+        XCTAssertFalse(runtime.service.hasRegistration(stale), "The stale launch registration is refused")
+        // A non-voice shared route after the stale register goes over the new pairing only.
+        let target = CompanionTarget(hostID: memberA.fingerprint, projectID: "project", agentID: "agent")
+        _ = try? await runtime.service.history(for: target)
+        try? await Task.sleep(for: .milliseconds(100))
+        let oldRoutes = launch.oldRoutes
+        XCTAssertFalse(log.entries.contains { $0.route <= oldRoutes && $0.authorization == "Bearer fixture-2" },
+                       "No route of the stale pairing ever carries the new bearer: \(log.entries.filter { $0.route <= oldRoutes })")
+        XCTAssertTrue(log.entries.contains { $0.route > oldRoutes && $0.path.hasSuffix("/chat") && $0.authorization == "Bearer fixture-2" })
+        XCTAssertTrue(runtime.service.hasRegistration(current))
     }
 }
