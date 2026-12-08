@@ -255,7 +255,8 @@ private struct CompanionContentPage: View {
     @State private var pdf: PDFDocument?
     @State private var error: String?
     @State private var player: AVPlayer?
-    @State private var temporaryFile: URL?
+    /// Owns the player and its protected temporary file until the page itself goes away (#1032).
+    @State private var playback = CompanionMediaPlayback()
     @State private var loading = false
     @State private var linkError: CompanionLinkError?
     @State private var loadID = UUID()
@@ -393,6 +394,10 @@ private struct CompanionContentPage: View {
         .onDisappear {
             // System export presentations may cover the preview without ending its lifetime.
             guard !saving, shareArtifact == nil else { return }
+            // A cover (the player's own full screen, a system sheet) also fires onDisappear. Tearing media
+            // down here blanked the player and rebuilt it at 0, paused, with a re-fetch (#1032). The page's
+            // playback owner releases the player and deletes the temporary file when the page is destroyed.
+            guard player == nil else { return }
             loadID = UUID(); loadedSource = nil; pdf = nil; clearPlayback()
         }
     }
@@ -443,14 +448,16 @@ private struct CompanionContentPage: View {
                 let payload = try CompanionMediaPreview.payload(value)
                 let file = FileManager.default.temporaryDirectory.appendingPathComponent("clubhouse-preview-" + UUID().uuidString).appendingPathExtension(payload.fileExtension)
                 try payload.bytes.write(to: file, options: [.atomic, .completeFileProtection])
-                temporaryFile = file
+                playback.adopt(file: file)
                 // Only local, complete bytes. No playlists, external references or network fallback.
                 let asset = AVURLAsset(url: file, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
                 guard try await asset.load(.isPlayable) else {
                     throw CompanionContentError.unavailable("This media codec can't be played on this device. Open it on your computer.")
                 }
                 guard !Task.isCancelled, loadID == id else { clearPlayback(); return }
-                player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                let created = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                playback.adopt(player: created)
+                player = created
 
             }
         } catch let error as CompanionLinkError {
@@ -463,10 +470,24 @@ private struct CompanionContentPage: View {
         }
     }
     private func clearPlayback() {
-        player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
-        if let temporaryFile { try? FileManager.default.removeItem(at: temporaryFile) }
-        temporaryFile = nil
+        player = nil
+        playback.clear()
     }
+}
+
+/// One preview page's media: its AVPlayer and protected temporary file. Cleared on reload, error or
+/// source change, and released with the page, so a cover can't stop playback but dismissal always does.
+final class CompanionMediaPlayback {
+    private(set) var player: AVPlayer?
+    private(set) var file: URL?
+    func adopt(file: URL) { self.file = file }
+    func adopt(player: AVPlayer) { self.player = player }
+    func clear() {
+        player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
+        if let file { try? FileManager.default.removeItem(at: file) }
+        file = nil
+    }
+    isolated deinit { clear() }
 }
 
 /// A desktop PDF shown from bounded bytes in memory; saving or sharing requires an explicit action.

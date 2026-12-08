@@ -11,7 +11,7 @@ import AVKit
     private var teardown: [() -> Void] = []
     override func tearDown() { teardown.reversed().forEach { $0() }; teardown = []; super.tearDown() }
 
-    @Observable final class Churn { var tick = 0 }
+    @Observable final class Churn { var tick = 0; var shown = true }
 
     private struct Host: View {
         let churn: Churn
@@ -20,9 +20,11 @@ import AVKit
         var body: some View {
             // Mirrors CompanionContentPreviews: every store change re-runs the sheet closure with new closures.
             let tick = churn.tick
-            CompanionContentView(reference: .image("video"), store: store, target: target, archiveRoots: nil,
-                                 loaded: { _ in _ = tick }, close: {})
-                .background(Color.black.opacity(Double(tick % 2) * 0.001))
+            if churn.shown {
+                CompanionContentView(reference: .image("video"), store: store, target: target, archiveRoots: nil,
+                                     loaded: { _ in _ = tick }, close: {})
+                    .background(Color.black.opacity(Double(tick % 2) * 0.001))
+            }
         }
     }
 
@@ -54,6 +56,7 @@ import AVKit
         var log = ["controllers=\(controllers().count) layers=\(layers().count) reads=\(service.contentReads)"]
         defer { CompanionMediaRouteHarness.attach(log.joined(separator: "\n"), name: "#1032 V1 lifecycle probe", to: self) }
         let original = try XCTUnwrap(appeared ? currentPlayer() : nil, "V1: no player appeared")
+        XCTAssertEqual(original.rate, 0, "V1: playback starts only on the user's tap")
         let originalController = controllers().first.map { ObjectIdentifier($0) }
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
         original.currentItem?.add(output)
@@ -115,5 +118,35 @@ import AVKit
         XCTAssertFalse(rebuilt, "V1 H-M1: a cover must not tear down and rebuild the player (it restarts at 0, paused)")
         XCTAssertNotNil(original.currentItem, "V1 H-M1: the original player keeps its item across a cover")
         XCTAssertEqual(service.contentReads, 1, "V1 H-M1: a cover must not re-fetch the media")
+        XCTAssertGreaterThan(original.currentTime().seconds, timeBefore, "V1 H-M1: playback continues through a cover")
+    }
+
+    private func previewFiles() -> Set<String> {
+        Set(((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []).filter { $0.hasPrefix("clubhouse-preview-") })
+    }
+
+    /// Dismissal (the page is destroyed) still releases the player and deletes its protected temp file.
+    func testV1DismissalReleasesPlayerAndTemporaryFile() async throws {
+        let clip = try await steadyClip()
+        let service = CompanionMediaRouteService()
+        service.contents["video"] = CompanionContent(kind: "video", name: "steady.mp4", mimeType: "video/mp4", size: clip.count, bytes: clip)
+        let (store, target) = try await CompanionMediaRouteHarness.store(service)
+        let before = previewFiles()
+        let churn = Churn()
+        let (window, controller, close) = try CompanionMediaRouteHarness.host(Host(churn: churn, store: store, target: target))
+        teardown.append(close)
+        func currentPlayer() -> AVPlayer? {
+            CompanionMediaRouteHarness.playerViewControllers(from: controller).first?.player ?? CompanionMediaRouteHarness.playerLayers(in: window.layer).first?.player
+        }
+        let appeared = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(15)) { currentPlayer()?.currentItem != nil }
+        let player = try XCTUnwrap(appeared ? currentPlayer() : nil)
+        let created = previewFiles().subtracting(before)
+        XCTAssertEqual(created.count, 1, "One protected temporary file while previewing")
+        player.play()
+        churn.shown = false // As a sheet dismissal does: the page leaves the hierarchy and is destroyed.
+        let released = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { player.currentItem == nil }
+        XCTAssertTrue(released, "Dismissal clears the player")
+        XCTAssertEqual(player.rate, 0, "Dismissal stops playback")
+        XCTAssertTrue(previewFiles().isDisjoint(with: created), "Dismissal deletes the temporary file")
     }
 }
