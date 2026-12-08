@@ -316,37 +316,62 @@ import ClubhouseTransport
             root.view.layoutIfNeeded()
             XCTAssertFalse(tabs.sidebar.isHidden)
         }
-        // Count actual visible native badge glyphs. A stored item value alone misses
-        // iPad's pinned search-role badge, whose label can exist while hidden or clipped.
-        func renderedBadgeCount(_ view: UIView, clippedTo clip: CGRect) -> Int {
+        // UIKit can keep a badge label mounted without painting it (the pinned iPad
+        // search-role item). Require the native red badge pixels beneath each glyph.
+        func snapshot() -> UIImage {
+            UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+        }
+        func containsBadgePixels(_ frame: CGRect, image: CGImage) -> Bool {
+            let scale = CGFloat(image.width) / window.bounds.width
+            let pixels = CGRect(x: frame.minX * scale, y: frame.minY * scale,
+                                width: frame.width * scale, height: frame.height * scale).integral
+            guard let crop = image.cropping(to: pixels) else { return false }
+            var rgba = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
+            return rgba.withUnsafeMutableBytes { bytes in
+                guard let context = CGContext(data: bytes.baseAddress, width: crop.width, height: crop.height,
+                    bitsPerComponent: 8, bytesPerRow: crop.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+                let channels = bytes.bindMemory(to: UInt8.self)
+                let red = stride(from: 0, to: channels.count, by: 4).filter {
+                    Int(channels[$0]) > 180 && Int(channels[$0]) > Int(channels[$0 + 1]) + 60 &&
+                        Int(channels[$0]) > Int(channels[$0 + 2]) + 60
+                }.count
+                return red > crop.width * crop.height / 4
+            }
+        }
+        func renderedBadgeCount(_ view: UIView, clippedTo clip: CGRect, image: CGImage) -> Int {
             guard !view.isHidden, view.alpha > 0.01, view.layer.opacity > 0.01 else { return 0 }
             let frame = view.convert(view.bounds, to: window)
             let childClip = view.clipsToBounds ? clip.intersection(frame) : clip
             guard !childClip.isNull else { return 0 }
             let visible = clip.intersection(frame)
             let badge = (view as? UILabel)?.text == "1" && !frame.isEmpty &&
-                visible.width >= frame.width - 0.5 && visible.height >= frame.height - 0.5
-            return (badge ? 1 : 0) + view.subviews.reduce(0) { $0 + renderedBadgeCount($1, clippedTo: childClip) }
+                visible.width >= frame.width - 0.5 && visible.height >= frame.height - 0.5 &&
+                containsBadgePixels(frame, image: image)
+            return (badge ? 1 : 0) + view.subviews.reduce(0) { $0 + renderedBadgeCount($1, clippedTo: childClip, image: image) }
         }
-        func badgeCount() -> Int { renderedBadgeCount(root.view, clippedTo: window.bounds) }
+        func badgeCount() -> Int {
+            guard let image = snapshot().cgImage else { return 0 }
+            return renderedBadgeCount(root.view, clippedTo: window.bounds, image: image)
+        }
         func captureBadges(_ name: String) {
-            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
-            let attachment = XCTAttachment(image: image)
+            let attachment = XCTAttachment(image: snapshot())
             attachment.name = name
             attachment.lifetime = .keepAlways
             add(attachment)
         }
         if checksRenderedBadge {
-            for _ in 0..<250 where badgeCount() != 1 { try await Task.sleep(for: .milliseconds(20)) }
+            for _ in 0..<100 where badgeCount() != 1 { try await Task.sleep(for: .milliseconds(50)) }
             XCTAssertEqual(badgeCount(), 1, "The fixture begins with only the visible Needs you badge")
         }
         store.apply(.upsert(target, .message(.init(id: "unread-arrival", role: .assistant, text: "New cached reply", timestamp: Date())), sequence: 2))
         for _ in 0..<250 where dispatcherItem()?.badgeValue != "1" { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(try XCTUnwrap(dispatcherItem()).badgeValue, "1")
         if checksRenderedBadge {
-            for _ in 0..<250 where badgeCount() != 2 { try await Task.sleep(for: .milliseconds(20)) }
+            for _ in 0..<100 where badgeCount() != 2 { try await Task.sleep(for: .milliseconds(50)) }
             XCTAssertEqual(badgeCount(), 2, "Both Needs you and Dispatcher must visibly render their unread badges")
             captureBadges("Unread Dispatcher badge before cached warmup")
         }
