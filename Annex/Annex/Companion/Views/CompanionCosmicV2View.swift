@@ -9,7 +9,7 @@ import UIKit
 // call stage (no overlays, no safe-area changes, no waveform bars, no black void/sanctuary).
 // Local-only picture reading: never starts a network request, never uploads.
 
-// MARK: - Sprite Cache & Scene State
+// MARK: - Sprite Cache, Cached Avatar Disc & Scene State
 
 /// Five pre-rendered 32x32 soft radial dust sprites for one V2 palette.
 /// Stored in a bounded LRU and released on eviction or unmount.
@@ -98,6 +98,73 @@ nonisolated final class CompanionCosmicV2Sprites {
     }
 }
 
+/// Pre-rendered opaque avatar disc (solid backing + clipped photo or initials + 1 pt rim) so each frame
+/// blits a single cached image instead of allocating an offscreen `ctx.drawLayer` per frame.
+nonisolated struct CompanionCosmicV2AvatarDisc: Sendable {
+    struct Key: Equatable, Hashable, Sendable {
+        let radiusHalfPt: Int
+        let discFill: CompanionCosmicV2RGB
+        let rimStroke: CompanionCosmicV2RGB
+        let textColor: CompanionCosmicV2RGB
+        let mode: CompanionCosmicV2BackdropMode
+        let icon: CompanionIconReference?
+        let hasAvatarImage: Bool
+        let initials: String
+    }
+
+    static let paddingPt = 2.0
+    static let rasterScale = 3.0
+
+    let key: Key
+    let cgImage: CGImage
+    let image: Image
+    let logicalSide: Double
+
+    static func make(
+        key: Key,
+        pictureR: Double,
+        palette: CompanionCosmicV2Palette,
+        avatarImage: CGImage?,
+        initials: String
+    ) -> CompanionCosmicV2AvatarDisc? {
+        let logicalSide = (pictureR + paddingPt) * 2.0
+        let pxSide = max(8, Int((logicalSide * rasterScale).rounded(.up)))
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let cg = CGContext(
+                data: nil,
+                width: pxSide,
+                height: pxSide,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return nil
+        }
+        let scale = Double(pxSide) / logicalSide
+        cg.translateBy(x: 0, y: CGFloat(pxSide))
+        cg.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+
+        let center = logicalSide / 2.0
+        CompanionCosmicV2Renderer.drawCGAvatarDisc(
+            in: cg,
+            cx: center,
+            cy: center,
+            pictureR: pictureR,
+            palette: palette,
+            avatarImage: avatarImage,
+            initials: initials
+        )
+        guard let rendered = cg.makeImage() else { return nil }
+        return CompanionCosmicV2AvatarDisc(
+            key: key,
+            cgImage: rendered,
+            image: Image(decorative: rendered, scale: CGFloat(scale)),
+            logicalSide: logicalSide
+        )
+    }
+}
+
 /// Pre-allocated scene geometry + pose buffer for one layout size and seed (zero per-frame heap allocations).
 nonisolated final class CompanionCosmicV2Scene {
     // ARC-only teardown: plain value arrays and layout struct.
@@ -127,8 +194,9 @@ nonisolated final class CompanionCosmicV2Scene {
     }
 }
 
-/// Non-observable per-view V2 render state: owns clock, cached scene, bounded sprite LRU, and cached avatar CGImage.
-/// Mutated on the main actor by `CompanionCosmicV2View` and its `Canvas`; never triggers SwiftUI view invalidations per frame.
+/// Non-observable per-view V2 render state: owns clock, adapter, cached scene, bounded sprite LRU,
+/// cached avatar disc bitmap, and cached avatar CGImage. Mutated on MainActor by `CompanionCosmicV2View`
+/// and its `Canvas`; never triggers SwiftUI view invalidations per frame.
 nonisolated final class CompanionCosmicV2RenderState {
     // ARC-only teardown: value state, bounded LRU of CGImages, optional CGImage; no UIKit/tasks/observers.
     nonisolated deinit {}
@@ -143,19 +211,21 @@ nonisolated final class CompanionCosmicV2RenderState {
     var backdrop: CompanionCosmicV2Backdrop
     var seed: UInt32
     var clock: CompanionCosmicV2Clock
+    var adapter = CompanionVoiceIndicatorAdapter()
     var running = false
     var mounted = false
 
     private let cache = CompanionVoiceLRU<String, CompanionCosmicV2Sprites>(capacity: CompanionCosmicV2Palette.cacheCapacity)
     private(set) var paletteKey: String?
     private(set) var sprites: CompanionCosmicV2Sprites?
-    private var paletteGeneration = 0
+    private(set) var paletteGeneration = 0
 
     private var scene: CompanionCosmicV2Scene?
     private var sceneKey: (Int, Int, UInt32)?
 
     var avatarImage: CGImage?
     var loadedIcon: CompanionIconReference?
+    private var cachedAvatarDisc: CompanionCosmicV2AvatarDisc?
 
     init(
         input: CompanionVoiceIndicatorInput,
@@ -184,9 +254,15 @@ nonisolated final class CompanionCosmicV2RenderState {
         sceneKey = nil
         avatarImage = nil
         loadedIcon = nil
+        cachedAvatarDisc = nil
         clock.suspend()
     }
 
+    func resetClockState(to state: CompanionVoiceIndicatorState, reducedMotion: Bool) {
+        clock = CompanionCosmicV2Clock(state: state, reducedMotion: reducedMotion)
+    }
+
+    /// Look up or build the 5-sprite set for `pictureKey`. Fails soft (`sprites = nil`) if bitmap allocation fails.
     func usePalette(pictureKey: String?, sample: () -> [UInt8]?) {
         let key = CompanionCosmicV2Palette.cacheKey(
             pictureKey: pictureKey,
@@ -195,24 +271,31 @@ nonisolated final class CompanionCosmicV2RenderState {
             backdropKey: backdrop.key
         )
         guard key != paletteKey || sprites == nil else { return }
+        if let cached = cache.value(for: key) {
+            paletteKey = key
+            sprites = cached
+            cachedAvatarDisc = nil
+            return
+        }
         let fallback = input.fallbackColor
         let hc = input.highContrast
         let bg = backdrop
-        let built = cache.value(for: key) {
-            let palette = pictureKey == nil
-                ? CompanionCosmicV2Palette.fromColor(fallback, highContrast: hc, backdrop: bg)
-                : CompanionCosmicV2Palette.fromPixels(sample(), fallbackColor: fallback, highContrast: hc, backdrop: bg)
-            return CompanionCosmicV2Sprites(palette: palette)
-                ?? CompanionCosmicV2Sprites(palette: CompanionCosmicV2Palette.fromColor("#6366f1", highContrast: hc, backdrop: bg))!
+        let palette = pictureKey == nil
+            ? CompanionCosmicV2Palette.fromColor(fallback, highContrast: hc, backdrop: bg)
+            : CompanionCosmicV2Palette.fromPixels(sample(), fallbackColor: fallback, highContrast: hc, backdrop: bg)
+        let built = CompanionCosmicV2Sprites(palette: palette)
+            ?? CompanionCosmicV2Sprites(palette: CompanionCosmicV2Palette.fromColor("#6366f1", highContrast: hc, backdrop: bg))
+        if let built {
+            _ = cache.value(for: key) { built }
         }
         paletteKey = key
         sprites = built
+        cachedAvatarDisc = nil
     }
 
     func beginPaletteRead(pictureKey: String?) -> PaletteRead? {
         guard mounted else { return nil }
         paletteGeneration += 1
-        // Only fall back to colour palette if we have no sprites yet for the current picture.
         if sprites == nil || pictureKey == nil {
             usePalette(pictureKey: nil) { nil }
         }
@@ -225,7 +308,12 @@ nonisolated final class CompanionCosmicV2RenderState {
         return PaletteRead(generation: paletteGeneration, key: pictureKey, identity: identity)
     }
 
-    func completePaletteRead(_ read: PaletteRead, sample: [UInt8]?) {
+    func completePaletteRead(
+        _ read: PaletteRead,
+        icon: CompanionIconReference? = nil,
+        avatarImage newAvatar: CGImage? = nil,
+        sample: [UInt8]?
+    ) {
         guard mounted, read.generation == paletteGeneration else { return }
         let currentIdentity = CompanionCosmicV2Palette.cacheKey(
             pictureKey: input.picture?.cacheKey,
@@ -234,7 +322,45 @@ nonisolated final class CompanionCosmicV2RenderState {
             backdropKey: backdrop.key
         )
         guard read.identity == currentIdentity else { return }
+        if let icon {
+            self.avatarImage = newAvatar
+            self.loadedIcon = newAvatar == nil ? nil : icon
+            self.cachedAvatarDisc = nil
+        }
         usePalette(pictureKey: read.key) { sample }
+    }
+
+    func clearAvatar() {
+        avatarImage = nil
+        loadedIcon = nil
+        cachedAvatarDisc = nil
+    }
+
+    /// Return the pre-rendered opaque avatar disc image for this layout/palette/avatar, rebuilding only when inputs change.
+    func avatarDisc(for layout: CompanionCosmicV2Layout, palette: CompanionCosmicV2Palette, initials: String) -> CompanionCosmicV2AvatarDisc? {
+        let textColor = palette.mode == .dark ? palette.flare : palette.primary
+        let key = CompanionCosmicV2AvatarDisc.Key(
+            radiusHalfPt: Int((layout.pictureR * 2.0).rounded()),
+            discFill: palette.discFill,
+            rimStroke: palette.rimStroke,
+            textColor: textColor,
+            mode: palette.mode,
+            icon: loadedIcon,
+            hasAvatarImage: avatarImage != nil,
+            initials: initials
+        )
+        if let existing = cachedAvatarDisc, existing.key == key {
+            return existing
+        }
+        let built = CompanionCosmicV2AvatarDisc.make(
+            key: key,
+            pictureR: layout.pictureR,
+            palette: palette,
+            avatarImage: avatarImage,
+            initials: initials
+        )
+        cachedAvatarDisc = built
+        return built
     }
 
     func sceneFor(size: CGSize) -> CompanionCosmicV2Scene? {
@@ -267,14 +393,14 @@ nonisolated final class CompanionCosmicV2RenderState {
 /// Draws one complete Cosmic V2 frame into either a GPU-accelerated SwiftUI `GraphicsContext`
 /// (live view) or a `CGContext` (headless unit tests and visual verification captures).
 nonisolated enum CompanionCosmicV2Renderer {
-    // MARK: SwiftUI GraphicsContext (GPU-backed)
+    // MARK: SwiftUI GraphicsContext (GPU-backed, zero per-frame drawLayer)
 
     static func draw(
         in ctx: inout GraphicsContext,
         scene: CompanionCosmicV2Scene,
         clock: CompanionCosmicV2Clock,
         sprites: CompanionCosmicV2Sprites,
-        avatarImage: CGImage?,
+        avatarDisc: CompanionCosmicV2AvatarDisc?,
         initials: String
     ) {
         let L = scene.layout
@@ -287,8 +413,8 @@ nonisolated enum CompanionCosmicV2Renderer {
         // 2) Rear dust bucket (z < 0).
         drawDustBucket(in: &ctx, scene: scene, sprites: sprites, front: false)
 
-        // 3) Opaque avatar disc: physically occludes rear dust even for transparent PNGs.
-        drawAvatarDisc(in: &ctx, layout: L, palette: pal, avatarImage: avatarImage, initials: initials)
+        // 3) Opaque avatar disc: single cached image blit (no per-frame ctx.drawLayer).
+        drawAvatarDisc(in: &ctx, layout: L, palette: pal, avatarDisc: avatarDisc, initials: initials)
 
         // 4) Front dust bucket (z >= 0), gliding over the outer avatar rim with face-safe caps.
         drawDustBucket(in: &ctx, scene: scene, sprites: sprites, front: true)
@@ -371,37 +497,30 @@ nonisolated enum CompanionCosmicV2Renderer {
         in ctx: inout GraphicsContext,
         layout L: CompanionCosmicV2Layout,
         palette pal: CompanionCosmicV2Palette,
-        avatarImage: CGImage?,
+        avatarDisc: CompanionCosmicV2AvatarDisc?,
         initials: String
     ) {
-        let discRect = CGRect(x: L.cx - L.pictureR, y: L.cy - L.pictureR, width: L.pictureR * 2, height: L.pictureR * 2)
-        let discPath = Path(ellipseIn: discRect)
-
         ctx.blendMode = .normal
         ctx.opacity = 1.0
-        ctx.fill(discPath, with: .color(swiftUIColor(pal.discFill, alpha: 1.0)))
-
-        ctx.drawLayer { layer in
-            layer.clip(to: discPath)
-            if let avatarImage {
-                let drawRect = aspectFillRect(
-                    imageWidth: CGFloat(avatarImage.width),
-                    imageHeight: CGFloat(avatarImage.height),
-                    in: discRect
-                )
-                let resolved = layer.resolve(Image(decorative: avatarImage, scale: 1.0))
-                layer.draw(resolved, in: drawRect)
-            } else {
-                let letters = String(initials.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2))
-                if !letters.isEmpty {
-                    let fontSize = max(10.0, (L.pictureR * 0.78).rounded())
-                    let textColor = swiftUIColor(pal.mode == .dark ? pal.flare : pal.primary, alpha: 1.0)
-                    let text = Text(letters).font(.system(size: fontSize, weight: .semibold)).foregroundStyle(textColor)
-                    layer.draw(text, at: CGPoint(x: L.cx, y: L.cy), anchor: .center)
-                }
-            }
+        if let avatarDisc {
+            let half = avatarDisc.logicalSide / 2.0
+            let rect = CGRect(x: L.cx - half, y: L.cy - half, width: avatarDisc.logicalSide, height: avatarDisc.logicalSide)
+            let resolved = ctx.resolve(avatarDisc.image)
+            ctx.draw(resolved, in: rect)
+            return
         }
 
+        // Soft fallback if cached disc image couldn't be created: plain opaque fill + initials + rim (no drawLayer).
+        let discRect = CGRect(x: L.cx - L.pictureR, y: L.cy - L.pictureR, width: L.pictureR * 2, height: L.pictureR * 2)
+        let discPath = Path(ellipseIn: discRect)
+        ctx.fill(discPath, with: .color(swiftUIColor(pal.discFill, alpha: 1.0)))
+        let letters = String(initials.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2))
+        if !letters.isEmpty {
+            let fontSize = max(10.0, (L.pictureR * 0.78).rounded())
+            let textColor = swiftUIColor(pal.mode == .dark ? pal.flare : pal.primary, alpha: 1.0)
+            let text = Text(letters).font(.system(size: fontSize, weight: .semibold)).foregroundStyle(textColor)
+            ctx.draw(text, at: CGPoint(x: L.cx, y: L.cy), anchor: .center)
+        }
         let rimAlpha = pal.mode == .dark ? 0.34 : 0.42
         ctx.stroke(discPath, with: .color(swiftUIColor(pal.rimStroke, alpha: rimAlpha)), lineWidth: 1.0)
     }
@@ -437,7 +556,69 @@ nonisolated enum CompanionCosmicV2Renderer {
         return CGRect(x: target.midX - w / 2, y: target.midY - h / 2, width: w, height: h)
     }
 
-    // MARK: CoreGraphics Bitmap Renderer (for headless tests & side-by-side PNG captures)
+    // MARK: CoreGraphics Bitmap Renderer (cached avatar disc + headless tests)
+
+    static func drawCGAvatarDisc(
+        in cg: CGContext,
+        cx: Double,
+        cy: Double,
+        pictureR: Double,
+        palette pal: CompanionCosmicV2Palette,
+        avatarImage: CGImage?,
+        initials: String
+    ) {
+        func cgColor(_ rgb: CompanionCosmicV2RGB, _ alpha: Double = 1.0) -> CGColor {
+            CGColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: alpha)
+        }
+        let discRect = CGRect(x: cx - pictureR, y: cy - pictureR, width: pictureR * 2, height: pictureR * 2)
+        cg.saveGState()
+        cg.setBlendMode(.normal)
+        cg.setAlpha(1.0)
+        cg.setFillColor(cgColor(pal.discFill, 1.0))
+        cg.fillEllipse(in: discRect)
+
+        cg.saveGState()
+        cg.addEllipse(in: discRect)
+        cg.clip()
+        if let avatarImage {
+            let drawRect = aspectFillRect(
+                imageWidth: CGFloat(avatarImage.width),
+                imageHeight: CGFloat(avatarImage.height),
+                in: discRect
+            )
+            cg.translateBy(x: 0, y: drawRect.minY + drawRect.maxY)
+            cg.scaleBy(x: 1, y: -1)
+            cg.draw(avatarImage, in: drawRect)
+        } else {
+            let letters = String(initials.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2))
+            if !letters.isEmpty {
+                #if canImport(UIKit)
+                let fontSize = max(10.0, (pictureR * 0.78).rounded())
+                let uiColor = UIColor(
+                    red: pal.mode == .dark ? pal.flare.red : pal.primary.red,
+                    green: pal.mode == .dark ? pal.flare.green : pal.primary.green,
+                    blue: pal.mode == .dark ? pal.flare.blue : pal.primary.blue,
+                    alpha: 1.0
+                )
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: fontSize, weight: .semibold),
+                    .foregroundColor: uiColor
+                ]
+                let ns = letters as NSString
+                let sz = ns.size(withAttributes: attrs)
+                UIGraphicsPushContext(cg)
+                ns.draw(at: CGPoint(x: cx - sz.width / 2, y: cy - sz.height / 2), withAttributes: attrs)
+                UIGraphicsPopContext()
+                #endif
+            }
+        }
+        cg.restoreGState()
+
+        cg.setStrokeColor(cgColor(pal.rimStroke, pal.mode == .dark ? 0.34 : 0.42))
+        cg.setLineWidth(1.0)
+        cg.strokeEllipse(in: discRect)
+        cg.restoreGState()
+    }
 
     static func drawCG(
         in cg: CGContext,
@@ -482,53 +663,7 @@ nonisolated enum CompanionCosmicV2Renderer {
         drawCGDustBucket(in: cg, scene: scene, sprites: sprites, front: false)
 
         // 3) Opaque avatar disc
-        let discRect = CGRect(x: L.cx - L.pictureR, y: L.cy - L.pictureR, width: L.pictureR * 2, height: L.pictureR * 2)
-        cg.saveGState()
-        cg.setBlendMode(.normal)
-        cg.setAlpha(1.0)
-        cg.setFillColor(cgColor(pal.discFill, 1.0))
-        cg.fillEllipse(in: discRect)
-
-        cg.saveGState()
-        cg.addEllipse(in: discRect)
-        cg.clip()
-        if let avatarImage {
-            let drawRect = aspectFillRect(
-                imageWidth: CGFloat(avatarImage.width),
-                imageHeight: CGFloat(avatarImage.height),
-                in: discRect
-            )
-            // Flip locally so CGContext.draw renders upright in a y-down coordinate system.
-            cg.translateBy(x: 0, y: drawRect.minY + drawRect.maxY)
-            cg.scaleBy(x: 1, y: -1)
-            cg.draw(avatarImage, in: drawRect)
-        } else {
-            let letters = String(initials.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2))
-            if !letters.isEmpty {
-                #if canImport(UIKit)
-                let fontSize = max(10.0, (L.pictureR * 0.78).rounded())
-                let uiColor = UIColor(red: pal.mode == .dark ? pal.flare.red : pal.primary.red,
-                                      green: pal.mode == .dark ? pal.flare.green : pal.primary.green,
-                                      blue: pal.mode == .dark ? pal.flare.blue : pal.primary.blue,
-                                      alpha: 1.0)
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: fontSize, weight: .semibold),
-                    .foregroundColor: uiColor
-                ]
-                let ns = letters as NSString
-                let sz = ns.size(withAttributes: attrs)
-                UIGraphicsPushContext(cg)
-                ns.draw(at: CGPoint(x: L.cx - sz.width / 2, y: L.cy - sz.height / 2), withAttributes: attrs)
-                UIGraphicsPopContext()
-                #endif
-            }
-        }
-        cg.restoreGState()
-
-        cg.setStrokeColor(cgColor(pal.rimStroke, pal.mode == .dark ? 0.34 : 0.42))
-        cg.setLineWidth(1.0)
-        cg.strokeEllipse(in: discRect)
-        cg.restoreGState()
+        drawCGAvatarDisc(in: cg, cx: L.cx, cy: L.cy, pictureR: L.pictureR, palette: pal, avatarImage: avatarImage, initials: initials)
 
         // 4) Front bucket (z >= 0)
         drawCGDustBucket(in: cg, scene: scene, sprites: sprites, front: true)
@@ -625,6 +760,15 @@ nonisolated enum CompanionCosmicV2Renderer {
 
 /// Drop-in Cosmic V2 call stage visual exposing the exact same interface as `CompanionVoiceIndicatorView`.
 struct CompanionCosmicV2View: View {
+    private struct AvatarTaskID: Equatable {
+        let visible: Bool
+        let icon: CompanionIconReference?
+        let pictureKey: String?
+        let fallbackColor: String
+        let highContrast: Bool
+        let backdropKey: String
+    }
+
     @Bindable var voice: CompanionVoiceController
     let agent: CompanionAgent?
     let name: String
@@ -634,19 +778,44 @@ struct CompanionCosmicV2View: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.self) private var environment
 
-    @State private var model: CompanionVoiceIndicatorModel?
     @State private var renderState: CompanionCosmicV2RenderState?
-    @State private var state: CompanionVoiceIndicatorState = .idle
+    @State private var state: CompanionVoiceIndicatorState
     @State private var announcer = CompanionVoiceIndicatorAnnouncer()
     @State private var visible = false
     @State private var inViewport = false
 
+    /// Public hosting initializer matching `CompanionVoiceIndicatorView` (`model:` is accepted for drop-in
+    /// interface compatibility and intentionally not stepped by V2).
     init(voice: CompanionVoiceController, agent: CompanionAgent?, name: String, model: CompanionVoiceIndicatorModel? = nil) {
+        _ = model
         self.voice = voice
         self.agent = agent
         self.name = name
-        _model = State(initialValue: model)
+        _state = State(initialValue: Self.derivedState(for: voice))
+    }
+
+    /// Internal test initializer allowing hosted visibility/pause tests to inspect V2's render state directly.
+    init(voice: CompanionVoiceController, agent: CompanionAgent?, name: String, renderState: CompanionCosmicV2RenderState) {
+        self.voice = voice
+        self.agent = agent
+        self.name = name
+        _renderState = State(initialValue: renderState)
+        _state = State(initialValue: Self.derivedState(for: voice))
+    }
+
+    static func derivedState(for voice: CompanionVoiceController) -> CompanionVoiceIndicatorState {
+        var adapter = CompanionVoiceIndicatorAdapter()
+        let lineInProgress = voice.lines.last.map { $0.speaker == .voice && !$0.isFinal } ?? false
+        return adapter.state(
+            phase: voice.phase,
+            isStandby: voice.isStandby,
+            isInterrupted: voice.isInterrupted,
+            remoteLevel: 0,
+            voiceLineInProgress: lineInProgress,
+            now: 0
+        )
     }
 
     private var fallbackColor: String {
@@ -670,11 +839,27 @@ struct CompanionCosmicV2View: View {
         verticalSizeClass == .compact ? 148 : 220
     }
 
+    /// Resolve the active stage surface backdrop, matching iOS's elevated dark modal sheet (`#1c1c1e` / `#242426`)
+    /// and light sheet (`#ffffff`) rather than assuming flat `#000000`.
     private var resolvedBackdrop: CompanionCosmicV2Backdrop {
         #if canImport(UIKit)
         let style: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        let traits = UITraitCollection(userInterfaceStyle: style)
-        let uiColor = UIColor.systemBackground.resolvedColor(with: traits)
+        let uiContrast: UIAccessibilityContrast = contrast == .increased ? .high : .normal
+        // Check SwiftUI's live environment first; if dark mode resolves flat #000000 (base), elevate to match
+        // the modal call sheet's elevated dark surface (#1c1c1e std / #242426 high-contrast).
+        let envResolved = Color(uiColor: .systemBackground).resolve(in: environment)
+        let envR = Int((Double(envResolved.red) * 255.0).rounded())
+        let envG = Int((Double(envResolved.green) * 255.0).rounded())
+        let envB = Int((Double(envResolved.blue) * 255.0).rounded())
+        if colorScheme == .light || envR > 0 || envG > 0 || envB > 0 {
+            return CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: envR, g: envG, b: envB))
+        }
+        let elevatedTraits = UITraitCollection { traits in
+            traits.userInterfaceStyle = style
+            traits.accessibilityContrast = uiContrast
+            traits.userInterfaceLevel = .elevated
+        }
+        let uiColor = UIColor.systemBackground.resolvedColor(with: elevatedTraits)
         var r: CGFloat = 0
         var g: CGFloat = 0
         var b: CGFloat = 0
@@ -688,8 +873,19 @@ struct CompanionCosmicV2View: View {
         }
         #endif
         return colorScheme == .dark
-            ? CompanionCosmicV2Backdrop.default
+            ? CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: 28, g: 28, b: 30))
             : CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: 255, g: 255, b: 255))
+    }
+
+    private var avatarTaskID: AvatarTaskID {
+        AvatarTaskID(
+            visible: visible,
+            icon: agent?.icon,
+            pictureKey: pictureKey,
+            fallbackColor: fallbackColor,
+            highContrast: contrast == .increased,
+            backdropKey: resolvedBackdrop.key
+        )
     }
 
     private var accessibilityText: String {
@@ -730,22 +926,21 @@ struct CompanionCosmicV2View: View {
     private func animatedCanvas(renderState: CompanionCosmicV2RenderState) -> TimelineView<AnimationTimelineSchedule, Canvas<EmptyView>> {
         let interval: Double = reduceMotion ? 1.0 / 12.0 : 1.0 / 30.0
         let schedule: AnimationTimelineSchedule = .animation(minimumInterval: interval, paused: !running)
-        let activeModel = model
         let avatarLetters = initials
         return TimelineView(schedule) { (timeline: TimelineViewDefaultContext) -> Canvas<EmptyView> in
             Canvas(rendersAsynchronously: false) { (ctx: inout GraphicsContext, size: CGSize) in
                 let now = timeline.date.timeIntervalSinceReferenceDate
-                activeModel?.advanceFrame(now: now)
                 guard let scene = renderState.advanceAndEvaluate(size: size, nowSeconds: now),
                       let sprites = renderState.sprites else {
                     return
                 }
+                let disc = renderState.avatarDisc(for: scene.layout, palette: sprites.palette, initials: avatarLetters)
                 CompanionCosmicV2Renderer.draw(
                     in: &ctx,
                     scene: scene,
                     clock: renderState.clock,
                     sprites: sprites,
-                    avatarImage: renderState.avatarImage,
+                    avatarDisc: disc,
                     initials: avatarLetters
                 )
             }
@@ -771,38 +966,42 @@ struct CompanionCosmicV2View: View {
                 .onChange(of: running) { _, _ in syncActivity() }
         )
         .task(id: voice.phase == .live && running) { await pollLevels() }
+        .task(id: avatarTaskID) { await loadPaletteAndAvatar() }
     }
 
     private func observingInputs<Content: View>(_ content: Content) -> some View {
         content
             .onChange(of: reduceMotion) { _, _ in syncInput(level: currentLevel) }
-            .onChange(of: contrast) { _, _ in syncInput(level: currentLevel); refreshPaletteAndAvatar() }
-            .onChange(of: colorScheme) { _, _ in syncBackdrop(); refreshPaletteAndAvatar() }
-            .onChange(of: agent?.color) { _, _ in syncInput(level: currentLevel); refreshPaletteAndAvatar() }
-            .onChange(of: agent?.icon) { _, _ in refreshPaletteAndAvatar() }
+            .onChange(of: contrast) { _, _ in syncInput(level: currentLevel) }
+            .onChange(of: colorScheme) { _, _ in syncBackdrop() }
+            .onChange(of: agent?.color) { _, _ in syncInput(level: currentLevel) }
             .onChange(of: voice.isMuted) { _, _ in update(level: currentLevel) }
             .onChange(of: attention) { _, _ in update(level: currentLevel) }
             .onChange(of: voice.phase) { _, _ in update(level: 0) }
+            .onChange(of: voice.isStandby) { _, _ in update(level: currentLevel) }
+            .onChange(of: voice.isInterrupted) { _, _ in update(level: currentLevel) }
+            .onChange(of: voice.lines.last?.isFinal) { _, _ in update(level: currentLevel) }
     }
 
     private var currentLevel: Double {
-        renderState?.input.level ?? model?.input.level ?? 0
+        renderState?.input.level ?? 0
     }
 
     private func handleAppear() {
         visible = true
-        let initialInput = makeInput(level: 0)
-        if model == nil {
-            model = CompanionVoiceIndicatorModel(input: initialInput)
-        }
+        let initial = Self.derivedState(for: voice)
+        if state != initial { state = initial }
+        let initialInput = makeInput(state: initial, level: 0)
         if renderState == nil {
             renderState = CompanionCosmicV2RenderState(input: initialInput, backdrop: resolvedBackdrop)
         } else {
             renderState?.backdrop = resolvedBackdrop
             renderState?.input = initialInput
+            renderState?.resetClockState(to: initial, reducedMotion: reduceMotion)
         }
         syncActivity()
-        refreshPaletteAndAvatar()
+        renderState?.usePalette(pictureKey: nil) { nil }
+        update(level: 0)
     }
 
     private func handleDisappear() {
@@ -815,29 +1014,27 @@ struct CompanionCosmicV2View: View {
     }
 
     private func syncInput(level: Double) {
-        let updated = makeInput(level: level)
-        model?.input = updated
-        renderState?.input = updated
+        renderState?.input = makeInput(state: state, level: level)
     }
 
     private func syncActivity() {
-        model?.setActivity(mounted: visible, inViewport: inViewport, sceneActive: scenePhase == .active)
         renderState?.setActivity(mounted: visible, inViewport: inViewport, sceneActive: scenePhase == .active)
     }
 
     private func pollLevels() async {
         syncActivity()
         guard voice.phase == .live, running else { return }
-        while !Task.isCancelled {
-            guard let model, let level = await model.pollLevel({ await voice.remoteAudioLevel() }) else { return }
+        while !Task.isCancelled && running {
+            let level = await voice.remoteAudioLevel()
+            guard !Task.isCancelled, running else { return }
             update(level: level)
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
     }
 
-    private func makeInput(level: Double) -> CompanionVoiceIndicatorInput {
+    private func makeInput(state indicatorState: CompanionVoiceIndicatorState, level: Double) -> CompanionVoiceIndicatorInput {
         CompanionVoiceIndicatorInput(
-            state: state,
+            state: indicatorState,
             muted: voice.isMuted,
             level: level,
             inputLevel: 0,
@@ -852,9 +1049,9 @@ struct CompanionCosmicV2View: View {
     }
 
     private func update(level: Double) {
-        guard let model else { return }
+        guard let renderState else { return }
         let lineInProgress = voice.lines.last.map { $0.speaker == .voice && !$0.isFinal } ?? false
-        let next = model.adapter.state(
+        let next = renderState.adapter.state(
             phase: voice.phase,
             isStandby: voice.isStandby,
             isInterrupted: voice.isInterrupted,
@@ -863,63 +1060,52 @@ struct CompanionCosmicV2View: View {
             now: Date().timeIntervalSinceReferenceDate
         )
         if next != state { state = next }
-        var updated = makeInput(level: level)
-        updated.state = next
-        model.input = updated
-        renderState?.input = updated
+        renderState.input = makeInput(state: next, level: level)
         if let message = announcer.update(state: next, muted: voice.isMuted, attention: attention, name: name) {
             AccessibilityNotification.Announcement(message).post()
         }
     }
 
-    private func refreshPaletteAndAvatar() {
-        guard let renderState else { return }
+    /// Structured `.task(id:)` palette & local-only avatar loader. Automatically cancelled on disappear or input change,
+    /// and guards completion on generation + mounted state so late results can never resurrect unmounted state.
+    private func loadPaletteAndAvatar() async {
+        guard visible, let renderState, renderState.mounted else { return }
         let icon = agent?.icon
         let key = pictureKey
         renderState.backdrop = resolvedBackdrop
-        syncInput(level: currentLevel)
+        renderState.input = makeInput(state: state, level: currentLevel)
 
-        let v1Read = model?.beginPaletteRead(pictureKey: key)
-        let v2Read = renderState.beginPaletteRead(pictureKey: key)
-
+        guard let read = renderState.beginPaletteRead(pictureKey: key) else { return }
         guard let icon, key != nil else {
-            renderState.avatarImage = nil
-            renderState.loadedIcon = nil
+            renderState.clearAvatar()
             return
         }
 
         // Retain an already-loaded local avatar CGImage across contrast/theme changes (no empty-disc flicker).
         if renderState.loadedIcon == icon, let existingCG = renderState.avatarImage {
             let sample = CompanionVoiceIndicatorRenderer.paletteSample(existingCG)
-            if let v1Read { model?.completePaletteRead(v1Read, sample: sample) }
-            if let v2Read { renderState.completePaletteRead(v2Read, sample: sample) }
+            renderState.completePaletteRead(read, icon: icon, avatarImage: existingCG, sample: sample)
             return
         }
 
-        Task {
-            // Local cache only: never starts a network request, never uploads.
-            let image = await CompanionVoiceIndicatorBadgeImage.load(icon: icon, points: 120)
-            guard !Task.isCancelled else { return }
-            guard let image else {
-                if renderState.loadedIcon != icon {
-                    renderState.avatarImage = nil
-                    renderState.loadedIcon = nil
-                }
-                return
-            }
-            let sample = CompanionVoiceIndicatorRenderer.paletteSample(image.cgImage)
-            if let v1Read { model?.completePaletteRead(v1Read, sample: sample) }
-            if let v2Read {
-                renderState.avatarImage = image.cgImage
-                renderState.loadedIcon = icon
-                renderState.completePaletteRead(v2Read, sample: sample)
-            }
+        // Local cache only: never starts a network request, never uploads.
+        let image = await CompanionVoiceIndicatorBadgeImage.load(icon: icon, points: 120)
+        guard !Task.isCancelled, visible, renderState.mounted, renderState.paletteGeneration == read.generation else {
+            return
         }
+        guard let image else {
+            if renderState.loadedIcon != icon {
+                renderState.clearAvatar()
+            }
+            return
+        }
+        let sample = CompanionVoiceIndicatorRenderer.paletteSample(image.cgImage)
+        renderState.completePaletteRead(read, icon: icon, avatarImage: image.cgImage, sample: sample)
     }
 }
 
 /// Struck-through microphone badge shown whenever muted on the lower-right rim of the avatar disc (min 12 pt).
-private struct CompanionCosmicV2MutedBadge: View {
+struct CompanionCosmicV2MutedBadge: View {
     let diameter: CGFloat
     let dark: Bool
 

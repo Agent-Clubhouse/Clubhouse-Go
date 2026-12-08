@@ -100,7 +100,8 @@ nonisolated enum CompanionCosmicV2Orbit {
     static let maxFaceCoverage = 0.025
 
     /// Single constant controlling the phone stage (tier M, minDim <= 300 pt) mote budget.
-    static let phoneMoteCount = 1200
+    /// Tuned to 900 so phone portrait density matches desktop poster delicacy.
+    static let phoneMoteCount = 900
 
     static func tierParticles(_ tier: CompanionCosmicV2Tier) -> Int {
         switch tier {
@@ -226,7 +227,11 @@ nonisolated enum CompanionCosmicV2Orbit {
         let minA = layout.minOrbitNdc
         let maxX = max(minA + 0.2, layout.maxReachX * 0.94)
         let maxCircle = max(minA + 0.14, 0.94)
-        let sizeScale = clamp(layout.unit / 95.0, 0.56, 1.0)
+        // Tier L keeps exact desktop sizeScale (unit / 95); tier M phone stages tighten sizeScale
+        // gently (unit / 132) so portrait dust reads as fine and airy as the desktop poster.
+        let sizeScale = layout.tier == .m
+            ? clamp(layout.unit / 132.0, 0.56, 1.0)
+            : clamp(layout.unit / 95.0, 0.56, 1.0)
         let clearDiscNdc = layout.pictureNdc * 1.04 + CompanionCosmicV2Contract.maxPlanePushNdc * 0.5
 
         var motes: [CompanionCosmicV2Mote] = []
