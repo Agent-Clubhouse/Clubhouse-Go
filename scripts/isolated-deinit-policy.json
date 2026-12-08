@@ -20,6 +20,11 @@
         "storageMacros": []
       }
     },
+    "CompanionMediaRemovalView": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
+      "reason": "UIView retains the page's CompanionMediaPlayback owner and the exact AVPlayer shown by this mount, plus a Bool removal marker. Both references require MainActor destruction, as does the UIKit superclass. Constructor receives those owners directly with no closures, tasks or callback captures. Dismantle clears only the matching current player on MainActor; synthesized isolated teardown is retained, with no ARC-only exemption."
+    },
     "CompanionMediaPlayback": {
       "policy": "main_actor",
       "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
