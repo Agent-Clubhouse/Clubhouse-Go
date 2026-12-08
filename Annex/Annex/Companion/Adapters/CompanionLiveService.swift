@@ -11,8 +11,11 @@ import ClubhouseTransport
     /// The registration whose pairing voice requests for each host are bound to. Cleared synchronously when a
     /// registration that does not continue that pairing starts registering, before its transport is installed.
     private var voicePairings: [String: AnnexTransportRegistry.Registration] = [:]
-    /// Hosts with a pairing in progress: voice requests are refused until it settles (see `holdVoice`).
-    private var voiceHolds: [String: Int] = [:]
+    /// Hosts with a pairing in progress (see `beginPairing`): no transport is installed for them until it settles.
+    private var pairingHolds: [String: Int] = [:]
+    /// The lease of each installed transport. Retiring it refuses every later call through that transport,
+    /// including from holders outside `transports` (icon fetcher, archive readers, terminals, suspended work).
+    private var transportLeases: [String: CompanionLeasedTransport] = [:]
     /// Rotated whenever voice's binding for a host is retired, so sessions bound before it are refused even if
     /// the same registration stays installed. Value tokens only.
     private var voiceEpochs: [String: UUID] = [:]
@@ -155,7 +158,7 @@ import ClubhouseTransport
     var onVoicePairingReplaced: ((String) -> Void)?
     /// The pairing a new voice session on this host would start on. Nil while unregistered, retired or held.
     func voiceBinding(hostID: String) -> CompanionVoicePairingBinding? {
-        guard voiceHolds[hostID] == nil, let registration = voicePairings[hostID],
+        guard pairingHolds[hostID] == nil, let registration = voicePairings[hostID],
               registeredTransportIDs[hostID] != nil else { return nil }
         return .init(hostID: hostID, incarnation: registration.pairingIncarnation, epoch: voiceEpochs[hostID, default: Self.initialVoiceEpoch])
     }
@@ -169,34 +172,55 @@ import ClubhouseTransport
         }
         return try await transport.voice(route, body: body)
     }
-    /// Whether registering this would replace the pairing voice is bound to for its host.
+    /// Whether registering this would replace the installed pairing for its host. The same registration (same
+    /// transport identity) or a route-only relocation of the installed pairing is not a replacement.
     func replacesVoicePairing(_ registration: AnnexTransportRegistry.Registration) -> Bool {
         guard let current = voicePairings[registration.host.hostID] else { return true }
+        if current.transportID == registration.transportID { return false }
         return !registration.continuesPairing(of: current)
     }
-    /// Refuses voice requests for a host while a pairing for it is being made: the registry stores the new
-    /// credential before the new registration reaches this service, and the current transport reads its
-    /// credential at send time. Release with `releaseVoiceHold` once the pairing has settled.
-    func holdVoice(hostID: String) { voiceHolds[hostID, default: 0] += 1 }
-    func releaseVoiceHold(hostID: String) {
-        guard let count = voiceHolds[hostID] else { return }
-        voiceHolds[hostID] = count > 1 ? count - 1 : nil
-    }
     /// Ends voice's binding for a host: every session bound before this is refused from now on, and the host's
-    /// call ends. New calls bind to whatever registration is installed next (or still installed).
+    /// call ends. New calls bind to whatever registration is installed next.
     func retireVoicePairing(hostID: String) {
         voiceEpochs[hostID] = UUID()
         onVoicePairingReplaced?(hostID)
     }
-    /// Ends a pairing attempt for a host, on every exit path (success, failure, cancellation). Unless the
-    /// registration the registry committed is the one voice is now bound to, the registry may hold a new
-    /// credential that the installed transport reads at send time, so voice's binding is retired (fail closed),
-    /// then the hold is released. `committed` is nil when no registration was returned (failure or cancellation).
-    func finishVoicePairing(hostID: String, committed: AnnexTransportRegistry.Registration?) {
-        defer { releaseVoiceHold(hostID: hostID) }
-        if let committed, registeredTransportIDs[hostID] == committed.transportID,
-           voicePairings[hostID]?.pairingIncarnation == committed.pairingIncarnation { return }
+    /// The shared fail-closed boundary. Synchronously removes the host's installed transport and everything bound
+    /// to it: its lease (so no holder can use it again), its event/refresh work, its identity and voice binding,
+    /// and any in-flight registration for it. The registry may already hold a credential that this transport
+    /// would read at send time for a different pairing, so no route may keep it. The host stays listed until a
+    /// registration is installed.
+    func retireInstalledTransport(hostID: String) {
+        transportLeases.removeValue(forKey: hostID)?.retire()
+        registrationIntents.removeValue(forKey: hostID)
+        invalidateEvents(hostID: hostID)
+        transports.removeValue(forKey: hostID)
+        registeredTransportIDs.removeValue(forKey: hostID)
+        voicePairings.removeValue(forKey: hostID)
         retireVoicePairing(hostID: hostID)
+        if hosts[hostID] != nil, hosts[hostID]?.connection != .connecting {
+            hosts[hostID]?.connection = .connecting
+            emitHosts()
+        }
+    }
+    /// A pairing for this host is starting. The registry may store a new credential at any point before the new
+    /// registration reaches this service, so the installed transport is retired now and nothing is installed for
+    /// the host (other than by the pairing itself) until `finishPairing`.
+    func beginPairing(hostID: String) {
+        pairingHolds[hostID, default: 0] += 1
+        retireInstalledTransport(hostID: hostID)
+    }
+    func isPairing(hostID: String) -> Bool { pairingHolds[hostID] != nil }
+    /// Ends a pairing attempt on every exit path (success, failure, cancellation). Returns true when the committed
+    /// registration is not the one installed: the host is left with no transport and must be re-synchronised from
+    /// the registry, the owner of the committed credential. The caller does that outside the cancelled task.
+    @discardableResult
+    func finishPairing(hostID: String, committed: AnnexTransportRegistry.Registration?) -> Bool {
+        if let count = pairingHolds[hostID] { pairingHolds[hostID] = count > 1 ? count - 1 : nil }
+        if let committed, registeredTransportIDs[hostID] == committed.transportID,
+           voicePairings[hostID]?.pairingIncarnation == committed.pairingIncarnation { return false }
+        retireInstalledTransport(hostID: hostID)
+        return true
     }
     var registeredHostIDs: Set<String> { Set(transports.keys) }
     func hasRegistration(_ registration: AnnexTransportRegistry.Registration) -> Bool {
@@ -221,17 +245,25 @@ import ClubhouseTransport
 
     /// The optional barrier is scoped to this call (never retained) so tests can hold initial
     /// registration before icon work without blocking an actor thread or changing platform coverage.
-    func register(_ registration: AnnexTransportRegistry.Registration,
+    func register(_ registration: AnnexTransportRegistry.Registration, duringPairing: Bool = false,
                   beforeIconWork: (@Sendable () async -> Void)? = nil) async {
         let id = registration.host.hostID
         // Synchronously, before any suspension and even for cancelled work: a new pairing incarnation retires
         // voice's binding to the old one and ends that host's call, so nothing for the old session can go out
         // over the new pairing. The registry has already committed it; only installing it may be abandoned.
         if replacesVoicePairing(registration) {
-            voicePairings.removeValue(forKey: id)
-            retireVoicePairing(hostID: id)
+            if !Task.isCancelled || duringPairing || pairingHolds[id] != nil {
+                retireInstalledTransport(hostID: id)
+            } else {
+                // A cancelled late registration outside any pairing never installs, so it must not tear down a
+                // newer installed transport. It still ends a voice binding it would replace (fail closed).
+                voicePairings.removeValue(forKey: id)
+                retireVoicePairing(hostID: id)
+            }
         }
         guard !Task.isCancelled else { return }
+        // While a pairing for this host is in progress only that pairing installs a registration.
+        guard duringPairing || pairingHolds[id] == nil else { return }
         // Pairing/restore registration remains authoritative across phase changes. Only cancelled
         // work is abandoned; current suspension decides whether the retained host may connect.
         let intent = UUID()
@@ -239,24 +271,26 @@ import ClubhouseTransport
         await beforeIconWork?()
         await iconStore.activate(host: id)
         guard !Task.isCancelled, registrationIntents[id] == intent else { return }
-        let transport = registration.transport
+        let transport = CompanionLeasedTransport(registration.transport)
         await iconStore.setFetcher(for: id) { key, _ in
             let response = try await transport.icon(kind: key.kind.rawValue, id: key.id, version: key.version, ifNoneMatch: nil)
             return .init(status: response.status, contentType: response.contentType ?? "", data: response.data,
                          version: CompanionIconMetadata.version(etag: response.etag))
         }
-        guard !Task.isCancelled, registrationIntents[id] == intent else { return }
+        guard !Task.isCancelled, registrationIntents[id] == intent else { transport.retire(); return }
         let appearance = appearanceCache.read()[id]
         if hosts[id] == nil, let appearance {
             iconCatalog[id] = appearance.icons
         }
         await iconStore.setReferences(iconCatalog[id]?.references ?? [], for: id)
-        guard !Task.isCancelled, registrationIntents[id] == intent else { return }
+        guard !Task.isCancelled, registrationIntents[id] == intent else { transport.retire(); return }
         invalidateEvents(hostID: id)
         policyReads = policyReads.filter { $0.key.target.hostID != id }
         quickSpawnReads = quickSpawnReads.filter { $0.key.hostID != id }
         quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != id }
-        transports[id] = registration.transport
+        transportLeases.removeValue(forKey: id)?.retire()
+        transportLeases[id] = transport
+        transports[id] = transport
         registeredTransportIDs[id] = registration.transportID
         voicePairings[id] = registration
         let endpoint = registration.host.endpoint
@@ -268,12 +302,12 @@ import ClubhouseTransport
         host.connection = .connecting
         hosts[id] = host
         emitHosts()
-        guard let generation = await subscribe(to: registration.transport, hostID: id), eventGenerations[id] == generation else { return }
+        guard let generation = await subscribe(to: transport, hostID: id), eventGenerations[id] == generation else { return }
         guard !Task.isCancelled, registrationIntents[id] == intent, !isSuspended else {
             if isSuspended { hosts[id]?.connection = .offline; emitHosts() }
             return
         }
-        do { try await registration.transport.connect() }
+        do { try await transport.connect() }
         catch {
             guard !isSuspended, eventGenerations[id] == generation else { return }
             hosts[id]?.connection = .failed(Self.readableError(error)); emitHosts()
@@ -1297,6 +1331,7 @@ import ClubhouseTransport
         quickSpawnReadGenerations = quickSpawnReadGenerations.filter { $0.key.hostID != hostID }
         streamDiagnostics.remove(hostID: hostID)
         invalidateEvents(hostID: hostID)
+        transportLeases.removeValue(forKey: hostID)?.retire()
         transports.removeValue(forKey: hostID)
         registeredTransportIDs.removeValue(forKey: hostID)
         voicePairings.removeValue(forKey: hostID)
@@ -1344,6 +1379,8 @@ import ClubhouseTransport
         registrationIntents.removeAll()
         await suspend()
         registrationIntents.removeAll()
+        for lease in transportLeases.values { lease.retire() }
+        transportLeases.removeAll()
         transports.removeAll()
         registeredTransportIDs.removeAll()
         voicePairings.removeAll()
@@ -3343,4 +3380,45 @@ import ClubhouseTransport
         default: return "The computer connection could not complete. Reconnect and try again."
         }
     }
+}
+
+/// An installed transport, usable only while its registration is current. The service retires the lease
+/// synchronously when that registration is replaced, a pairing for the host starts or the host is removed; every
+/// later call through it, from any holder, is refused before the underlying transport reads a credential.
+/// Disconnecting and observing events carry no credential and stay forwarded.
+nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked Sendable {
+    private let base: any AnnexTransporting
+    private let lock = NSLock()
+    private var live = true
+    init(_ base: any AnnexTransporting) { self.base = base }
+    var isLive: Bool { lock.withLock { live } }
+    func retire() { lock.withLock { live = false } }
+    private func current() throws -> any AnnexTransporting {
+        guard isLive else { throw AnnexTransportError.credentialMissing }
+        return base
+    }
+    func events() async -> AsyncThrowingStream<AnnexTransportEvent, Error> { await base.events() }
+    func connect() async throws { try await current().connect() }
+    func disconnect() async { await base.disconnect() }
+    func read(_ route: AnnexReadRoute) async throws -> AnnexJSON { try await current().read(route) }
+    func read(_ route: AnnexReadRoute, maximumBytes: Int) async throws -> AnnexJSON { try await current().read(route, maximumBytes: maximumBytes) }
+    func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent {
+        try await current().fullEvent(agentID: agentID, sessionID: sessionID, sequence: sequence)
+    }
+    func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer { try await current().agentBuffer(agentID: agentID) }
+    func icon(kind: String, id: String, version: String, ifNoneMatch: String?) async throws -> AnnexHTTPResponse {
+        try await current().icon(kind: kind, id: id, version: version, ifNoneMatch: ifNoneMatch)
+    }
+    func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt { try await current().execute(command) }
+    func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt { try await current().recoverCommandReceipt(command) }
+    func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws { try await current().submitGroupRole(change, epoch: epoch) }
+    func revokeSessionPairing() async throws { try await current().revokeSessionPairing() }
+    func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload {
+        try await current().upload(agentID: agentID, data: data, mimeType: mimeType)
+    }
+    func terminalEvents() async -> AsyncStream<AnnexTerminalEvent> { await base.terminalEvents() }
+    func sendTerminal(_ frame: AnnexTerminalFrame) async throws { try await current().sendTerminal(frame) }
+    func desktopClientInfo() async -> AnnexPeerClientInfo? { await base.desktopClientInfo() }
+    func supportsShellReattach() async -> Bool? { await base.supportsShellReattach() }
+    func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { try await current().voice(route, body: body) }
 }
