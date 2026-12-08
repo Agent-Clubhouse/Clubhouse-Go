@@ -435,8 +435,9 @@ import Testing
             .transcript(speaker: .voice, text: "there.", itemID: "a1", isFinal: true, sessionID: nil),
             .transcript(speaker: .voice, text: "Next.", itemID: "a2", isFinal: true, sessionID: nil)
         ] { h.controller.handle(event, hostID: "host-a") }
-        #expect(h.controller.lines.map(\.text) == ["Hi", "Hello there.", "Next."])
-        #expect(h.controller.lines.map(\.speaker) == [.person, .voice, .voice])
+        // Consecutive turns by the Dispatcher join into one line.
+        #expect(h.controller.lines.map(\.text) == ["Hi", "Hello there. Next."])
+        #expect(h.controller.lines.map(\.speaker) == [.person, .voice])
         h.peer.level = 0.8
         #expect(await h.controller.remoteAudioLevel() == 0.8)
         // The phone keeps no transcript after the call; the computer stores it.
@@ -591,5 +592,71 @@ import Testing
         for bad in ["", "..", "a/b", "a?b", "é", String(repeating: "a", count: 257)] {
             #expect(AnnexVoiceRoute.hangUp(sessionID: bad).path == nil)
         }
+    }
+}
+
+// MARK: Transcript coalescing and backchannel
+
+@Suite struct CompanionVoiceTranscriptTests {
+    @Test(arguments: ["mm-hm", "Mm-hm.", "mhm", "Mmm", "hmm…", "uh-huh", "Uh huh!", "yeah", "Yeah.", "yeah, yeah",
+                      "Mm-hm, yeah.", "  mm hm  ", "MHMM"])
+    func pureBackchannelIsFiltered(_ text: String) {
+        #expect(CompanionVoiceTranscript.isBackchannel(text), "\(text)")
+    }
+
+    /// Substantive words always survive, including short answers and negations that sound like backchannel.
+    @Test(arguments: ["yeah, deploy it", "Yeah no", "yes", "No.", "okay", "OK", "uh-uh", "Huh?", "right", "yep",
+                      "Hmm, what about the docs project?", "mm-hm, and the website?", "Yeah. Start the build.",
+                      "yeah yeah yeah yeah yeah", "Mmm, hold on, checking.", "", "   ", "…", "7", "yeah 2"])
+    func substantiveTextIsKept(_ text: String) {
+        #expect(!CompanionVoiceTranscript.isBackchannel(text), "\(text)")
+    }
+
+    @Test func consecutiveTurnsJoinAndBackchannelDoesNotSplitThem() {
+        var t = CompanionVoiceTranscript()
+        t.append(speaker: .person, text: "What's the build doing?", itemID: "u1", isFinal: true)
+        t.append(speaker: .voice, text: "Checking. ", itemID: "a1", isFinal: true)
+        t.append(speaker: .person, text: "mm-hm", itemID: "u2", isFinal: true)
+        t.append(speaker: .voice, text: "It's on step 3 of 5.", itemID: "a2", isFinal: true)
+        t.append(speaker: .person, text: "Mm-hm.", itemID: "u3", isFinal: true)
+        t.append(speaker: .person, text: "And docs?", itemID: "u4", isFinal: true)
+        #expect(t.lines.map(\.text) == ["What's the build doing?", "Checking. It's on step 3 of 5.", "And docs?"])
+        #expect(t.lines.map(\.speaker) == [.person, .voice, .person])
+        // Ids are the first utterance's, so a line stays put while later turns join it.
+        #expect(t.lines.map(\.id) == [1, 2, 6])
+    }
+
+    @Test func aShortYeahAnsweringAQuestionIsKept() {
+        var t = CompanionVoiceTranscript()
+        t.append(speaker: .voice, text: "Want me to start the tests?", itemID: "a1", isFinal: true)
+        t.append(speaker: .person, text: "Yeah.", itemID: "u1", isFinal: true)
+        t.append(speaker: .voice, text: "Mm-hm.", itemID: "a2", isFinal: true)
+        #expect(t.lines.map(\.text) == ["Want me to start the tests?", "Yeah."])
+    }
+
+    @Test func aStreamingBackchannelPrefixAppearsOnceItBecomesSubstantive() {
+        var t = CompanionVoiceTranscript()
+        t.append(speaker: .voice, text: "Yeah", itemID: "a1", isFinal: false)
+        #expect(t.lines.isEmpty)
+        t.append(speaker: .voice, text: ", the website is deploying.", itemID: "a1", isFinal: true)
+        #expect(t.lines.map(\.text) == ["Yeah, the website is deploying."])
+        #expect(t.lines.first?.isFinal == true)
+    }
+
+    @Test func interleavedDeltasStayWithTheirItem() {
+        var t = CompanionVoiceTranscript()
+        t.append(speaker: .voice, text: "The build ", itemID: "a1", isFinal: false)
+        t.append(speaker: .person, text: "wait", itemID: "u1", isFinal: false)
+        t.append(speaker: .voice, text: "passed.", itemID: "a1", isFinal: true)
+        t.append(speaker: .person, text: ", and docs?", itemID: "u1", isFinal: true)
+        #expect(t.lines.map(\.text) == ["The build passed.", "wait, and docs?"])
+    }
+
+    @Test func theUtteranceCapDropsTheOldest() {
+        var t = CompanionVoiceTranscript(maximumUtterances: 3)
+        for i in 1...5 { t.append(speaker: i.isMultiple(of: 2) ? .voice : .person, text: "line \(i)", itemID: "i\(i)", isFinal: true) }
+        #expect(t.lines.map(\.text) == ["line 3", "line 4", "line 5"])
+        t.clear()
+        #expect(t.lines.isEmpty)
     }
 }

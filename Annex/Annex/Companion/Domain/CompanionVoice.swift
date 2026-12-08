@@ -232,7 +232,9 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// Another call or Siri took the audio session; the mic is off until it ends or the person resumes.
     private(set) var isInterrupted = false
     private(set) var route: CompanionVoiceRoute = .receiver
-    private(set) var lines: [CompanionVoiceLine] = []
+    /// In memory only; cleared on every end. Consecutive turns join and pure backchannel is left out.
+    private var transcript = CompanionVoiceTranscript(maximumUtterances: CompanionVoiceController.maximumLines)
+    var lines: [CompanionVoiceLine] { transcript.lines }
     private(set) var attention: [CompanionVoiceAttention] = []
     private(set) var rateLimitedUntil: Date?
 
@@ -253,7 +255,6 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private let makeID: @MainActor () -> String
     private var peer: (any CompanionVoicePeer)?
     private var attempt = 0
-    private var nextLineID = 0
     private var mutedByPerson = false
     private var mutedForRouteLoss = false
     private var connectDeadline: Task<Void, Never>?
@@ -395,7 +396,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         self.hostID = hostID; self.hostName = hostName; self.targetName = targetName
         sessionID = nil; expiresAt = nil; isStandby = false; isMuted = false; isInterrupted = false
         mutedByPerson = false; mutedForRouteLoss = false
-        lines = []; attention = []
+        transcript.clear(); attention = []
         chainResumes = 0; replacedSessions = []; outage = nil; reofferUnsupported = false
     }
 
@@ -652,17 +653,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     // MARK: Transcript
 
     private func appendTranscript(speaker: CompanionVoiceSpeaker, text: String, itemID: String?, isFinal: Bool) {
-        if let index = lines.lastIndex(where: { $0.speaker == speaker && !$0.isFinal && ($0.itemID == nil || itemID == nil || $0.itemID == itemID) }),
-           index == lines.count - 1 || itemID != nil {
-            lines[index].text += text
-            lines[index].isFinal = isFinal
-            if lines[index].itemID == nil { lines[index].itemID = itemID }
-        } else {
-            guard !text.isEmpty else { return }
-            nextLineID += 1
-            lines.append(.init(id: nextLineID, speaker: speaker, itemID: itemID, text: text, isFinal: isFinal))
-            if lines.count > Self.maximumLines { lines.removeFirst(lines.count - Self.maximumLines) }
-        }
+        transcript.append(speaker: speaker, text: text, itemID: itemID, isFinal: isFinal)
     }
 
     // MARK: Ending
@@ -682,7 +673,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         releaseMedia()
         sessionID = nil
         // The computer keeps the summary and transcript; the phone keeps none of it after the call.
-        lines = []; attention = []
+        transcript.clear(); attention = []
         phase = final
         onReleased?()
     }
