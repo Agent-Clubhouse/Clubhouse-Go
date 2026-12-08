@@ -730,6 +730,59 @@ private actor HeldPairingStore: AnnexPairingStore {
     func remove(hostID: String) async { await base.remove(hostID: hostID) }
 }
 
+/// Saves, then holds after the next save once `armed` returns true: the registry has stored the NEW credential and
+/// not yet replaced its registration, so any transport still installed for the host would send the new bearer.
+private actor HeldCredentialStore: AnnexCredentialStore {
+    private let base = MemoryAnnexCredentialStore()
+    private var armed: (@Sendable () async -> Bool)?
+    private var held: CheckedContinuation<Void, Never>?
+    var isHeld: Bool { held != nil }
+    func holdAfterNextSave(when condition: @escaping @Sendable () async -> Bool) { armed = condition }
+    func release() { held?.resume(); held = nil }
+    func credential(for hostID: String) async -> AnnexCredential? { await base.credential(for: hostID) }
+    func save(_ credential: AnnexCredential, for hostID: String) async {
+        await base.save(credential, for: hostID)
+        if let armed, await armed() {
+            self.armed = nil
+            await withCheckedContinuation { held = $0 }
+        }
+    }
+    func remove(for hostID: String) async { await base.remove(for: hostID) }
+}
+
+/// Every request on every route the registry builds (one tag per `pairingIO` call, i.e. per pairing/restore
+/// transport) with the bearer it carried. Labelled fixture tokens only.
+private final class TaggedRequestLog: @unchecked Sendable {
+    struct Entry: Equatable, Sendable { let route: Int; let path: String; let authorization: String? }
+    private let lock = NSLock()
+    private var routes = 0
+    private var log: [Entry] = []
+    var entries: [Entry] { lock.withLock { log } }
+    var routeCount: Int { lock.withLock { routes } }
+    func io(_ base: NetworkRuntimeIO) -> TaggedRuntimeIO {
+        let route = lock.withLock { routes += 1; return routes }
+        return TaggedRuntimeIO(base: base, route: route, log: self)
+    }
+    func record(_ route: Int, _ request: URLRequest) {
+        let entry = Entry(route: route, path: request.url?.path ?? "", authorization: request.value(forHTTPHeaderField: "Authorization"))
+        lock.withLock { log.append(entry) }
+    }
+}
+
+private struct TaggedRuntimeIO: AnnexIO {
+    let base: NetworkRuntimeIO
+    let route: Int
+    let log: TaggedRequestLog
+    func perform(_ request: URLRequest) async throws -> AnnexHTTPResponse {
+        log.record(route, request)
+        return try await base.perform(request)
+    }
+    func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket {
+        log.record(route, request)
+        return await base.openWebSocket(request)
+    }
+}
+
 /// F1: a re-pair that the registry commits but whose pair() is cancelled before the service installs it.
 /// The real runtime, registry, transports and live voice broker; the desktop records every voice request's bearer.
 @MainActor final class CompanionVoiceRepairCancelRuntimeTests: XCTestCase {
@@ -748,8 +801,8 @@ private actor HeldPairingStore: AnnexPairingStore {
             certPem: "-----BEGIN CERTIFICATE-----\n" + a.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
             online: true, isSelf: true, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
         let io = try NetworkRuntimeIO(desktop: a, view: .init(version: 1, joined: true, members: [memberA], removals: []), distinctPairingTokens: true)
-        let store = HeldPairingStore()
-        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: store, pairingIO: { _, _ in io })
+        let store = HeldPairingStore(), credentials = HeldCredentialStore(), log = TaggedRequestLog()
+        let registry = AnnexTransportRegistry(credentials: credentials, pairings: store, pairingIO: { _, _ in log.io(io) })
         // The live voice graph exactly as CompanionRuntime.makeLiveVoice builds it, bound to the runtime's service.
         final class ServiceRef { weak var service: CompanionLiveService? }
         let ref = ServiceRef()
@@ -767,6 +820,7 @@ private actor HeldPairingStore: AnnexPairingStore {
         ref.service = runtime.service
         addTeardownBlock { @MainActor in
             await store.release()
+            await credentials.release()
             voice.shutdown()
             runtime.store.shutdown()
             await runtime.service.shutdown()
@@ -783,18 +837,26 @@ private actor HeldPairingStore: AnnexPairingStore {
         voice.handle(.transcript(speaker: .voice, text: "Before", itemID: nil, isFinal: true, sessionID: sessionID), hostID: memberA.fingerprint)
         let started = await io.voiceRequests
         XCTAssertEqual(started.map(\.authorization), ["Bearer fixture-1"])
+        let target = CompanionTarget(hostID: memberA.fingerprint, projectID: "project", agentID: "agent")
+        _ = try? await runtime.service.history(for: target)
+        // The routes (transports) of the first pairing; every later route belongs to a later pairing.
+        let oldRoutes = log.routeCount
+        XCTAssertTrue(log.entries.contains { $0.route <= oldRoutes && $0.path.hasSuffix("/chat") && $0.authorization == "Bearer fixture-1" },
+                      "The non-voice probe reaches the old route before the re-pair")
 
-        // Re-pair the call's own desktop; hold the registry's commit (its persistent save) after the desktop
-        // answered the second pairing, cancel pair() there, then let the commit finish.
-        await store.holdNextSave(when: { await io.pairRequests >= 2 })
+        // Re-pair the call's own desktop; hold the registry's commit right AFTER it stored the new credential (and
+        // before it replaced its registration), cancel pair() there, then let the commit finish.
+        await credentials.holdAfterNextSave(when: { await io.pairRequests >= 2 })
         let pairing = Task { @MainActor in try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true) }
-        let held = await eventually { await store.isHeld }
+        let held = await eventually { await credentials.isHeld }
         XCTAssertTrue(held, "The second pairing must reach the registry commit")
         // The pairing's start retired the installed transport and ended the call (fail closed).
         XCTAssertEqual(voice.phase, .ended(.stoppedOnPhone))
         XCTAssertNil(runtime.service.voiceBinding(hostID: memberA.fingerprint))
+        // A shared non-voice route while the new credential is already stored: nothing may go out on the old route.
+        _ = try? await runtime.service.history(for: target)
         pairing.cancel()
-        await store.release()
+        await credentials.release()
         do { try await pairing.value; XCTFail("pair() must observe the cancellation after the commit") }
         catch { XCTAssertTrue(error is CancellationError, "\(error)") }
 
@@ -825,6 +887,8 @@ private actor HeldPairingStore: AnnexPairingStore {
 
         let sent = await io.voiceRequests
         XCTAssertFalse(sent.contains { $0.authorization == "Bearer fixture-2" }, "Zero requests carry the new bearer for the old session: \(sent)")
+        let onOldRoutes = log.entries.filter { $0.route <= oldRoutes }
+        XCTAssertFalse(onOldRoutes.contains { $0.authorization == "Bearer fixture-2" }, "No route of the old pairing ever carries the new bearer: \(onOldRoutes)")
         XCTAssertEqual(sent, started, "Nothing sent for the old session after the commit")
         XCTAssertEqual(records, 1)
         XCTAssertEqual(peers.count, 1, "Capture never reopens")
@@ -839,5 +903,59 @@ private actor HeldPairingStore: AnnexPairingStore {
         XCTAssertEqual(after.last?.method, "POST")
         XCTAssertEqual(after.last?.authorization, "Bearer fixture-2")
         XCTAssertEqual(records, 1)
+        // The non-voice probe now goes over the installed new pairing.
+        _ = try? await runtime.service.history(for: target)
+        XCTAssertTrue(log.entries.contains { $0.route > oldRoutes && $0.path.hasSuffix("/chat") && $0.authorization == "Bearer fixture-2" })
+        XCTAssertFalse(log.entries.contains { $0.route <= oldRoutes && $0.authorization == "Bearer fixture-2" })
+    }
+
+    /// A1: the launch restore read R0; the person re-pairs while restore is still running (pairing is not gated on
+    /// restoring) and R1 commits and installs; then the restore loop reaches R0. It is refused without teardown:
+    /// R1 stays installed and no route of R0 ever carries the new bearer, voice or not.
+    func testStaleRestoreSnapshotAfterCompletedRepairIsRefused() async throws {
+        let a = try AnnexClientIdentity.ephemeral()
+        let memberA = AnnexNetworkMember(fingerprint: try a.fingerprint, publicKey: a.pairingIdentity.publicKeyBase64, name: "Desktop", icon: "computer", color: "indigo",
+            kind: "desktop", hosts: ["127.0.0.1"], port: 7432, certFingerprint: a.certificateFingerprint,
+            certPem: "-----BEGIN CERTIFICATE-----\n" + a.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+            online: true, isSelf: true, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        let io = try NetworkRuntimeIO(desktop: a, view: .init(version: 1, joined: true, members: [memberA], removals: []), distinctPairingTokens: true)
+        let log = TaggedRequestLog()
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(), pairingIO: { _, _ in log.io(io) })
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false)
+        final class Launch { var stale: AnnexTransportRegistry.Registration?; var oldRoutes = 0; var repaired = false }
+        let launch = Launch()
+        addTeardownBlock { @MainActor in
+            CompanionSceneTestSupport.restoreRegistrations = nil
+            runtime.store.shutdown()
+            await runtime.service.shutdown()
+            await registry.disconnectAll()
+        }
+        CompanionSceneTestSupport.restoreRegistrations = { @MainActor in
+            // What the launch read from the registry: the first pairing (R0).
+            let stale = try await registry.pair(host: memberA.trustedHost(), pin: "123456", alias: "Studio", persistence: .persistent)
+            launch.stale = stale; launch.oldRoutes = log.routeCount
+            // The person re-pairs before the restore loop reaches this host: R1 commits and is installed.
+            try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+            launch.repaired = true
+            return [stale]
+        }
+        await runtime.start()
+        XCTAssertTrue(launch.repaired)
+        let stale = try XCTUnwrap(launch.stale)
+        let current = try XCTUnwrap(await registry.all().first { $0.host.hostID == memberA.fingerprint })
+        XCTAssertNotEqual(current.transportID, stale.transportID)
+        let connected = await eventually { runtime.store.hosts.first?.connection == .connected }
+        XCTAssertTrue(connected)
+        XCTAssertTrue(runtime.service.hasRegistration(current), "The completed re-pair stays installed")
+        XCTAssertFalse(runtime.service.hasRegistration(stale), "The stale launch registration is refused")
+        // A non-voice shared route after the stale register goes over the new pairing only.
+        let target = CompanionTarget(hostID: memberA.fingerprint, projectID: "project", agentID: "agent")
+        _ = try? await runtime.service.history(for: target)
+        try? await Task.sleep(for: .milliseconds(100))
+        let oldRoutes = launch.oldRoutes
+        XCTAssertFalse(log.entries.contains { $0.route <= oldRoutes && $0.authorization == "Bearer fixture-2" },
+                       "No route of the stale pairing ever carries the new bearer: \(log.entries.filter { $0.route <= oldRoutes })")
+        XCTAssertTrue(log.entries.contains { $0.route > oldRoutes && $0.path.hasSuffix("/chat") && $0.authorization == "Bearer fixture-2" })
+        XCTAssertTrue(runtime.service.hasRegistration(current))
     }
 }

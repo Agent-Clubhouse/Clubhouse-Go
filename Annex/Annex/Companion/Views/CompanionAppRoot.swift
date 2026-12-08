@@ -232,6 +232,8 @@ import ClubhouseTransport
         }
         service.prepareResume = { [weak self] in await self?.switchToAnsweringRoutes() ?? [] }
         defer { isRestoring = false }
+        // Captured before the registry is read: a re-pair during the restore makes these registrations stale.
+        let restoreSnapshot = service.pairingSnapshot()
         do {
             #if DEBUG
             let restored: [AnnexTransportRegistry.Registration]
@@ -244,7 +246,9 @@ import ClubhouseTransport
             #if DEBUG
             launchKeychainDiagnostic?.restored()
             #endif
-            for registration in restored { await service.register(await answeringRoute(for: registration)) }
+            for registration in restored {
+                await service.register(await answeringRoute(for: registration), observedBefore: restoreSnapshot)
+            }
         } catch {
             #if DEBUG
             launchKeychainDiagnostic?.failed(error)
@@ -259,6 +263,8 @@ import ClubhouseTransport
         // Re-read after every pass: another membership callback or re-pair may
         // replace a registration while service.register is suspended.
         while true {
+            // Captured before the registry is read: a re-pair while this pass suspends makes its reads stale.
+            let snapshot = service.pairingSnapshot()
             let registrations = await registry.all()
             let current = Set(registrations.map { $0.host.hostID })
             let removed = service.registeredHostIDs.subtracting(current)
@@ -276,7 +282,7 @@ import ClubhouseTransport
                 restoredHostIDs?.insert(registration.host.hostID)
                 // Rebinding the sender cancels its old event/refresh task. The
                 // replacement must connect outside that cancelled caller task.
-                await Task { [service] in await service.register(registration) }.value
+                await Task { [service] in await service.register(registration, observedBefore: snapshot) }.value
             }
         }
     }
