@@ -587,3 +587,109 @@ extension CompanionNetworkTests {
         _ = try XCTUnwrap(condition() ? true : nil, "The actual runtime and mounted root must advance the recovery handoff")
     }
 }
+
+/// The real runtime's registration paths end a voice call only for an actual re-pair of the call's own desktop:
+/// AppRoot pair() and the membership-sync "changed" loop both reach voice before the new transport is installed.
+/// A same-pairing relocation and another desktop's re-pair leave the call alone.
+@MainActor final class CompanionVoiceRepairRuntimeTests: XCTestCase {
+    private func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<300 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    func testRuntimeRepairEndsVoiceButRelocateAndOtherDesktopsKeepIt() async throws {
+        let a = try AnnexClientIdentity.ephemeral(), b = try AnnexClientIdentity.ephemeral()
+        func member(_ identity: AnnexClientIdentity, isSelf: Bool) throws -> AnnexNetworkMember {
+            .init(fingerprint: try identity.fingerprint, publicKey: identity.pairingIdentity.publicKeyBase64, name: "Desktop", icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
+                  certFingerprint: identity.certificateFingerprint, certPem: "-----BEGIN CERTIFICATE-----\n" + identity.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+                  online: true, isSelf: isSelf, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        }
+        let memberA = try member(a, isSelf: true), memberB = try member(b, isSelf: false)
+        let view = AnnexNetworkSnapshot(version: 1, joined: true, members: [memberA, memberB], removals: [])
+        let ioA = try NetworkRuntimeIO(desktop: a, view: view), ioB = try NetworkRuntimeIO(desktop: b, view: view)
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: MemoryAnnexPairingStore(),
+                                              pairingIO: { host, _ in host.hostID == memberA.fingerprint ? ioA : ioB })
+        let broker = CompanionMockVoiceBroker(), audio = CompanionMockVoiceAudio(), path = CompanionMockVoicePath()
+        var peers: [CompanionMockVoicePeer] = []
+        let voice = CompanionVoiceController(broker: broker, makePeer: { let peer = CompanionMockVoicePeer(); peers.append(peer); return peer },
+            audio: audio, pathMonitor: path, disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion))
+        var records: [CompanionVoiceCallRecord] = []
+        voice.onFinalized = { records.append($0) }
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, voice: voice)
+        addTeardownBlock { @MainActor in
+            voice.shutdown()
+            runtime.store.shutdown()
+            await runtime.service.shutdown()
+            await registry.disconnectAll()
+        }
+        await runtime.start()
+        try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        let connected = await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } }
+        XCTAssertTrue(connected)
+
+        // A live call on desktop A.
+        await voice.start(hostID: memberA.fingerprint, hostName: "Studio", targetName: "Dispatcher")
+        XCTAssertEqual(voice.phase, .live)
+        voice.handle(.transcript(speaker: .voice, text: "Kept", itemID: nil, isFinal: true, sessionID: "mock-session-1"), hostID: memberA.fingerprint)
+
+        // Same pairing, new route (network move): the call stays live.
+        let before = try XCTUnwrap(await registry.all().first { $0.host.hostID == memberA.fingerprint })
+        let moved = await runtime.switchToAnsweringRoutes(resolveRoute: { registration in
+            guard registration.host.hostID == memberA.fingerprint else { return registration }
+            return (try? await registry.relocate(hostID: registration.host.hostID, to: AnnexEndpoint(host: "localhost", port: 7432, route: .localNetwork))) ?? registration
+        })
+        XCTAssertEqual(moved, [memberA.fingerprint])
+        let after = try XCTUnwrap(await registry.all().first { $0.host.hostID == memberA.fingerprint })
+        XCTAssertNotEqual(after.transportID, before.transportID)
+        XCTAssertTrue(after.continuesPairing(of: before))
+        XCTAssertTrue(runtime.service.hasRegistration(after))
+        XCTAssertEqual(voice.phase, .live)
+        XCTAssertEqual(voice.lines.map(\.text), ["Kept"])
+        XCTAssertTrue(records.isEmpty)
+
+        // Another desktop re-paired and picked up by the membership-sync loop: A's call is unaffected.
+        let replacementB = try await registry.pair(host: memberB.trustedHost(), pin: "123456", alias: "Phone", persistence: .persistent)
+        try await ioA.change(view)
+        let syncedB = await eventually {
+            guard let current = await registry.all().first(where: { $0.host.hostID == memberB.fingerprint }) else { return false }
+            return current.transportID == replacementB.transportID && runtime.service.hasRegistration(current)
+        }
+        XCTAssertTrue(syncedB)
+        XCTAssertEqual(voice.phase, .live)
+        XCTAssertEqual(voice.lines.map(\.text), ["Kept"])
+        XCTAssertTrue(records.isEmpty)
+
+        // AppRoot pair() of the call's own desktop: a new pairing incarnation ends the call, without a DELETE.
+        let hangUpsBefore = broker.hangUps
+        try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        XCTAssertEqual(voice.phase, .ended(.stoppedOnPhone))
+        XCTAssertTrue(voice.lines.isEmpty)
+        XCTAssertEqual(records.count, 1)
+        XCTAssertFalse(audio.active || path.running)
+        XCTAssertTrue(peers.allSatisfy { $0.closed && !$0.microphoneEnabled })
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(broker.hangUps, hangUpsBefore, "The re-pair end sends no DELETE")
+        XCTAssertEqual(broker.starts.count, 1, "No automatic fresh call or resume")
+
+        // Membership-sync path: a call on B ends when B's re-pair is registered by the "changed" loop.
+        voice.dismiss()
+        await voice.start(hostID: memberB.fingerprint, hostName: "Desktop", targetName: "Dispatcher")
+        XCTAssertEqual(voice.phase, .live)
+        let repairedB = try await registry.pair(host: memberB.trustedHost(), pin: "123456", alias: "Phone", persistence: .persistent)
+        try await ioA.change(view)
+        let ended = await eventually { voice.phase == .ended(.stoppedOnPhone) }
+        XCTAssertTrue(ended)
+        let syncedRepair = await eventually {
+            guard let current = await registry.all().first(where: { $0.host.hostID == memberB.fingerprint }) else { return false }
+            return current.transportID == repairedB.transportID && runtime.service.hasRegistration(current)
+        }
+        XCTAssertTrue(syncedRepair)
+        XCTAssertEqual(records.count, 2)
+        XCTAssertEqual(records.last?.hostID, memberB.fingerprint)
+        XCTAssertFalse(audio.active || path.running)
+        XCTAssertEqual(broker.starts.count, 2)
+    }
+}

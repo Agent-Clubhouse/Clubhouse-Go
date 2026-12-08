@@ -185,28 +185,65 @@ nonisolated enum CompanionVoiceWire {
 }
 
 /// The live broker: the paired computer's authenticated request path, mapped through the wire adapter.
+/// The local pairing incarnation a voice session started on. In memory only: never sent, persisted or logged,
+/// and never derived from a credential.
+nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
+    let hostID: String
+    let incarnation: UUID
+}
+
 @MainActor final class CompanionLiveVoiceBroker: CompanionVoiceBroker {
     nonisolated deinit {}
-    private let send: @MainActor (String, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse
+    private let binding: @MainActor (String) -> CompanionVoicePairingBinding?
+    private let send: @MainActor (CompanionVoicePairingBinding, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse
+    private struct SessionKey: Hashable { let hostID: String; let sessionID: String }
+    /// The pairing each known session started on, newest last. Only that pairing may PUT, resume or DELETE it.
+    private var sessions: [(key: SessionKey, binding: CompanionVoicePairingBinding)] = []
+    static let maximumSessions = 32
 
-    /// `send(hostID, route, body)` goes through the host's own `AnnexTransport`, never another path.
-    init(send: @escaping @MainActor (String, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse) { self.send = send }
+    /// `binding(hostID)` is the pairing a new session would start on now. `send(binding, route, body)` goes
+    /// through that pairing's own `AnnexTransport` and refuses at send time if the pairing was replaced.
+    init(binding: @escaping @MainActor (String) -> CompanionVoicePairingBinding?,
+         send: @escaping @MainActor (CompanionVoicePairingBinding, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse) {
+        self.binding = binding; self.send = send
+    }
+
+    private func bound(_ hostID: String, _ sessionID: String) -> CompanionVoicePairingBinding? {
+        sessions.last { $0.key == SessionKey(hostID: hostID, sessionID: sessionID) }?.binding
+    }
 
     func start(hostID: String, _ request: CompanionVoiceStartRequest) async throws -> CompanionVoiceSession {
+        // Captured before sending: the session belongs to the pairing it was requested on, even if that
+        // pairing is replaced while the answer is in flight. A resume must stay on its session's pairing.
+        guard let current = binding(hostID) else { throw CompanionVoiceFailure.notPaired }
+        if let previous = request.resumeOf, bound(hostID, previous) != current { throw CompanionVoiceFailure.notPaired }
         let response: AnnexHTTPResponse
-        do { response = try await send(hostID, .start, CompanionVoiceWire.startBody(request)) }
+        do { response = try await send(current, .start, CompanionVoiceWire.startBody(request)) }
         catch { throw CompanionVoiceWire.failure(from: error) }
-        return try CompanionVoiceWire.session(from: response)
+        let session = try CompanionVoiceWire.session(from: response)
+        if let previous = request.resumeOf { forget(hostID, previous) }
+        sessions.append((SessionKey(hostID: hostID, sessionID: session.sessionID), current))
+        if sessions.count > Self.maximumSessions { sessions.removeFirst(sessions.count - Self.maximumSessions) }
+        return session
     }
 
     func reoffer(hostID: String, sessionID: String, offerSDP: String) async throws -> String {
+        guard let pairing = bound(hostID, sessionID) else { throw CompanionVoiceFailure.notPaired }
         let response: AnnexHTTPResponse
-        do { response = try await send(hostID, .reoffer(sessionID: sessionID), CompanionVoiceWire.reofferBody(offerSDP: offerSDP)) }
+        do { response = try await send(pairing, .reoffer(sessionID: sessionID), CompanionVoiceWire.reofferBody(offerSDP: offerSDP)) }
         catch { throw CompanionVoiceWire.failure(from: error) }
         return try CompanionVoiceWire.answer(from: response)
     }
 
+    /// Best effort, and only over the pairing the session started on. After a re-pair that pairing's
+    /// credential is gone, so the DELETE is skipped and the computer's session lease ends it.
     func hangUp(hostID: String, sessionID: String) async {
-        _ = try? await send(hostID, .hangUp(sessionID: sessionID), nil)
+        guard let pairing = bound(hostID, sessionID) else { return }
+        forget(hostID, sessionID)
+        _ = try? await send(pairing, .hangUp(sessionID: sessionID), nil)
+    }
+
+    private func forget(_ hostID: String, _ sessionID: String) {
+        sessions.removeAll { $0.key == SessionKey(hostID: hostID, sessionID: sessionID) }
     }
 }

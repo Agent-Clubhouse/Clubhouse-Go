@@ -142,9 +142,9 @@ import ClubhouseTransport
     }
     private static func makeLiveVoice(service: CompanionLiveService) -> CompanionVoiceController {
         CompanionVoiceController(
-            broker: CompanionLiveVoiceBroker { [weak service] hostID, route, body in
+            broker: CompanionLiveVoiceBroker(binding: { [weak service] hostID in service?.voiceBinding(hostID: hostID) }) { [weak service] binding, route, body in
                 guard let service else { throw AnnexTransportError.disconnected }
-                return try await service.voice(hostID: hostID, route: route, body: body)
+                return try await service.voice(binding: binding, route: route, body: body)
             },
             makePeer: { CompanionWebRTCVoicePeer() }, audio: CompanionSystemVoiceAudio(),
             pathMonitor: CompanionSystemVoicePath(), disclosure: CompanionVoiceDefaultsDisclosure())
@@ -160,6 +160,9 @@ import ClubhouseTransport
 
     private func wireVoice() {
         service.onVoiceEvent = { [weak self] hostID, event in self?.voice.handle(event, hostID: hostID) }
+        // Every registration path (pairing, restore, membership sync, relocation) goes through service.register,
+        // which calls this before installing a transport that does not continue the current pairing.
+        service.onVoicePairingReplaced = { [weak self] hostID in self?.voice.pairingReplaced(hostID) }
         voice.onAttention = { [weak self] item in
             guard let self, self.isInBackground else { return }
             let host = self.store.hosts.first { $0.id == item.hostID }
@@ -311,6 +314,10 @@ import ClubhouseTransport
         try await pair(host: host, pin: pin, names: CompanionPairingNames(deviceName: preferences.pairingAlias, desktopName: name), remember: remember)
     }
     private func pair(host: TrustedAnnexHost, pin: String, names: CompanionPairingNames, routes: [AnnexEndpoint] = [], remember: Bool, confirmation: AnnexPairingConfirmation? = nil, invitationID: UUID? = nil) async throws {
+        // The registry stores the new credential before this registration reaches the service; refuse voice
+        // requests for this host until the pairing settles so none can carry it for the current session.
+        service.holdVoice(hostID: host.hostID)
+        defer { service.releaseVoiceHold(hostID: host.hostID) }
         var registration = try await registry.pair(host: host, pin: pin, alias: names.alias, label: names.desktopLabel, routes: routes,
                                                    persistence: remember ? .persistent : .sessionOnly, confirmation: confirmation)
         try confirmation?.check(host)
