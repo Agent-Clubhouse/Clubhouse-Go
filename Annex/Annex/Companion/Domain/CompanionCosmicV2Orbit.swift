@@ -99,10 +99,13 @@ nonisolated enum CompanionCosmicV2Orbit {
     /// Maximum alpha-weighted disc area coverage by front-face motes (2.5%).
     static let maxFaceCoverage = 0.025
 
+    /// Single constant controlling the phone stage (tier M, minDim <= 300 pt) mote budget.
+    static let phoneMoteCount = 1200
+
     static func tierParticles(_ tier: CompanionCosmicV2Tier) -> Int {
         switch tier {
         case .s: 320
-        case .m: 1200
+        case .m: phoneMoteCount
         case .l: 2800
         }
     }

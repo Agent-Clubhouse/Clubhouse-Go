@@ -364,10 +364,22 @@ nonisolated struct CompanionCosmicV2Palette: Equatable, Sendable {
         )
     }
 
+    /// Clubhouse desktop `AGENT_COLORS` palette ids (copied here as nonisolated for strict concurrency & parity).
+    static let agentColorHexById: [String: String] = [
+        "indigo": "#6366f1",
+        "emerald": "#10b981",
+        "amber": "#f59e0b",
+        "rose": "#f43f5e",
+        "cyan": "#06b6d4",
+        "violet": "#8b5cf6",
+        "orange": "#f97316",
+        "teal": "#14b8a6"
+    ]
+
     /// Resolve an agent colour id (Clubhouse `AGENT_COLORS`) or `#rrggbb` hex, falling back to indigo `#6366f1`.
     static func resolveAgentColor(_ color: String) -> CompanionCosmicV2RGB {
         if let hex = CompanionCosmicV2RGB.fromHex(color) { return hex }
-        if let mapped = CompanionIdentityColor.palette[color], let hex = CompanionCosmicV2RGB.fromHex(mapped) {
+        if let mapped = agentColorHexById[color], let hex = CompanionCosmicV2RGB.fromHex(mapped) {
             return hex
         }
         return CompanionCosmicV2RGB(r: 99, g: 102, b: 241)
