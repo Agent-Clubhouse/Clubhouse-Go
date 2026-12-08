@@ -108,7 +108,7 @@ import ObjectiveC
         let imageView = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
         // A test-only fault injection can be enabled by an uncommitted xctestrun environment patch.
         // It freezes the installed first image, while display-link callbacks continue normally.
-        let restore = try freezeImageUpdatesIfRequested(imageView)
+        let restore = try negativeControlFreezeInstalledImageIfRequested(imageView)
         defer { restore() }
         var colors: [Int?] = []
         view.displayedFrame = { image in
@@ -130,7 +130,7 @@ import ObjectiveC
 
     /// Native-build-once negative control. Only the selected image view's setter is suppressed;
     /// the already installed image and all display-link scheduling/callbacks are left intact.
-    private static func freezeImageUpdatesIfRequested(_ view: UIImageView) throws -> () -> Void {
+    private static func negativeControlFreezeInstalledImageIfRequested(_ view: UIImageView) throws -> () -> Void {
         guard ProcessInfo.processInfo.environment["GO_MEDIA_NEGATIVE_HOLD_IMAGE"] == "1" else { return {} }
         let original = try XCTUnwrap(object_getClass(view))
         let subclass = try XCTUnwrap(objc_allocateClassPair(original, "GoMediaFrozenImage_" + UUID().uuidString.replacingOccurrences(of: "-", with: ""), 0))
