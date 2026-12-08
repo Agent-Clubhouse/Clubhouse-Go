@@ -125,7 +125,7 @@ import UIKit
 
     /// Since #959 a streamed row renders a source-stamped snapshot published by the off-main parser worker. A batch
     /// therefore has exactly two observed projections: one for the coalesced source change, one for its receipt.
-    @Test func pausedStreamingProjectsTheTranscriptExactlyOncePerRenderedBatch() async throws {
+    @Test func pausedStreamingProjectsOnceForTheSourceAndOnceForItsRenderReceiptPerBatch() async throws {
         let f = try await Fixture()
         defer { f.close() }
         var timeline = 0

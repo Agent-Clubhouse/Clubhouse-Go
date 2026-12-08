@@ -475,27 +475,37 @@ import UIKit
         #expect(viewport.restoration?.attempts == 0)
     }
 
-    /// #959: a streaming tail's parsed snapshot may land after arrival and re-save, but never moves the bookmark.
+    /// #959: a streaming tail's parsed snapshot published after arrival re-saves, but never moves the bookmark or viewport.
     @Test func streamingTailReceiptAfterArrivalKeepsTheSavedBookmark() async throws {
         let f = try await Fixture()
         defer { f.close(); CompanionConversationBuildProbe.recordRenderReceipt = nil }
         f.pause(distance: 40)
         let target = f.agents[0].id
         let bookmark = f.store.readingBookmark(for: target)
+        let viewport = bookmark.viewport
         var saved: [CompanionReadingPosition] = []
         CompanionReadingOpeningProbe.record = { if $0.target == target && $0.phase == .saved { saved.append(bookmark.position) } }
         var receipts = 0
         CompanionConversationBuildProbe.recordRenderReceipt = { if $0 == target && $1["message:reading-helper"] != nil { receipts += 1 } }
         f.mount()
-        try await f.wait { bookmark.viewport.restoration?.outcome == .arrived && receipts > 0 }
+        try await f.wait { viewport.restoration?.outcome == .arrived && receipts > 0 }
         try await f.settle()
         let arrival = try #require(saved.first)
         #expect(arrival.entryID == "message:reading-90" && !arrival.followsLatest)
+        #expect(abs(arrival.distanceFromEntry - 40) <= 0.5, "Arrival saves the seeded bookmark, not a moved one")
+        let offset = try #require(viewport.metrics?.normalizedOffset)
+        // Force a receipt strictly after arrival: grow the tail below the anchor and require its layout re-save.
+        let savesBefore = saved.count, receiptsBefore = receipts
+        f.store.apply(.textDelta(target, messageID: "reading-helper", text: "\n\nA second paragraph.", sequence: nil))
+        try await f.wait { receipts > receiptsBefore && saved.count > savesBefore }
+        try await f.settle()
+        #expect(saved.count > savesBefore, "The post-arrival receipt must be observed through a real re-save")
         for position in saved.dropFirst() {
             #expect(position.entryID == arrival.entryID && position.followsLatest == arrival.followsLatest)
             #expect(abs(position.distanceFromEntry - arrival.distanceFromEntry) <= 0.5)
             #expect(abs(position.offset - arrival.offset) <= 0.5)
         }
+        #expect(abs((viewport.metrics?.normalizedOffset ?? -.infinity) - offset) <= 1, "Tail growth below the anchor cannot move the viewport")
     }
 
     /// #569 can still trim on an open reload; bookmark-first remounts themselves must retain their boundary.
