@@ -226,9 +226,18 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     // Empty deinit avoids the isolated-deinit runtime bug; it does not perform media cleanup.
     nonisolated deinit {}
 
-    static let disclosureVersion = 1
+    /// 2 matches the desktop's remote-call notice. An acceptance stored for 1 does not count: the person sees and
+    /// taps the v2 notice once (`acceptedVersion >= disclosureVersion`).
+    static let disclosureVersion = 2
     /// Labels use the Dispatcher's own name; the voice speaks as that Dispatcher and hands work to it.
-    static let disclosureText = "Voice sends your speech from this device straight to the voice service your computer uses, and plays its replies here. Your computer keeps the service key and starts each call; it never sends the key to this device. Approvals always need a tap: voice can't approve or deny anything."
+    /// The desktop's v2 remote-call notice, verbatim. `name` is the Dispatcher, `computer` the computer it runs on.
+    static func disclosureTitle(name: String) -> String { "Before you call \(name)" }
+    static func disclosureLines(name: String, computer: String) -> [String] {
+        ["Your voice goes to OpenAI, which hears it and speaks \(name)'s replies. What you say also shows in \(name)'s chat on \(computer).",
+         "The call uses \(computer)'s own OPENAI_API_KEY, so OpenAI bills that key's account. The key stays on \(computer).",
+         "A call costs about $0.05 a minute while it is active, dropping to $0.02 a minute after a minute of quiet. A call ends after 5 quiet minutes.",
+         "Voice never answers approvals or permission requests. Those wait for you in Clubhouse."]
+    }
     static let maximumLines = 200
     /// The desktop resumes a session at most this long after it ended; later, a fresh session starts instead.
     static let resumeWindow: TimeInterval = 60

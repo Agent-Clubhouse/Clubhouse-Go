@@ -64,6 +64,39 @@ import Testing
         #expect(h.disclosure.acceptedVersion == CompanionVoiceController.disclosureVersion)
     }
 
+    @Test func startSendsDisclosureVersionTwoOnTheWire() async throws {
+        #expect(CompanionVoiceController.disclosureVersion == 2)
+        let h = VoiceHarness()
+        await h.live()
+        let request = try #require(h.broker.starts.first)
+        #expect(request.disclosureVersion == 2)
+        let body = try JSONDecoder().decode(AnnexJSON.self, from: CompanionVoiceWire.startBody(request))
+        #expect(body == .object(["offerSdp": .string(request.offerSDP), "clientSessionId": .string("client-1"),
+                                 "disclosureVersion": .integer(2)]), "exactly offerSdp, clientSessionId and disclosureVersion")
+    }
+
+    @Test func anAcceptanceStoredForVersionOneShowsTheNoticeAgain() async {
+        let h = VoiceHarness(accepted: false)
+        h.disclosure.acceptedVersion = 1
+        await h.start()
+        #expect(h.controller.phase == .disclosure, "a v1 acceptance is not v2 consent")
+        #expect(h.broker.starts.isEmpty)
+        #expect(h.audio.permissionRequests == 0, "the microphone is asked for only after Start voice")
+        await h.controller.acceptDisclosure()
+        #expect(h.disclosure.acceptedVersion == 2)
+        #expect(h.controller.phase == .live)
+        #expect(h.broker.starts.first?.disclosureVersion == 2)
+    }
+
+    @Test func versionTwoNoticeMatchesTheDesktopText() {
+        #expect(CompanionVoiceController.disclosureTitle(name: "Navi") == "Before you call Navi")
+        #expect(CompanionVoiceController.disclosureLines(name: "Navi", computer: "Studio Mac") == [
+            "Your voice goes to OpenAI, which hears it and speaks Navi's replies. What you say also shows in Navi's chat on Studio Mac.",
+            "The call uses Studio Mac's own OPENAI_API_KEY, so OpenAI bills that key's account. The key stays on Studio Mac.",
+            "A call costs about $0.05 a minute while it is active, dropping to $0.02 a minute after a minute of quiet. A call ends after 5 quiet minutes.",
+            "Voice never answers approvals or permission requests. Those wait for you in Clubhouse."])
+    }
+
     @Test func cancellingDisclosureReturnsToIdle() async {
         let h = VoiceHarness(accepted: false)
         await h.start()

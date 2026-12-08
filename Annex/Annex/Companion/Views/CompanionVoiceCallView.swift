@@ -138,6 +138,7 @@ struct CompanionVoiceCallView: View {
 
     private var dispatcher: CompanionAgent? { target.flatMap { store.agent(for: $0) } }
     private var name: String { dispatcher?.displayName ?? voice.targetName }
+    private var computerName: String { target.flatMap { store.host(for: $0)?.name } ?? "your computer" }
 
     var body: some View {
         NavigationStack {
@@ -284,16 +285,22 @@ struct CompanionVoiceCallView: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 12) {
                     CompanionVoiceFace(agent: dispatcher, name: name, size: 56)
-                    Text("Talk to \(name)").font(.title3.weight(.semibold))
+                    Text(CompanionVoiceController.disclosureTitle(name: name)).font(.title3.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
                 }
-                Text(CompanionVoiceController.disclosureText)
-                Text("This is a prototype. \(name) answers in its own voice session on your computer's voice service account.").foregroundStyle(.secondary)
+                ForEach(Array(CompanionVoiceController.disclosureLines(name: name, computer: computerName).enumerated()), id: \.offset) { _, line in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("•").accessibilityHidden(true)
+                        Text(line).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                // The microphone is asked for only after Start voice (connect), never before.
                 Button { Task { await voice.acceptDisclosure() } } label: {
-                    Text("Start call").frame(maxWidth: .infinity, minHeight: 44)
+                    Text("Start voice").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 10))
                 .accessibilityIdentifier("voice-disclosure-continue")
-                Button { voice.end() } label: { Text("Not now").frame(maxWidth: .infinity, minHeight: 44) }
+                Button { voice.end() } label: { Text("Cancel").frame(maxWidth: .infinity, minHeight: 44) }
                     .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10))
                     .accessibilityIdentifier("voice-disclosure-cancel")
             }
