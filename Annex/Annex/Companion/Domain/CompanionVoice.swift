@@ -341,6 +341,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         if phase == .disclosure, !callSessionIDs.isEmpty { finalize(.ended(.stoppedOnPhone)) }
         phase = .idle
         attention = []
+        // Closing the after-call screen forgets what was read for it.
+        afterCall.clear()
     }
 
     func toggleMute() {

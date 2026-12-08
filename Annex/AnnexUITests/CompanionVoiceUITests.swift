@@ -49,13 +49,27 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         element(app, "voice-switch-network").tap()
         XCTAssertTrue(waitFor(status, NSPredicate(format: "label CONTAINS 'Live'"), timeout: 10))
 
-        // Mute toggles; End clears the transcript.
+        // Mute only disables the mic: the call stays live and the same session carries on.
+        let session = element(app, "voice-debug-session").label
         element(app, "voice-mute").tap()
         XCTAssertTrue(waitFor(status, NSPredicate(format: "label CONTAINS 'Muted'"), timeout: 5))
+        XCTAssertEqual(element(app, "voice-mute").value as? String, "Muted")
+        XCTAssertFalse(element(app, "voice-finished-message").exists, "Mute doesn't hang up")
+        XCTAssertEqual(element(app, "voice-debug-session").label, session)
         element(app, "voice-mute").tap()
+        XCTAssertEqual(element(app, "voice-mute").value as? String, "Not muted")
+
+        // End clears the live transcript; the after-call card reads the computer's summary (DEBUG fixture only).
         element(app, "voice-end").tap()
         XCTAssertTrue(waitFor(element(app, "voice-finished-message"), NSPredicate(format: "label CONTAINS 'Call ended'"), timeout: 5))
-        XCTAssertFalse(app.staticTexts["The build agent is on step 3 of 5. Tests are next."].exists, "No transcript after the call")
+        XCTAssertFalse(app.staticTexts["The build agent is on step 3 of 5. Tests are next."].exists, "No live transcript after the call")
+        XCTAssertTrue(element(app, "voice-summary-card").waitForExistence(timeout: 5))
+        XCTAssertTrue(waitFor(element(app, "voice-summary-text"), NSPredicate(format: "label CONTAINS 'River asked'"), timeout: 15))
+        element(app, "voice-view-transcript").tap()
+        XCTAssertTrue(app.staticTexts["What is the build doing?"].waitForExistence(timeout: 5))
+        element(app, "voice-transcript-more").tap()
+        XCTAssertTrue(app.staticTexts["River wants to run the tests; I've put the approval on your screen."].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
         element(app, "voice-close").tap()
         XCTAssertTrue(element(app, "voice-mic").waitForExistence(timeout: 5))
     }
@@ -70,6 +84,35 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         requireTarget(back)
         back.tap()
         XCTAssertTrue(waitFor(element(app, "voice-call-status"), NSPredicate(format: "label CONTAINS 'Live'"), timeout: 5))
+        element(app, "voice-end").tap()
+    }
+
+    /// Leaving the call screen never ends the call: Hide, move around the app, then return to the SAME session.
+    func testNavigatingAwayAndReturningKeepsTheSameSession() {
+        let app = launch(["--voice-mock-accepted"])
+        element(app, "voice-mic").tap()
+        let status = element(app, "voice-call-status")
+        XCTAssertTrue(waitFor(status, NSPredicate(format: "label CONTAINS 'Live'"), timeout: 10))
+        let session = element(app, "voice-debug-session")
+        XCTAssertTrue(session.waitForExistence(timeout: 5))
+        let before = session.label
+        XCTAssertFalse(before.isEmpty)
+
+        element(app, "voice-minimize").tap()
+        let back = element(app, "voice-return")
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        // Move around the app while the call runs behind the return bar.
+        let tabs = app.tabBars.buttons
+        if tabs.count > 1 {
+            tabs.element(boundBy: tabs.count - 1).tap()
+            XCTAssertTrue(back.waitForExistence(timeout: 5), "The return bar stays while navigating")
+            tabs.element(boundBy: 0).tap()
+        }
+        XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(waitFor(status, NSPredicate(format: "label CONTAINS 'Live'"), timeout: 5))
+        XCTAssertEqual(element(app, "voice-debug-session").label, before, "Same session after returning")
+        XCTAssertFalse(element(app, "voice-finished-message").exists)
         element(app, "voice-end").tap()
     }
 

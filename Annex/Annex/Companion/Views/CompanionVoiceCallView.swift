@@ -114,6 +114,13 @@ struct CompanionVoiceCallView: View {
                         .multilineTextAlignment(.center)
                         .accessibilityElement(children: .combine)
                         .accessibilityAddTraits(.updatesFrequently)
+                        #if DEBUG
+                        if CompanionVoiceMockScenario.isRequested, let session = voice.sessionID {
+                            // Mock-only marker so UI tests can prove hide/return keeps the same session.
+                            Text(session).font(.caption2).foregroundStyle(.clear).frame(height: 1)
+                                .accessibilityIdentifier("voice-debug-session")
+                        }
+                        #endif
                         ForEach(voice.attention) { item in
                             CompanionVoiceApprovalCard(voice: voice, store: store, item: item, openChat: openChat)
                                 .id(item.id)
@@ -238,6 +245,9 @@ struct CompanionVoiceCallView: View {
                 }
                     .font(.headline).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("voice-finished-message")
+                if let card = voice.afterCall.card {
+                    CompanionVoiceSummaryCard(afterCall: voice.afterCall, card: card, name: name)
+                }
                 if failure == .microphoneDenied, let url = URL(string: UIApplication.openSettingsURLString) {
                     Link(destination: url) { Text("Open Settings").frame(maxWidth: .infinity, minHeight: 44) }
                         .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10))
@@ -410,6 +420,86 @@ struct CompanionVoiceApprovalCard: View {
 }
 
 /// System route picker: AirPods, car, other Bluetooth and the built-in routes.
+/// After-call card: the computer's summary of this call and its transcript, read on demand. Shown only when the
+/// summary source is available (DEBUG mock today); nothing is stored on this device.
+struct CompanionVoiceSummaryCard: View {
+    @Bindable var afterCall: CompanionVoiceAfterCall
+    let card: CompanionVoiceAfterCall.Card
+    let name: String
+    @State private var showTranscript = false
+
+    private var summaryText: String {
+        switch card.summary {
+        case .loading, .pending: "\(name) is writing a summary on your computer…"
+        case .written(let text): text
+        case .unavailable: "No summary for this call. The transcript is still on your computer."
+        case .gone: "This call is no longer on your computer."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Call summary").font(.headline)
+            Text(summaryText).foregroundStyle(card.summary == .pending || card.summary == .loading ? .secondary : .primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("voice-summary-text")
+            if card.summary != .gone {
+                Button { showTranscript = true } label: {
+                    Text("View transcript").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10))
+                .accessibilityIdentifier("voice-view-transcript")
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.1), in: .rect(cornerRadius: 12))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("voice-summary-card")
+        .sheet(isPresented: $showTranscript) {
+            CompanionVoiceTranscriptSheet(afterCall: afterCall, name: name)
+        }
+    }
+}
+
+struct CompanionVoiceTranscriptSheet: View {
+    @Bindable var afterCall: CompanionVoiceAfterCall
+    let name: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                switch afterCall.transcript {
+                case .notLoaded, .loading:
+                    ProgressView().frame(maxWidth: .infinity)
+                case .failed:
+                    Text("Couldn't load the transcript from your computer.")
+                    Button("Try again") { Task { await afterCall.loadTranscript() } }
+                case .loaded(let turns, let next):
+                    ForEach(Array(turns.enumerated()), id: \.offset) { _, turn in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(turn.speaker == .person ? "You" : name).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Text(turn.text)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                    if next != nil {
+                        Button("Show more") { Task { await afterCall.loadTranscript() } }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("voice-transcript-more")
+                    }
+                }
+            }
+            .accessibilityIdentifier("voice-transcript-sheet")
+            .navigationTitle("Transcript")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .task { if afterCall.transcript == .notLoaded { await afterCall.loadTranscript() } }
+    }
+}
+
 /// Call-control styling in one place. Sizes, colours and icons are placeholders until design supplies them
 /// (the desktop uses about 64 px round controls); restyle here, not at call sites. No brand assets.
 enum CompanionVoiceControlStyle {
