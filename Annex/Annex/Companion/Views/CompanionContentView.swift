@@ -3,6 +3,7 @@ import AVKit
 import ImageIO
 import PDFKit
 import WebKit
+import UniformTypeIdentifiers
 
 /// Opens desktop previews for a conversation or archived session.
 struct CompanionContentPresenter {
@@ -311,10 +312,14 @@ private struct CompanionContentPage: View {
                     } else if content.tooLarge {
                         Text("This file exceeds a preview size or image-dimension limit. Open it on your computer.")
                     } else if let image {
-                        ScrollView([.vertical, .horizontal]) { Image(uiImage: image).resizable().scaledToFit().frame(width: max(0, geometry.size.width - 40)) }
+                        ScrollView([.vertical, .horizontal]) { CompanionDecodedImage(image: image).frame(width: max(0, geometry.size.width - 40)) }
                             .accessibilityLabel({ if case .localImage = reference { "Image you sent" } else { "Chat image from your computer" } }())
                         HStack {
-                            Button("Copy image", systemImage: "doc.on.doc") { UIPasteboard.general.image = image }
+                            Button("Copy image", systemImage: "doc.on.doc") {
+                                // An animated GIF copies as its GIF bytes, not a still first frame.
+                                if image.images != nil, let bytes = content.bytes { UIPasteboard.general.setData(bytes, forPasteboardType: UTType.gif.identifier) }
+                                else { UIPasteboard.general.image = image }
+                            }
                         }.buttonStyle(.bordered)
                     } else if let pdf {
                         CompanionPDFPreview(document: pdf).frame(maxHeight: .infinity)
@@ -441,7 +446,13 @@ private struct CompanionContentPage: View {
                         kCGImageSourceThumbnailMaxPixelSize: 2048,
                         kCGImageSourceCreateThumbnailWithTransform: true
                       ] as CFDictionary) else { throw CompanionServiceError.unavailable("The image cannot be decoded safely.") }
-                image = UIImage(cgImage: bitmap)
+                // Animated GIFs keep their frames (#1031), within CompanionAnimatedImage's memory bound, decoded off the main actor.
+                var animated: UIImage?
+                if CompanionAnimatedImage.isAnimated(bytes) {
+                    animated = await Task.detached(priority: .userInitiated) { CompanionAnimatedImage.decode(bytes, maxPixelSize: 2048) }.value
+                }
+                guard !Task.isCancelled, loadID == id else { return }
+                image = animated ?? UIImage(cgImage: bitmap)
             } else if value.kind == "pdf" {
                 pdf = try CompanionPDFPreview.document(for: value)
             } else if ["audio", "video"].contains(value.kind) {

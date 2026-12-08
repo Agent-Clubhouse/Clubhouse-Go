@@ -6,6 +6,8 @@ struct CompanionContentChipDetails {
     var type: String
     var status: String
     var thumbnail: Data?
+    /// The file is an animated GIF. Its 48 pt chip thumbnail deliberately stays still (#1031); the preview animates.
+    var animated = false
 
     static func type(for reference: CompanionContentReference) -> String {
         switch reference {
@@ -39,7 +41,9 @@ struct CompanionContentChipDetails {
                 return data as Data
             }.value
         }
-        return .init(type: content.typeLabel, status: content.sizeLabel, thumbnail: thumbnail)
+        let animated = content.kind == "image" && !content.tooLarge && !content.truncated
+            && (content.bytes.map(CompanionAnimatedImage.isAnimated) ?? false)
+        return .init(type: content.typeLabel, status: content.sizeLabel, thumbnail: thumbnail, animated: animated)
     }
 }
 
@@ -83,7 +87,7 @@ struct CompanionContentChip: View {
                 }.frame(minHeight: 44).frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.bordered)
-            .accessibilityLabel(displayedHTMLThumbnail == nil ? reference.label : "Preview of \(reference.label)")
+            .accessibilityLabel(displayedHTMLThumbnail == nil ? reference.label + (detail?.animated == true ? ", Animated GIF" : "") : "Preview of \(reference.label)")
             .accessibilityValue("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)), \(detail?.status ?? "Size not loaded")")
             .accessibilityHint("Opens the shared file preview")
             .accessibilityIdentifier("companion-content-link")

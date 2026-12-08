@@ -185,7 +185,7 @@ struct CompanionImageThumbnail: View {
 
     var body: some View {
         Group {
-            if let image { Image(uiImage: image).resizable().scaledToFill() }
+            if let image { CompanionDecodedImage(image: image, contentMode: .fill) }
             else { Color(palette.fill) }
         }
         .task(id: data) {
@@ -195,6 +195,8 @@ struct CompanionImageThumbnail: View {
     }
 
     nonisolated static func decode(_ data: Data, maxPixelSize: Int) -> UIImage? {
+        // Animated GIFs keep their frames (#1031); everything else stays a single downsampled frame.
+        if let animated = CompanionAnimatedImage.decode(data, maxPixelSize: maxPixelSize) { return animated }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
