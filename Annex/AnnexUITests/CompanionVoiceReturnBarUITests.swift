@@ -1,0 +1,141 @@
+import XCTest
+
+@MainActor final class CompanionVoiceReturnBarUITests: ReliableUITestCase {
+    private func item(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+    private func clear(_ app: XCUIApplication, _ control: XCUIElement, _ name: String) {
+        let pill = item(app, "voice-return-pill")
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        XCTAssertFalse(pill.frame.intersects(control.frame), "Return pill must not cover \(name): pill=\(pill.frame), control=\(control.frame)")
+        XCTAssertTrue(control.isHittable, "\(name) remains tappable")
+        if let bar = app.tabBars.allElementsBoundByIndex.first(where: { $0.isHittable }) {
+            XCTAssertFalse(pill.frame.intersects(bar.frame), "Tab bar remains unobstructed")
+            XCTAssertLessThanOrEqual(pill.frame.maxY, bar.frame.minY + 0.5, "Pill stays above the tab bar")
+        }
+        for nav in app.navigationBars.allElementsBoundByIndex where nav.isHittable {
+            XCTAssertFalse(pill.frame.intersects(nav.frame), "Pill stays out of navigation chrome")
+        }
+    }
+    private func assertComposerClear(_ app: XCUIApplication, screen: String, expectsMic: Bool, landscape: Bool) {
+        let pill = item(app, "voice-return-pill")
+        XCTAssertTrue(pill.waitForExistence(timeout: 5), "\(screen): return pill exists")
+        let composerRegion = item(app, "companion-composer-region")
+        XCTAssertTrue(composerRegion.waitForExistence(timeout: 5), "\(screen): composer region exists")
+        XCTAssertFalse(pill.frame.intersects(composerRegion.frame), "\(screen): return pill must not overlap composer region: pill=\(pill.frame), composerRegion=\(composerRegion.frame)")
+        XCTAssertGreaterThanOrEqual(pill.frame.minY, composerRegion.frame.maxY - 0.5, "\(screen): return pill must sit below composer region: pill=\(pill.frame), composerRegion=\(composerRegion.frame)")
+        let composer = item(app, "companion-composer")
+        XCTAssertTrue(composer.waitForExistence(timeout: 5), "\(screen): composer exists")
+        XCTAssertFalse(pill.frame.intersects(composer.frame), "\(screen): return pill must not overlap composer text field: pill=\(pill.frame), composer=\(composer.frame)")
+        XCTAssertTrue(composer.isHittable, "\(screen): composer remains hittable")
+        var micDescription = "none"
+        if expectsMic {
+            let mic = item(app, "voice-mic")
+            XCTAssertTrue(mic.waitForExistence(timeout: 5), "\(screen): voice-mic exists")
+            XCTAssertFalse(pill.frame.intersects(mic.frame), "\(screen): return pill must not overlap voice-mic: pill=\(pill.frame), mic=\(mic.frame)")
+            XCTAssertTrue(mic.isHittable, "\(screen): voice-mic remains hittable")
+            micDescription = "\(mic.frame)"
+        }
+        print("RETURN_BAR_COMPOSER screen=\(screen) landscape=\(landscape) pill=\(pill.frame) composerRegion=\(composerRegion.frame) composer=\(composer.frame) mic=\(micDescription)")
+    }
+    /// Pan only the visible content between navigation and the capsule/composer. A whole-app
+    /// swipe can start on the capsule or native tab bar in landscape and never reach the list.
+    private func reach(_ target: XCUIElement, in app: XCUIApplication, fullTarget: Bool = false, towardEnd: Bool = true) -> Bool {
+        for _ in 0..<6 {
+            let top = app.navigationBars.firstMatch.frame.maxY + 8
+            var bottom = item(app, "voice-return-pill").frame.minY - 8
+            let composer = item(app, "companion-composer-region")
+            if composer.exists { bottom = min(bottom, composer.frame.minY - 8) }
+            let clear = CGRect(x: app.frame.minX + 12, y: top, width: app.frame.width - 24, height: max(0, bottom - top))
+            if target.exists && target.isHittable && (!fullTarget || clear.contains(target.frame)) { return true }
+            guard clear.height > 24 else { XCTFail("No content gesture region clear of the capsule/composer: \(clear)"); return false }
+            let down = target.exists ? target.frame.minY < top : !towardEnd
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: clear.midX, dy: down ? clear.minY + 8 : clear.maxY - 8))
+            let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: clear.midX, dy: down ? clear.maxY - 8 : clear.minY + 8))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.1)
+        }
+        return target.exists && target.isHittable
+    }
+    private func exercise(largeLandscape: Bool) {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let flags = largeLandscape ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"] : []
+        let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch", "--companion-preview-pinned-decisions", "--voice-mock", "--voice-mock-accepted"] + flags, attempts: 1)
+        if largeLandscape {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > app.frame.height }, timeout: 5), "Landscape must be established AFTER launch")
+        }
+        let mic = item(app, "voice-mic")
+        XCTAssertTrue(mic.waitForExistence(timeout: 15)); mic.tap()
+        XCTAssertTrue(waitFor(item(app, "voice-call-status"), NSPredicate(format: "label CONTAINS 'Live'"), timeout: 10))
+        let session = item(app, "voice-debug-session").label
+        let mute = item(app, "voice-mute").value as? String
+        XCTAssertFalse(session.isEmpty)
+        item(app, "voice-minimize").tap()
+        XCTAssertTrue(item(app, "voice-return-pill").waitForExistence(timeout: 10))
+        if largeLandscape { XCTAssertGreaterThan(app.frame.width, app.frame.height) }
+        for id in ["voice-return", "voice-return-end"] {
+            let target = item(app, id)
+            XCTAssertGreaterThanOrEqual(target.frame.width, 44, "\(id) AX/hit width")
+            XCTAssertGreaterThanOrEqual(target.frame.height, 44, "\(id) AX/hit height")
+            XCTAssertTrue(target.isHittable)
+            print("RETURN_BAR_AX landscape=\(largeLandscape) window=\(app.frame) id=\(id) frame=\(target.frame)")
+        }
+        let ax = XCTAttachment(string: app.debugDescription); ax.name = "Return capsule AX landscape=\(largeLandscape)"; ax.lifetime = .keepAlways; add(ax)
+        let capsuleShot = XCTAttachment(screenshot: app.screenshot()); capsuleShot.name = "Return capsule landscape=\(largeLandscape)"; capsuleShot.lifetime = .keepAlways; add(capsuleShot)
+        assertComposerClear(app, screen: "Dispatcher", expectsMic: true, landscape: largeLandscape)
+        let close = item(app, "companion-dispatcher-close")
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        clear(app, close, "Close Dispatcher"); close.tap()
+        let home = app.tabBars.buttons["Home"]
+        XCTAssertTrue(home.waitForExistence(timeout: 10)); home.tap()
+        let river = item(app, "agent-preview-studio-river")
+        XCTAssertTrue(reach(river, in: app)); river.tap()
+        let composer = item(app, "companion-composer")
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        assertComposerClear(app, screen: "River", expectsMic: false, landscape: largeLandscape)
+        let riverAX = XCTAttachment(string: app.debugDescription); riverAX.name = "Return capsule River AX landscape=\(largeLandscape)"; riverAX.lifetime = .keepAlways; add(riverAX)
+        let riverShot = XCTAttachment(screenshot: app.screenshot()); riverShot.name = "Return capsule River landscape=\(largeLandscape)"; riverShot.lifetime = .keepAlways; add(riverShot)
+        let back = app.navigationBars.buttons.firstMatch
+        clear(app, back, "Back"); back.tap()
+        XCTAssertTrue(composer.waitForNonExistence(timeout: 10), "Back actually leaves the chat")
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5)); clear(app, settings, "Settings"); settings.tap()
+        let dismiss = item(app, "settings-close")
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 10)); XCTAssertTrue(dismiss.isHittable); dismiss.tap()
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 10), "Sheet Dismiss actually works")
+        expandCollapsedTabBarIfNeeded(in: app)
+        let needs = app.tabBars.buttons["Needs you"]
+        clear(app, needs, "Needs you tab"); needs.tap()
+        XCTAssertTrue(app.navigationBars["Needs you"].waitForExistence(timeout: 10))
+        let allow = app.buttons["attention-allow-agent:preview-studio:clubhouse:river"]
+        XCTAssertTrue(app.staticTexts["Run xcodebuild"].waitForExistence(timeout: 10))
+        XCTAssertTrue(reach(allow, in: app, fullTarget: true))
+        clear(app, allow, "approval Allow"); allow.tap()
+        XCTAssertTrue(app.staticTexts["Run xcodebuild"].waitForNonExistence(timeout: 10), "Allow resolves the first fake-host request")
+        let deny = app.buttons["attention-deny-agent:preview-studio:clubhouse:river"]
+        XCTAssertTrue(app.staticTexts["Edit Docs/Companion.md"].waitForExistence(timeout: 10))
+        XCTAssertTrue(reach(deny, in: app, fullTarget: true)); clear(app, deny, "approval Deny"); deny.tap()
+        XCTAssertTrue(app.staticTexts["Edit Docs/Companion.md"].waitForNonExistence(timeout: 10), "Deny resolves the second request")
+        expandCollapsedTabBarIfNeeded(in: app)
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(reach(river, in: app)); river.tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        for receipt in ["Synthetic decision: approval-1 / allow-once", "Synthetic decision: approval-2 / reject-once-2"] {
+            let received = app.staticTexts[receipt]
+            XCTAssertTrue(reach(received, in: app, towardEnd: false), "Exact fake-host decision receipt: \(receipt)")
+        }
+        let returning = item(app, "voice-return")
+        XCTAssertTrue(returning.waitForExistence(timeout: 5)); returning.tap()
+        XCTAssertTrue(waitFor(item(app, "voice-call-status"), NSPredicate(format: "label CONTAINS 'Live'"), timeout: 10))
+        XCTAssertEqual(item(app, "voice-debug-session").label, session, "Same call/session after all navigation and decisions")
+        XCTAssertEqual(item(app, "voice-mute").value as? String, mute, "Navigation does not mute or end the call")
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Return to same call"; shot.lifetime = .keepAlways; add(shot)
+        item(app, "voice-minimize").tap()
+        XCTAssertTrue(item(app, "voice-return-end").waitForExistence(timeout: 5))
+        item(app, "voice-return-end").tap()
+        XCTAssertTrue(item(app, "voice-finished-message").waitForExistence(timeout: 10), "End shows the readable outcome")
+        XCTAssertTrue(item(app, "voice-return-pill").waitForNonExistence(timeout: 5), "Ended call leaves no active pill")
+    }
+    func testMinimizedCallDoesNotBlockNavigationSheetsOrNeedsYou() { exercise(largeLandscape: false) }
+    func testLargeLandscapeMinimizedCallDoesNotBlockNavigation() { exercise(largeLandscape: true) }
+}

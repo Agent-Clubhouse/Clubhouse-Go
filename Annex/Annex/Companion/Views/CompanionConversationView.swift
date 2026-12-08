@@ -43,6 +43,7 @@ struct CompanionConversationView: View, Equatable {
     @State private var composerMemory = CompanionStateLifetime { CompanionComposerMemory() }
     @State private var composerFocusRequests = 0
     @State private var composerDismissals = 0
+    @State private var voiceReturnBarHeight: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -50,6 +51,7 @@ struct CompanionConversationView: View, Equatable {
     @Environment(\.companionOpenAgent) private var openAgent
     @Environment(\.companionAgentSettings) private var agentSettings
     @Environment(\.companionSendFeedback) private var sendFeedback
+    @Environment(\.companionVoiceReturn) private var voiceReturn
 
     // Parent switchers can observe another desktop's arrivals. Identical inputs must not
     // rebuild this chat; its own Observation, State and environment updates still do.
@@ -320,14 +322,25 @@ struct CompanionConversationView: View, Equatable {
             }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            GlassEffectContainer(spacing: 4) {
-                // A short editing viewport must fit the composer before reserving transcript space.
-                CompanionConversationGrantFooter(store: store, target: target,
-                    maximumHeight: max(44, available.size.height),
-                    showInChat: { decisionChatJumps.request(.init(itemID: $0)) }) {
-                        composerBar(compactHeight: available.size.height < 360)
-                            .environment(\.companionPermissionMenuAvailableHeight, available.size.height)
-                            .environment(\.companionPermissionMenuKeyboardVisible, keyboardVisible)
+            let showVoiceReturn = !isPrewarming && (isVisible ?? true) && voiceReturn != nil
+            let reservedVoiceHeight: CGFloat = showVoiceReturn ? voiceReturnBarHeight : 0
+            let footerMaximumHeight = max(44, available.size.height - reservedVoiceHeight)
+            VStack(spacing: 0) {
+                GlassEffectContainer(spacing: 4) {
+                    // A short editing viewport must fit the composer before reserving transcript space.
+                    CompanionConversationGrantFooter(store: store, target: target,
+                        maximumHeight: footerMaximumHeight,
+                        showInChat: { decisionChatJumps.request(.init(itemID: $0)) }) {
+                            composerBar(compactHeight: footerMaximumHeight < 360)
+                                .environment(\.companionPermissionMenuAvailableHeight, footerMaximumHeight)
+                                .environment(\.companionPermissionMenuKeyboardVisible, keyboardVisible)
+                    }
+                }
+                if showVoiceReturn, let voiceReturn {
+                    CompanionVoiceReturnBar(voice: voiceReturn.voice, name: voiceReturn.name, show: voiceReturn.show)
+                        .padding(.top, 2)
+                        .padding(.bottom, verticalSizeClass == .compact ? 4 : 8)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { voiceReturnBarHeight = $0 }
                 }
             }
         }
