@@ -5,9 +5,29 @@ import XCTest
 /// prove live guards. Hosted native button activation and telemetry are not claimed.
 @MainActor final class CompanionAgentRowMenuUITests: ReliableUITestCase {
     private struct MenuMetrics {
+        let menu: XCUIElement
         let appFrame: CGRect
-        let viewport: CGRect
+        var viewport: CGRect
         let tallestItem: CGFloat
+    }
+
+    private var activeApp: XCUIApplication?
+    private var failureCaptured = false
+    private var lastGeometry = ""
+
+    override func setUp() {
+        super.setUp()
+        activeApp = nil
+        failureCaptured = false
+        lastGeometry = ""
+    }
+
+    override func tearDown() {
+        if let app = activeApp, (testRun?.failureCount ?? 0) > 0, !failureCaptured {
+            captureFailure(app, "Agent row menu failure", geometry: lastGeometry)
+        }
+        activeApp = nil
+        super.tearDown()
     }
 
     func testNativeHomeAgentMenuAtDefaultTypeAcrossThemes() {
@@ -28,6 +48,8 @@ import XCTest
         let flags = ["--companion-preview", "--companion-preview-" + scheme]
             + (accessibility ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : [])
         let app = launchApp(flags, attempts: 1)
+        activeApp = app
+        lastGeometry = "scheme=\(scheme) accessibility=\(accessibility)"
         let home = app.navigationBars["Clubhouse"]
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         let quiet = element(app, "fold-quiet-preview-studio-clubhouse")
@@ -60,6 +82,7 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Cedar"].exists, "The action keeps the real running agent target")
         sheet.buttons["sheet-dismiss"].tap()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        activeApp = nil
         app.terminate()
     }
 
@@ -76,8 +99,9 @@ import XCTest
             let bottom = tabBar.frame.minY
             let viewport = CGRect(x: appFrame.minX, y: top, width: appFrame.width, height: bottom - top)
             let frame = row.frame
+            lastGeometry = "step=\(step) row=\(frame) content=\(viewport)"
             if frame.height > viewport.height {
-                let geometry = "step=\(step) row=\(frame) content=\(viewport) hittable=\(row.isHittable)"
+                let geometry = "\(lastGeometry) hittable=\(row.isHittable)"
                 captureFailure(app, "Home row position \(step) — \(row.identifier)", geometry: geometry)
                 XCTFail("The full row must fit before a long-press: " + geometry, file: file, line: line)
                 return
@@ -85,12 +109,12 @@ import XCTest
             if viewport.contains(frame) {
                 XCTAssertTrue(row.exists && row.isHittable, file: file, line: line)
                 let centre = CGPoint(x: frame.midX, y: frame.midY)
+                lastGeometry = "step=\(step) row=\(frame) content=\(viewport) nav=\(navFrame) centre=\(centre)"
                 XCTAssertTrue(viewport.contains(centre) && frame.contains(centre), file: file, line: line)
                 XCTAssertFalse(navFrame.contains(centre), file: file, line: line)
                 row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.2)
                 if !item.waitForExistence(timeout: 5) {
-                    captureFailure(app, "Home row menu missing — \(row.identifier)",
-                                   geometry: "step=\(step) row=\(frame) content=\(viewport)")
+                    captureFailure(app, "Home row menu missing — \(row.identifier)", geometry: lastGeometry)
                     XCTFail("One visible-row long-press must reveal its actual native menu", file: file, line: line)
                 }
                 return
@@ -120,27 +144,31 @@ import XCTest
         let appFrame = app.frame
         let viewport = menuViewport(in: app, menu: menu, appFrame: appFrame)
         let tallestItem = buttons.map(\.frame.height).max() ?? 0
-        let metrics = MenuMetrics(appFrame: appFrame, viewport: viewport, tallestItem: tallestItem)
+        var metrics = MenuMetrics(menu: menu, appFrame: appFrame, viewport: viewport, tallestItem: tallestItem)
+        lastGeometry = "tallestItem=\(tallestItem) viewport=\(viewport)"
         if viewport.isNull {
-            captureFailure(app, "Native menu missing clip", geometry: "tallestItem=\(tallestItem) viewport=\(viewport)")
+            captureFailure(app, "Native menu missing clip", geometry: lastGeometry)
             XCTFail("A public native menu clip is required", file: file, line: line)
             return metrics
         }
         if viewport.height <= tallestItem {
-            let geometry = "tallestItem=\(tallestItem) viewport=\(viewport)"
-            captureFailure(app, "Native menu clip too small", geometry: geometry)
-            XCTFail("The clip must be the menu panel, not a single item's wrapper: " + geometry, file: file, line: line)
+            captureFailure(app, "Native menu clip too small", geometry: lastGeometry)
+            XCTFail("The clip must be the menu panel, not a single item's wrapper: " + lastGeometry, file: file, line: line)
             return metrics
         }
         for label in labels {
             let matches = app.buttons.matching(NSPredicate(format: "label == %@", label))
             XCTAssertEqual(matches.count, 1, "The native menu has one \(label)", file: file, line: line)
             let item = matches.firstMatch
-            let frame = reveal(item, label: label, in: app, metrics: metrics, allowScroll: allowScroll, file: file, line: line)
+            metrics.viewport = reveal(item, label: label, in: app, metrics: metrics, allowScroll: allowScroll, file: file, line: line)
             XCTAssertTrue(item.exists && item.isHittable && item.isEnabled, label, file: file, line: line)
+            let frame = item.frame
+            let currentViewport = menuViewport(in: app, menu: menu, appFrame: appFrame)
+            metrics.viewport = currentViewport
+            lastGeometry = "label=\(label) item=\(frame) viewport=\(currentViewport) appFrame=\(appFrame)"
             XCTAssertTrue(frame.minX.isFinite && frame.minY.isFinite && frame.width > 0 && frame.height > 0, label, file: file, line: line)
             XCTAssertTrue(appFrame.contains(frame), "Native item remains on screen at this text size: \(label)", file: file, line: line)
-            XCTAssertTrue(viewport.contains(frame), "Full item is inside the menu's actual clip: \(label)", file: file, line: line)
+            XCTAssertTrue(currentViewport.contains(frame), "Full item is inside the menu's actual clip: \(label)", file: file, line: line)
         }
         return metrics
     }
@@ -158,21 +186,28 @@ import XCTest
     @discardableResult
     private func reveal(_ item: XCUIElement, label: String, in app: XCUIApplication, metrics: MenuMetrics,
                         allowScroll: Bool, file: StaticString = #filePath, line: UInt = #line) -> CGRect {
-        let viewport = metrics.viewport
+        var viewport = metrics.viewport
         for step in 0...8 {
             let frame = item.frame
-            if frame.height > viewport.height {
-                let geometry = "tallestItem=\(metrics.tallestItem) step=\(step) label=\(label) item=\(frame) viewport=\(viewport) hittable=\(item.isHittable) enabled=\(item.isEnabled)"
-                captureFailure(app, "Native menu reveal \(step) — \(label)", geometry: geometry)
-                XCTFail("This item must fit without truncating its full label: " + geometry, file: file, line: line)
-                return frame
+            lastGeometry = "tallestItem=\(metrics.tallestItem) step=\(step) label=\(label) item=\(frame) viewport=\(viewport)"
+            if frame.height >= viewport.height {
+                viewport = menuViewport(in: app, menu: metrics.menu, appFrame: metrics.appFrame)
+                lastGeometry = "tallestItem=\(metrics.tallestItem) step=\(step) label=\(label) item=\(frame) viewport=\(viewport)"
+                if frame.height >= viewport.height {
+                    let geometry = "\(lastGeometry) hittable=\(item.isHittable) enabled=\(item.isEnabled)"
+                    captureFailure(app, "Native menu reveal \(step) — \(label)", geometry: geometry)
+                    XCTFail("This item must fit without truncating its full label: " + geometry, file: file, line: line)
+                    return viewport
+                }
             }
-            if viewport.contains(frame) { return frame }
+            if viewport.contains(frame) { return viewport }
             if !allowScroll {
+                viewport = menuViewport(in: app, menu: metrics.menu, appFrame: metrics.appFrame)
+                if viewport.contains(frame) { return viewport }
                 let geometry = "tallestItem=\(metrics.tallestItem) step=\(step) label=\(label) item=\(frame) viewport=\(viewport) hittable=\(item.isHittable) enabled=\(item.isEnabled)"
                 captureFailure(app, "Native menu reveal \(step) — \(label)", geometry: geometry)
                 XCTFail("Standard-size native menus must need zero drags: " + geometry, file: file, line: line)
-                return frame
+                return viewport
             }
             guard step < 8 else { break }
             let upwards = frame.maxY > viewport.maxY
@@ -183,11 +218,13 @@ import XCTest
             let end = start.withOffset(CGVector(dx: 0, dy: upwards ? -distance : distance))
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
+        viewport = menuViewport(in: app, menu: metrics.menu, appFrame: metrics.appFrame)
         let frame = item.frame
+        if viewport.contains(frame) { return viewport }
         let geometry = "tallestItem=\(metrics.tallestItem) label=\(label) item=\(frame) viewport=\(viewport) hittable=\(item.isHittable) enabled=\(item.isEnabled)"
         captureFailure(app, "Native menu reveal failed — \(label)", geometry: geometry)
         XCTFail("Native menu did not fully reveal \(label) within eight slow drags", file: file, line: line)
-        return frame
+        return viewport
     }
 
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
@@ -195,7 +232,9 @@ import XCTest
     }
 
     private func captureFailure(_ app: XCUIApplication, _ name: String, geometry: String) {
-        let record = XCTAttachment(string: geometry); record.name = name + " geometry"; record.lifetime = .keepAlways
+        failureCaptured = true
+        let record = XCTAttachment(string: geometry.isEmpty ? "(no geometry recorded)" : geometry)
+        record.name = name + " geometry"; record.lifetime = .keepAlways
         let pixels = XCTAttachment(screenshot: app.screenshot()); pixels.name = name; pixels.lifetime = .keepAlways
         let tree = XCTAttachment(string: app.debugDescription); tree.name = name + " native AX"; tree.lifetime = .keepAlways
         add(record); add(pixels); add(tree)
