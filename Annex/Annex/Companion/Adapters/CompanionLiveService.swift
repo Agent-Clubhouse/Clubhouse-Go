@@ -3402,6 +3402,7 @@ import ClubhouseTransport
         case .rejected(_, _, let message?): return message
         case .rejected(_, "pending_overflow", _): return "There are too many pending requests to show on your device. Review them on the computer, then refresh this conversation."
         case .rejected(let status, let code, _): return "Computer request failed (\(status))\(code.map { ": \($0)" } ?? "")."
+        case .persistenceFailed: return "Could not read or save computer access on this device. Try again."
         default: return "The computer connection could not complete. Reconnect and try again."
         }
     }
