@@ -11,7 +11,7 @@ import AVKit
     private var teardown: [() -> Void] = []
     override func tearDown() { teardown.reversed().forEach { $0() }; teardown = []; super.tearDown() }
 
-    @Observable final class Churn { var tick = 0; var shown = true }
+    @Observable final class Churn { var tick = 0; var shown = true; var id = "video" }
 
     private struct Host: View {
         let churn: Churn
@@ -21,7 +21,7 @@ import AVKit
             // Mirrors CompanionContentPreviews: every store change re-runs the sheet closure with new closures.
             let tick = churn.tick
             if churn.shown {
-                CompanionContentView(reference: .image("video"), store: store, target: target, archiveRoots: nil,
+                CompanionContentView(reference: .image(churn.id), store: store, target: target, archiveRoots: nil,
                                      loaded: { _ in _ = tick }, close: {})
                     .background(Color.black.opacity(Double(tick % 2) * 0.001))
             }
@@ -148,5 +148,51 @@ import AVKit
         XCTAssertTrue(released, "Dismissal clears the player")
         XCTAssertEqual(player.rate, 0, "Dismissal stops playback")
         XCTAssertTrue(previewFiles().isDisjoint(with: created), "Dismissal deletes the temporary file")
+    }
+
+    /// A different source gets its own player and file; the old one is released and never shown for it.
+    func testV1SourceChangeNeverShowsTheOldPlayerAndCleansUp() async throws {
+        let clip = try await steadyClip()
+        let service = CompanionMediaRouteService()
+        service.contents["video"] = CompanionContent(kind: "video", name: "a.mp4", mimeType: "video/mp4", size: clip.count, bytes: clip)
+        service.contents["other"] = CompanionContent(kind: "video", name: "b.mp4", mimeType: "video/mp4", size: clip.count, bytes: clip)
+        let (store, target) = try await CompanionMediaRouteHarness.store(service)
+        let before = previewFiles()
+        let churn = Churn()
+        let (window, controller, close) = try CompanionMediaRouteHarness.host(Host(churn: churn, store: store, target: target))
+        teardown.append(close)
+        func currentPlayer() -> AVPlayer? {
+            CompanionMediaRouteHarness.playerViewControllers(from: controller).first?.player ?? CompanionMediaRouteHarness.playerLayers(in: window.layer).first?.player
+        }
+        _ = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(15)) { currentPlayer()?.currentItem != nil }
+        let first = try XCTUnwrap(currentPlayer())
+        let firstFiles = previewFiles().subtracting(before)
+        churn.id = "other"
+        let switched = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(15)) {
+            currentPlayer().map { $0 !== first && $0.currentItem != nil } ?? false
+        }
+        XCTAssertTrue(switched, "The new source gets its own player")
+        XCTAssertFalse(CompanionMediaRouteHarness.playerViewControllers(from: controller).contains { $0.player === first },
+                       "The old player is not shown for the new source")
+        XCTAssertNil(first.currentItem, "The old player is released")
+        XCTAssertTrue(previewFiles().isDisjoint(with: firstFiles), "The old temporary file is deleted")
+        XCTAssertEqual(service.contentReads, 2, "One read per source")
+        XCTAssertEqual(currentPlayer()?.rate, 0, "The new source also waits for the user's tap")
+    }
+
+    /// An unplayable file ends in an error with no player and no temporary file left behind.
+    func testV1UnplayableMediaLeavesNoPlayerOrTemporaryFile() async throws {
+        let service = CompanionMediaRouteService()
+        let junk = Data((0..<4096).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        service.contents["video"] = CompanionContent(kind: "video", name: "broken.mp4", mimeType: "video/mp4", size: junk.count, bytes: junk)
+        let (store, target) = try await CompanionMediaRouteHarness.store(service)
+        let before = previewFiles()
+        let (window, controller, close) = try CompanionMediaRouteHarness.host(Host(churn: Churn(), store: store, target: target))
+        teardown.append(close)
+        _ = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) { service.contentReads == 1 }
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertTrue(CompanionMediaRouteHarness.playerViewControllers(from: controller).isEmpty && CompanionMediaRouteHarness.playerLayers(in: window.layer).isEmpty,
+                      "No player for unplayable media")
+        XCTAssertEqual(previewFiles(), before, "The temporary file is deleted on error")
     }
 }

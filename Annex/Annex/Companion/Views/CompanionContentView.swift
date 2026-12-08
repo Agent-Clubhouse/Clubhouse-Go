@@ -338,7 +338,7 @@ private struct CompanionContentPage: View {
                             if content.truncated { Text("Preview truncated by computer.").font(.caption).foregroundStyle(.secondary) }
                             Button(content.truncated ? "Copy partial source" : "Copy exact source", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
                         }
-                    } else if let player {
+                    } else if let player, playback.owner == AnyHashable(source) {
                         VideoPlayer(player: player).frame(maxHeight: content.kind == "audio" ? 160 : .infinity)
                             .accessibilityIdentifier("companion-media-player")
                         Text("Playback starts only when you press Play.").font(.caption).foregroundStyle(.secondary)
@@ -420,6 +420,7 @@ private struct CompanionContentPage: View {
         loading = true; error = nil; linkError = nil; content = nil; image = nil; pdf = nil; loadedSource = nil; clearPlayback()
         saving = false; saveArtifact = nil; shareArtifact = nil; exportError = nil
         defer { loading = false }
+        var ownFile: URL?
         do {
             let value = switch source {
             case .reference(let reference): try await store.content(reference, target: target, contentRoots: archiveRoots)
@@ -448,22 +449,26 @@ private struct CompanionContentPage: View {
                 let payload = try CompanionMediaPreview.payload(value)
                 let file = FileManager.default.temporaryDirectory.appendingPathComponent("clubhouse-preview-" + UUID().uuidString).appendingPathExtension(payload.fileExtension)
                 try payload.bytes.write(to: file, options: [.atomic, .completeFileProtection])
+                ownFile = file
                 playback.adopt(file: file)
                 // Only local, complete bytes. No playlists, external references or network fallback.
                 let asset = AVURLAsset(url: file, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
                 guard try await asset.load(.isPlayable) else {
                     throw CompanionContentError.unavailable("This media codec can't be played on this device. Open it on your computer.")
                 }
-                guard !Task.isCancelled, loadID == id else { clearPlayback(); return }
+                // A stale load removes only its own file, never a newer load's.
+                guard !Task.isCancelled, loadID == id else { discard(file); return }
                 let created = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-                playback.adopt(player: created)
+                playback.adopt(player: created, for: source)
                 player = created
 
             }
         } catch let error as CompanionLinkError {
+            if let ownFile { discard(ownFile) }
             guard !Task.isCancelled, loadID == id else { return }
             content = nil; linkError = error
         } catch {
+            if let ownFile { discard(ownFile) }
             guard !Task.isCancelled, loadID == id else { return }
             clearPlayback()
             self.error = error.localizedDescription
@@ -473,6 +478,10 @@ private struct CompanionContentPage: View {
         player = nil
         playback.clear()
     }
+    /// Removes one load's temporary file; clears playback only if that file is still the current one.
+    private func discard(_ file: URL) {
+        if playback.file == file { clearPlayback() } else { try? FileManager.default.removeItem(at: file) }
+    }
 }
 
 /// One preview page's media: its AVPlayer and protected temporary file. Cleared on reload, error or
@@ -480,10 +489,12 @@ private struct CompanionContentPage: View {
 final class CompanionMediaPlayback {
     private(set) var player: AVPlayer?
     private(set) var file: URL?
+    /// The page source this player was created for; the view shows a player only for its own source.
+    private(set) var owner: AnyHashable?
     func adopt(file: URL) { self.file = file }
-    func adopt(player: AVPlayer) { self.player = player }
+    func adopt(player: AVPlayer, for owner: AnyHashable) { self.player = player; self.owner = owner }
     func clear() {
-        player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
+        player?.pause(); player?.replaceCurrentItem(with: nil); player = nil; owner = nil
         if let file { try? FileManager.default.removeItem(at: file) }
         file = nil
     }
