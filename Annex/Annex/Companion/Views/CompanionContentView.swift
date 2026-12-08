@@ -3,6 +3,7 @@ import AVKit
 import ImageIO
 import PDFKit
 import WebKit
+import UniformTypeIdentifiers
 
 /// Opens desktop previews for a conversation or archived session.
 struct CompanionContentPresenter {
@@ -255,7 +256,9 @@ private struct CompanionContentPage: View {
     @State private var pdf: PDFDocument?
     @State private var error: String?
     @State private var player: AVPlayer?
-    @State private var temporaryFile: URL?
+    /// Owns the player and its protected temporary file until the page itself goes away (#1032).
+    @State private var playback = CompanionMediaPlayback()
+    @Environment(\.companionMediaLoadProbe) private var probe
     @State private var loading = false
     @State private var linkError: CompanionLinkError?
     @State private var loadID = UUID()
@@ -310,10 +313,14 @@ private struct CompanionContentPage: View {
                     } else if content.tooLarge {
                         Text("This file exceeds a preview size or image-dimension limit. Open it on your computer.")
                     } else if let image {
-                        ScrollView([.vertical, .horizontal]) { Image(uiImage: image).resizable().scaledToFit().frame(width: max(0, geometry.size.width - 40)) }
+                        ScrollView([.vertical, .horizontal]) { CompanionDecodedImage(image: image).frame(width: max(0, geometry.size.width - 40)) }
                             .accessibilityLabel({ if case .localImage = reference { "Image you sent" } else { "Chat image from your computer" } }())
                         HStack {
-                            Button("Copy image", systemImage: "doc.on.doc") { UIPasteboard.general.image = image }
+                            Button("Copy image", systemImage: "doc.on.doc") {
+                                // An animated GIF copies as its GIF bytes, not a still first frame.
+                                if let gif = CompanionAnimatedImage.pasteboardGIF(for: image, original: content.bytes) { UIPasteboard.general.setData(gif, forPasteboardType: UTType.gif.identifier) }
+                                else { UIPasteboard.general.image = image }
+                            }
                         }.buttonStyle(.bordered)
                     } else if let pdf {
                         CompanionPDFPreview(document: pdf).frame(maxHeight: .infinity)
@@ -337,7 +344,7 @@ private struct CompanionContentPage: View {
                             if content.truncated { Text("Preview truncated by computer.").font(.caption).foregroundStyle(.secondary) }
                             Button(content.truncated ? "Copy partial source" : "Copy exact source", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
                         }
-                    } else if let player {
+                    } else if let player, playback.owner == AnyHashable(source) {
                         VideoPlayer(player: player).frame(maxHeight: content.kind == "audio" ? 160 : .infinity)
                             .accessibilityIdentifier("companion-media-player")
                         Text("Playback starts only when you press Play.").font(.caption).foregroundStyle(.secondary)
@@ -393,6 +400,10 @@ private struct CompanionContentPage: View {
         .onDisappear {
             // System export presentations may cover the preview without ending its lifetime.
             guard !saving, shareArtifact == nil else { return }
+            // A cover (the player's own full screen, a system sheet) also fires onDisappear. Tearing media
+            // down here blanked the player and rebuilt it at 0, paused, with a re-fetch (#1032). The page's
+            // playback owner releases the player and deletes the temporary file when the page is destroyed.
+            guard player == nil else { return }
             loadID = UUID(); loadedSource = nil; pdf = nil; clearPlayback()
         }
     }
@@ -415,6 +426,7 @@ private struct CompanionContentPage: View {
         loading = true; error = nil; linkError = nil; content = nil; image = nil; pdf = nil; loadedSource = nil; clearPlayback()
         saving = false; saveArtifact = nil; shareArtifact = nil; exportError = nil
         defer { loading = false }
+        var ownFile: URL?
         do {
             let value = switch source {
             case .reference(let reference): try await store.content(reference, target: target, contentRoots: archiveRoots)
@@ -436,37 +448,91 @@ private struct CompanionContentPage: View {
                         kCGImageSourceThumbnailMaxPixelSize: 2048,
                         kCGImageSourceCreateThumbnailWithTransform: true
                       ] as CFDictionary) else { throw CompanionServiceError.unavailable("The image cannot be decoded safely.") }
-                image = UIImage(cgImage: bitmap)
+                // Animated GIFs keep their frames (#1031), within CompanionAnimatedImage's memory bound, decoded off the main actor.
+                var animated: UIImage?
+                if CompanionAnimatedImage.isAnimated(bytes) {
+                    animated = await Task.detached(priority: .userInitiated) { CompanionAnimatedImage.decode(bytes, maxPixelSize: 2048) }.value
+                }
+                guard !Task.isCancelled, loadID == id else { return }
+                image = animated ?? CompanionAnimatedImage.still(bitmap, from: bytes)
             } else if value.kind == "pdf" {
                 pdf = try CompanionPDFPreview.document(for: value)
             } else if ["audio", "video"].contains(value.kind) {
                 let payload = try CompanionMediaPreview.payload(value)
                 let file = FileManager.default.temporaryDirectory.appendingPathComponent("clubhouse-preview-" + UUID().uuidString).appendingPathExtension(payload.fileExtension)
                 try payload.bytes.write(to: file, options: [.atomic, .completeFileProtection])
-                temporaryFile = file
+                ownFile = file
+                playback.adopt(file: file)
+                await probe?.created(file)
                 // Only local, complete bytes. No playlists, external references or network fallback.
                 let asset = AVURLAsset(url: file, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
                 guard try await asset.load(.isPlayable) else {
                     throw CompanionContentError.unavailable("This media codec can't be played on this device. Open it on your computer.")
                 }
-                guard !Task.isCancelled, loadID == id else { clearPlayback(); return }
-                player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                // A stale load removes only its own file, never a newer load's.
+                guard !Task.isCancelled, loadID == id else { discard(file); probe?.finished(.stale(file)); return }
+                let created = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                playback.adopt(player: created, for: source)
+                player = created
+                probe?.finished(.playable(file))
 
             }
         } catch let error as CompanionLinkError {
-            guard !Task.isCancelled, loadID == id else { return }
+            if let ownFile { discard(ownFile) }
+            guard !Task.isCancelled, loadID == id else { if let ownFile { probe?.finished(.stale(ownFile)) }; return }
             content = nil; linkError = error
         } catch {
-            guard !Task.isCancelled, loadID == id else { return }
+            if let ownFile { discard(ownFile) }
+            guard !Task.isCancelled, loadID == id else { if let ownFile { probe?.finished(.stale(ownFile)) }; return }
             clearPlayback()
             self.error = error.localizedDescription
+            probe?.finished(.failed(ownFile, error.localizedDescription))
         }
     }
     private func clearPlayback() {
-        player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
-        if let temporaryFile { try? FileManager.default.removeItem(at: temporaryFile) }
-        temporaryFile = nil
+        player = nil
+        playback.clear()
     }
+    /// Removes one load's temporary file; clears playback only if that file is still the current one.
+    private func discard(_ file: URL) {
+        if playback.file == file { clearPlayback() } else { try? FileManager.default.removeItem(at: file) }
+    }
+}
+
+/// Test observation of one preview page's media load (#1032 review): when its temporary file exists, and how the
+/// load ended. `created` is awaited, so a test can hold a load after its file is written. Absent in the app.
+struct CompanionMediaLoadProbe {
+    enum Outcome: Equatable { case playable(URL), failed(URL?, String), stale(URL) }
+    var created: @MainActor (URL) async -> Void = { _ in }
+    var finished: @MainActor (Outcome) -> Void = { _ in }
+}
+
+private struct CompanionMediaLoadProbeKey: EnvironmentKey {
+    static let defaultValue: CompanionMediaLoadProbe? = nil
+}
+
+extension EnvironmentValues {
+    var companionMediaLoadProbe: CompanionMediaLoadProbe? {
+        get { self[CompanionMediaLoadProbeKey.self] }
+        set { self[CompanionMediaLoadProbeKey.self] = newValue }
+    }
+}
+
+/// One preview page's media: its AVPlayer and protected temporary file. Cleared on reload, error or
+/// source change, and released with the page, so a cover can't stop playback but dismissal always does.
+final class CompanionMediaPlayback {
+    private(set) var player: AVPlayer?
+    private(set) var file: URL?
+    /// The page source this player was created for; the view shows a player only for its own source.
+    private(set) var owner: AnyHashable?
+    func adopt(file: URL) { self.file = file }
+    func adopt(player: AVPlayer, for owner: AnyHashable) { self.player = player; self.owner = owner }
+    func clear() {
+        player?.pause(); player?.replaceCurrentItem(with: nil); player = nil; owner = nil
+        if let file { try? FileManager.default.removeItem(at: file) }
+        file = nil
+    }
+    isolated deinit { clear() }
 }
 
 /// A desktop PDF shown from bounded bytes in memory; saving or sharing requires an explicit action.
