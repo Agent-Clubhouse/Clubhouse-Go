@@ -126,7 +126,8 @@ struct DesktopRefusal: CustomTestStringConvertible, Sendable {
     }
 
     /// The same refusals mid-call (a resume refused): the call ends with the reason; no further fresh start.
-    @Test(arguments: [CompanionVoiceFailure.busy, .notPaired, .notAllowed, .dispatcherOff, .requestRejected])
+    @Test(arguments: [CompanionVoiceFailure.busy, .notPaired, .notAllowed, .dispatcherOff, .requestRejected, .startFailed,
+                      .voiceOff, .keyMissing, .updateDesktop])
     func terminalRefusalsDuringAResumeEndTheCall(failure: CompanionVoiceFailure) async {
         let h = RefusalHarness()
         await h.start()
@@ -138,6 +139,32 @@ struct DesktopRefusal: CustomTestStringConvertible, Sendable {
         #expect(h.controller.phase == .failed(failure))
         #expect(h.broker.starts.count == 2, "The first start and the one resume; no fresh start after")
         #expect(!h.audio.active)
+    }
+
+    /// A refused PUT (ICE restart) with one of these: the call ends with the reason; no resume and no fresh POST.
+    @Test(arguments: [CompanionVoiceFailure.startFailed, .busy, .notAllowed, .dispatcherOff, .requestRejected])
+    func terminalRefusalsOfTheReofferEndTheCall(failure: CompanionVoiceFailure) async {
+        let h = RefusalHarness()
+        await h.start()
+        #expect(h.controller.phase == .live)
+        h.broker.reofferResults = [.fail(failure)]
+        await h.controller.reconnect()
+        await h.settle()
+        h.clock.advance(by: .seconds(120))
+        await h.settle()
+        #expect(h.controller.phase == .failed(failure))
+        #expect(h.broker.starts.count == 1, "No resume or fresh POST after the refused PUT")
+        #expect(h.broker.reoffers.count == 1)
+    }
+
+    /// Exactly the reasons the start path ends on also stop every automatic recovery.
+    @Test func everyNonRetriedReasonStopsAutomaticRecovery() {
+        let stopping: [CompanionVoiceFailure] = [.notPaired, .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy,
+                                                 .microphoneDenied, .dispatcherOff, .notAllowed, .requestRejected, .startFailed]
+        #expect(stopping.allSatisfy { $0.stopsAutomaticRecovery })
+        let recovering: [CompanionVoiceFailure] = [.network, .sessionGone, .resumeRefused, .renegotiateUnsupported, .audioUnavailable,
+                                                   .rateLimited(retryAfterSeconds: 5), .unknown(code: nil)]
+        #expect(!recovering.contains { $0.stopsAutomaticRecovery })
     }
 
     /// failed / replayed: the reason shows and the person may tap Retry, which is a NEW attempt (never automatic).

@@ -77,6 +77,17 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
         }
     }
 
+    /// A refusal after which nothing starts automatically: no resume, no fresh start. The call ends with this
+    /// reason; any Retry is the person's tap and a brand-new attempt. Used by every automatic recovery path.
+    var stopsAutomaticRecovery: Bool {
+        // Exhaustive on purpose: a new reason must be classified here before it can reach a recovery path.
+        switch self {
+        case .notPaired, .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .microphoneDenied,
+             .dispatcherOff, .notAllowed, .requestRejected, .startFailed: true
+        case .rateLimited, .sessionGone, .renegotiateUnsupported, .resumeRefused, .audioUnavailable, .network, .unknown: false
+        }
+    }
+
     /// Whether the finished screen offers Retry. A refusal that would refuse the same way again (busy, pairing,
     /// authorisation, shape, settings on the computer) doesn't; a rate limit does only once Retry-After has passed.
     /// Retry is always a tap and a brand-new attempt, never automatic.
@@ -643,7 +654,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             switch failure {
             case .rateLimited:
                 await stepFailed(failure, fresh: false)
-            case .notPaired, .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .dispatcherOff, .notAllowed, .requestRejected:
+            case let failure where failure.stopsAutomaticRecovery:
                 fail(failure, hostID: hostID)
             default: await nextStep(after: nil)
             }
@@ -726,7 +737,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
                 fail(failure, hostID: hostID); return
             }
             await nextStep(after: failure)
-        case .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .microphoneDenied, .dispatcherOff, .notAllowed, .requestRejected:
+        case let failure where failure.stopsAutomaticRecovery:
             fail(failure, hostID: hostID)
         default:
             // session_gone, resume_refused, network: the one fresh start, if it hasn't been used.
