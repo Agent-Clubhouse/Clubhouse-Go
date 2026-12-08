@@ -674,6 +674,9 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             let current = attempt
             do { try await clock.sleep(.seconds(seconds)) } catch { return }
             guard current == attempt, phase == .reconnecting else { return }
+            guard let outage, clock.now().timeIntervalSince(outage.lostAt) < Self.resumeWindow else {
+                fail(failure, hostID: hostID); return
+            }
             await nextStep(after: failure)
         case .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .microphoneDenied:
             fail(failure, hostID: hostID)

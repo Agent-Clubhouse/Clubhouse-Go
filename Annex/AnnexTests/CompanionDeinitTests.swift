@@ -87,6 +87,9 @@ private enum DeinitTestLocal { @TaskLocal static var marker = 0 }
                 if audio.isAskingPermission || broker.heldCount > 0 || voice.phase == .live { break }
                 await Task.yield()
             }
+            if scenario == "permission" { XCTAssertTrue(audio.isAskingPermission) }
+            if scenario == "start" { XCTAssertEqual(broker.heldCount, 1) }
+            if scenario == "live" || scenario == "resume" { XCTAssertEqual(voice.phase, .live) }
             var resuming: Task<Void, Never>?
             if scenario == "resume" {
                 await starting.value
@@ -124,6 +127,39 @@ private enum DeinitTestLocal { @TaskLocal static var marker = 0 }
             if scenario == "start" { XCTAssertEqual(broker.hangUps, ["mock-session-1"]) }
             if scenario == "resume" { XCTAssertEqual(Set(broker.hangUps), ["mock-session-1", "mock-session-2"]) }
         }
+    }
+
+    func testVoiceStartedRuntimeRemovesTerminationObserverOnOwnerRelease() async throws {
+        let notifications = VoiceTerminationNotifications()
+        let broker = CompanionMockVoiceBroker(), audio = CompanionMockVoiceAudio(), path = CompanionMockVoicePath()
+        let peer = CompanionMockVoicePeer()
+        let voice = CompanionVoiceController(broker: broker, makePeer: { peer }, audio: audio, pathMonitor: path,
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion))
+        var records: [CompanionVoiceCallRecord] = []
+        voice.onFinalized = { records.append($0) }
+        var runtime: CompanionRuntime? = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false,
+            voice: voice, terminationNotifications: notifications)
+        await runtime?.start()
+        await runtime?.start() // guarded: exactly one observer
+        XCTAssertEqual(notifications.installed, 1)
+        await voice.start(hostID: "host-a", hostName: "Mac", targetName: "Dispatcher")
+        XCTAssertEqual(voice.phase, .live)
+        let latePeer = peer.onStateChange, latePath = path.onChange, lateAudio = audio.onEvent
+        weak var released = runtime
+        runtime = nil
+        for _ in 0..<500 where notifications.removed == 0 { await Task.yield() }
+        XCTAssertNil(released)
+        XCTAssertEqual(notifications.removed, 1)
+        XCTAssertTrue(notifications.removedOnMain)
+        XCTAssertEqual(records.count, 1)
+        notifications.post(name: UIApplication.willTerminateNotification, object: nil)
+        latePeer?(.connected); latePeer?(.failed); latePath?(); lateAudio?(.reset)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(notifications.delivered, 0, "removed token must not deliver the late notification")
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(broker.starts.count, 1)
+        XCTAssertTrue(peer.closed && !peer.microphoneEnabled)
+        XCTAssertFalse(audio.active || path.running)
     }
 
     @inline(never) private static func releaseHolders(includeProviderFlow: Bool = false) {
@@ -176,4 +212,25 @@ private enum DeinitTestLocal { @TaskLocal static var marker = 0 }
     @State private var lifetime: CompanionStateLifetime<Int>
     init(make: @escaping () -> Int) { _lifetime = State(initialValue: CompanionStateLifetime(make)) }
     var body: some View { Text("Value \(lifetime.value)") }
+}
+
+/// The custom center has no other observers, so removal is directly observable, not just inferred from weak self.
+nonisolated private final class VoiceTerminationNotifications: NotificationCenter, @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts = (installed: 0, removed: 0, delivered: 0, main: true)
+    var installed: Int { lock.withLock { counts.installed } }
+    var removed: Int { lock.withLock { counts.removed } }
+    var delivered: Int { lock.withLock { counts.delivered } }
+    var removedOnMain: Bool { lock.withLock { counts.main } }
+    override func addObserver(forName name: NSNotification.Name?, object obj: Any?, queue: OperationQueue?, using block: @escaping @Sendable (Notification) -> Void) -> NSObjectProtocol {
+        lock.withLock { counts.installed += 1 }
+        return super.addObserver(forName: name, object: obj, queue: queue) { [weak self] note in
+            self?.lock.withLock { self?.counts.delivered += 1 }
+            block(note)
+        }
+    }
+    override func removeObserver(_ observer: Any) {
+        lock.withLock { counts.removed += 1; counts.main = counts.main && Thread.isMainThread }
+        super.removeObserver(observer)
+    }
 }
