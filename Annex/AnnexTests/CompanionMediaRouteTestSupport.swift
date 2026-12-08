@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import AVKit
+import ObjectiveC
 @testable import ClubhouseGo
 
 /// Serves synthetic bytes for `.image(<id>)` references so the real preview sheet can be hosted.
@@ -84,6 +85,66 @@ import AVKit
             try? await Task.sleep(for: interval)
         }
         return observed
+    }
+
+    /// Callback-sourced installed-image samples with condition polling. Readiness uses the existing
+    /// ten-second setup bound; transitions must occur within 1.6 s of the actual animation start.
+    static func displayedAnimationColors(in window: UIWindow, negativeControlHoldImage: Bool = false) async throws -> [Int?] {
+        func animation(in view: UIView) -> CompanionAnimatedImageUIView? {
+            if let animation = view as? CompanionAnimatedImageUIView { return animation }
+            return view.subviews.lazy.compactMap { animation(in: $0) }.first
+        }
+        let ready = await waitUntil {
+            guard let view = animation(in: window) else { return false }
+            return window.windowScene?.activationState == .foregroundActive && window.isKeyWindow &&
+                !window.isHidden && window.alpha > 0 && view.window === window &&
+                !UIAccessibility.isReduceMotionEnabled && view.isPlaying && view.animationStartedAt != nil
+        }
+        XCTAssertTrue(ready, "Animation readiness requires an active scene, visible key window and Reduce Motion off")
+        guard ready else { return [] }
+        let view = try XCTUnwrap(animation(in: window))
+        let startedAt = try XCTUnwrap(view.animationStartedAt)
+        let deadline = startedAt + 1.6
+        let imageView = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
+        // Explicit in-process negative control: preserve the installed image while callbacks continue.
+        let restore = try negativeControlHoldImage ? negativeControlFreezeInstalledImage(imageView) : {}
+        defer { restore() }
+        var colors: [Int?] = []
+        view.displayedFrame = { image in
+            guard CACurrentMediaTime() <= deadline else { return }
+            guard let cg = image.cgImage,
+                  let pixel = CompanionMediaSyntheticFixtures.rgba(of: cg, x: cg.width / 2, y: cg.height / 2) else {
+                colors.append(nil); return
+            }
+            colors.append(CompanionMediaSyntheticFixtures.gifColorIndex(r: pixel.0, g: pixel.1, b: pixel.2, tolerance: 24))
+        }
+        defer { view.displayedFrame = nil }
+        let remaining = max(0, deadline - CACurrentMediaTime())
+        _ = await waitUntil(timeout: .seconds(remaining)) {
+            let result = summary(colors)
+            return result.distinct >= 4 && result.transitions >= 4
+        }
+        return colors
+    }
+
+    /// In-process negative control. Only the selected image view's setter is suppressed;
+    /// the already installed image and all display-link scheduling/callbacks are left intact.
+    private static func negativeControlFreezeInstalledImage(_ view: UIImageView) throws -> () -> Void {
+        let original = try XCTUnwrap(object_getClass(view))
+        let subclass = try XCTUnwrap(objc_allocateClassPair(original, "GoMediaFrozenImage_" + UUID().uuidString.replacingOccurrences(of: "-", with: ""), 0))
+        let selector = NSSelectorFromString("setImage:")
+        let method = try XCTUnwrap(class_getInstanceMethod(original, selector))
+        let ignore: @convention(block) (UIImageView, UIImage?) -> Void = { _, _ in }
+        let implementation = imp_implementationWithBlock(ignore)
+        XCTAssertTrue(class_addMethod(subclass, selector, implementation, method_getTypeEncoding(method)))
+        objc_registerClassPair(subclass)
+        object_setClass(view, subclass)
+        print("NEGATIVE CONTROL: suppressing later UIImageView.image assignments; installed image retained")
+        return {
+            object_setClass(view, original)
+            objc_disposeClassPair(subclass)
+            imp_removeBlock(implementation)
+        }
     }
 
     static func summary(_ colors: [Int?]) -> (distinct: Int, transitions: Int) {

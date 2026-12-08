@@ -345,7 +345,9 @@ private struct CompanionContentPage: View {
                             Button(content.truncated ? "Copy partial source" : "Copy exact source", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
                         }
                     } else if let player, playback.owner == AnyHashable(source) {
-                        VideoPlayer(player: player).frame(maxHeight: content.kind == "audio" ? 160 : .infinity)
+                        VideoPlayer(player: player)
+                            .background(CompanionMediaRemovalGuard(playback: playback, player: player))
+                            .frame(maxHeight: content.kind == "audio" ? 160 : .infinity)
                             .accessibilityIdentifier("companion-media-player")
                         Text("Playback starts only when you press Play.").font(.caption).foregroundStyle(.secondary)
                     } else {
@@ -401,8 +403,8 @@ private struct CompanionContentPage: View {
             // System export presentations may cover the preview without ending its lifetime.
             guard !saving, shareArtifact == nil else { return }
             // A cover (the player's own full screen, a system sheet) also fires onDisappear. Tearing media
-            // down here blanked the player and rebuilt it at 0, paused, with a re-fetch (#1032). The page's
-            // playback owner releases the player and deletes the temporary file when the page is destroyed.
+            // down here blanked the player and rebuilt it at 0, paused, with a re-fetch (#1032).
+            // Mounted-player dismantle explicitly clears matching playback; isolated deinit is a fallback.
             guard player == nil else { return }
             loadID = UUID(); loadedSource = nil; pdf = nil; clearPlayback()
         }
@@ -518,8 +520,34 @@ extension EnvironmentValues {
     }
 }
 
+/// SwiftUI may retain State and defer isolated deinit after removal. Dismantling this player mount
+/// explicitly clears matching playback, including branch/source replacement as well as dismissal.
+/// Ordinary covers preserve the mount; native AVKit full-screen handoff remains device-unverified.
+struct CompanionMediaRemovalGuard: UIViewRepresentable {
+    let playback: CompanionMediaPlayback
+    let player: AVPlayer
+    func makeUIView(context: Context) -> CompanionMediaRemovalView { CompanionMediaRemovalView(playback: playback, player: player) }
+    func updateUIView(_ view: CompanionMediaRemovalView, context: Context) { view.player = player }
+    static func dismantleUIView(_ view: CompanionMediaRemovalView, coordinator: ()) {
+        // An old source's removal must not tear down a newer source's player.
+        if view.playback.player === view.player { view.playback.clear() }
+        view.markRemoved()
+    }
+}
+
+final class CompanionMediaRemovalView: UIView {
+    let playback: CompanionMediaPlayback
+    var player: AVPlayer
+    private(set) var removed = false
+    init(playback: CompanionMediaPlayback, player: AVPlayer) {
+        self.playback = playback; self.player = player; super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    func markRemoved() { removed = true }
+}
+
 /// One preview page's media: its AVPlayer and protected temporary file. Cleared on reload, error or
-/// source change, and released with the page, so a cover can't stop playback but dismissal always does.
+/// source change or matching mounted-player dismantle, with isolated deinit as a fallback.
 final class CompanionMediaPlayback {
     private(set) var player: AVPlayer?
     private(set) var file: URL?

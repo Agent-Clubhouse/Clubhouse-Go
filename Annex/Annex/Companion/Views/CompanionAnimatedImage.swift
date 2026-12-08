@@ -200,8 +200,11 @@ final class CompanionAnimatedImageUIView: UIView {
     private var link: CADisplayLink?
     private var resumedAt: CFTimeInterval = 0
     private var elapsed: CFTimeInterval = 0
+    /// Observation seam reads the image actually installed by the display-link callback; nil in the app.
+    var displayedFrame: ((UIImage) -> Void)?
     private(set) var frameIndex = 0
     var isPlaying: Bool { link != nil }
+    var animationStartedAt: CFTimeInterval? { link == nil ? nil : resumedAt }
     var isFinished: Bool { finished }
 
     init(frame: CGRect, notifications: NotificationCenter) {
@@ -300,6 +303,7 @@ final class CompanionAnimatedImageUIView: UIView {
         guard index != frameIndex else { return }
         frameIndex = index
         imageView.image = frames[index]
+        if let installed = imageView.image { displayedFrame?(installed) }
     }
 }
 
