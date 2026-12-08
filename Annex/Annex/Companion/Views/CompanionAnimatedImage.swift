@@ -89,11 +89,12 @@ nonisolated enum CompanionAnimatedImage {
     }
 
     /// Total plays, nil for endless. Like WebKit and Chromium: no loop extension plays once;
-    /// loop count 0 loops forever; loop count N repeats N times after the first play.
+    /// Netscape loop count 0 loops forever; loop count N repeats N times after the first play.
+    /// Observed on iOS (R3b): ImageIO already reports the total plays (absent → 1, N → N + 1).
     static func plays(_ source: CGImageSource) -> Int? {
         let gif = (CGImageSourceCopyProperties(source, nil) as? [CFString: Any])?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
         guard let loops = gif?[kCGImagePropertyGIFLoopCount] as? Int else { return 1 }
-        return loops == 0 ? nil : loops + 1
+        return loops == 0 ? nil : max(1, loops)
     }
 
     /// Copy keeps the original GIF bytes for an animated GIF, as Save/Share already export them; still images copy pixels.
