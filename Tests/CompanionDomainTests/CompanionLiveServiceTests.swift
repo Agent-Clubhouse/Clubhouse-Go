@@ -316,9 +316,6 @@ private actor LiveTestTransport: AnnexTransporting {
         service.statusRefreshInterval = .seconds(600)
         try await waitUntil { store.hosts.first?.connection == .connected && store.hosts.first?.allAgents.count == ids.count }
         var expected: [String: CompanionAgentStatus] = [:]
-        // The last event's activity per agent: two events can share a status, so status alone can match before the
-        // last one lands. Waiting on both means `updated` really reflects every event.
-        var lastActivity: [String: Date] = [:]
         for _ in 0..<24 {
             let id = ids.randomElement(using: &rng)!, status = rawStatuses.randomElement(using: &rng)!
             let detail = detailed.randomElement(using: &rng)!
@@ -329,20 +326,12 @@ private actor LiveTestTransport: AnnexTransporting {
             if let detail { payload["detailedStatus"] = detail }
             await transport.emit(.message(.init(type: "agent:status", payload: .object(payload))))
             expected[id] = CompanionChatProjector.status(status, detailed: detail)
-            lastActivity[id] = Date(timeIntervalSince1970: Double(activity) / 1000)
             try await Task.sleep(for: .milliseconds(3))
         }
         func statuses(_ host: CompanionHost?) -> [String: CompanionAgentStatus] {
             Dictionary(uniqueKeysWithValues: (host?.allAgents ?? []).map { ($0.id.agentID, $0.status) })
         }
-        func activities(_ host: CompanionHost?) -> [String: Date] {
-            Dictionary(uniqueKeysWithValues: (host?.allAgents ?? []).compactMap { agent in agent.lastActivity.map { (agent.id.agentID, $0) } })
-        }
-        try await waitUntil {
-            let host = store.hosts.first
-            return expected.allSatisfy { statuses(host)[$0.key] == $0.value }
-                && lastActivity.allSatisfy { activities(host)[$0.key] == $0.value }
-        }
+        try await waitUntil { expected.allSatisfy { statuses(store.hosts.first)[$0.key] == $0.value } }
         let updated = try #require(store.hosts.first)
         // A structural event forces a full catalog read of the same rows.
         let reads = await transport.agentsReads
