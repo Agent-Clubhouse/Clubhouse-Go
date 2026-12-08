@@ -942,7 +942,8 @@ private struct TaggedRuntimeIO: AnnexIO {
         await runtime.start()
         XCTAssertTrue(launch.repaired)
         let stale = try XCTUnwrap(launch.stale)
-        let current = try XCTUnwrap(await registry.all().first { $0.host.hostID == memberA.fingerprint })
+        let registered = await registry.all()
+        let current = try XCTUnwrap(registered.first { $0.host.hostID == memberA.fingerprint })
         XCTAssertNotEqual(current.transportID, stale.transportID)
         let connected = await eventually { runtime.store.hosts.first?.connection == .connected }
         XCTAssertTrue(connected)
