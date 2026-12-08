@@ -17,6 +17,8 @@ extension EnvironmentValues {
     @Entry var companionVoiceStart: CompanionVoiceStartAction? = nil
     /// The app's voice controller, for the experimental settings.
     @Entry var companionVoiceController: CompanionVoiceController? = nil
+    /// Mounted-layout observation, absent in the app. Scroll metrics use origin=offset, size=contentSize.
+    @Entry var companionVoiceCallFrameProbe: ((String, CGRect) -> Void)? = nil
 }
 
 struct CompanionVoiceSettingsSection: View {
@@ -134,7 +136,7 @@ struct CompanionVoiceCallView: View {
     /// Opens an agent's chat (full review) while the call continues.
     var openChat: (CompanionTarget) -> Void
     var minimize: () -> Void
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.companionVoiceCallFrameProbe) private var frameProbe
 
     private var dispatcher: CompanionAgent? { target.flatMap { store.agent(for: $0) } }
     private var name: String { dispatcher?.displayName ?? voice.targetName }
@@ -174,51 +176,101 @@ struct CompanionVoiceCallView: View {
     }
 
     private var call: some View {
-        VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 12) {
-                        CompanionVoiceIndicatorView(voice: voice, agent: dispatcher, name: name)
-                            .padding(.top, 4)
-                        VStack(spacing: 2) {
-                            Text(name).font(.title3.weight(.semibold))
-                            Text([voice.hostName.isEmpty ? nil : "On \(voice.hostName)", status].compactMap { $0 }.joined(separator: " · "))
-                                .font(.subheadline).foregroundStyle(.secondary)
-                                .accessibilityIdentifier("voice-call-status")
-                        }
-                        .multilineTextAlignment(.center)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(.updatesFrequently)
-                        #if DEBUG
-                        if CompanionVoiceMockScenario.isRequested, let session = voice.sessionID {
-                            // Mock-only marker so UI tests can prove hide/return keeps the same session.
-                            Text(session).font(.caption2).foregroundStyle(.clear).frame(height: 1)
-                                .accessibilityIdentifier("voice-debug-session")
-                        }
-                        #endif
-                        ForEach(voice.attention) { item in
-                            CompanionVoiceApprovalCard(voice: voice, store: store, item: item, openChat: openChat)
-                                .id(item.id)
-                        }
-                        transcript
-                    }
-                    .padding(.horizontal, 16).padding(.bottom, 12)
-                }
-                .onChange(of: voice.lines.last?.text) { _, _ in
-                    guard voice.attention.isEmpty, let last = voice.lines.last else { return }
-                    proxy.scrollTo(last.id, anchor: .bottom)
-                }
-                .onChange(of: voice.attention.count) { old, new in
-                    // A new approval scrolls into view by the avatar; the call carries on.
-                    if new > old, let item = voice.attention.last { proxy.scrollTo(item.id, anchor: .center) }
-                }
+        GeometryReader { geometry in
+            if geometry.size.width > geometry.size.height {
+                landscapeCall(in: geometry.size)
+            } else {
+                portraitCall(in: geometry.size)
             }
-            Divider()
-            controls.padding(.horizontal, 16).padding(.vertical, 12)
         }
         .onChange(of: voice.phase) { _, phase in
             if phase == .reconnecting { AccessibilityNotification.Announcement("Reconnecting").post() }
             if phase == .live { AccessibilityNotification.Announcement("\(name) is listening").post() }
+        }
+    }
+
+    private func portraitCall(in size: CGSize) -> some View {
+        VStack(spacing: 8) {
+            stage(side: min(280, size.height * 0.30))
+            callIdentity
+            transcriptPane
+            fixedControls
+        }
+    }
+
+    private func landscapeCall(in size: CGSize) -> some View {
+        HStack(spacing: 12) {
+            stage(side: min(280, size.width * 0.35, size.height))
+            VStack(spacing: 8) {
+                callIdentity
+                transcriptPane
+                fixedControls
+            }
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func stage(side: CGFloat) -> some View {
+        measured(CompanionVoiceIndicatorView(voice: voice, agent: dispatcher, name: name)
+            .frame(width: side, height: side), id: "stage")
+            .frame(maxWidth: .infinity)
+    }
+
+    private var callIdentity: some View {
+        VStack(spacing: 2) {
+            Text(name).font(.title3.weight(.semibold)).lineLimit(1)
+            Text([voice.hostName.isEmpty ? nil : "On \(voice.hostName)", status].compactMap { $0 }.joined(separator: " · "))
+                .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                .accessibilityIdentifier("voice-call-status")
+        }
+        .multilineTextAlignment(.center)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+
+    private var transcriptPane: some View {
+        ScrollViewReader { proxy in
+            measured(ScrollView {
+                VStack(spacing: 12) {
+                    #if DEBUG
+                    if CompanionVoiceMockScenario.isRequested, let session = voice.sessionID {
+                        Text(session).font(.caption2).foregroundStyle(.clear).frame(height: 1)
+                            .accessibilityIdentifier("voice-debug-session")
+                    }
+                    #endif
+                    ForEach(voice.attention) { item in
+                        CompanionVoiceApprovalCard(voice: voice, store: store, item: item, openChat: openChat)
+                            .id(item.id)
+                    }
+                    transcript
+                }
+                .padding(.horizontal, 16).padding(.bottom, 12)
+            }
+            .onScrollGeometryChange(for: CGRect.self) { geometry in
+                CGRect(origin: geometry.contentOffset, size: geometry.contentSize)
+            } action: { _, metrics in frameProbe?("scroll", metrics) }, id: "transcript")
+            .onChange(of: voice.lines.last?.text) { _, _ in
+                guard voice.attention.isEmpty, let last = voice.lines.last else { return }
+                proxy.scrollTo(last.id, anchor: .bottom)
+            }
+            .onChange(of: voice.attention.count) { old, new in
+                if new > old, let item = voice.attention.last { proxy.scrollTo(item.id, anchor: .center) }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .layoutPriority(-1)
+    }
+
+    private var fixedControls: some View {
+        measured(VStack(spacing: 0) {
+            Divider()
+            controls.padding(.horizontal, 16).padding(.vertical, 12)
+        }.fixedSize(horizontal: false, vertical: true), id: "controls")
+    }
+
+    private func measured<V: View>(_ view: V, id: String) -> some View {
+        view.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+            frameProbe?(id, frame)
         }
     }
 
@@ -243,9 +295,7 @@ struct CompanionVoiceCallView: View {
     @ViewBuilder private var controls: some View {
         let style = CompanionVoiceControlStyle.self
         VStack(spacing: 10) {
-            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: style.spacing / 2))
-                : AnyLayout(HStackLayout(alignment: .top, spacing: style.spacing))
-            layout {
+            HStack(alignment: .top, spacing: style.spacing / 2) {
                 if voice.isInterrupted {
                     CompanionVoiceRoundControl(title: "Resume", systemImage: style.resumeIcon, fill: style.neutralFill,
                                                foreground: style.neutralForeground, id: "voice-resume") { voice.resumeAfterInterruption() }
@@ -576,7 +626,7 @@ struct CompanionVoiceRoundControl: View {
     var body: some View {
         Button(action: action) {
             CompanionVoiceRoundFace(title: title, systemImage: systemImage, fill: fill, foreground: foreground,
-                                    diameter: diameter, iconSize: iconSize)
+                                    diameter: min(diameter, 80), iconSize: min(iconSize, 32))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
@@ -600,6 +650,7 @@ struct CompanionVoiceRoundFace: View {
                 .background(fill, in: .circle)
             Text(title).font(.caption).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.center)
         }
+        .frame(maxWidth: .infinity)
         .contentShape(.rect)
     }
 }
@@ -616,7 +667,7 @@ struct CompanionVoiceRouteControl: View {
         CompanionVoiceRoundFace(title: route.label, systemImage: style.routeIcon(route),
                                 fill: away ? style.activeFill : style.neutralFill,
                                 foreground: away ? style.activeForeground : style.neutralForeground,
-                                diameter: diameter, iconSize: iconSize)
+                                diameter: min(diameter, 80), iconSize: min(iconSize, 32))
             // The real picker sits on top, nearly transparent, so a tap anywhere opens the system list.
             .overlay { CompanionVoiceRoutePicker().opacity(0.02) }
             .accessibilityElement(children: .ignore)
