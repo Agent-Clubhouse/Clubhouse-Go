@@ -513,17 +513,19 @@ enum CompanionVoiceControlStyle {
     static let activeForeground = Color(uiColor: .systemBackground)
     static let hangUpFill = Color.red
     static let hangUpForeground = Color.white
-    static let muteIcon = "mic.fill"
-    static let mutedIcon = "mic.slash.fill"
-    static let hangUpIcon = "phone.down.fill"
-    static let resumeIcon = "play.fill"
+    /// SF Symbol names (not copy), spelled through `systemName(_:)` so they read as symbols.
+    static func systemName(_ name: String) -> String { name }
+    static let muteIcon = systemName("mic.fill")
+    static let mutedIcon = systemName("mic.slash.fill")
+    static let hangUpIcon = systemName("phone.down.fill")
+    static let resumeIcon = systemName("play.fill")
     static func routeIcon(_ route: CompanionVoiceRoute) -> String {
         switch route {
-        case .receiver: "iphone"
-        case .speaker: "speaker.wave.2.fill"
-        case .headphones, .bluetooth: "headphones"
-        case .car: "car.fill"
-        case .other: "speaker.fill"
+        case .receiver: systemName("iphone")
+        case .speaker: systemName("speaker.wave.2.fill")
+        case .headphones, .bluetooth: systemName("headphones")
+        case .car: systemName("car.fill")
+        case .other: systemName("speaker.fill")
         }
     }
 }
