@@ -38,7 +38,7 @@ struct CompanionVoiceMicButton: View {
     let action: CompanionVoiceStartAction
     var body: some View {
         Button { action.start(target) } label: {
-            Image(systemName: "mic.fill").font(.system(size: 18, weight: .semibold))
+            Image(systemName: "waveform").font(.system(size: 18, weight: .semibold))
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
@@ -159,45 +159,43 @@ struct CompanionVoiceCallView: View {
     }
 
     @ViewBuilder private var controls: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
-        layout {
-            if voice.isInterrupted {
-                control("Resume", systemImage: "play.fill", id: "voice-resume") { voice.resumeAfterInterruption() }
-            } else {
-                control(voice.isMuted ? "Unmute" : "Mute", systemImage: voice.isMuted ? "mic.slash.fill" : "mic.fill", id: "voice-mute") { voice.toggleMute() }
+        let style = CompanionVoiceControlStyle.self
+        VStack(spacing: 10) {
+            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: style.spacing / 2))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: style.spacing))
+            layout {
+                if voice.isInterrupted {
+                    CompanionVoiceRoundControl(title: "Resume", systemImage: style.resumeIcon, fill: style.neutralFill,
+                                               foreground: style.neutralForeground, id: "voice-resume") { voice.resumeAfterInterruption() }
+                        .accessibilityHint("Turns the microphone back on after the other call.")
+                } else {
+                    // Mute only disables the outgoing mic track; the call carries on.
+                    CompanionVoiceRoundControl(title: voice.isMuted ? "Unmute" : "Mute",
+                                               systemImage: voice.isMuted ? style.mutedIcon : style.muteIcon,
+                                               fill: voice.isMuted ? style.activeFill : style.neutralFill,
+                                               foreground: voice.isMuted ? style.activeForeground : style.neutralForeground,
+                                               id: "voice-mute") { voice.toggleMute() }
+                        .accessibilityLabel("Mute")
+                        .accessibilityValue(voice.isMuted ? "Muted" : "Not muted")
+                        .accessibilityAddTraits(voice.isMuted ? [.isToggle, .isSelected] : .isToggle)
+                        .accessibilityHint("Turns your microphone off or on. The call continues.")
+                }
+                CompanionVoiceRouteControl(route: voice.route)
+                CompanionVoiceRoundControl(title: "End", systemImage: style.hangUpIcon, fill: style.hangUpFill,
+                                           foreground: style.hangUpForeground, id: "voice-end") { voice.end() }
+                    .accessibilityLabel("End call")
+                    .accessibilityHint("Hangs up the call with \(name).")
             }
-            // The system picker lists iPhone, Speaker, AirPods and car audio.
-            HStack(spacing: 6) {
-                CompanionVoiceRoutePicker().frame(width: 28, height: 28).accessibilityHidden(true)
-                Text("Route")
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(Color.secondary.opacity(0.15), in: .rect(cornerRadius: 10))
-            .overlay { CompanionVoiceRoutePicker().opacity(0.02) }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Route")
-            .accessibilityValue(voice.route.label)
-            .accessibilityHint("Choose iPhone, Speaker, AirPods or car audio.")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityIdentifier("voice-route")
-            control("End", systemImage: "phone.down.fill", id: "voice-end", role: .destructive) { voice.end() }
             #if DEBUG
             if CompanionVoiceMockScenario.isRequested {
-                control("Switch network", systemImage: "antenna.radiowaves.left.and.right", id: "voice-switch-network") {
-                    CompanionVoiceMockScenario.mockPath?.change()
+                Button { CompanionVoiceMockScenario.mockPath?.change() } label: {
+                    Label("Switch network", systemImage: "antenna.radiowaves.left.and.right").frame(minHeight: 44)
                 }
+                .accessibilityIdentifier("voice-switch-network")
             }
             #endif
         }
-    }
-
-    private func control(_ title: String, systemImage: String, id: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
-        Button(role: role, action: action) {
-            Label(title, systemImage: systemImage).frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10))
-        .tint(role == .destructive ? .red : nil)
-        .accessibilityIdentifier(id)
+        .frame(maxWidth: .infinity)
     }
 
     private var disclosure: some View {
@@ -412,6 +410,100 @@ struct CompanionVoiceApprovalCard: View {
 }
 
 /// System route picker: AirPods, car, other Bluetooth and the built-in routes.
+/// Call-control styling in one place. Sizes, colours and icons are placeholders until design supplies them
+/// (the desktop uses about 64 px round controls); restyle here, not at call sites. No brand assets.
+enum CompanionVoiceControlStyle {
+    static let diameter: CGFloat = 64
+    static let iconSize: CGFloat = 24
+    static let spacing: CGFloat = 28
+    static let neutralFill = Color.secondary.opacity(0.18)
+    static let neutralForeground = Color.primary
+    /// A toggled-on control (Muted, Speaker): inverted so the state is visible without colour alone.
+    static let activeFill = Color.primary
+    static let activeForeground = Color(uiColor: .systemBackground)
+    static let hangUpFill = Color.red
+    static let hangUpForeground = Color.white
+    static let muteIcon = "mic.fill"
+    static let mutedIcon = "mic.slash.fill"
+    static let hangUpIcon = "phone.down.fill"
+    static let resumeIcon = "play.fill"
+    static func routeIcon(_ route: CompanionVoiceRoute) -> String {
+        switch route {
+        case .receiver: "iphone"
+        case .speaker: "speaker.wave.2.fill"
+        case .headphones, .bluetooth: "headphones"
+        case .car: "car.fill"
+        case .other: "speaker.fill"
+        }
+    }
+}
+
+/// A round call control with its title underneath. The circle scales with Dynamic Type and never drops below 44 pt.
+struct CompanionVoiceRoundControl: View {
+    let title: String
+    let systemImage: String
+    let fill: Color
+    let foreground: Color
+    let id: String
+    let action: () -> Void
+    @ScaledMetric(relativeTo: .title2) private var diameter = CompanionVoiceControlStyle.diameter
+    @ScaledMetric(relativeTo: .title2) private var iconSize = CompanionVoiceControlStyle.iconSize
+
+    var body: some View {
+        Button(action: action) {
+            CompanionVoiceRoundFace(title: title, systemImage: systemImage, fill: fill, foreground: foreground,
+                                    diameter: diameter, iconSize: iconSize)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(id)
+    }
+}
+
+struct CompanionVoiceRoundFace: View {
+    let title: String
+    let systemImage: String
+    let fill: Color
+    let foreground: Color
+    let diameter: CGFloat
+    let iconSize: CGFloat
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(foreground)
+                .frame(width: max(44, diameter), height: max(44, diameter))
+                .background(fill, in: .circle)
+            Text(title).font(.caption).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.center)
+        }
+        .contentShape(.rect)
+    }
+}
+
+/// Speaker and audio route. The system picker lists iPhone, Speaker, AirPods and car audio; the face shows
+/// the current route, inverted while it isn't the phone's earpiece.
+struct CompanionVoiceRouteControl: View {
+    let route: CompanionVoiceRoute
+    @ScaledMetric(relativeTo: .title2) private var diameter = CompanionVoiceControlStyle.diameter
+    @ScaledMetric(relativeTo: .title2) private var iconSize = CompanionVoiceControlStyle.iconSize
+    var body: some View {
+        let style = CompanionVoiceControlStyle.self
+        let away = route != .receiver
+        CompanionVoiceRoundFace(title: route.label, systemImage: style.routeIcon(route),
+                                fill: away ? style.activeFill : style.neutralFill,
+                                foreground: away ? style.activeForeground : style.neutralForeground,
+                                diameter: diameter, iconSize: iconSize)
+            // The real picker sits on top, nearly transparent, so a tap anywhere opens the system list.
+            .overlay { CompanionVoiceRoutePicker().opacity(0.02) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Speaker and audio route")
+            .accessibilityValue(route.label)
+            .accessibilityHint("Choose iPhone, Speaker, AirPods or car audio.")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("voice-route")
+    }
+}
+
 struct CompanionVoiceRoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
