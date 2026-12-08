@@ -12,9 +12,25 @@ public actor AnnexTransportRegistry {
         var invitationApproved = false
         /// Opaque scope for local content permissions. Nil for unproven/session-only pairings; never a credential.
         public var contentPermissionScope: String? = nil
+        /// The client identity object this registration's transport presents. Local and in memory only;
+        /// compared by reference, never read out, exported or logged.
+        var clientIdentity: AnnexClientIdentity? = nil
+        /// Local, in-memory identity of one pairing incarnation. Pairing, restoring or adding a network
+        /// member mints a new one; `relocate` (a route-only move under the same trust, identity and
+        /// credential) keeps it. Never sent, persisted, logged or derived from a credential.
+        public internal(set) var pairingIncarnation = UUID()
         public let host: TrustedAnnexHost
         public let alias: String
         public let transport: any AnnexTransporting
+
+        /// True only when the local records prove this registration continues `previous`'s pairing:
+        /// the same host ID, certificate pin, client identity object and pairing incarnation. Only the
+        /// route may differ. Anything missing or uncertain is not a continuation (fail closed).
+        public func continuesPairing(of previous: Registration) -> Bool {
+            guard let clientIdentity, let previousIdentity = previous.clientIdentity else { return false }
+            return host.hostID == previous.host.hostID && host.certificatePin == previous.host.certificatePin
+                && clientIdentity === previousIdentity && pairingIncarnation == previous.pairingIncarnation
+        }
     }
     public enum Persistence: Sendable { case sessionOnly, persistent }
     private let pairings: (any AnnexPairingStore)?
@@ -142,7 +158,7 @@ public actor AnnexTransportRegistry {
             let activeCredentials: any AnnexCredentialStore = persistence == .sessionOnly ? sessionCredentials : credentials
             // The transport reads its credential on use; nothing is stored for it until commit.
             let transport = AnnexTransport(host: host, credentials: activeCredentials, clientIdentity: identity, io: io)
-            var registration = Registration(contentPermissionScope: Self.contentPermissionScope(host: host, network: network), host: host, alias: hostLabel, transport: transport)
+            var registration = Registration(contentPermissionScope: Self.contentPermissionScope(host: host, network: network), clientIdentity: identity, host: host, alias: hostLabel, transport: transport)
             registration.invitationID = confirmation?.id
             let record = persistence == .persistent
                 ? AnnexSavedPairing(host: host, alias: hostLabel, routes: Self.merge(routes).filter { !$0.sameAddress(as: host.endpoint) },
@@ -219,7 +235,7 @@ public actor AnnexTransportRegistry {
         guard try await credentials.credential(for: host.hostID) != nil else { throw AnnexTransportError.credentialMissing }
         if let old = registrations[host.hostID] { await old.transport.disconnect() }
         let transport = AnnexTransport(host: host, credentials: credentials, clientIdentity: clientIdentity, io: pairingIO(host, clientIdentity))
-        let registration = Registration(contentPermissionScope: Self.contentPermissionScope(host: host, network: network ?? networkStates[host.hostID]), host: host, alias: alias, transport: transport)
+        let registration = Registration(contentPermissionScope: Self.contentPermissionScope(host: host, network: network ?? networkStates[host.hostID]), clientIdentity: clientIdentity, host: host, alias: alias, transport: transport)
         identities[host.hostID] = clientIdentity; registrations[host.hostID] = registration
         return registration
     }
@@ -242,7 +258,10 @@ public actor AnnexTransportRegistry {
         let store: any AnnexCredentialStore = try await credentials.credential(for: hostID) != nil ? credentials : sessionCredentials
         await current.transport.disconnect()
         let transport = AnnexTransport(host: host, credentials: store, clientIdentity: identity, io: pairingIO(host, identity))
-        var registration = Registration(contentPermissionScope: current.contentPermissionScope, host: host, alias: current.alias, transport: transport)
+        // Same pairing, new route: the incarnation carries over. The identity is the registry's current
+        // one for this host; a mismatch with `current` fails `continuesPairing`, so a call ends.
+        var registration = Registration(contentPermissionScope: current.contentPermissionScope, clientIdentity: identity, host: host, alias: current.alias, transport: transport)
+        registration.pairingIncarnation = current.pairingIncarnation
         registration.invitationID = current.invitationID
         registration.invitationApproved = current.invitationApproved
         registrations[hostID] = registration
@@ -604,7 +623,7 @@ extension AnnexTransportRegistry {
                 return
             }
             let transport = AnnexTransport(host: host, credentials: credentials, clientIdentity: identity, io: pairingIO(host, identity))
-            registrations[id] = Registration(host: host, alias: member.name, transport: transport)
+            registrations[id] = Registration(clientIdentity: identity, host: host, alias: member.name, transport: transport)
             identities[id] = identity
             networkStates[id] = state
             setAlternates(member.endpoints, hostID: id)

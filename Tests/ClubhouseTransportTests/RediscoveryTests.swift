@@ -246,3 +246,33 @@ private actor RouteCancellations {
     #expect(Set(await cancellations.routes) == Set(routes))
     #expect(clock.sleeperCount == 0)
 }
+
+/// Voice keeps a call across a relocation only when local records prove the same pairing: host ID, pin,
+/// client identity object and pairing incarnation. A restore/re-pair of the same desktop mints a new incarnation.
+@Test func relocateKeepsVoicePairingIncarnationRepairReplacesIt() async throws {
+    let host = try remembered()
+    let identity = try await ephemeralIdentity()
+    let pairings = MemoryAnnexPairingStore()
+    let credentials = MemoryAnnexCredentialStore()
+    await pairings.save(AnnexSavedPairing(host: host, alias: "Mac", identity: identity, credential: try AnnexCredential(bearerToken: "fake-only")))
+    let registry = AnnexTransportRegistry(credentials: credentials, pairings: pairings)
+    let restored = try #require(try await registry.restoreSaved().first)
+    #expect(restored.clientIdentity === identity)
+
+    let moved = try await registry.relocate(hostID: host.hostID, to: try tailnet())
+    #expect(moved.transportID != restored.transportID)
+    #expect(moved.pairingIncarnation == restored.pairingIncarnation)
+    #expect(moved.clientIdentity === identity)
+    #expect(moved.continuesPairing(of: restored))
+    let movedBack = try await registry.relocate(hostID: host.hostID, to: try lan())
+    #expect(movedBack.continuesPairing(of: restored) && movedBack.continuesPairing(of: moved))
+
+    let repaired = try await registry.restore(host: host, alias: "Mac", clientIdentity: identity)
+    #expect(repaired.pairingIncarnation != restored.pairingIncarnation)
+    #expect(!repaired.continuesPairing(of: movedBack))
+    #expect(!movedBack.continuesPairing(of: repaired))
+    // Unknown identity is never proof, even with matching incarnation and route.
+    var unproven = movedBack
+    unproven.clientIdentity = nil
+    #expect(!unproven.continuesPairing(of: movedBack) && !movedBack.continuesPairing(of: unproven))
+}
