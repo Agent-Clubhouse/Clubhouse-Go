@@ -40,7 +40,8 @@ import ClubhouseTransport
     /// The scene is in the background but a live call keeps the paired connection up for its events.
     private var backgroundDeferredForVoice = false
     private var isInBackground = false
-    private var terminationCleanup: (@MainActor @Sendable () -> Void)?
+    // Written only during init; read after the final strong reference is released.
+    nonisolated(unsafe) private var terminationCleanup: (@MainActor @Sendable () -> Void)?
     var pairingInvitation: CompanionPairingInvitation?
     func receiveInvitation(_ link: CompanionPairingLink, origin: CompanionPairingInvitation.Origin) {
         pairingInvitation?.cancel()
