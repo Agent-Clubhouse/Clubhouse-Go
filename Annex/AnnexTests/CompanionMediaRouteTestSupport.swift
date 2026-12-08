@@ -86,6 +86,32 @@ import AVKit
         return observed
     }
 
+    /// Observe the actual display-link assignments instead of blocking the main thread with repeated
+    /// full-window snapshots. The existing wait bound is a failure deadline, not a sample duration.
+    static func displayedAnimationColors(in window: UIWindow) async throws -> [Int?] {
+        func animation(in view: UIView) -> CompanionAnimatedImageUIView? {
+            if let animation = view as? CompanionAnimatedImageUIView { return animation }
+            return view.subviews.lazy.compactMap { animation(in: $0) }.first
+        }
+        let view = try XCTUnwrap(animation(in: window))
+        XCTAssertNotNil(view.window, "The animation is mounted in a window")
+        XCTAssertEqual(window.windowScene?.activationState, .foregroundActive, "The animation's scene is active")
+        var colors: [Int?] = []
+        view.displayedFrame = { image in
+            guard let cg = image.cgImage,
+                  let pixel = CompanionMediaSyntheticFixtures.rgba(of: cg, x: cg.width / 2, y: cg.height / 2) else {
+                colors.append(nil); return
+            }
+            colors.append(CompanionMediaSyntheticFixtures.gifColorIndex(r: pixel.0, g: pixel.1, b: pixel.2, tolerance: 24))
+        }
+        defer { view.displayedFrame = nil }
+        _ = await waitUntil {
+            let result = summary(colors)
+            return result.distinct >= 4 && result.transitions >= 4
+        }
+        return colors
+    }
+
     static func summary(_ colors: [Int?]) -> (distinct: Int, transitions: Int) {
         let shown = colors.compactMap { $0 }
         return (Set(shown).count, zip(shown, shown.dropFirst()).filter { $0 != $1 }.count)

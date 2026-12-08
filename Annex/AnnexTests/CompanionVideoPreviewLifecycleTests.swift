@@ -144,12 +144,34 @@ import AVKit
         let player = try XCTUnwrap(appeared ? currentPlayer() : nil)
         let created = previewFiles().subtracting(before)
         XCTAssertEqual(created.count, 1, "One protected temporary file while previewing")
+        func removalView(in view: UIView) -> CompanionMediaRemovalView? {
+            if let removal = view as? CompanionMediaRemovalView { return removal }
+            return view.subviews.lazy.compactMap { removalView(in: $0) }.first
+        }
+        // Retain the owner through all assertions: its deinit cannot be responsible for cleanup.
+        let removal = try XCTUnwrap(removalView(in: window))
+        let owner = removal.playback
+        XCTAssertTrue(owner.player === player)
         player.play()
-        churn.shown = false // As a sheet dismissal does: the page leaves the hierarchy and is destroyed.
-        let released = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { player.currentItem == nil }
-        XCTAssertTrue(released, "Dismissal clears the player")
+        let playing = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { player.currentTime().seconds > 0 }
+        XCTAssertTrue(playing, "The same player actually advanced before dismissal")
+        let timeBefore = player.currentTime().seconds
+        churn.shown = false // Terminal removal, rather than presenting a cover over a mounted page.
+        // Item removal, the rate change and file deletion are separate observable conditions.
+        let released = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            removal.removed && player.currentItem == nil && player.rate == 0 && previewFiles().isDisjoint(with: created)
+        }
+        XCTAssertTrue(released, "Dismissal clears the player at view removal, while its owner is still retained")
+        XCTAssertNil(owner.player, "Removal tears down playback before the owner's deferred deinit")
         XCTAssertEqual(player.rate, 0, "Dismissal stops playback")
+        XCTAssertNil(player.currentItem, "The same player has no item left to advance")
+        let stoppedTime = player.currentTime()
+        // Cross an actual main-queue turn, then measure the same instance again after teardown.
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        XCTAssertEqual(player.currentTime(), stoppedTime, "The dismissed player's time no longer advances")
         XCTAssertTrue(previewFiles().isDisjoint(with: created), "Dismissal deletes the temporary file")
+        CompanionMediaRouteHarness.attach("samePlayer=\(ObjectIdentifier(player)) beforeDismissal=\(timeBefore) afterTeardown=\(stoppedTime.seconds) afterQueueTurn=\(player.currentTime().seconds) removed=\(removal.removed) rate=\(player.rate) ownerRetained=true filesGone=\(previewFiles().isDisjoint(with: created))",
+                                          name: "#1032 terminal dismissal", to: self)
     }
 
     /// A different source gets its own player and file; the old one is released and never shown for it.

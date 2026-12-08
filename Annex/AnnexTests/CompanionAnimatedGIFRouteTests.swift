@@ -60,7 +60,7 @@ import UniformTypeIdentifiers
         teardown.append(close)
         let shown = await CompanionMediaRouteHarness.waitUntil { CompanionMediaRouteHarness.dominantFixtureColor(in: window) != nil }
         XCTAssertTrue(shown, "G2: preview never showed the image (reads=\(service.contentReads))")
-        assertAnimates(await CompanionMediaRouteHarness.observedColors(in: window), route: "G2 preview sheet")
+        assertAnimates(try await CompanionMediaRouteHarness.displayedAnimationColors(in: window), route: "G2 preview sheet")
     }
 
     // MARK: G3 chat file chip thumbnail — deliberately still (#1031 decision); the preview animates
@@ -102,7 +102,7 @@ import UniformTypeIdentifiers
         let (window, _, close) = try CompanionMediaRouteHarness.host(CompanionDecodedImage(image: image).frame(width: 200, height: 200))
         teardown.append(close)
         _ = await CompanionMediaRouteHarness.waitUntil { CompanionMediaRouteHarness.dominantFixtureColor(in: window) != nil }
-        assertAnimates(await CompanionMediaRouteHarness.observedColors(in: window), route: "G4 Markdown image display")
+        assertAnimates(try await CompanionMediaRouteHarness.displayedAnimationColors(in: window), route: "G4 Markdown image display")
     }
 
     // G5 (outgoing re-encode) is a separate follow-up: go-media/gif-outgoing.

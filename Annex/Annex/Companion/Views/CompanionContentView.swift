@@ -345,7 +345,9 @@ private struct CompanionContentPage: View {
                             Button(content.truncated ? "Copy partial source" : "Copy exact source", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
                         }
                     } else if let player, playback.owner == AnyHashable(source) {
-                        VideoPlayer(player: player).frame(maxHeight: content.kind == "audio" ? 160 : .infinity)
+                        VideoPlayer(player: player)
+                            .background(CompanionMediaRemovalGuard(playback: playback, player: player))
+                            .frame(maxHeight: content.kind == "audio" ? 160 : .infinity)
                             .accessibilityIdentifier("companion-media-player")
                         Text("Playback starts only when you press Play.").font(.caption).foregroundStyle(.secondary)
                     } else {
@@ -516,6 +518,31 @@ extension EnvironmentValues {
         get { self[CompanionMediaLoadProbeKey.self] }
         set { self[CompanionMediaLoadProbeKey.self] = newValue }
     }
+}
+
+/// SwiftUI may retain State (and defer its isolated deinit) after removing a page. Dismantling
+/// this view is the synchronous removal boundary. Merely covering the player doesn't dismantle it.
+struct CompanionMediaRemovalGuard: UIViewRepresentable {
+    let playback: CompanionMediaPlayback
+    let player: AVPlayer
+    func makeUIView(context: Context) -> CompanionMediaRemovalView { CompanionMediaRemovalView(playback: playback, player: player) }
+    func updateUIView(_ view: CompanionMediaRemovalView, context: Context) { view.player = player }
+    static func dismantleUIView(_ view: CompanionMediaRemovalView, coordinator: ()) {
+        // An old source's removal must not tear down a newer source's player.
+        if view.playback.player === view.player { view.playback.clear() }
+        view.markRemoved()
+    }
+}
+
+final class CompanionMediaRemovalView: UIView {
+    let playback: CompanionMediaPlayback
+    var player: AVPlayer
+    private(set) var removed = false
+    init(playback: CompanionMediaPlayback, player: AVPlayer) {
+        self.playback = playback; self.player = player; super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    func markRemoved() { removed = true }
 }
 
 /// One preview page's media: its AVPlayer and protected temporary file. Cleared on reload, error or

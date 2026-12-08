@@ -200,6 +200,8 @@ final class CompanionAnimatedImageUIView: UIView {
     private var link: CADisplayLink?
     private var resumedAt: CFTimeInterval = 0
     private var elapsed: CFTimeInterval = 0
+    /// Observation seam for the image assigned by the real display-link callback; nil in the app.
+    var displayedFrame: ((UIImage) -> Void)?
     private(set) var frameIndex = 0
     var isPlaying: Bool { link != nil }
     var isFinished: Bool { finished }
@@ -300,6 +302,7 @@ final class CompanionAnimatedImageUIView: UIView {
         guard index != frameIndex else { return }
         frameIndex = index
         imageView.image = frames[index]
+        displayedFrame?(frames[index])
     }
 }
 
