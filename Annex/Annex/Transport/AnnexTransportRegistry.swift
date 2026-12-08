@@ -658,8 +658,10 @@ extension AnnexTransportRegistry {
     /// the network there is no such desktop and nothing is left to revoke.
     private func foldOrphanedRemovals(_ snapshot: AnnexNetworkSnapshot?, from incarnation: UUID) {
         let removals = Self.validRemovals(snapshot?.removals ?? [])
+        // Prefer a desktop that can apply them now; a busy or unapproved one keeps them until it can.
+        let candidates = networkStates.keys.sorted().filter { registrations[$0] != nil }
         guard !removals.isEmpty, !repairedIncarnations.contains(incarnation),
-              let target = networkStates.keys.sorted().first(where: { registrations[$0] != nil }),
+              let target = candidates.first(where: { networkAuthorized($0) }) ?? candidates.first,
               let targetIncarnation = registrations[target]?.pairingIncarnation else { return }
         retainDeferredSync(hostID: target, incarnation: targetIncarnation, snapshot: Self.removalsOnly(removals), refusal: false)
         requestDeferredNetworkRetry()
@@ -787,7 +789,18 @@ extension AnnexTransportRegistry {
             } catch is LockedPairingStoreError {
                 deferNetworkSnapshot(effective, from: item.hostID, incarnation: item.incarnation)
             } catch {
-                if Self.isStorageFailure(error) { deferNetworkSnapshot(effective, from: item.hostID, incarnation: item.incarnation) }
+                if Self.isStorageFailure(error) {
+                    deferNetworkSnapshot(effective, from: item.hostID, incarnation: item.incarnation)
+                } else {
+                    // The view is rejected (for example a member's pin conflicts), but its
+                    // revocations, and any deferred or folded ones merged into it, still apply.
+                    // Without members the retry cannot fail the same way.
+                    let removals = Self.validRemovals(effective.removals)
+                    if !removals.isEmpty {
+                        retainDeferredSync(hostID: item.hostID, incarnation: item.incarnation, snapshot: Self.removalsOnly(removals), refusal: false)
+                        requestDeferredNetworkRetry()
+                    }
+                }
                 if firstError == nil { firstError = error }
             }
         }
@@ -815,14 +828,23 @@ extension AnnexTransportRegistry {
             if !failed, deferredNetworkRetryRequested, !deferredNetworkSyncs.isEmpty { deferredNetworkRetryHandler?() }
         }
         var processedAny = false
+        var rejected: Error?
         for _ in 0..<Self.maximumDeferredReapplyPasses {
             deferredNetworkRetryRequested = false
             await waitForActiveNetworkSyncs()
             guard !deferredNetworkSyncs.isEmpty else { break }
-            // A failed pass throws; its entries are kept for the next trigger.
-            if try await reapplyDeferredNetworkPass() { processedAny = true }
+            do {
+                if try await reapplyDeferredNetworkPass() { processedAny = true }
+            } catch {
+                // A storage failure keeps its entries for the next trigger. A rejected view kept
+                // only its revocations, which the next pass can still apply.
+                if Self.isStorageFailure(error) { throw error }
+                processedAny = true
+                if rejected == nil { rejected = error }
+            }
             guard deferredNetworkRetryRequested else { break }
         }
+        if let rejected { throw rejected }
         failed = false
         return processedAny
     }
@@ -851,7 +873,7 @@ extension AnnexTransportRegistry {
                 do {
                     _ = try await reconcileNetwork(snapshot, from: hostID, deferWhenLocked: false)
                 } catch {
-                    if firstError == nil { firstError = error }
+                    firstError = Self.surfaced(firstError, error)
                 }
             }
             if entry.refusal {
@@ -864,12 +886,17 @@ extension AnnexTransportRegistry {
                 do {
                     _ = try await networkPeerNotPaired(hostID: hostID, deferWhenLocked: false)
                 } catch {
-                    if firstError == nil { firstError = error }
+                    firstError = Self.surfaced(firstError, error)
                 }
             }
         }
         if let firstError { throw firstError }
         return processedAny
+    }
+    /// The first error, except that a storage failure wins so the call stops for the next trigger.
+    private static func surfaced(_ current: Error?, _ error: Error) -> Error {
+        guard let current else { return error }
+        return isStorageFailure(error) && !isStorageFailure(current) ? error : current
     }
 
     private func applyNetwork(_ view: AnnexNetworkSnapshot, from source: String, deferWhenLocked: Bool) async throws -> Bool {

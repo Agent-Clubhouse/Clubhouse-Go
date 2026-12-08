@@ -646,6 +646,45 @@ private func secrevThreeDesktops() async throws -> (AnnexTransportRegistry, Faul
     #expect(bGone || kept, "SECREV P2-1: revocation neither applied nor kept after an interrupted drain")
 }
 
+@Test(.timeLimit(.minutes(1))) func foldedRevocationsPreferADesktopThatCanApplyThemNow() async throws {
+    let (registry, pairings, m) = try await makeDesktopNetwork(count: 3)
+    let (x, y, z) = (m[0], m[1], m[2])
+    await pairings.setFault(errSecInteractionNotAllowed)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([x, y], removals: [lockedRemoval(z.fingerprint)]), from: y.fingerprint, deferWhenLocked: true)
+    await pairings.setFault(nil)
+
+    // X (the lowest ID) is held by a relocation when Y is removed, so Y's revocation goes to Z.
+    await pairings.armGate()
+    async let relocated = registry.relocate(hostID: x.fingerprint, to: AnnexEndpoint(host: "127.0.0.2", port: 7432))
+    await pairings.waitUntilGated()
+    try await registry.remove(hostID: y.fingerprint)
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    #expect(await registry.transport(for: z.fingerprint) == nil)
+    #expect(await !registry.hasDeferredNetworkSync())
+    await pairings.openGate()
+    _ = try await relocated
+    #expect(await registeredIDs(registry) == [x.fingerprint])
+}
+
+@Test func revocationInAViewRejectedForAPinConflictStillApplies() async throws {
+    let (registry, _, m) = try await makeDesktopNetwork(count: 3)
+    let (x, y, z) = (m[0], m[1], m[2])
+    let rogue = try AnnexClientIdentity.ephemeral()
+    let conflictingY = AnnexNetworkMember(
+        fingerprint: y.fingerprint, publicKey: y.publicKey, name: y.name, icon: y.icon, color: y.color,
+        kind: y.kind, hosts: y.hosts, port: y.port, certFingerprint: rogue.certificateFingerprint,
+        certPem: "-----BEGIN CERTIFICATE-----\n" + rogue.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+        online: true, isSelf: false, joinedAt: y.joinedAt, pairingId: y.pairingId)
+    await #expect(throws: AnnexTransportError.identityMismatch) {
+        try await registry.reconcileNetwork(lockedSnapshot([x, conflictingY], removals: [lockedRemoval(z.fingerprint)]), from: x.fingerprint)
+    }
+    // The view's members are rejected; its revocation is kept and applies on retry.
+    #expect(await registry.hasDeferredNetworkSync())
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    #expect(await registeredIDs(registry) == [x.fingerprint, y.fingerprint])
+    #expect(await !registry.hasDeferredNetworkSync())
+}
+
 // MARK: Retry handler (not in the pre-fix API)
 
 @Test(.timeLimit(.minutes(1))) func syncKeptWhileItsHostIsBusyRetriesWhenTheHoldClears() async throws {
