@@ -35,6 +35,12 @@ enum CompanionImageProcessor {
         let isHEIC = type.map { $0.conforms(to: .heic) || $0.conforms(to: .heif) } ?? false
         let isPNG = type?.conforms(to: .png) ?? false
         let hasAlpha = properties[kCGImagePropertyHasAlpha] as? Bool ?? false
+        // Animated GIFs stay animated when the desktop accepts GIFs (#1031). Frames are re-encoded from bare
+        // pixels with only delay and loop count, so no metadata leaves the phone. Too large → the still path below.
+        if type?.conforms(to: .gif) == true, CGImageSourceGetCount(source) > 1, limits.imageTypes.contains("image/gif"),
+           let animated = animatedGIF(source, width: width, height: height, maximumPixelLength: maximumPixelLength, maxBytes: limits.maxImageBytes) {
+            return animated
+        }
         // Screenshots are PNG and stay sharp as PNG. HEIC always becomes JPEG, which every desktop can read.
         var mimeType = !isHEIC && (isPNG || hasAlpha) ? "image/png" : "image/jpeg"
         if !limits.imageTypes.contains(mimeType) { mimeType = mimeType == "image/png" ? "image/jpeg" : "image/png" }
@@ -76,6 +82,37 @@ enum CompanionImageProcessor {
             problem = count == 1 ? failure.localizedDescription : "\(count) images couldn't be added. \(failure.localizedDescription)"
         }
         return (results.compactMap { try? $0.get() }, problem)
+    }
+
+    static let maximumAnimatedFrames = 240
+
+    /// One frame decoded at a time; shrinks the long edge until the GIF fits `maxBytes`, or gives up.
+    private static func animatedGIF(_ source: CGImageSource, width: Int, height: Int, maximumPixelLength: Int, maxBytes: Int) -> CompanionImageAttachment? {
+        let count = CGImageSourceGetCount(source)
+        guard count <= maximumAnimatedFrames else { return nil }
+        var length = min(maximumPixelLength, max(width, height))
+        while length >= 64 {
+            let output = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(output, UTType.gif.identifier as CFString, count, nil) else { return nil }
+            CGImageDestinationSetProperties(destination, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
+            var size: (Int, Int)?
+            for index in 0..<count {
+                guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: length
+                ] as CFDictionary) else { return nil }
+                size = size ?? (frame.width, frame.height)
+                let delay = CompanionAnimatedImage.delay(source, at: index)
+                CGImageDestinationAddImage(destination, frame, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary)
+            }
+            guard CGImageDestinationFinalize(destination), let size else { return nil }
+            if output.length <= maxBytes {
+                return CompanionImageAttachment(bytes: CompanionImageBytes(output as Data), mimeType: "image/gif", width: size.0, height: size.1)
+            }
+            length = Int(Double(length) * 0.75)
+        }
+        return nil
     }
 
     private static func encode(_ image: CGImage, mimeType: String, quality: Double) throws -> Data {

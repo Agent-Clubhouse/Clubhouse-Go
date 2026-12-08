@@ -106,7 +106,16 @@ import UniformTypeIdentifiers
         assertAnimates(await CompanionMediaRouteHarness.observedColors(in: window), route: "G4 Markdown image display")
     }
 
-    // G5 (outgoing re-encode) is a separate follow-up: go-media/gif-outgoing.
+    // MARK: G5 outgoing attachment (picker/paste) — processing only; composer UI untouched
+
+    func testG5OutgoingGIFKeepsAnimation() throws {
+        let processed = try CompanionImageProcessor.process(gif, limits: CompanionPreviewService.attachments)
+        XCTAssertEqual(processed.mimeType, "image/gif", "G5 sends a GIF as a GIF when the desktop accepts GIFs")
+        XCTAssertEqual(frameCount(processed.bytes.data), 8, "G5 keeps every frame")
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(processed.bytes.data as CFData, nil))
+        let properties = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
+        XCTAssertNil((properties?[kCGImagePropertyExifDictionary] as? [CFString: Any]), "G5 still strips metadata")
+    }
 
     // MARK: Animation lifecycle, policy and bounds (#1031 acceptance)
 
