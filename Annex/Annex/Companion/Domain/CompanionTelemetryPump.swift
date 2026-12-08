@@ -43,7 +43,7 @@ import ClubhouseTransport
     private let exporter: AnnexOTLPExporter
     private let backgroundTasks: (any CompanionBackgroundTasking)?
     private let records: @Sendable () -> [AnnexDiagnosticRecord]
-    private let sleep: @Sendable (Duration) async throws -> Void
+    private let sleep: @concurrent @Sendable (Duration) async throws -> Void
     private var inputs: Inputs?
     private var runs: [UUID: Run] = [:]
     private var current: UUID?
@@ -51,7 +51,7 @@ import ClubhouseTransport
 
     init(exporter: AnnexOTLPExporter, backgroundTasks: (any CompanionBackgroundTasking)?,
          records: @escaping @Sendable () -> [AnnexDiagnosticRecord] = { AnnexTelemetry.shared.snapshot().records },
-         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+         sleep: @escaping @concurrent @Sendable (Duration) async throws -> Void = { @concurrent in try await Task.sleep(for: $0) }) {
         self.exporter = exporter; self.backgroundTasks = backgroundTasks; self.records = records; self.sleep = sleep
     }
 
