@@ -143,18 +143,33 @@ import WebRTC
 /// `.playAndRecord` + `.voiceChat` (echo cancellation), Bluetooth HFP for AirPods and cars, CarPlay,
 /// and reliable built-in Speaker override that survives WebRTC audio-unit reconfigures and interruptions.
 @MainActor final class CompanionSystemVoiceAudio: CompanionVoiceAudio {
+    private struct PendingSelfOverride {
+        let id: UInt64
+        let speaker: Bool
+        let expiresAt: ContinuousClock.Instant
+    }
+
     nonisolated deinit {}
     var onEvent: (@MainActor (CompanionVoiceAudioEvent) -> Void)?
     private let backend: any CompanionVoiceAudioSessionBackend
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private let selfOverrideExpiry: Duration
     private(set) var speakerOn = false
     private var isActive = false
-    private var isApplyingOverride = false
+    private var nextSelfOverrideID: UInt64 = 0
+    private var pendingSelfOverrides: [PendingSelfOverride] = []
     private var lastReportedRoute: CompanionVoiceRoute?
 
-    init(backend: (any CompanionVoiceAudioSessionBackend)? = nil) {
+    init(
+        backend: (any CompanionVoiceAudioSessionBackend)? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        selfOverrideExpiry: Duration = .seconds(1)
+    ) {
         // Default is constructed inside MainActor init, not as a default argument (which evaluates nonisolated).
         let resolved = backend ?? CompanionLiveVoiceAudioBackend()
         self.backend = resolved
+        self.now = now
+        self.selfOverrideExpiry = selfOverrideExpiry
         resolved.onInterruption = { [weak self] event in self?.handleInterruption(event) }
         resolved.onRouteChange = { [weak self] reason in self?.handleRouteChange(reason) }
         resolved.onMediaServicesReset = { [weak self] in self?.handleMediaReset() }
@@ -170,9 +185,20 @@ import WebRTC
     }
 
     func activate() throws {
-        isApplyingOverride = true
-        defer { isApplyingOverride = false }
-        try backend.activateSession(speakerOverride: speakerOn)
+        var activationOverrideID: UInt64?
+        if isActive, speakerOn || backend.currentOutputPort == .builtInSpeaker {
+            // Already observing (e.g. interruption resume or media-services reset): activateSession
+            // calls overrideOutputAudioPort, which may post an asynchronous .override echo.
+            activationOverrideID = recordPendingSelfOverride(speaker: speakerOn)
+        }
+        do {
+            try backend.activateSession(speakerOverride: speakerOn)
+        } catch {
+            if let id = activationOverrideID {
+                pendingSelfOverrides.removeAll { $0.id == id }
+            }
+            throw error
+        }
         isActive = true
         backend.startObserving()
         publishRoute(deviceRemoved: false)
@@ -181,6 +207,7 @@ import WebRTC
     func deactivate() {
         isActive = false
         speakerOn = false
+        pendingSelfOverrides.removeAll()
         lastReportedRoute = nil
         backend.deactivateSession()
     }
@@ -199,14 +226,55 @@ import WebRTC
         onEvent?(.routeChanged(current, deviceRemoved: deviceRemoved))
     }
 
+    private func pruneExpiredSelfOverrides() {
+        let current = now()
+        pendingSelfOverrides.removeAll { $0.expiresAt <= current }
+    }
+
+    @discardableResult
+    private func recordPendingSelfOverride(speaker: Bool) -> UInt64 {
+        pruneExpiredSelfOverrides()
+        nextSelfOverrideID &+= 1
+        let id = nextSelfOverrideID
+        pendingSelfOverrides.append(PendingSelfOverride(
+            id: id,
+            speaker: speaker,
+            expiresAt: now().advanced(by: selfOverrideExpiry)
+        ))
+        return id
+    }
+
+    private func consumePendingSelfOverride(for port: CompanionVoiceAudioPortKind) -> Bool {
+        pruneExpiredSelfOverrides()
+        guard !pendingSelfOverrides.isEmpty else { return false }
+        // A pending `speaker: true` override can echo while the route is `.builtInSpeaker` (normal)
+        // or `.builtInReceiver` (if VoiceProcessingIO reset the port before the queued notification ran),
+        // never an external port (which indicates a genuine user pick in the system route picker).
+        // A pending `speaker: false` override can echo on non-speaker ports, or on `.builtInSpeaker`
+        // only when `speakerOn` was rapidly toggled back on before the earlier OFF echo arrived.
+        let matchIndex = pendingSelfOverrides.firstIndex { pending in
+            if pending.speaker {
+                return !port.isExternal
+            } else {
+                return port != .builtInSpeaker || speakerOn
+            }
+        }
+        guard let index = matchIndex else { return false }
+        pendingSelfOverrides.remove(at: index)
+        return true
+    }
+
     private func applyOverrideSafely(_ on: Bool) {
-        guard !isApplyingOverride else { return }
-        isApplyingOverride = true
-        defer { isApplyingOverride = false }
-        try? backend.applySpeakerOverride(on)
+        let id = recordPendingSelfOverride(speaker: on)
+        do {
+            try backend.applySpeakerOverride(on)
+        } catch {
+            pendingSelfOverrides.removeAll { $0.id == id }
+        }
     }
 
     private func handleInterruption(_ event: CompanionVoiceInterruptionEvent) {
+        guard isActive else { return }
         switch event {
         case .began:
             onEvent?(.interruptionBegan)
@@ -216,36 +284,48 @@ import WebRTC
     }
 
     private func handleRouteChange(_ reason: CompanionVoiceRouteChangeReason) {
+        guard isActive else { return }
         let port = backend.currentOutputPort
         switch reason {
         case .oldDeviceUnavailable:
             // External route disconnected: never blast audio onto loudspeaker; reset to receiver and notify.
             speakerOn = false
+            pendingSelfOverrides.removeAll { $0.speaker }
             publishRoute(deviceRemoved: true)
 
         case .newDeviceAvailable:
             // Newly connected AirPods / Bluetooth / car / wired headset takes over; drop any stale speaker desire.
             speakerOn = false
+            pendingSelfOverrides.removeAll { $0.speaker }
             publishRoute(deviceRemoved: false)
 
         case .categoryChange, .routeConfigurationChange:
             // WebRTC / iOS category reconfigures can wipe overrideOutputAudioPort(.speaker) back to receiver.
-            if isActive, speakerOn, port == .builtInReceiver {
+            if speakerOn, port == .builtInReceiver {
                 applyOverrideSafely(true)
             } else if port.isExternal {
                 speakerOn = false
+                pendingSelfOverrides.removeAll { $0.speaker }
             }
             publishRoute(deviceRemoved: false)
 
         case .override:
-            // Explicit override (our own setSpeaker or user choosing iPhone/device in AVRoutePickerView).
-            if !isApplyingOverride {
+            // Explicit override (asynchronous echo of our own overrideOutputAudioPort, or user choosing
+            // iPhone / an external device in AVRoutePickerView). Our own echo must never clear speakerOn
+            // (even if VoiceProcessingIO already reset output to receiver) or flip it back on.
+            if !consumePendingSelfOverride(for: port) {
                 speakerOn = (port == .builtInSpeaker)
+                if !speakerOn {
+                    pendingSelfOverrides.removeAll { $0.speaker }
+                }
             }
             publishRoute(deviceRemoved: false)
 
         case .other:
-            if port.isExternal { speakerOn = false }
+            if port.isExternal {
+                speakerOn = false
+                pendingSelfOverrides.removeAll { $0.speaker }
+            }
             publishRoute(deviceRemoved: false)
         }
     }
@@ -257,11 +337,13 @@ import WebRTC
             applyOverrideSafely(true)
         } else if port.isExternal {
             speakerOn = false
+            pendingSelfOverrides.removeAll { $0.speaker }
         }
         publishRoute(deviceRemoved: false)
     }
 
     private func handleMediaReset() {
+        guard isActive else { return }
         onEvent?(.reset)
     }
 }

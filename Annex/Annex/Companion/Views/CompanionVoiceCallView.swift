@@ -17,6 +17,10 @@ extension EnvironmentValues {
     @Entry var companionVoiceStart: CompanionVoiceStartAction? = nil
     /// The app's voice controller, for the experimental settings.
     @Entry var companionVoiceController: CompanionVoiceController? = nil
+    #if DEBUG
+    /// Observes the mounted `CompanionVoiceRouteControl` Speaker button action in hosted tests.
+    @Entry var companionVoiceRouteToggleProbe: (@MainActor (@escaping @MainActor () -> Void) -> Void)? = nil
+    #endif
 }
 
 struct CompanionVoiceSettingsSection: View {
@@ -262,7 +266,7 @@ struct CompanionVoiceCallView: View {
                         .accessibilityAddTraits(voice.isMuted ? [.isToggle, .isSelected] : .isToggle)
                         .accessibilityHint("Turns your microphone off or on. The call continues.")
                 }
-                CompanionVoiceRouteControl(route: voice.route)
+                CompanionVoiceRouteControl(route: voice.route) { voice.setSpeaker($0) }
                 CompanionVoiceRoundControl(title: "End", systemImage: style.hangUpIcon, fill: style.hangUpFill,
                                            foreground: style.hangUpForeground, id: "voice-end") { voice.end() }
                     .accessibilityLabel("End call")
@@ -611,9 +615,11 @@ struct CompanionVoiceRoundFace: View {
 /// for AirPods, Bluetooth and car audio.
 struct CompanionVoiceRouteControl: View {
     let route: CompanionVoiceRoute
-    var onSetSpeaker: ((Bool) -> Void)? = nil
-    @Environment(\.companionVoiceController) private var voice
+    let onSetSpeaker: (Bool) -> Void
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #if DEBUG
+    @Environment(\.companionVoiceRouteToggleProbe) private var toggleProbe
+    #endif
     @ScaledMetric(relativeTo: .title2) private var diameter = CompanionVoiceControlStyle.diameter
     @ScaledMetric(relativeTo: .title2) private var iconSize = CompanionVoiceControlStyle.iconSize
 
@@ -653,14 +659,8 @@ struct CompanionVoiceRouteControl: View {
 
     private var speakerButton: some View {
         let style = CompanionVoiceControlStyle.self
-        return Button {
-            let next = !isSpeaker
-            if let onSetSpeaker {
-                onSetSpeaker(next)
-            } else {
-                voice?.setSpeaker(next)
-            }
-        } label: {
+        let toggle: @MainActor () -> Void = { onSetSpeaker(!isSpeaker) }
+        return Button(action: toggle) {
             CompanionVoiceRoundFace(
                 title: faceTitle,
                 systemImage: faceIcon,
@@ -676,13 +676,17 @@ struct CompanionVoiceRouteControl: View {
         .accessibilityHint(speakerAccessibilityHint)
         .accessibilityAddTraits(isSpeaker ? [.isToggle, .isSelected] : .isToggle)
         .accessibilityIdentifier("voice-route")
+        #if DEBUG
+        .onChange(of: route, initial: true) { _, _ in
+            toggleProbe?(toggle)
+        }
+        #endif
     }
 
     private var routePickerButton: some View {
         CompanionVoiceRoutePicker()
             .frame(width: 44, height: 44)
             .background(CompanionVoiceControlStyle.neutralFill, in: .circle)
-            .accessibilityIdentifier("voice-route-picker")
     }
 }
 
@@ -692,8 +696,6 @@ struct CompanionVoiceRoutePicker: UIViewRepresentable {
         view.prioritizesVideoDevices = false
         view.tintColor = .label
         view.activeTintColor = .systemBlue
-        view.accessibilityLabel = "Choose audio device"
-        view.accessibilityHint = "Opens the system audio route picker for iPhone, AirPods, Bluetooth and car audio."
         view.accessibilityIdentifier = "voice-route-picker"
         return view
     }
