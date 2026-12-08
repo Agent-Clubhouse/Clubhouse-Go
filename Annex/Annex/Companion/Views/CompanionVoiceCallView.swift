@@ -18,7 +18,41 @@ extension EnvironmentValues {
     /// The app's voice controller, for the experimental settings.
     @Entry var companionVoiceController: CompanionVoiceController? = nil
     @Entry var companionVoiceReturn: CompanionVoiceReturnAffordance? = nil
+    /// Mounted layout tests read the unclipped window frames of the return capsule and the controls it must clear.
+    @Entry var companionLayoutProbe: CompanionLayoutProbe? = nil
+    /// Negative-control seam: always stack the capsule below the footer, as c5686b68 did. Never set by the app.
+    @Entry var companionVoiceReturnForcesStackedPlacement = false
 }
+
+struct CompanionLayoutProbe {
+    let report: @MainActor (String, CGRect) -> Void
+    /// A conversation prefixes its frames so stacked and prewarmed chats never alias each other.
+    func scoped(_ scope: String) -> CompanionLayoutProbe {
+        let report = report
+        return .init { id, frame in report("\(scope)/\(id)", frame) }
+    }
+}
+
+extension View {
+    /// Reports this view's window frame to a test-installed probe. Release builds attach nothing.
+    func companionLayoutProbe(_ id: String) -> some View {
+        #if DEBUG
+        modifier(CompanionLayoutProbeModifier(id: id))
+        #else
+        self
+        #endif
+    }
+}
+
+#if DEBUG
+private struct CompanionLayoutProbeModifier: ViewModifier {
+    let id: String
+    @Environment(\.companionLayoutProbe) private var probe
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { probe?.report(id, $0) }
+    }
+}
+#endif
 
 struct CompanionVoiceSettingsSection: View {
     @Bindable var store: CompanionStore
@@ -122,6 +156,7 @@ struct CompanionVoiceMicButton: View {
         .accessibilityLabel("Talk to \(name)")
         .accessibilityHint("Starts a voice call with \(name). Approvals still need a tap.")
         .accessibilityIdentifier("voice-mic")
+        .companionLayoutProbe("voice-mic")
     }
 }
 
@@ -667,6 +702,7 @@ struct CompanionVoiceReturnBar: View {
                 .contentShape(Rectangle())
             }
             .accessibilityIdentifier("voice-return")
+            .companionLayoutProbe("voice-return")
             Button(role: .destructive) { voice.end() } label: {
                 Label("End call", systemImage: "phone.down.fill").labelStyle(.iconOnly)
                     .frame(minWidth: 44, minHeight: 44)
@@ -675,6 +711,7 @@ struct CompanionVoiceReturnBar: View {
             }
             .accessibilityLabel("End call with \(name)")
             .accessibilityIdentifier("voice-return-end")
+            .companionLayoutProbe("voice-return-end")
         }
         .font(.subheadline)
         .buttonStyle(.plain)
@@ -685,7 +722,30 @@ struct CompanionVoiceReturnBar: View {
         .contentShape(Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("voice-return-pill")
+        .companionLayoutProbe("voice-return-pill")
         .padding(.horizontal, 12)
+    }
+}
+
+/// Where a conversation's bottom bar puts the minimized-call capsule (#1041).
+/// Stacked below the footer costs the footer the capsule's height, so it is chosen only when the footer's
+/// whole measured content still fits above the capsule. True landscape (compact height) and any overflow
+/// put the capsule beside the footer instead, where it takes width, never height. The decision is stable:
+/// the footer is narrower beside, so content that fits there also fits when stacked at full width.
+struct CompanionVoiceReturnPlacement: Equatable {
+    let beside: Bool
+    /// Height the footer must leave for a stacked capsule.
+    let reservedHeight: CGFloat
+    /// Beside the footer the capsule keeps at most half the width; its texts truncate, its 44pt targets stay.
+    let capsuleMaximumWidth: CGFloat?
+
+    /// `footerExceedsStack`: the footer's content is taller than `available.height - capsuleHeight`.
+    init(active: Bool, available: CGSize, compactHeight: Bool, capsuleHeight: CGFloat, footerExceedsStack: Bool,
+         forcesStacked: Bool = false) {
+        let fitsStacked = !compactHeight && !footerExceedsStack
+        beside = active && !forcesStacked && !fitsStacked
+        reservedHeight = active && !beside ? capsuleHeight : 0
+        capsuleMaximumWidth = beside ? min(420, max(132, available.width * 0.5)) : nil
     }
 }
 

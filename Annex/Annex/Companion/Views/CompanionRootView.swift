@@ -5,6 +5,9 @@ import ClubhouseTransport
 /// Each tab keeps its own navigation stack; `store.selection` mirrors the agent on screen.
 struct CompanionRootView: View {
     @Environment(\.companionVoiceReturn) private var voiceReturn
+    #if DEBUG
+    @Environment(\.companionLayoutProbe) private var layoutProbe
+    #endif
     @Bindable var store: CompanionStore
     var preferences: CompanionPreferences
     var onPair: () -> Void
@@ -252,6 +255,9 @@ struct CompanionRootView: View {
         .environment(\.companionOpenReview) { review = $0 }
         .environment(\.companionTerminal, terminalAction)
         .environment(\.companionVoiceReturn, voiceReturn)
+        #if DEBUG
+        .environment(\.companionLayoutProbe, layoutProbe)
+        #endif
     }
 
     private var dispatcherReduceMotion: Bool {

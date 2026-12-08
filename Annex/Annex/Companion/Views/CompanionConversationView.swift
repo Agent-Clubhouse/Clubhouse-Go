@@ -44,6 +44,7 @@ struct CompanionConversationView: View, Equatable {
     @State private var composerFocusRequests = 0
     @State private var composerDismissals = 0
     @State private var voiceReturnBarHeight: CGFloat = 0
+    @State private var footerExceedsVoiceStack = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -52,6 +53,11 @@ struct CompanionConversationView: View, Equatable {
     @Environment(\.companionAgentSettings) private var agentSettings
     @Environment(\.companionSendFeedback) private var sendFeedback
     @Environment(\.companionVoiceReturn) private var voiceReturn
+    #if DEBUG
+    @Environment(\.companionVoiceReturnForcesStackedPlacement) private var forcesStackedVoiceReturn
+    #else
+    private let forcesStackedVoiceReturn = false
+    #endif
 
     // Parent switchers can observe another desktop's arrivals. Identical inputs must not
     // rebuild this chat; its own Observation, State and environment updates still do.
@@ -120,6 +126,41 @@ struct CompanionConversationView: View, Equatable {
     }
 
 
+    /// The grant footer and composer, with the minimized-call capsule in the same bottom bar (#1041).
+    /// The capsule stacks below the footer only when the footer's whole content still fits above it;
+    /// otherwise (true landscape, large text, keyboard) it sits beside the footer, so it never takes
+    /// height from the composer, its mic or the approval tray. AnyLayout keeps the composer's identity.
+    private func bottomBar(available: CGSize) -> some View {
+        let voiceReturn = !isPrewarming && (isVisible ?? true) ? self.voiceReturn : nil
+        let placement = CompanionVoiceReturnPlacement(active: voiceReturn != nil, available: available,
+            compactHeight: verticalSizeClass == .compact, capsuleHeight: voiceReturnBarHeight,
+            footerExceedsStack: footerExceedsVoiceStack, forcesStacked: forcesStackedVoiceReturn)
+        let footerMaximumHeight = max(44, available.height - placement.reservedHeight)
+        let layout = placement.beside ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        return layout {
+            GlassEffectContainer(spacing: 4) {
+                // A short editing viewport must fit the composer before reserving transcript space.
+                CompanionConversationGrantFooter(store: store, target: target,
+                    maximumHeight: footerMaximumHeight,
+                    showInChat: { decisionChatJumps.request(.init(itemID: $0)) },
+                    stackLimit: voiceReturn == nil ? nil : available.height - voiceReturnBarHeight,
+                    onExceedsStackLimit: { footerExceedsVoiceStack = $0 }) {
+                        composerBar(compactHeight: footerMaximumHeight < 360)
+                            .environment(\.companionPermissionMenuAvailableHeight, footerMaximumHeight)
+                            .environment(\.companionPermissionMenuKeyboardVisible, keyboardVisible)
+                }
+            }
+            if let voiceReturn {
+                CompanionVoiceReturnBar(voice: voiceReturn.voice, name: voiceReturn.name, show: voiceReturn.show)
+                    .padding(.top, 2)
+                    .padding(.bottom, verticalSizeClass == .compact ? 4 : 8)
+                    .frame(maxWidth: placement.capsuleMaximumWidth)
+                    .layoutPriority(placement.beside ? 1 : 0)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { voiceReturnBarHeight = $0 }
+            }
+        }
+    }
+
     var body: some View {
         #if DEBUG
         let _ = CompanionConversationBuildProbe.record?(.body, target)
@@ -128,6 +169,9 @@ struct CompanionConversationView: View, Equatable {
             if isVisible != false || isPrewarming { content }
             else { Color.clear }
         }
+        #if DEBUG
+        .transformEnvironment(\.companionLayoutProbe) { $0 = $0?.scoped(isPrewarming ? "warm:\(target.agentID)" : target.agentID) }
+        #endif
         .onChange(of: isVisible) { _, visible in
             if visible == false {
                 store.flushDrafts()
@@ -321,29 +365,7 @@ struct CompanionConversationView: View, Equatable {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
-        .safeAreaBar(edge: .bottom, spacing: 0) {
-            let showVoiceReturn = !isPrewarming && (isVisible ?? true) && voiceReturn != nil
-            let reservedVoiceHeight: CGFloat = showVoiceReturn ? voiceReturnBarHeight : 0
-            let footerMaximumHeight = max(44, available.size.height - reservedVoiceHeight)
-            VStack(spacing: 0) {
-                GlassEffectContainer(spacing: 4) {
-                    // A short editing viewport must fit the composer before reserving transcript space.
-                    CompanionConversationGrantFooter(store: store, target: target,
-                        maximumHeight: footerMaximumHeight,
-                        showInChat: { decisionChatJumps.request(.init(itemID: $0)) }) {
-                            composerBar(compactHeight: footerMaximumHeight < 360)
-                                .environment(\.companionPermissionMenuAvailableHeight, footerMaximumHeight)
-                                .environment(\.companionPermissionMenuKeyboardVisible, keyboardVisible)
-                    }
-                }
-                if showVoiceReturn, let voiceReturn {
-                    CompanionVoiceReturnBar(voice: voiceReturn.voice, name: voiceReturn.name, show: voiceReturn.show)
-                        .padding(.top, 2)
-                        .padding(.bottom, verticalSizeClass == .compact ? 4 : 8)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { voiceReturnBarHeight = $0 }
-                }
-            }
-        }
+        .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar(available: available.size) }
         .sheet(isPresented: $showContextSettings) { CompanionConversationUsageSheet(store: store, target: target) }
         .sheet(isPresented: $showArchive) { CompanionArchiveView(store: store, target: target) }
         .task(id: CompanionConversationLoadIdentity(target: target, prewarming: isPrewarming)) {

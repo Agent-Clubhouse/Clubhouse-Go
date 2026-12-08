@@ -23,7 +23,11 @@ import XCTest
         let composerRegion = item(app, "companion-composer-region")
         XCTAssertTrue(composerRegion.waitForExistence(timeout: 5), "\(screen): composer region exists")
         XCTAssertFalse(pill.frame.intersects(composerRegion.frame), "\(screen): return pill must not overlap composer region: pill=\(pill.frame), composerRegion=\(composerRegion.frame)")
-        XCTAssertGreaterThanOrEqual(pill.frame.minY, composerRegion.frame.maxY - 0.5, "\(screen): return pill must sit below composer region: pill=\(pill.frame), composerRegion=\(composerRegion.frame)")
+        // Stacked below the composer when it fits; beside it in true landscape or when stacking would overflow (#1041).
+        let below = pill.frame.minY >= composerRegion.frame.maxY - 0.5
+        let beside = pill.frame.minX >= composerRegion.frame.maxX - 0.5
+        XCTAssertTrue(below || beside, "\(screen): return pill must sit below or beside the composer region: pill=\(pill.frame), composerRegion=\(composerRegion.frame)")
+        if landscape { XCTAssertTrue(beside, "\(screen): true landscape keeps the capsule beside the composer") }
         let composer = item(app, "companion-composer")
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "\(screen): composer exists")
         XCTAssertFalse(pill.frame.intersects(composer.frame), "\(screen): return pill must not overlap composer text field: pill=\(pill.frame), composer=\(composer.frame)")
