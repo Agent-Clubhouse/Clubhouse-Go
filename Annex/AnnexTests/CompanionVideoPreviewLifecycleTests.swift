@@ -213,9 +213,10 @@ import AVKit
                                           name: "#1032 unplayable cleanup", to: self)
     }
 
-    /// A load held after writing its file, then superseded by a new source, then released: the stale completion
-    /// deletes only its own file; the current source's file and player are untouched.
-    func testV1HeldStaleCompletionDeletesOnlyItsOwnFile() async throws {
+    /// A load held after writing its file, then superseded by a source switch, then released: the late completion
+    /// never disturbs the current source's file or player (non-interference). The held file is already removed by
+    /// the old page's owner teardown before release, so the isolated stale-discard deletion is NOT covered here.
+    func testV1HeldStaleCompletionNeverDisturbsTheCurrentFileOrPlayer() async throws {
         let clip = try await steadyClip()
         let service = CompanionMediaRouteService()
         service.contents["video"] = CompanionContent(kind: "video", name: "a.mp4", mimeType: "video/mp4", size: clip.count, bytes: clip)
