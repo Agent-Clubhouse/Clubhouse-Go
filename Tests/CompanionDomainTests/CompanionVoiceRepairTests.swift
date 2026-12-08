@@ -436,11 +436,20 @@ enum CommitCancel: String, CaseIterable, Sendable {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("build/harness-icons/\(UUID().uuidString)")
         let service = CompanionLiveService(iconStore: CompanionIconStore(directory: root))
-        defer {
+        // Real transports: their fixture sockets always fail, so each runs a live-clock reconnect loop until it is
+        // disconnected. Every exit stops all of them, including the replaced old one the registry no longer lists:
+        // awaited on the normal path (below), and from the defer if an expectation throws first.
+        var stopped = false
+        func stopTransports() async {
+            stopped = true
             service.remove(hostID: oldHost.hostID); service.remove(hostID: RepairHarness.otherHostID)
-            // Stop every real transport's reconnect loop (their fixture sockets always fail), including the replaced
-            // old one the registry no longer lists, so nothing keeps running into later suites.
-            Task { await registry.disconnectAll(); await old.transport.disconnect(); await other.transport.disconnect() }
+            await registry.disconnectAll(); await old.transport.disconnect(); await other.transport.disconnect()
+        }
+        defer {
+            if !stopped {
+                service.remove(hostID: oldHost.hostID); service.remove(hostID: RepairHarness.otherHostID)
+                Task { await registry.disconnectAll(); await old.transport.disconnect(); await other.transport.disconnect() }
+            }
         }
         let broker = CompanionLiveVoiceBroker(binding: { [weak service] in service?.voiceBinding(hostID: $0) }) { [weak service] binding, route, body in
             guard let service else { throw AnnexTransportError.disconnected }
@@ -541,6 +550,7 @@ enum CommitCancel: String, CaseIterable, Sendable {
         #expect(box.finalized == 1)
         controller.end()
         #expect(box.finalized == 2)
+        await stopTransports()
     }
 }
 
@@ -577,11 +587,20 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("build/harness-icons/\(UUID().uuidString)")
         let service = CompanionLiveService(iconStore: CompanionIconStore(directory: root))
-        defer {
+        // Real transports: their fixture sockets always fail, so each runs a live-clock reconnect loop until it is
+        // disconnected. Every exit stops all of them, including the replaced old one the registry no longer lists:
+        // awaited on the normal path (below), and from the defer if an expectation throws first.
+        var stopped = false
+        func stopTransports() async {
+            stopped = true
             service.remove(hostID: oldHost.hostID); service.remove(hostID: RepairHarness.otherHostID)
-            // Stop every real transport's reconnect loop (their fixture sockets always fail), including the replaced
-            // old one the registry no longer lists, so nothing keeps running into later suites.
-            Task { await registry.disconnectAll(); await old.transport.disconnect(); await other.transport.disconnect() }
+            await registry.disconnectAll(); await old.transport.disconnect(); await other.transport.disconnect()
+        }
+        defer {
+            if !stopped {
+                service.remove(hostID: oldHost.hostID); service.remove(hostID: RepairHarness.otherHostID)
+                Task { await registry.disconnectAll(); await old.transport.disconnect(); await other.transport.disconnect() }
+            }
         }
         let broker = CompanionLiveVoiceBroker(binding: { [weak service] in service?.voiceBinding(hostID: $0) }) { [weak service] binding, route, body in
             guard let service else { throw AnnexTransportError.disconnected }
@@ -660,5 +679,6 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
         #expect(current.transportID == committed.transportID && service.hasRegistration(current))
         await service.register(current, observedBefore: fresh)
         #expect(service.hasRegistration(committed))
+        await stopTransports()
     }
 }
