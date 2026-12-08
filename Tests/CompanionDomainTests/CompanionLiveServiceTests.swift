@@ -493,22 +493,23 @@ private actor LiveTestTransport: AnnexTransporting {
         try await waitUntil { store.hosts.first?.allAgents.first { $0.id.agentID == "fence" }?.status == .working }
     }
 
-    /// Forces a full catalog read of `rows` and returns the agents once it has applied. Each row carries a branch the
-    /// events never send, which marks the read's rows; it is removed from the result.
+    /// Forces a full catalog read of `rows` and returns the agents once it has applied. Each row carries an
+    /// orchestrator, which marks the read's rows: events never send it and nothing else on the row derives from it.
+    /// It is removed from the result.
     private func fullRefresh(_ transport: LiveTestTransport, _ store: CompanionStore, rows: [AnnexJSON]) async throws -> [CompanionAgent] {
         await transport.setCatalogAgents(rows.map { row in
             guard case .object(var fields) = row else { return row }
-            fields["branch"] = .string("refreshed")
+            fields["orchestrator"] = .string("refreshed")
             return .object(fields)
         })
         await transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
         let ids = Set(rows.compactMap { $0["id"]?.string })
         try await waitUntil {
-            store.hosts.first?.allAgents.filter { ids.contains($0.id.agentID) }.allSatisfy { $0.branch == "refreshed" } == true
+            store.hosts.first?.allAgents.filter { ids.contains($0.id.agentID) }.allSatisfy { $0.orchestrator == "refreshed" } == true
         }
         return (store.hosts.first?.allAgents ?? []).map { agent in
             var agent = agent
-            agent.branch = nil
+            agent.orchestrator = nil
             return agent
         }
     }
