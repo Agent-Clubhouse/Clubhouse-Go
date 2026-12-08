@@ -45,8 +45,24 @@ import UniformTypeIdentifiers
     func testG1InlineTileRenderAdvancesFrames() async throws {
         let (window, _, close) = try CompanionMediaRouteHarness.host(CompanionImageThumbnail(data: gif).frame(width: 200, height: 200))
         teardown.append(close)
-        _ = await CompanionMediaRouteHarness.waitUntil { CompanionMediaRouteHarness.dominantFixtureColor(in: window) != nil }
-        assertAnimates(await CompanionMediaRouteHarness.observedColors(in: window), route: "G1 inline tile")
+        assertAnimates(try await CompanionMediaRouteHarness.displayedAnimationColors(in: window), route: "G1 inline tile")
+        XCTAssertNotNil(CompanionMediaRouteHarness.dominantFixtureColor(in: window), "G1 inline tile: fixture pixels must render in the window")
+    }
+
+    /// #1056 negative control: on the real G1 inline tile, freezing the installed UIImageView image
+    /// while display-link callbacks continue fails the ≥4 distinct / ≥4 transitions progression gate.
+    func testG1NegativeControlInstalledStillFailsAnimationProgression() async throws {
+        let (window, _, close) = try CompanionMediaRouteHarness.host(CompanionImageThumbnail(data: gif).frame(width: 200, height: 200))
+        teardown.append(close)
+        let colors = try await CompanionMediaRouteHarness.displayedAnimationColors(in: window, negativeControlHoldImage: true)
+        let result = CompanionMediaRouteHarness.summary(colors)
+        XCTAssertGreaterThan(colors.compactMap { $0 }.count, 4, "Real display callbacks must keep firing during the G1 control")
+        XCTAssertEqual(result.distinct, 1, "The frozen G1 inline tile image remains still")
+        XCTAssertEqual(result.transitions, 0, "Intended frame changes must not count as displayed G1 transitions")
+        XCTAssertNotNil(CompanionMediaRouteHarness.dominantFixtureColor(in: window), "The frozen G1 fixture remains visible")
+        XCTExpectFailure("Frozen installed G1 image must fail the normal ≥4 distinct / ≥4 transitions animation gate") {
+            assertAnimates(colors, route: "G1 installed-still negative control")
+        }
     }
 
     // MARK: G2 preview sheet (image, localImage, file, link, folder/ZIP entry all decode here)
