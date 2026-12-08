@@ -1,0 +1,146 @@
+#if DEBUG
+import Foundation
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
+
+// DEBUG-only fakes for the voice prototype (#1024): the whole call flow, every broker error and the
+// network-switch path run in unit tests and the simulator with no computer, key or real audio.
+
+/// Scripted broker. Each call pops the next scripted result; an empty script succeeds.
+@MainActor final class CompanionMockVoiceBroker: CompanionVoiceBroker {
+    nonisolated deinit {}
+    enum Result { case ok, fail(CompanionVoiceFailure) }
+    var startResults: [Result] = []
+    var reofferResults: [Result] = []
+    private(set) var starts: [CompanionVoiceStartRequest] = []
+    private(set) var reoffers: [(sessionID: String, offer: String)] = []
+    private(set) var hangUps: [String] = []
+    private var sessions = 0
+    /// Called after a successful start, so a demo can stream events for the new session.
+    var onStarted: (@MainActor (String, String) -> Void)?
+    /// Holds `start` until released, to test superseded attempts.
+    var holdStart = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    func release() { let waiting = held; held = []; waiting.forEach { $0.resume() } }
+    var heldCount: Int { held.count }
+
+    func start(hostID: String, _ request: CompanionVoiceStartRequest) async throws -> CompanionVoiceSession {
+        starts.append(request)
+        if holdStart { await withCheckedContinuation { held.append($0) } }
+        if !startResults.isEmpty, case .fail(let failure) = startResults.removeFirst() { throw failure }
+        sessions += 1
+        let id = "mock-session-\(sessions)"
+        onStarted?(hostID, id)
+        return .init(sessionID: id, answerSDP: "v=0 mock-answer-\(sessions)", expiresAt: nil)
+    }
+
+    func reoffer(hostID: String, sessionID: String, offerSDP: String) async throws -> String {
+        reoffers.append((sessionID, offerSDP))
+        if !reofferResults.isEmpty, case .fail(let failure) = reofferResults.removeFirst() { throw failure }
+        return "v=0 mock-reanswer"
+    }
+
+    func hangUp(hostID: String, sessionID: String) async { hangUps.append(sessionID) }
+}
+
+/// A peer that "connects" as soon as it has an answer, unless told otherwise.
+@MainActor final class CompanionMockVoicePeer: CompanionVoicePeer {
+    nonisolated deinit {}
+    var onStateChange: (@MainActor (CompanionVoicePeerState) -> Void)?
+    var connectsOnAnswer = true
+    private(set) var offers: [Bool] = []
+    private(set) var answers: [String] = []
+    private(set) var microphoneEnabled = false
+    private(set) var closed = false
+
+    func makeOffer(iceRestart: Bool) async throws -> String {
+        offers.append(iceRestart)
+        return "v=0 mock-offer-\(offers.count)\(iceRestart ? " ice-restart" : "")"
+    }
+    func accept(answerSDP: String) async throws {
+        answers.append(answerSDP)
+        if connectsOnAnswer { onStateChange?(.connected) }
+    }
+    func setMicrophoneEnabled(_ enabled: Bool) { microphoneEnabled = enabled }
+    func close() { closed = true; microphoneEnabled = false }
+    func drop() { onStateChange?(.disconnected) }
+}
+
+@MainActor final class CompanionMockVoiceAudio: CompanionVoiceAudio {
+    nonisolated deinit {}
+    var onEvent: (@MainActor (CompanionVoiceAudioEvent) -> Void)?
+    var route: CompanionVoiceRoute = .receiver
+    var microphoneAllowed = true
+    var activationFails = false
+    private(set) var active = false
+    private(set) var permissionRequests = 0
+    func requestMicrophone() async -> Bool { permissionRequests += 1; return microphoneAllowed }
+    func activate() throws {
+        if activationFails { throw CompanionVoiceFailure.audioUnavailable }
+        active = true
+    }
+    func deactivate() { active = false }
+    func setSpeaker(_ on: Bool) { route = on ? .speaker : .receiver }
+    func send(_ event: CompanionVoiceAudioEvent) { onEvent?(event) }
+}
+
+@MainActor final class CompanionMockVoicePath: CompanionVoicePathMonitoring {
+    nonisolated deinit {}
+    var onChange: (@MainActor () -> Void)?
+    private(set) var running = false
+    func start() { running = true }
+    func stop() { running = false }
+    func change() { onChange?() }
+}
+
+@MainActor final class CompanionMemoryVoiceDisclosure: CompanionVoiceDisclosureStore {
+    nonisolated deinit {}
+    var acceptedVersion: Int
+    init(acceptedVersion: Int = 0) { self.acceptedVersion = acceptedVersion }
+}
+
+/// Simulator and UI-test flow: a mock call that talks back, raises one approval and can switch networks.
+/// Launch arguments: `--voice-mock` (enables the setting and the fake broker), `--voice-mock-error=<code>`
+/// (first start fails with that broker code), `--voice-mock-accepted` (skip the disclosure).
+@MainActor enum CompanionVoiceMockScenario {
+    static var isRequested: Bool { ProcessInfo.processInfo.arguments.contains("--voice-mock") }
+
+    static func makeController(emitAttentionFor agentID: String? = nil) -> CompanionVoiceController {
+        let arguments = ProcessInfo.processInfo.arguments
+        let broker = CompanionMockVoiceBroker()
+        if let code = arguments.first(where: { $0.hasPrefix("--voice-mock-error=") })?.split(separator: "=").last.map(String.init) {
+            let failure = code == "404" ? .updateDesktop
+                : CompanionVoiceWire.failure(code: code, retryAfter: 30) ?? .unknown(code: code)
+            broker.startResults = [.fail(failure)]
+        }
+        let path = CompanionMockVoicePath()
+        let controller = CompanionVoiceController(
+            broker: broker, makePeer: { CompanionMockVoicePeer() }, audio: CompanionMockVoiceAudio(), pathMonitor: path,
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: arguments.contains("--voice-mock-accepted") ? CompanionVoiceController.disclosureVersion : 0))
+        broker.onStarted = { [weak controller] hostID, session in
+            Task { @MainActor in
+                let script: [CompanionVoiceEvent] = [
+                    .mode(standby: false, sessionID: session),
+                    .transcript(speaker: .person, text: "What is the build doing?", itemID: "u1", isFinal: true, sessionID: session),
+                    .transcript(speaker: .voice, text: "The build agent is on step 3 of 5. ", itemID: "a1", isFinal: false, sessionID: session),
+                    .transcript(speaker: .voice, text: "Tests are next.", itemID: "a1", isFinal: true, sessionID: session)
+                ]
+                for event in script {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    controller?.handle(event, hostID: hostID)
+                }
+                if let agentID {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    controller?.handle(.attention(agentID: agentID, sessionID: session), hostID: hostID)
+                }
+            }
+        }
+        mockPath = path
+        return controller
+    }
+    /// The UI test's "Switch network" control reaches the fake path monitor through this.
+    static var mockPath: CompanionMockVoicePath?
+}
+#endif

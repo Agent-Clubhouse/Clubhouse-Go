@@ -1,0 +1,528 @@
+import Foundation
+import Testing
+@testable import ClubhouseTransport
+@testable import CompanionDomain
+
+@MainActor private struct VoiceHarness {
+    let broker = CompanionMockVoiceBroker()
+    let audio = CompanionMockVoiceAudio()
+    let path = CompanionMockVoicePath()
+    let disclosure: CompanionMemoryVoiceDisclosure
+    let clock = AnnexManualClock(origin: Date(timeIntervalSince1970: 1_800_000_000))
+    let controller: CompanionVoiceController
+    final class Peers { var all: [CompanionMockVoicePeer] = []; var connects = true }
+    let peers = Peers()
+    var peer: CompanionMockVoicePeer { peers.all.last! }
+
+    init(accepted: Bool = true) {
+        disclosure = CompanionMemoryVoiceDisclosure(acceptedVersion: accepted ? CompanionVoiceController.disclosureVersion : 0)
+        var ids = 0
+        let peers = peers
+        controller = CompanionVoiceController(
+            broker: broker,
+            makePeer: { let peer = CompanionMockVoicePeer(); peer.connectsOnAnswer = peers.connects; peers.all.append(peer); return peer },
+            audio: audio, pathMonitor: path, disclosure: disclosure, clock: clock.clock,
+            makeID: { ids += 1; return "client-\(ids)" })
+    }
+
+    func start() async { await controller.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi") }
+    func live() async {
+        await start()
+        #expect(controller.phase == .live)
+    }
+}
+
+/// Lets fire-and-forget hang-up tasks run.
+@MainActor private func settle() async { for _ in 0..<5 { await Task.yield() } }
+
+@Suite @MainActor struct CompanionVoiceControllerTests {
+    @Test func startConnectsAndGoesLiveWithFreshClientID() async {
+        let h = VoiceHarness()
+        await h.live()
+        #expect(h.broker.starts.count == 1)
+        #expect(h.broker.starts[0].clientSessionID == "client-1")
+        #expect(h.broker.starts[0].resumeOf == nil)
+        #expect(h.broker.starts[0].disclosureVersion == CompanionVoiceController.disclosureVersion)
+        #expect(h.broker.starts[0].offerSDP.hasPrefix("v=0"))
+        #expect(h.controller.sessionID == "mock-session-1")
+        #expect(h.audio.active)
+        #expect(h.path.running)
+        #expect(h.peer.microphoneEnabled)
+        #expect(h.controller.isPresented)
+        #expect(h.controller.keepsConnectionInBackground)
+    }
+
+    @Test func disclosureComesFirstAndSendsNothingUntilAccepted() async {
+        let h = VoiceHarness(accepted: false)
+        await h.start()
+        #expect(h.controller.phase == .disclosure)
+        #expect(h.broker.starts.isEmpty)
+        #expect(h.audio.permissionRequests == 0)
+        #expect(!h.audio.active)
+        await h.controller.acceptDisclosure()
+        #expect(h.controller.phase == .live)
+        #expect(h.disclosure.acceptedVersion == CompanionVoiceController.disclosureVersion)
+    }
+
+    @Test func cancellingDisclosureReturnsToIdle() async {
+        let h = VoiceHarness(accepted: false)
+        await h.start()
+        h.controller.end()
+        #expect(h.controller.phase == .idle)
+        #expect(!h.controller.isPresented)
+    }
+
+    @Test func microphoneDeniedFailsWithoutContactingTheComputer() async {
+        let h = VoiceHarness()
+        h.audio.microphoneAllowed = false
+        await h.start()
+        #expect(h.controller.phase == .failed(.microphoneDenied))
+        #expect(h.broker.starts.isEmpty)
+        #expect(!h.audio.active)
+    }
+
+    @Test func hangUpTearsDownAndTellsTheComputer() async {
+        let h = VoiceHarness()
+        await h.live()
+        let peer = h.peer
+        h.controller.end()
+        await settle()
+        #expect(h.controller.phase == .ended(.hangup))
+        #expect(h.broker.hangUps == ["mock-session-1"])
+        #expect(peer.closed)
+        #expect(!peer.microphoneEnabled)
+        #expect(!h.audio.active)
+        #expect(!h.path.running)
+        #expect(!h.controller.keepsConnectionInBackground)
+        h.controller.dismiss()
+        #expect(h.controller.phase == .idle)
+    }
+
+    @Test(arguments: [
+        ("hangup", CompanionVoiceEndReason.hangup), ("lifetime_cap", .lifetimeCap), ("revoked", .revoked),
+        ("provider_error", .providerError), ("replaced", .replaced)
+    ])
+    func desktopEndReasons(raw: String, reason: CompanionVoiceEndReason) async {
+        let h = VoiceHarness()
+        await h.live()
+        let event = CompanionVoiceWire.event(type: "voice.ended", payload: .object(["reason": .string(raw), "sessionId": .string("mock-session-1")]))
+        #expect(event == .ended(reason, sessionID: "mock-session-1"))
+        h.controller.handle(event!, hostID: "host-a")
+        await settle()
+        #expect(h.controller.phase == .ended(reason))
+        #expect(!reason.message.isEmpty)
+        // The computer ended it: no DELETE back.
+        #expect(h.broker.hangUps.isEmpty)
+        #expect(!h.audio.active)
+    }
+
+    @Test func eventsFromAnotherHostOrSessionAreIgnored() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.controller.handle(.ended(.revoked, sessionID: nil), hostID: "host-b")
+        h.controller.handle(.ended(.revoked, sessionID: "old-session"), hostID: "host-a")
+        #expect(h.controller.phase == .live)
+    }
+
+    @Test(arguments: [
+        CompanionVoiceFailure.voiceOff, .keyMissing, .busy, .notPaired, .sessionGone, .renegotiateUnsupported,
+        .updateDesktop, .unknown(code: "mystery"), .unknown(code: nil), .network
+    ])
+    func startFailuresAreReadableAndReleaseEverything(failure: CompanionVoiceFailure) async {
+        let h = VoiceHarness()
+        h.broker.startResults = [.fail(failure)]
+        await h.start()
+        #expect(h.controller.phase == .failed(failure))
+        #expect(!failure.message.isEmpty)
+        #expect(!failure.message.contains("desktop"))
+        #expect(!h.audio.active)
+        #expect(h.peer.closed)
+        #expect(h.controller.isPresented)
+    }
+
+    @Test func disclosureRequiredShowsTheDisclosureAgainThenRetries() async {
+        let h = VoiceHarness()
+        h.broker.startResults = [.fail(.disclosureRequired)]
+        await h.start()
+        #expect(h.controller.phase == .disclosure)
+        #expect(h.disclosure.acceptedVersion == 0)
+        #expect(!h.audio.active)
+        await h.controller.acceptDisclosure()
+        #expect(h.controller.phase == .live)
+        #expect(h.broker.starts.count == 2)
+        #expect(h.broker.starts[0].clientSessionID != h.broker.starts[1].clientSessionID)
+    }
+
+    @Test func rateLimitBacksOffUntilRetryAfter() async {
+        let h = VoiceHarness()
+        h.broker.startResults = [.fail(.rateLimited(retryAfterSeconds: 30))]
+        await h.start()
+        #expect(h.controller.phase == .failed(.rateLimited(retryAfterSeconds: 30)))
+        #expect(!h.controller.canStart)
+        h.controller.dismiss()
+        h.clock.advance(by: .seconds(10))
+        await h.start()
+        // Still backing off: no second request, and the remaining wait is shown.
+        #expect(h.broker.starts.count == 1)
+        #expect(h.controller.phase == .failed(.rateLimited(retryAfterSeconds: 20)))
+        h.controller.dismiss()
+        h.clock.advance(by: .seconds(20))
+        #expect(h.controller.canStart)
+        await h.live()
+        #expect(h.broker.starts.count == 2)
+    }
+
+    @Test func networkChangeRestartsIceOnTheSameSession() async {
+        let h = VoiceHarness()
+        await h.live()
+        await h.controller.reconnect()
+        #expect(h.broker.reoffers.count == 1)
+        #expect(h.broker.reoffers[0].sessionID == "mock-session-1")
+        #expect(h.broker.reoffers[0].offer.contains("ice-restart"))
+        #expect(h.controller.phase == .live)
+        #expect(h.controller.sessionID == "mock-session-1")
+        #expect(h.broker.starts.count == 1)
+    }
+
+    @Test func pathMonitorChangeEntersReconnecting() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.peers.all.forEach { $0.connectsOnAnswer = false }
+        h.path.change()
+        await settle()
+        #expect(h.controller.phase == .reconnecting)
+    }
+
+    @Test(arguments: [CompanionVoiceFailure.renegotiateUnsupported, .sessionGone, .network])
+    func refusedIceRestartResumesWithANewSession(failure: CompanionVoiceFailure) async {
+        let h = VoiceHarness()
+        await h.live()
+        let first = h.peer
+        h.broker.reofferResults = [.fail(failure)]
+        await h.controller.reconnect()
+        #expect(h.broker.starts.count == 2)
+        #expect(h.broker.starts[1].resumeOf == "mock-session-1")
+        #expect(h.broker.starts[1].clientSessionID == "client-2")
+        #expect(first.closed)
+        #expect(h.controller.sessionID == "mock-session-2")
+        #expect(h.controller.phase == .live)
+    }
+
+    @Test func resumeIsPrimaryAfterTheFirstRefusedReoffer() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        await h.controller.reconnect()
+        #expect(h.broker.reoffers.count == 1)
+        await h.controller.reconnect()
+        // No second PUT: straight to resume.
+        #expect(h.broker.reoffers.count == 1)
+        #expect(h.broker.starts.map(\.resumeOf) == [nil, "mock-session-1", "mock-session-2"])
+        #expect(Set(h.broker.starts.map(\.clientSessionID)).count == 3)
+        #expect(h.controller.phase == .live)
+    }
+
+    @Test func replacedEndsAreSilent() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        await h.controller.reconnect()
+        #expect(h.controller.sessionID == "mock-session-2")
+        h.controller.handle(.ended(.replaced, sessionID: "mock-session-1"), hostID: "host-a")
+        h.controller.handle(.ended(.replaced, sessionID: nil), hostID: "host-a")
+        #expect(h.controller.phase == .live)
+        await settle()
+        #expect(h.broker.hangUps.isEmpty)
+    }
+
+    @Test func afterTheResumeWindowAFreshSessionStarts() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.peers.connects = false
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        await h.controller.reconnect()
+        #expect(h.controller.phase == .reconnecting)
+        await h.clock.waitForSleepers()
+        h.peers.connects = true
+        h.clock.advance(by: .seconds(61))
+        await settle()
+        #expect(h.broker.starts.map(\.resumeOf) == [nil, "mock-session-1", nil])
+        #expect(h.controller.phase == .live)
+        #expect(h.broker.hangUps == ["mock-session-2"])
+    }
+
+    @Test(arguments: [CompanionVoiceFailure.sessionGone, .resumeRefused])
+    func refusedResumeFallsBackToAFreshSession(failure: CompanionVoiceFailure) async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        h.broker.startResults = [.fail(failure)]
+        await h.controller.reconnect()
+        #expect(h.broker.starts.map(\.resumeOf) == [nil, "mock-session-1", nil])
+        #expect(h.controller.phase == .live)
+        #expect(h.controller.sessionID == "mock-session-2")
+    }
+
+    @Test func chainLimitStartsAFreshChain() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        for _ in 0..<(CompanionVoiceController.maximumChainResumes + 1) { await h.controller.reconnect() }
+        let resumes = h.broker.starts.dropFirst().map(\.resumeOf)
+        #expect(resumes.prefix(CompanionVoiceController.maximumChainResumes).allSatisfy { $0 != nil })
+        #expect(resumes.last! == nil)
+        #expect(h.controller.phase == .live)
+    }
+
+    @Test func resumeGivesUpAfterTwoFailures() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        h.broker.startResults = [.fail(.network), .fail(.network)]
+        await h.controller.reconnect()
+        #expect(h.broker.starts.count == 3)
+        #expect(h.controller.phase == .ended(.lostConnection))
+        #expect(!h.audio.active)
+    }
+
+    @Test func terminalErrorDuringResumeFailsTheCall() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.voiceOff)]
+        await h.controller.reconnect()
+        #expect(h.controller.phase == .failed(.voiceOff))
+        #expect(h.broker.starts.count == 1)
+    }
+
+    @Test func peerThatNeverConnectsResumesAfterTheDeadline() async {
+        let h = VoiceHarness()
+        h.peers.connects = false
+        await h.start()
+        #expect(h.controller.phase == .connecting)
+        await h.clock.waitForSleepers()
+        h.peers.connects = true
+        h.clock.advance(by: CompanionVoiceController.connectTimeout)
+        await settle()
+        #expect(h.broker.starts.count == 2)
+        #expect(h.broker.starts[1].resumeOf == "mock-session-1")
+        #expect(h.controller.phase == .live)
+    }
+
+    @Test func peerDropWhileLiveReconnects() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.peer.drop()
+        await settle()
+        #expect(h.broker.reoffers.count == 1)
+        #expect(h.controller.phase == .live)
+    }
+
+    @Test func supersededStartHangsUpItsOrphanSession() async {
+        let h = VoiceHarness()
+        h.broker.holdStart = true
+        let task = Task { await h.start() }
+        while h.broker.heldCount == 0 { await Task.yield() }
+        h.controller.end()
+        h.broker.release()
+        await task.value
+        await settle()
+        #expect(h.controller.phase == .ended(.hangup))
+        #expect(h.broker.hangUps == ["mock-session-1"])
+        #expect(!h.audio.active)
+    }
+
+    @Test func muteInterruptionAndRouteLoss() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.controller.toggleMute()
+        #expect(h.controller.isMuted && !h.peer.microphoneEnabled)
+        h.controller.toggleMute()
+        #expect(!h.controller.isMuted && h.peer.microphoneEnabled)
+
+        h.audio.send(.interruptionBegan)
+        #expect(h.controller.isInterrupted && !h.peer.microphoneEnabled)
+        h.audio.send(.interruptionEnded(shouldResume: false))
+        #expect(h.controller.isInterrupted)
+        h.controller.resumeAfterInterruption()
+        #expect(!h.controller.isInterrupted && h.peer.microphoneEnabled)
+
+        h.controller.setSpeaker(true)
+        #expect(h.controller.route == .speaker)
+        h.audio.send(.routeChanged(.receiver, deviceRemoved: true))
+        #expect(h.controller.route == .receiver)
+        #expect(h.controller.isMuted && !h.peer.microphoneEnabled)
+        h.controller.toggleMute()
+        #expect(!h.controller.isMuted)
+    }
+
+    @Test func interruptionThatResumesUnmutesUnlessThePersonMuted() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.controller.toggleMute()
+        h.audio.send(.interruptionBegan)
+        h.audio.send(.interruptionEnded(shouldResume: true))
+        #expect(!h.controller.isInterrupted)
+        #expect(h.controller.isMuted)
+    }
+
+    @Test func transcriptDeltasJoinTheirLine() async {
+        let h = VoiceHarness()
+        await h.live()
+        for event in [
+            CompanionVoiceEvent.transcript(speaker: .person, text: "Hi", itemID: "u1", isFinal: true, sessionID: nil),
+            .transcript(speaker: .voice, text: "Hello ", itemID: "a1", isFinal: false, sessionID: nil),
+            .transcript(speaker: .voice, text: "there.", itemID: "a1", isFinal: true, sessionID: nil),
+            .transcript(speaker: .voice, text: "Next.", itemID: "a2", isFinal: true, sessionID: nil)
+        ] { h.controller.handle(event, hostID: "host-a") }
+        #expect(h.controller.lines.map(\.text) == ["Hi", "Hello there.", "Next."])
+        #expect(h.controller.lines.map(\.speaker) == [.person, .voice, .voice])
+    }
+
+    @Test func modeAndAttentionNeverAnswerAnything() async {
+        let h = VoiceHarness()
+        var raised: [CompanionVoiceAttention] = []
+        h.controller.onAttention = { raised.append($0) }
+        await h.live()
+        h.controller.handle(.mode(standby: true, sessionID: nil), hostID: "host-a")
+        #expect(h.controller.isStandby)
+        h.controller.handle(.attention(agentID: "builder", sessionID: nil), hostID: "host-a")
+        h.controller.handle(.attention(agentID: "builder", sessionID: nil), hostID: "host-a")
+        #expect(raised.count == 2)
+        #expect(h.controller.attention == [CompanionVoiceAttention(hostID: "host-a", agentID: "builder")])
+        // Attention only raises UI: no broker traffic and the call carries on.
+        #expect(h.broker.starts.count == 1 && h.broker.reoffers.isEmpty && h.broker.hangUps.isEmpty)
+        #expect(h.controller.phase == .live)
+    }
+
+    @Test func teardownOnSettingOffUnpairBackgroundAndTermination() async {
+        for stop in 0..<4 {
+            let h = VoiceHarness()
+            await h.live()
+            switch stop {
+            case 0: h.controller.settingDisabled()
+            case 1: h.controller.hostRemoved("host-b"); #expect(h.controller.phase == .live); h.controller.hostRemoved("host-a")
+            case 2: h.controller.sceneBackgrounded(); #expect(h.controller.phase == .live); h.controller.terminate()
+            default: h.controller.terminate()
+            }
+            await settle()
+            #expect(h.controller.phase == .ended(.stoppedOnPhone))
+            #expect(h.broker.hangUps == ["mock-session-1"])
+            #expect(!h.audio.active && !h.peer.microphoneEnabled)
+        }
+    }
+
+    @Test func backgroundBeforeLiveStopsCapture() async {
+        let h = VoiceHarness()
+        h.peers.connects = false
+        await h.start()
+        #expect(h.controller.phase == .connecting)
+        h.controller.sceneBackgrounded()
+        #expect(h.controller.phase == .ended(.stoppedOnPhone))
+        #expect(!h.audio.active)
+
+        let d = VoiceHarness(accepted: false)
+        await d.start()
+        d.controller.sceneBackgrounded()
+        #expect(d.controller.phase == .idle)
+    }
+}
+
+@Suite struct CompanionVoiceWireTests {
+    private func response(_ status: Int, _ json: String, retryAfter: Int? = nil) -> AnnexHTTPResponse {
+        AnnexHTTPResponse(status: status, data: Data(json.utf8), retryAfter: retryAfter)
+    }
+
+    @Test func startBodyCarriesOnlyTheContractFields() throws {
+        let data = CompanionVoiceWire.startBody(.init(offerSDP: "v=0 offer", clientSessionID: "c1", disclosureVersion: 1, resumeOf: "s0"))
+        let json = try JSONDecoder().decode(AnnexJSON.self, from: data)
+        #expect(json == .object(["offerSdp": .string("v=0 offer"), "clientSessionId": .string("c1"),
+                                 "disclosureVersion": .integer(1), "resumeOf": .string("s0")]))
+        let fresh = try JSONDecoder().decode(AnnexJSON.self, from: CompanionVoiceWire.startBody(.init(offerSDP: "o", clientSessionID: "c", disclosureVersion: 1, resumeOf: nil)))
+        #expect(fresh["resumeOf"] == nil)
+        #expect(try JSONDecoder().decode(AnnexJSON.self, from: CompanionVoiceWire.reofferBody(offerSDP: "o2")) == .object(["offerSdp": .string("o2")]))
+    }
+
+    @Test func sessionDecodingToleratesUnknownFieldsAndRenames() throws {
+        let a = try CompanionVoiceWire.session(from: response(200, #"{"sessionId":"s1","answerSdp":"v=0 a","expiresAt":"2026-12-07T10:00:00Z","extra":{"x":1}}"#))
+        #expect(a.sessionID == "s1" && a.answerSDP == "v=0 a")
+        #expect(a.expiresAt == ISO8601DateFormatter().date(from: "2026-12-07T10:00:00Z"))
+        let b = try CompanionVoiceWire.session(from: response(201, #"{"id":"s2","answer":{"type":"answer","sdp":"v=0 b"},"expires_at":1796637600000}"#))
+        #expect(b.sessionID == "s2" && b.answerSDP == "v=0 b")
+        #expect(b.expiresAt == Date(timeIntervalSince1970: 1_796_637_600))
+        #expect(try CompanionVoiceWire.answer(from: response(200, #"{"answerSdp":"v=0 c","ignored":true}"#)) == "v=0 c")
+        #expect(throws: CompanionVoiceFailure.unknown(code: "malformed_response")) {
+            try CompanionVoiceWire.session(from: response(200, #"{"sessionId":"s1"}"#))
+        }
+        #expect(throws: CompanionVoiceFailure.unknown(code: "malformed_response")) {
+            try CompanionVoiceWire.session(from: response(200, "not json"))
+        }
+    }
+
+    @Test(arguments: [
+        ("voice_off", 403, CompanionVoiceFailure.voiceOff), ("key_missing", 409, .keyMissing),
+        ("disclosure_required", 428, .disclosureRequired), ("busy", 409, .busy),
+        ("rate_limited", 429, .rateLimited(retryAfterSeconds: 42)), ("not_paired", 401, .notPaired),
+        ("session_gone", 404, .sessionGone), ("renegotiate_unsupported", 409, .renegotiateUnsupported),
+        ("resume_limit", 409, .resumeRefused)
+    ])
+    func everyErrorCode(code: String, status: Int, expected: CompanionVoiceFailure) {
+        #expect(CompanionVoiceWire.failure(from: response(status, #"{"error":"\#(code)","message":"ignored"}"#, retryAfter: 42)) == expected)
+        // Nested `{error:{code}}` is accepted too.
+        #expect(CompanionVoiceWire.failure(from: response(status, #"{"error":{"code":"\#(code)"}}"#, retryAfter: 42)) == expected)
+    }
+
+    @Test func unknownCodesMissingRoutesAndRateLimitDefaults() {
+        #expect(CompanionVoiceWire.failure(from: response(404, #"{"error":"not_found"}"#)) == .updateDesktop)
+        #expect(CompanionVoiceWire.failure(from: response(404, "")) == .updateDesktop)
+        #expect(CompanionVoiceWire.failure(from: response(400, #"{"error":"brand_new_code"}"#)) == .unknown(code: "brand_new_code"))
+        #expect(CompanionVoiceWire.failure(from: response(500, "")) == .unknown(code: "server_500"))
+        #expect(CompanionVoiceWire.failure(from: response(429, "")) == .rateLimited(retryAfterSeconds: 60))
+        #expect(CompanionVoiceWire.failure(from: response(429, #"{"error":"rate_limited"}"#, retryAfter: 99_999)) == .rateLimited(retryAfterSeconds: 3600))
+        // A hostile code never reaches the UI verbatim.
+        #expect(CompanionVoiceWire.failure(from: response(400, #"{"error":"<script>alert(1)</script>"}"#)) == .unknown(code: "http_400"))
+    }
+
+    @Test func transportErrorsMapToReadableFailures() {
+        #expect(CompanionVoiceWire.failure(from: AnnexTransportError.unsupportedCapability("voice")) == .updateDesktop)
+        #expect(CompanionVoiceWire.failure(from: AnnexTransportError.credentialMissing) == .notPaired)
+        #expect(CompanionVoiceWire.failure(from: AnnexTransportError.rejected(status: 401, code: "peer_not_paired")) == .notPaired)
+        #expect(CompanionVoiceWire.failure(from: AnnexTransportError.rateLimited(code: nil, retryAfterSeconds: 5)) == .rateLimited(retryAfterSeconds: 5))
+        #expect(CompanionVoiceWire.failure(from: URLError(.notConnectedToInternet)) == .network)
+    }
+
+    @Test func eventsAcceptSpellingsAndIgnoreUnknowns() {
+        let transcript = AnnexJSON.object(["speaker": .string("assistant"), "delta": .string("Hi"), "itemId": .string("a1"),
+                                           "sessionId": .string("s1"), "future": .bool(true)])
+        let expected = CompanionVoiceEvent.transcript(speaker: .voice, text: "Hi", itemID: "a1", isFinal: false, sessionID: "s1")
+        #expect(CompanionVoiceWire.event(type: "voice.transcript", payload: transcript) == expected)
+        #expect(CompanionVoiceWire.event(type: "voice:transcript", payload: transcript) == expected)
+        #expect(CompanionVoiceWire.event(type: "voice.transcript", payload: .object(["role": .string("user"), "text": .string("Yo"), "final": .bool(true)]))
+                == .transcript(speaker: .person, text: "Yo", itemID: nil, isFinal: true, sessionID: nil))
+        #expect(CompanionVoiceWire.event(type: "voice.transcript", payload: .object(["speaker": .string("robot"), "delta": .string("x")])) == nil)
+        #expect(CompanionVoiceWire.event(type: "voice.mode", payload: .object(["mode": .string("standby")])) == .mode(standby: true, sessionID: nil))
+        #expect(CompanionVoiceWire.event(type: "voice.mode", payload: .object(["mode": .string("active")])) == .mode(standby: false, sessionID: nil))
+        #expect(CompanionVoiceWire.event(type: "voice.mode", payload: .object(["mode": .string("dancing")])) == nil)
+        #expect(CompanionVoiceWire.event(type: "voice.ended", payload: .object(["reason": .string("brand_new")])) == .ended(.other("brand_new"), sessionID: nil))
+        #expect(CompanionVoiceWire.event(type: "voice.attention", payload: .object(["kind": .string("approval"), "agentId": .string("builder")]))
+                == .attention(agentID: "builder", sessionID: nil))
+        #expect(CompanionVoiceWire.event(type: "voice.attention", payload: .object(["kind": .string("question"), "agentId": .string("builder")])) == nil)
+        #expect(CompanionVoiceWire.event(type: "voice.attention", payload: .object(["kind": .string("approval")])) == nil)
+        #expect(CompanionVoiceWire.event(type: "voice.something_new", payload: .object([:])) == nil)
+        #expect(CompanionVoiceWire.event(type: "agent:status", payload: .object([:])) == nil)
+        #expect(CompanionVoiceWire.isVoiceEvent("voice.mode") && !CompanionVoiceWire.isVoiceEvent("chat:event"))
+    }
+}
+
+@Suite struct AnnexVoiceRouteTests {
+    @Test func routesAndSessionIDValidation() {
+        #expect(AnnexVoiceRoute.start.path == ["api", "v1", "mobile", "voice", "session"])
+        #expect(AnnexVoiceRoute.start.method == "POST")
+        #expect(AnnexVoiceRoute.reoffer(sessionID: "s-1").path == ["api", "v1", "mobile", "voice", "session", "s-1", "offer"])
+        #expect(AnnexVoiceRoute.reoffer(sessionID: "s-1").method == "PUT")
+        #expect(AnnexVoiceRoute.hangUp(sessionID: "s_1.a:b").path == ["api", "v1", "mobile", "voice", "session", "s_1.a:b"])
+        #expect(AnnexVoiceRoute.hangUp(sessionID: "s").method == "DELETE")
+        for bad in ["", "..", "a/b", "a?b", "é", String(repeating: "a", count: 257)] {
+            #expect(AnnexVoiceRoute.hangUp(sessionID: bad).path == nil)
+        }
+    }
+}

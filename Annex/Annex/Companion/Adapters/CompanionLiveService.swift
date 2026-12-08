@@ -140,6 +140,13 @@ import ClubhouseTransport
     /// Membership arrives only over the host's authenticated transport.
     var onNetwork: ((String, AnnexNetworkSnapshot) async -> Void)?
     var onNetworkRefusal: ((String) async -> Void)?
+    /// Voice prototype events (#1024), already decoded by the voice wire adapter. Text only, never logged.
+    var onVoiceEvent: ((String, CompanionVoiceEvent) -> Void)?
+    /// One voice broker request over that host's own authenticated transport.
+    func voice(hostID: String, route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse {
+        guard let transport = transports[hostID] else { throw AnnexTransportError.credentialMissing }
+        return try await transport.voice(route, body: body)
+    }
     var registeredHostIDs: Set<String> { Set(transports.keys) }
     func hasRegistration(_ registration: AnnexTransportRegistry.Registration) -> Bool {
         registeredTransportIDs[registration.host.hostID] == registration.transportID &&
@@ -1798,7 +1805,11 @@ import ClubhouseTransport
             case "dispatcher:presence":
                 applyDispatcherPresence(payload, hostID: hostID)
                 emitHosts()
-            default: break
+            default:
+                // Replayed voice events describe a call that may be long over; only live ones count.
+                if envelope.replayed != true, let event = CompanionVoiceWire.event(type: envelope.type, payload: payload) {
+                    onVoiceEvent?(hostID, event)
+                }
             }
         }
     }

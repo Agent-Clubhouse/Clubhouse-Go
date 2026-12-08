@@ -1,0 +1,207 @@
+import Foundation
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
+
+/// The only place that knows the voice broker's JSON and event names (#1024). The desktop contract may still
+/// shift slightly, so decoding accepts a few spellings per field and ignores anything it doesn't know.
+/// Nothing here logs: SDP, tokens and transcript text never reach telemetry, spans or Framebriar.
+nonisolated enum CompanionVoiceWire {
+    // MARK: Requests
+
+    static func startBody(_ request: CompanionVoiceStartRequest) -> Data {
+        var body: [String: AnnexJSON] = [
+            "offerSdp": .string(request.offerSDP),
+            "clientSessionId": .string(request.clientSessionID),
+            "disclosureVersion": .integer(Int64(request.disclosureVersion))
+        ]
+        if let resumeOf = request.resumeOf { body["resumeOf"] = .string(resumeOf) }
+        return (try? JSONEncoder().encode(AnnexJSON.object(body))) ?? Data()
+    }
+
+    static func reofferBody(offerSDP: String) -> Data {
+        (try? JSONEncoder().encode(AnnexJSON.object(["offerSdp": .string(offerSDP)]))) ?? Data()
+    }
+
+    // MARK: Responses
+
+    static func session(from response: AnnexHTTPResponse) throws -> CompanionVoiceSession {
+        guard (200...299).contains(response.status) else { throw failure(from: response) }
+        guard let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+              let id = first(body, ["sessionId", "sessionID", "session_id", "id"])?.string, !id.isEmpty, id.utf8.count <= 256,
+              let answer = first(body, ["answerSdp", "answerSDP", "answer_sdp", "answer", "sdp"]).flatMap(sdp), !answer.isEmpty else {
+            throw CompanionVoiceFailure.unknown(code: "malformed_response")
+        }
+        return .init(sessionID: id, answerSDP: answer, expiresAt: first(body, ["expiresAt", "expires_at", "expiry"]).flatMap(date))
+    }
+
+    static func answer(from response: AnnexHTTPResponse) throws -> String {
+        guard (200...299).contains(response.status) else { throw failure(from: response) }
+        guard let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+              let answer = first(body, ["answerSdp", "answerSDP", "answer_sdp", "answer", "sdp"]).flatMap(sdp), !answer.isEmpty else {
+            throw CompanionVoiceFailure.unknown(code: "malformed_response")
+        }
+        return answer
+    }
+
+    /// 4xx/5xx with `{error}`. A 404 without a known voice code means the computer predates the voice routes.
+    static func failure(from response: AnnexHTTPResponse) -> CompanionVoiceFailure {
+        let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data)
+        let raw = body?["error"]?.string ?? body?["error"]?["code"]?.string ?? body?["code"]?.string
+        let code = raw.flatMap { $0.count <= 80 && $0.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") }) ? $0 : nil }
+        if let known = code.flatMap({ failure(code: $0, retryAfter: response.retryAfter) }) { return known }
+        switch response.status {
+        case 404, 405, 501: return .updateDesktop
+        case 429: return .rateLimited(retryAfterSeconds: retrySeconds(response.retryAfter))
+        case 401: return .notPaired
+        default: return .unknown(code: code ?? (response.status >= 500 ? "server_\(response.status)" : "http_\(response.status)"))
+        }
+    }
+
+    static func failure(code: String, retryAfter: Int?) -> CompanionVoiceFailure? {
+        switch code {
+        case "voice_off": .voiceOff
+        case "key_missing": .keyMissing
+        case "disclosure_required": .disclosureRequired
+        case "busy": .busy
+        case "rate_limited": .rateLimited(retryAfterSeconds: retrySeconds(retryAfter))
+        case "not_paired", "peer_not_paired": .notPaired
+        case "session_gone": .sessionGone
+        case "renegotiate_unsupported": .renegotiateUnsupported
+        case "resume_refused", "resume_limit", "chain_limit", "resume_chain_limit", "resume_rate_limited", "already_resumed", "resume_expired": .resumeRefused
+        default: nil
+        }
+    }
+
+    /// Transport errors before any broker reply.
+    static func failure(from error: Error) -> CompanionVoiceFailure {
+        if let failure = error as? CompanionVoiceFailure { return failure }
+        guard let transport = error as? AnnexTransportError else { return .network }
+        switch transport {
+        case .unsupportedCapability: return .updateDesktop
+        case .credentialMissing, .unauthorized, .trustRequired, .identityMismatch: return .notPaired
+        case .rejected(let status, let code, _):
+            return code.flatMap { failure(code: $0, retryAfter: nil) } ?? (status == 404 ? .updateDesktop : .unknown(code: code))
+        case .rateLimited(let code, let seconds):
+            return code.flatMap { failure(code: $0, retryAfter: seconds) } ?? .rateLimited(retryAfterSeconds: retrySeconds(seconds))
+        default: return .network
+        }
+    }
+
+    private static func retrySeconds(_ value: Int?) -> Int {
+        min(3600, max(1, value ?? CompanionVoiceController.defaultRetryAfter))
+    }
+
+    // MARK: Events
+
+    /// `voice.transcript`, `voice:transcript` and `voice_transcript` are the same event.
+    static func eventName(_ type: String) -> String? {
+        let lower = type.lowercased()
+        for prefix in ["voice.", "voice:", "voice_"] where lower.hasPrefix(prefix) {
+            return String(lower.dropFirst(prefix.count))
+        }
+        return nil
+    }
+
+    static func isVoiceEvent(_ type: String) -> Bool { eventName(type) != nil }
+
+    static func event(type: String, payload: AnnexJSON) -> CompanionVoiceEvent? {
+        guard let name = eventName(type) else { return nil }
+        let session = first(payload, ["sessionId", "sessionID", "session_id", "voiceSessionId"])?.string
+        switch name {
+        case "transcript":
+            guard let who = first(payload, ["speaker", "role", "from", "who", "source"])?.string,
+                  let speaker = speaker(who),
+                  let text = first(payload, ["delta", "text", "transcript", "content"])?.string else { return nil }
+            let isFinal = bool(first(payload, ["final", "isFinal", "done", "complete"])) ?? false
+            let item = first(payload, ["itemId", "itemID", "item_id", "id", "turnId"])?.string
+            return .transcript(speaker: speaker, text: String(text.prefix(8_000)), itemID: item, isFinal: isFinal, sessionID: session)
+        case "mode":
+            guard let mode = first(payload, ["mode", "state"])?.string?.lowercased() else { return nil }
+            switch mode {
+            case "active", "listening", "live": return .mode(standby: false, sessionID: session)
+            case "standby", "idle", "paused": return .mode(standby: true, sessionID: session)
+            default: return nil
+            }
+        case "ended", "end":
+            let reason = first(payload, ["reason", "code"])?.string ?? "hangup"
+            return .ended(endReason(reason), sessionID: session)
+        case "attention":
+            let kind = first(payload, ["kind", "type"])?.string?.lowercased() ?? "approval"
+            guard kind == "approval" || kind == "permission",
+                  let agent = first(payload, ["agentId", "agentID", "agent_id", "agent"])?.string, !agent.isEmpty, agent.utf8.count <= 256 else { return nil }
+            return .attention(agentID: agent, sessionID: session)
+        default: return nil
+        }
+    }
+
+    static func endReason(_ raw: String) -> CompanionVoiceEndReason {
+        switch raw.lowercased() {
+        case "hangup", "hang_up", "user": .hangup
+        case "lifetime_cap", "lifetimecap", "expired", "timeout": .lifetimeCap
+        case "revoked", "voice_off", "disabled": .revoked
+        case "provider_error", "error": .providerError
+        case "replaced": .replaced
+        default: .other(String(raw.prefix(40)))
+        }
+    }
+
+    private static func speaker(_ raw: String) -> CompanionVoiceSpeaker? {
+        switch raw.lowercased() {
+        case "person", "user", "human", "you", "input", "caller": .person
+        case "voice", "assistant", "agent", "dispatcher", "ai", "output", "model": .voice
+        default: nil
+        }
+    }
+
+    private static func first(_ json: AnnexJSON, _ keys: [String]) -> AnnexJSON? {
+        for key in keys { if let value = json[key], value != .null { return value } }
+        return nil
+    }
+    private static func sdp(_ json: AnnexJSON) -> String? {
+        // Some brokers nest `{type:"answer", sdp:"..."}`.
+        json.string ?? json["sdp"]?.string
+    }
+    private static func bool(_ json: AnnexJSON?) -> Bool? {
+        if case .bool(let value)? = json { return value }
+        if let text = json?.string { return text == "true" }
+        return nil
+    }
+    private static func date(_ json: AnnexJSON) -> Date? {
+        if let text = json.string {
+            let parser = ISO8601DateFormatter()
+            parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return parser.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+        }
+        // Epoch milliseconds or seconds.
+        guard let number = json.int else { return nil }
+        return Date(timeIntervalSince1970: number > 10_000_000_000 ? TimeInterval(number) / 1000 : TimeInterval(number))
+    }
+}
+
+/// The live broker: the paired computer's authenticated request path, mapped through the wire adapter.
+@MainActor final class CompanionLiveVoiceBroker: CompanionVoiceBroker {
+    nonisolated deinit {}
+    private let send: @MainActor (String, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse
+
+    /// `send(hostID, route, body)` goes through the host's own `AnnexTransport`, never another path.
+    init(send: @escaping @MainActor (String, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse) { self.send = send }
+
+    func start(hostID: String, _ request: CompanionVoiceStartRequest) async throws -> CompanionVoiceSession {
+        let response: AnnexHTTPResponse
+        do { response = try await send(hostID, .start, CompanionVoiceWire.startBody(request)) }
+        catch { throw CompanionVoiceWire.failure(from: error) }
+        return try CompanionVoiceWire.session(from: response)
+    }
+
+    func reoffer(hostID: String, sessionID: String, offerSDP: String) async throws -> String {
+        let response: AnnexHTTPResponse
+        do { response = try await send(hostID, .reoffer(sessionID: sessionID), CompanionVoiceWire.reofferBody(offerSDP: offerSDP)) }
+        catch { throw CompanionVoiceWire.failure(from: error) }
+        return try CompanionVoiceWire.answer(from: response)
+    }
+
+    func hangUp(hostID: String, sessionID: String) async {
+        _ = try? await send(hostID, .hangUp(sessionID: sessionID), nil)
+    }
+}

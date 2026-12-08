@@ -1,0 +1,265 @@
+import AVFoundation
+import Network
+import UserNotifications
+import WebRTC
+
+// App-only voice adapters (#1024): libwebrtc (stasel/WebRTC, pinned), AVAudioSession and NWPathMonitor.
+// None of them log SDP, candidates, addresses or transcript text.
+
+/// One unified-plan peer connection with a single mic track. Offers are non-trickle: the broker exchange is one
+/// request, so the offer waits (bounded) for ICE gathering and carries its candidates.
+@MainActor final class CompanionWebRTCVoicePeer: CompanionVoicePeer {
+    // ARC-only teardown; close() is called by the controller before release. See docs/isolated-deinit.md.
+    nonisolated deinit {}
+    var onStateChange: (@MainActor (CompanionVoicePeerState) -> Void)?
+
+    private static let factory: RTCPeerConnectionFactory = {
+        RTCInitializeSSL()
+        // The phone's capture and playout go through our AVAudioSession configuration, not WebRTC's.
+        RTCAudioSession.sharedInstance().useManualAudio = true
+        return RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: nil)
+    }()
+
+    private let connection: RTCPeerConnection
+    private let track: RTCAudioTrack
+    private let delegate: Delegate
+    private var gatheringWaiters: [CheckedContinuation<Void, Never>] = []
+    private var gatheringComplete = false
+    private var disconnectGrace: Task<Void, Never>?
+
+    init() {
+        let config = RTCConfiguration()
+        config.sdpSemantics = .unifiedPlan
+        config.continualGatheringPolicy = .gatherOnce
+        // The voice service supplies its own ICE candidates in the answer; no STUN/TURN servers of ours.
+        config.iceServers = []
+        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        let delegate = Delegate()
+        self.delegate = delegate
+        guard let connection = Self.factory.peerConnection(with: config, constraints: constraints, delegate: delegate) else {
+            fatalError("RTCPeerConnectionFactory returned no peer connection")
+        }
+        self.connection = connection
+        let source = Self.factory.audioSource(with: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
+        track = Self.factory.audioTrack(with: source, trackId: "voice-mic")
+        track.isEnabled = false
+        connection.add(track, streamIds: ["voice"])
+        delegate.owner = self
+    }
+
+    func makeOffer(iceRestart: Bool) async throws -> String {
+        if iceRestart { connection.restartIce() }
+        gatheringComplete = false
+        let constraints = RTCMediaConstraints(mandatoryConstraints: ["OfferToReceiveAudio": "true", "OfferToReceiveVideo": "false"],
+                                              optionalConstraints: nil)
+        let offer = try await connection.offer(for: constraints)
+        try await connection.setLocalDescription(offer)
+        await waitForGathering(timeout: .seconds(3))
+        guard let sdp = connection.localDescription?.sdp, !sdp.isEmpty else { throw CompanionVoiceFailure.network }
+        return sdp
+    }
+
+    func accept(answerSDP: String) async throws {
+        try await connection.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answerSDP))
+    }
+
+    func setMicrophoneEnabled(_ enabled: Bool) { track.isEnabled = enabled }
+
+    func close() {
+        disconnectGrace?.cancel(); disconnectGrace = nil
+        track.isEnabled = false
+        delegate.owner = nil
+        connection.close()
+        finishGathering()
+    }
+
+    private func waitForGathering(timeout: Duration) async {
+        guard !gatheringComplete else { return }
+        let deadline = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            self?.finishGathering()
+        }
+        await withCheckedContinuation { gatheringWaiters.append($0) }
+        deadline.cancel()
+    }
+
+    private func finishGathering() {
+        gatheringComplete = true
+        let waiters = gatheringWaiters; gatheringWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
+    fileprivate func gathering(_ state: RTCIceGatheringState) {
+        if state == .complete { finishGathering() }
+    }
+
+    fileprivate func ice(_ state: RTCIceConnectionState) {
+        switch state {
+        case .connected, .completed:
+            disconnectGrace?.cancel(); disconnectGrace = nil
+            onStateChange?(.connected)
+        case .disconnected:
+            // ICE often recovers by itself within a couple of seconds; don't restart a healthy call for a blip.
+            disconnectGrace?.cancel()
+            disconnectGrace = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                self?.onStateChange?(.disconnected)
+            }
+        case .failed: onStateChange?(.failed)
+        case .closed: onStateChange?(.closed)
+        case .new, .checking, .count: onStateChange?(.connecting)
+        @unknown default: break
+        }
+    }
+
+    /// WebRTC calls its delegate on its own signaling thread; hop to the main actor with plain values only.
+    nonisolated private final class Delegate: NSObject, RTCPeerConnectionDelegate, @unchecked Sendable {
+        @MainActor weak var owner: CompanionWebRTCVoicePeer?
+        func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+            Task { @MainActor [weak self] in self?.owner?.ice(newState) }
+        }
+        func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
+            Task { @MainActor [weak self] in self?.owner?.gathering(newState) }
+        }
+        func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+        func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
+        func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+        func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
+        func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
+        func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+        func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
+    }
+}
+
+/// `.playAndRecord` + `.voiceChat` (echo cancellation), Bluetooth HFP for AirPods and cars, A2DP output fallback.
+@MainActor final class CompanionSystemVoiceAudio: CompanionVoiceAudio {
+    nonisolated deinit {}
+    var onEvent: (@MainActor (CompanionVoiceAudioEvent) -> Void)?
+    private var observers: [NSObjectProtocol] = []
+    private var speakerOn = false
+
+    var route: CompanionVoiceRoute {
+        guard let output = AVAudioSession.sharedInstance().currentRoute.outputs.first else { return .other }
+        switch output.portType {
+        case .builtInReceiver: return .receiver
+        case .builtInSpeaker: return .speaker
+        case .bluetoothHFP, .bluetoothA2DP, .bluetoothLE: return .bluetooth
+        case .carAudio: return .car
+        case .headphones, .usbAudio, .lineOut: return .headphones
+        default: return .other
+        }
+    }
+
+    func requestMicrophone() async -> Bool {
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: return true
+        case .denied: return false
+        default: return await AVAudioApplication.requestRecordPermission()
+        }
+    }
+
+    func activate() throws {
+        let session = AVAudioSession.sharedInstance()
+        let rtc = RTCAudioSession.sharedInstance()
+        rtc.lockForConfiguration()
+        defer { rtc.unlockForConfiguration() }
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .allowBluetoothA2DP])
+        try session.setActive(true)
+        try session.overrideOutputAudioPort(speakerOn ? .speaker : .none)
+        rtc.audioSessionDidActivate(session)
+        rtc.isAudioEnabled = true
+        observe()
+    }
+
+    func deactivate() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        speakerOn = false
+        let session = AVAudioSession.sharedInstance()
+        let rtc = RTCAudioSession.sharedInstance()
+        rtc.isAudioEnabled = false
+        rtc.audioSessionDidDeactivate(session)
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    func setSpeaker(_ on: Bool) {
+        speakerOn = on
+        try? AVAudioSession.sharedInstance().overrideOutputAudioPort(on ? .speaker : .none)
+    }
+
+    private func observe() {
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+            let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            MainActor.assumeIsolated {
+                switch type {
+                case .began: self?.onEvent?(.interruptionBegan)
+                case .ended: self?.onEvent?(.interruptionEnded(shouldResume: options.contains(.shouldResume)))
+                default: break
+                }
+            }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if reason == .oldDeviceUnavailable { self.speakerOn = false }
+                self.onEvent?(.routeChanged(self.route, deviceRemoved: reason == .oldDeviceUnavailable))
+            }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onEvent?(.reset) }
+        })
+    }
+}
+
+/// Reports a change of usable interface (Wi-Fi ↔ cellular, a new Wi-Fi network), never the first path.
+@MainActor final class CompanionSystemVoicePath: CompanionVoicePathMonitoring {
+    nonisolated deinit {}
+    var onChange: (@MainActor () -> Void)?
+    private var monitor: NWPathMonitor?
+    private var signature: String?
+
+    func start() {
+        guard monitor == nil else { return }
+        signature = nil
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            // Interface names and status only; never addresses.
+            let next = "\(path.status == .satisfied)|" + path.availableInterfaces.map { "\($0.type)-\($0.name)" }.joined(separator: ",")
+            let usable = path.status == .satisfied
+            Task { @MainActor in self?.update(next, usable: usable) }
+        }
+        monitor.start(queue: DispatchQueue(label: "companion.voice.path"))
+        self.monitor = monitor
+    }
+
+    func stop() { monitor?.cancel(); monitor = nil; signature = nil }
+
+    private func update(_ next: String, usable: Bool) {
+        guard monitor != nil else { return }
+        defer { signature = next }
+        guard let previous = signature, previous != next, usable else { return }
+        onChange?()
+    }
+}
+
+/// Local notification for `voice.attention` while the app isn't in front. It only invites a tap into the app.
+@MainActor enum CompanionVoiceNotifications {
+    static let category = "companion.voice.attention"
+    static func prepare() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+    static func approvalNeeded(agentName: String, hostName: String, hostID: String, agentID: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "Approval needed"
+        content.body = "\(agentName) on \(hostName) needs your approval. Open Clubhouse Go to review it."
+        content.sound = .default
+        content.categoryIdentifier = category
+        content.userInfo = ["hostID": hostID, "agentID": agentID]
+        let request = UNNotificationRequest(identifier: "voice-attention-\(hostID)-\(agentID)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+}

@@ -620,6 +620,25 @@ public actor AnnexTransport: AnnexTransporting {
         }
     }
 
+    /// Voice broker requests over the same pinned, authenticated request path as commands. Never retried here:
+    /// a lost reply may already have started a session, and the voice controller owns retry and resume.
+    /// The SDP body is not recorded: the HTTP span keeps only status and byte counts.
+    public func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse {
+        guard let path = route.path else { throw AnnexTransportError.invalidEndpoint }
+        guard (body?.count ?? 0) <= AnnexVoiceRoute.maximumBodyBytes else { throw AnnexTransportError.commandTooLarge }
+        let requestedGeneration = generation
+        var request = try await authorizedRequest(path: path)
+        guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
+        try Task.checkCancellation()
+        request.httpMethod = route.method
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        request.timeoutInterval = 20
+        return try await io.perform(request, maximumBytes: AnnexVoiceRoute.maximumResponseBytes)
+    }
+
     /// Explicit self-revocation only; no caller-selected path or target identity.
     /// Unknown outcomes retain local credentials so the UI can explain recovery.
     public func revokeSessionPairing() async throws {

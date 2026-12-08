@@ -1,0 +1,59 @@
+import Testing
+import Foundation
+@testable import ClubhouseTransport
+
+private actor VoiceIO: AnnexIO {
+    var requests: [URLRequest] = []
+    var responses: [AnnexHTTPResponse]
+    init(_ responses: [AnnexHTTPResponse]) { self.responses = responses }
+    func perform(_ request: URLRequest) throws -> AnnexHTTPResponse {
+        requests.append(request)
+        guard !responses.isEmpty else { throw URLError(.networkConnectionLost) }
+        return responses.removeFirst()
+    }
+    func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket { throw AnnexTransportError.disconnected }
+    func all() -> [URLRequest] { requests }
+}
+
+private func transport(_ io: VoiceIO, token: Bool = true) async throws -> AnnexTransport {
+    let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 4321), verifiedHostID: "01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef",
+                                   verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "ab", count: 32)))
+    let credentials = MemoryAnnexCredentialStore()
+    if token { await credentials.save(try AnnexCredential(bearerToken: "fake-token"), for: host.hostID) }
+    return AnnexTransport(host: host, credentials: credentials, io: io)
+}
+
+/// Voice uses the paired, authenticated request path and returns 4xx bodies unchanged for the wire adapter.
+@Test func voiceRoutesUseTheAuthenticatedPathWithExactMethods() async throws {
+    let io = VoiceIO([AnnexHTTPResponse(status: 200, data: Data(#"{"sessionId":"s1","answerSdp":"a"}"#.utf8)),
+                      AnnexHTTPResponse(status: 409, data: Data(#"{"error":"renegotiate_unsupported"}"#.utf8)),
+                      AnnexHTTPResponse(status: 204, data: Data())])
+    let transport = try await transport(io)
+    let body = Data(#"{"offerSdp":"o"}"#.utf8)
+    #expect(try await transport.voice(.start, body: body).status == 200)
+    let refused = try await transport.voice(.reoffer(sessionID: "s1"), body: body)
+    #expect(refused.status == 409)
+    #expect(String(decoding: refused.data, as: UTF8.self).contains("renegotiate_unsupported"))
+    #expect(try await transport.voice(.hangUp(sessionID: "s1"), body: nil).status == 204)
+
+    let requests = await io.all()
+    #expect(requests.map(\.httpMethod) == ["POST", "PUT", "DELETE"])
+    #expect(requests.map { $0.url?.path } == ["/api/v1/mobile/voice/session", "/api/v1/mobile/voice/session/s1/offer", "/api/v1/mobile/voice/session/s1"])
+    #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer fake-token" })
+    #expect(requests.allSatisfy { $0.url?.scheme == "https" && $0.url?.host == "127.0.0.1" && $0.url?.port == 4321 })
+    #expect(requests[0].value(forHTTPHeaderField: "Content-Type") == "application/json")
+    #expect(requests[0].httpBody == body)
+    #expect(requests[2].httpBody == nil)
+}
+
+@Test func voiceRefusesBadSessionIDsOversizedBodiesAndMissingCredentials() async throws {
+    let io = VoiceIO([])
+    let transport = try await transport(io)
+    await #expect(throws: AnnexTransportError.invalidEndpoint) { try await transport.voice(.hangUp(sessionID: "../pairing"), body: nil) }
+    await #expect(throws: AnnexTransportError.commandTooLarge) {
+        try await transport.voice(.start, body: Data(count: AnnexVoiceRoute.maximumBodyBytes + 1))
+    }
+    #expect(await io.all().isEmpty)
+    let unpaired = try await transport(VoiceIO([]), token: false)
+    await #expect(throws: AnnexTransportError.credentialMissing) { try await unpaired.voice(.start, body: nil) }
+}
