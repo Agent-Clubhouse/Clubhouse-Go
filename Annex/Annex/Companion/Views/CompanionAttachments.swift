@@ -138,6 +138,8 @@ private struct CompanionMessageImageTile: View {
     @Environment(\.companionContentPresenter) private var presenter
     @Environment(\.companionPalette) private var palette
     @State private var data: Data?
+    /// Why the tile isn't showing a normal image, if it isn't (#1031).
+    @State private var status: String?
 
     private var reference: CompanionContentReference? {
         if image.local != nil { return .localImage(image.id) }
@@ -148,7 +150,7 @@ private struct CompanionMessageImageTile: View {
     var body: some View {
         Button { if let reference { presenter?.open(reference) } } label: {
             Group {
-                if let data { CompanionImageThumbnail(data: data) } else { placeholder }
+                if let data { CompanionImageThumbnail(data: data, onStatus: { status = $0 }) } else { placeholder }
             }
             .frame(width: 96, height: 96)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -156,6 +158,7 @@ private struct CompanionMessageImageTile: View {
         .buttonStyle(.plain)
         .disabled(reference == nil)
         .accessibilityLabel(image.name.map { "Image, \($0)" } ?? "Image")
+        .accessibilityValue(status ?? "")
         .accessibilityHint(reference == nil ? "" : "Opens the image")
         .accessibilityIdentifier("companion-message-image")
         .task(id: [image.id, image.mediaRef ?? "", presenter?.richContentAvailable == true ? "rich" : ""]) {
@@ -178,30 +181,53 @@ private struct CompanionMessageImageTile: View {
 
 /// A small decode of image bytes, made off the main thread at about the size it's shown.
 struct CompanionImageThumbnail: View {
+    nonisolated static let undecodableDescription = "This image couldn't be shown on this device"
     let data: Data
     var pixelSize = 300
+    /// Reports why the thumbnail isn't a normal image (undecodable, or a too-large GIF shown still); nil otherwise.
+    var onStatus: ((String?) -> Void)? = nil
     @State private var image: UIImage?
+    @State private var failed = false
     @Environment(\.companionPalette) private var palette
 
     var body: some View {
         Group {
-            if let image { Image(uiImage: image).resizable().scaledToFill() }
-            else { Color(palette.fill) }
+            if let image { CompanionDecodedImage(image: image, contentMode: .fill) }
+            else if failed {
+                // Never a silent blank: show that the image couldn't be decoded here.
+                Image(systemName: "photo.badge.exclamationmark").font(.title3)
+                    .foregroundStyle(Color(palette.secondaryLabel))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(palette.fill))
+                    .accessibilityLabel(Self.undecodableDescription)
+            } else { Color(palette.fill) }
         }
         .task(id: data) {
             let data = data, size = pixelSize
-            image = await Task.detached(priority: .userInitiated) { Self.decode(data, maxPixelSize: size) }.value
+            let decoded = await Task.detached(priority: .userInitiated) { Self.decode(data, maxPixelSize: size) }.value
+            // A newer image replaced this one mid-decode: never show the stale result (#1031).
+            guard !Task.isCancelled else { return }
+            image = decoded
+            failed = decoded == nil
+            onStatus?(Self.status(for: decoded))
         }
     }
 
+    nonisolated static func status(for image: UIImage?) -> String? {
+        guard let image else { return undecodableDescription }
+        return image.companionAnimationOmitted ? CompanionAnimationPolicy.omittedDescription : nil
+    }
+
     nonisolated static func decode(_ data: Data, maxPixelSize: Int) -> UIImage? {
+        // Animated GIFs keep their frames (#1031); everything else stays a single downsampled frame.
+        if let animated = CompanionAnimatedImage.decode(data, maxPixelSize: maxPixelSize) { return animated }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
               ] as CFDictionary) else { return nil }
-        return UIImage(cgImage: image)
+        return CompanionAnimatedImage.still(image, from: data)
     }
 }
 
