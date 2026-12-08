@@ -58,6 +58,7 @@ import XCTest
         XCTAssertTrue(app.staticTexts["Edit Docs/Companion.md"].waitForExistence(timeout: 10))
         XCTAssertTrue(scrollTo(deny, in: app)); clear(app, deny, "approval Deny"); deny.tap()
         XCTAssertTrue(app.staticTexts["Edit Docs/Companion.md"].waitForNonExistence(timeout: 10), "Deny resolves the second request")
+        expandCollapsedTabBarIfNeeded(in: app)
         app.tabBars.buttons["Home"].tap()
         XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app)); river.tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
@@ -71,7 +72,9 @@ import XCTest
         XCTAssertEqual(item(app, "voice-debug-session").label, session, "Same call/session after all navigation and decisions")
         XCTAssertEqual(item(app, "voice-mute").value as? String, mute, "Navigation does not mute or end the call")
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Return to same call"; shot.lifetime = .keepAlways; add(shot)
-        item(app, "voice-end").tap()
+        item(app, "voice-minimize").tap()
+        XCTAssertTrue(item(app, "voice-return-end").waitForExistence(timeout: 5))
+        item(app, "voice-return-end").tap()
     }
     func testMinimizedCallDoesNotBlockNavigationSheetsOrNeedsYou() { exercise(largeLandscape: false) }
     func testLargeLandscapeMinimizedCallDoesNotBlockNavigation() { exercise(largeLandscape: true) }
