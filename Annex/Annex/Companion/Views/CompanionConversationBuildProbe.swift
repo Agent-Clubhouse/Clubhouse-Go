@@ -6,6 +6,8 @@
     enum ChromeKind: Equatable { case composer, header }
     static var recordChrome: ((ChromeKind, CompanionTarget) -> Void)?
     static var recordMessage: ((String) -> Void)?
+    /// Body evaluations of the composer's attach control, which hosts the system PhotosPicker.
+    static var recordAttach: ((CompanionTarget) -> Void)?
 }
 
 /// Opt-in, read-only evidence of the exact values passed to actual transcript row constructors.

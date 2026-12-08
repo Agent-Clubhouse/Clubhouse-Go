@@ -27,6 +27,9 @@ struct CompanionAttachButton: View {
     private var remaining: Int { max(0, limits.maxCount - (store.attachmentDrafts[target]?.count ?? 0)) }
 
     var body: some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordAttach?(target)
+        #endif
         Group {
             if Self.usesSampleImages {
                 Button { Task { await add([CompanionSampleImage.png(index: store.attachmentDrafts[target]?.count ?? 0)]) } } label: { icon }
