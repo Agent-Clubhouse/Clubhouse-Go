@@ -190,9 +190,13 @@ import AVKit
         let (window, controller, close) = try CompanionMediaRouteHarness.host(Host(churn: Churn(), store: store, target: target))
         teardown.append(close)
         _ = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) { service.contentReads == 1 }
-        try await Task.sleep(for: .seconds(2))
+        // AVFoundation decides playability asynchronously; wait for the outcome and record how long it took.
+        let started = ContinuousClock.now
+        let cleaned = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(20)) { self.previewFiles() == before }
+        CompanionMediaRouteHarness.attach("unplayable cleanup after \(started.duration(to: .now)); cleaned=\(cleaned); leftover=\(previewFiles().subtracting(before))",
+                                          name: "#1032 unplayable cleanup timing", to: self)
         XCTAssertTrue(CompanionMediaRouteHarness.playerViewControllers(from: controller).isEmpty && CompanionMediaRouteHarness.playerLayers(in: window.layer).isEmpty,
                       "No player for unplayable media")
-        XCTAssertEqual(previewFiles(), before, "The temporary file is deleted on error")
+        XCTAssertTrue(cleaned, "The temporary file is deleted on error")
     }
 }
