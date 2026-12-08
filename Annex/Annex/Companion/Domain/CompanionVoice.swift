@@ -38,9 +38,24 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
     case notPaired, sessionGone, renegotiateUnsupported
     /// `resume_refused`: a desktop resume guard failed (window, chain, once-only). One fresh session may still work.
     case resumeRefused
-    /// The computer's Clubhouse has no voice broker route (404 without a voice error code).
+    /// The computer's Clubhouse has no voice broker route (404 without a voice error code), or asks for an older
+    /// disclosure than this app shows.
     case updateDesktop
+    /// The computer asks for a newer voice disclosure than this app has. Nothing is started.
+    case updateApp
+    /// The computer's required disclosure version couldn't be read. Nothing is started.
+    case requirementUnreadable
+    /// The computer's voice service isn't the one this app's notice describes. Nothing is started.
+    case providerUnsupported
+    /// `dispatcher_off`: the computer's Dispatcher is off or its chat isn't running.
+    case dispatcherOff
+    /// `not_allowed` / `peer_role_not_allowed`: paired, but this device may not use voice on that computer.
+    case notAllowed
+    /// `bad_request` / `too_large`: the computer refused the request's shape. Starting again sends the same shape.
+    case requestRejected
+    /// `failed` / `replayed`: the computer or its voice service couldn't start this one. A new call may work.
     case microphoneDenied
+    case startFailed
     case audioUnavailable
     case network
     case unknown(code: String?)
@@ -57,10 +72,18 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
         case .renegotiateUnsupported: "Couldn't move the call to the new network."
         case .resumeRefused: "Couldn't continue the call."
         case .updateDesktop: "Update Clubhouse on your computer to use voice."
+        case .updateApp: "Update Clubhouse Go to use voice with this computer."
+        case .requirementUnreadable: "Couldn't check voice on your computer. Check the connection and try again."
+        case .providerUnsupported: "This computer's voice service isn't supported by this version of Clubhouse Go."
+        case .dispatcherOff: "The Dispatcher is off on your computer. Turn it on in Clubhouse on your computer."
+        case .notAllowed: "This device isn't allowed to use voice on that computer."
+        case .requestRejected: "Your computer couldn't accept this call request. Update Clubhouse Go and Clubhouse on your computer."
+        case .startFailed: "Voice couldn't start. Try again in a moment."
         case .microphoneDenied: "Clubhouse Go can't use the microphone. Allow it in Settings > Clubhouse Go."
         case .audioUnavailable: "The microphone is in use by another app or call."
         case .network: "Couldn't reach your computer. Check the connection and try again."
-        case .unknown(let code): code.map { "Voice couldn't start (\($0))." } ?? "Voice couldn't start."
+        // Fixed text only: a code the phone doesn't know is never shown.
+        case .unknown: "Voice couldn't start."
         }
     }
 
@@ -129,7 +152,9 @@ nonisolated enum CompanionVoiceEvent: Equatable, Sendable {
 
 nonisolated struct CompanionVoiceStartRequest: Equatable, Sendable {
     let offerSDP: String
-    /// A fresh UUID for every attempt, including each resume.
+    /// The ATTEMPT id, not the session's identity: a fresh UUID for every POST (first start, each resume, each
+    /// fresh start, each retry after a refusal), never reused even when that POST failed. The desktop refuses a
+    /// reused one (`replayed`). The session's identity is the desktop's `sessionId` from the answer.
     let clientSessionID: String
     let disclosureVersion: Int
     let resumeOf: String?
@@ -174,6 +199,19 @@ protocol CompanionVoiceBroker: AnyObject {
     @MainActor func start(hostID: String, _ request: CompanionVoiceStartRequest) async throws -> CompanionVoiceSession
     @MainActor func reoffer(hostID: String, sessionID: String, offerSDP: String) async throws -> String
     @MainActor func hangUp(hostID: String, sessionID: String) async
+    /// What a start on this computer requires, from its voice catalog's availability block. Throws when it can't
+    /// be read; the caller then starts nothing.
+    @MainActor func voiceRequirement(hostID: String) async throws -> CompanionVoiceRequirement
+}
+
+/// The computer's `availability.voice` block, as far as consent depends on it.
+nonisolated struct CompanionVoiceRequirement: Equatable, Sendable {
+    /// The disclosure version a start must send.
+    let disclosureVersion: Int
+    /// The voice backend's label (the desktop's `VoiceBackendInfo.label`), e.g. "GPT-Live".
+    let provider: String
+    /// The only backend this app's notice describes (audio to OpenAI, billed to the computer's OpenAI key).
+    static let supportedProvider = "GPT-Live"
 }
 
 /// One WebRTC peer connection (mic track out, remote audio in, data channel unused on the phone).
@@ -226,9 +264,21 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     // Empty deinit avoids the isolated-deinit runtime bug; it does not perform media cleanup.
     nonisolated deinit {}
 
-    static let disclosureVersion = 1
-    /// Labels use the Dispatcher's own name; the voice speaks as that Dispatcher and hands work to it.
-    static let disclosureText = "Voice sends your speech from this device straight to the voice service your computer uses, and plays its replies here. Your computer keeps the service key and starts each call; it never sends the key to this device. Approvals always need a tap: voice can't approve or deny anything."
+    /// The one disclosure this app shows (the desktop's VOICE_DISCLOSURE_VERSION 2, remote-call variant). A stored
+    /// acceptance of an older version doesn't count: the notice is shown again and needs a fresh tap.
+    static let disclosureVersion = 2
+    /// The desktop's canonical remote-call notice, verbatim. `name` is the Dispatcher the call is bound to and
+    /// `computer` the selected computer; neither is ever taken from another host.
+    static func disclosureTitle(name: String) -> String { "Before you call \(name)" }
+    static func disclosureBullets(name: String, computer: String) -> [String] {
+        let computer = computer.isEmpty ? "your computer" : computer
+        return [
+            "Your voice goes to OpenAI, which hears it and speaks \(name)'s replies. What you say also shows in \(name)'s chat on \(computer).",
+            "The call uses \(computer)'s own OPENAI_API_KEY, so OpenAI bills that key's account. The key stays on \(computer).",
+            "A call costs about $0.05 a minute while it is active, dropping to $0.02 a minute after a minute of quiet. A call ends after 5 quiet minutes.",
+            "Voice never answers approvals or permission requests. Those wait for you in Clubhouse.",
+        ]
+    }
     static let maximumLines = 200
     /// The desktop resumes a session at most this long after it ended; later, a fresh session starts instead.
     static let resumeWindow: TimeInterval = 60
@@ -294,6 +344,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// The app is in the background: no new capture may start (see `sceneBackgrounded`).
     private(set) var inBackground = false
     private var finalized = true
+    /// A start is reading the computer's required disclosure version; a second tap waits for it.
+    private var checkingRequirement = false
+    /// Set after `disclosure_required`: the next acceptance reads the required version again before any POST.
+    private var requirementStale = false
 
     init(broker: any CompanionVoiceBroker, makePeer: @escaping @MainActor () -> any CompanionVoicePeer,
          audio: any CompanionVoiceAudio, pathMonitor: any CompanionVoicePathMonitoring,
@@ -320,19 +374,57 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             phase = .failed(.rateLimited(retryAfterSeconds: Int(until.timeIntervalSince(clock.now()).rounded(.up))))
             return
         }
+        guard !checkingRequirement else { return }
         rateLimitedUntil = nil
         reset(hostID: hostID, hostName: hostName, targetName: targetName)
-        guard disclosure.acceptedVersion >= Self.disclosureVersion else {
+        // Before any notice, mic, capture, SDP or POST: the computer must ask for exactly the disclosure this app shows.
+        guard await requirementMet() else { return }
+        guard disclosure.acceptedVersion == Self.disclosureVersion else {
             phase = .disclosure
             return
         }
         await connect()
     }
 
+    /// The person tapped Start voice on the notice. Only this records acceptance of the current version.
     func acceptDisclosure() async {
-        guard phase == .disclosure else { return }
+        guard phase == .disclosure, !checkingRequirement else { return }
+        if requirementStale {
+            guard await requirementMet() else { return }
+            guard phase == .disclosure else { return }
+        }
         disclosure.acceptedVersion = Self.disclosureVersion
         await connect()
+    }
+
+    /// Reads the computer's required disclosure version. Anything but this app's version ends the attempt with a
+    /// readable reason and starts nothing. Fenced: a newer start, End or teardown wins.
+    private func requirementMet() async -> Bool {
+        guard let hostID else { return false }
+        attempt += 1
+        let current = attempt
+        checkingRequirement = true
+        defer { if current == attempt { checkingRequirement = false } }
+        let requirement: CompanionVoiceRequirement
+        do { requirement = try await broker.voiceRequirement(hostID: hostID) }
+        catch {
+            guard current == attempt else { return false }
+            checkingRequirement = false
+            let failure = (error as? CompanionVoiceFailure) ?? .requirementUnreadable
+            switch failure {
+            case .notPaired, .updateDesktop, .voiceOff, .dispatcherOff, .notAllowed, .keyMissing: finish(.failed(failure))
+            default: finish(.failed(.requirementUnreadable))
+            }
+            return false
+        }
+        guard current == attempt else { return false }
+        checkingRequirement = false
+        requirementStale = false
+        // The notice names OpenAI as the recipient: never ask consent for another one.
+        guard requirement.provider == CompanionVoiceRequirement.supportedProvider else { finish(.failed(.providerUnsupported)); return false }
+        if requirement.disclosureVersion > Self.disclosureVersion { finish(.failed(.updateApp)); return false }
+        if requirement.disclosureVersion < Self.disclosureVersion { finish(.failed(.updateDesktop)); return false }
+        return true
     }
 
     /// Cancel on the disclosure, Close after an end, or End during a call.
@@ -401,6 +493,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// A route-only relocation of the same pairing never calls this.
     func pairingReplaced(_ id: String) {
         guard hostID == id else { return }
+        cancelRequirementCheck()
         switch phase {
         case .connecting, .live, .reconnecting: finish(.ended(.stoppedOnPhone))
         case .disclosure: dismiss()
@@ -464,7 +557,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         mutedByPerson = false; mutedForRouteLoss = false
         transcript.clear(); attention = []
         chainResumes = 0; replacedSessions = []; outage = nil; reofferUnsupported = false
-        callSessionIDs = []; finalized = false
+        callSessionIDs = []; finalized = false; requirementStale = false
         callVoiceID = settings.nextCallVoiceID
         afterCall.clear()
     }
@@ -516,8 +609,11 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         if failure == .disclosureRequired {
             // The computer wants a newer disclosure than this phone accepted: show it again, then start fresh.
             releaseMedia()
+            transcript.clear(); attention = []
             disclosure.acceptedVersion = 0
             sessionID = nil
+            // The next tap reads the required version again first: no POST without a fresh tap AND a current version.
+            requirementStale = true
             phase = .disclosure
             return
         }
@@ -609,7 +705,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             switch failure {
             case .rateLimited:
                 await stepFailed(failure, fresh: false)
-            case .notPaired, .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy: fail(failure, hostID: hostID)
+            case .notPaired, .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .dispatcherOff, .notAllowed, .requestRejected:
+                fail(failure, hostID: hostID)
             default: await nextStep(after: nil)
             }
         }
@@ -691,7 +788,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
                 fail(failure, hostID: hostID); return
             }
             await nextStep(after: failure)
-        case .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .microphoneDenied:
+        case .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .microphoneDenied, .dispatcherOff, .notAllowed, .requestRejected:
             fail(failure, hostID: hostID)
         default:
             // session_gone, resume_refused, network: the one fresh start, if it hasn't been used.
@@ -743,7 +840,15 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     // MARK: Ending
 
+    /// A start still reading the required version is abandoned: it shows nothing and starts nothing.
+    private func cancelRequirementCheck() {
+        guard checkingRequirement else { return }
+        attempt += 1
+        checkingRequirement = false
+    }
+
     private func stopOnPhone() {
+        cancelRequirementCheck()
         switch phase {
         case .connecting, .live, .reconnecting:
             if let hostID, let sessionID { let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: sessionID) } }

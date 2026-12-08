@@ -62,6 +62,18 @@ nonisolated enum CompanionVoiceWire {
         }
     }
 
+    /// GET …/voice/catalog → `{providers, availability: {dispatcherId, voice: {…, provider, disclosureVersion, reasons}}}`.
+    /// Only `availability.voice.disclosureVersion` (an integer 0…1,000,000) and `.provider` (a short label) are
+    /// read. Anything else fails closed.
+    static func requirement(from response: AnnexHTTPResponse) throws -> CompanionVoiceRequirement {
+        guard (200...299).contains(response.status) else { throw failure(from: response) }
+        guard let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+              let voice = body["availability"]?["voice"],
+              case .integer(let version)? = voice["disclosureVersion"], (0...1_000_000).contains(version),
+              let provider = voice["provider"]?.string, provider.utf8.count <= 80 else { throw CompanionVoiceFailure.requirementUnreadable }
+        return .init(disclosureVersion: Int(version), provider: provider)
+    }
+
     static func failure(code: String, retryAfter: Int?) -> CompanionVoiceFailure? {
         switch code {
         case "voice_off": .voiceOff
@@ -69,7 +81,15 @@ nonisolated enum CompanionVoiceWire {
         case "disclosure_required": .disclosureRequired
         case "busy": .busy
         case "rate_limited": .rateLimited(retryAfterSeconds: retrySeconds(retryAfter))
-        case "not_paired", "peer_not_paired": .notPaired
+        // Not paired (any more) or not authorised as this pairing: the voice layer's `{code: not_paired}`, the
+        // authorizer's `{error: unauthorized | peer_not_paired | needs_pairing}`, a withheld answer's
+        // `{error: authorization_revoked}` and `{error: client_certificate_required}`. Never retried.
+        case "not_paired", "peer_not_paired", "unauthorized", "needs_pairing", "authorization_revoked", "client_certificate_required": .notPaired
+        case "not_allowed", "peer_role_not_allowed": .notAllowed
+        case "dispatcher_off": .dispatcherOff
+        case "bad_request", "too_large": .requestRejected
+        case "failed", "replayed": .startFailed
+        case "not_found": .updateDesktop
         case "session_gone": .sessionGone
         case "renegotiate_unsupported": .renegotiateUnsupported
         // Any resume guard failure; its optional `reason` is for the computer's logs only and is not read here.
@@ -84,6 +104,7 @@ nonisolated enum CompanionVoiceWire {
         guard let transport = error as? AnnexTransportError else { return .network }
         switch transport {
         case .unsupportedCapability: return .updateDesktop
+        case .commandTooLarge: return .requestRejected
         case .credentialMissing, .unauthorized, .trustRequired, .identityMismatch: return .notPaired
         case .rejected(let status, let code, _):
             return code.flatMap { failure(code: $0, retryAfter: nil) } ?? (status == 404 ? .updateDesktop : .unknown(code: code))
@@ -235,6 +256,15 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
         do { response = try await send(pairing, .reoffer(sessionID: sessionID), CompanionVoiceWire.reofferBody(offerSDP: offerSDP)) }
         catch { throw CompanionVoiceWire.failure(from: error) }
         return try CompanionVoiceWire.answer(from: response)
+    }
+
+    /// Read only, over the pairing a new session would start on now. No session, mic or SDP is involved.
+    func voiceRequirement(hostID: String) async throws -> CompanionVoiceRequirement {
+        guard let current = binding(hostID) else { throw CompanionVoiceFailure.notPaired }
+        let response: AnnexHTTPResponse
+        do { response = try await send(current, .catalog, nil) }
+        catch { throw CompanionVoiceWire.failure(from: error) }
+        return try CompanionVoiceWire.requirement(from: response)
     }
 
     /// Best effort, and only over the pairing the session started on. After a re-pair that pairing's

@@ -43,6 +43,17 @@ import ClubhouseTransport
     }
 
     func hangUp(hostID: String, sessionID: String) async { hangUps.append(sessionID) }
+
+    /// What the computer's catalog reports; `.fail` simulates an unreadable or refused read.
+    var requiredVersion: Result = .ok
+    var requiredVersionValue = CompanionVoiceController.disclosureVersion
+    var providerValue = CompanionVoiceRequirement.supportedProvider
+    private(set) var requirementReads = 0
+    func voiceRequirement(hostID: String) async throws -> CompanionVoiceRequirement {
+        requirementReads += 1
+        if case .fail(let failure) = requiredVersion { throw failure }
+        return .init(disclosureVersion: requiredVersionValue, provider: providerValue)
+    }
 }
 
 /// A peer that "connects" as soon as it has an answer, unless told otherwise.

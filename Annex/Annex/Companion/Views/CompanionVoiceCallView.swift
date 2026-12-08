@@ -279,32 +279,54 @@ struct CompanionVoiceCallView: View {
         .frame(maxWidth: .infinity)
     }
 
+    /// The desktop's notice for calling another computer (desktop VoiceDisclosure.tsx, version 2), for the host this
+    /// call is bound to. The microphone is asked for only after Start voice.
     private var disclosure: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 12) {
-                    CompanionVoiceFace(agent: dispatcher, name: name, size: 56)
-                    Text("Talk to \(name)").font(.title3.weight(.semibold))
-                }
-                Text(CompanionVoiceController.disclosureText)
-                Text("This is a prototype. \(name) answers in its own voice session on your computer's voice service account.").foregroundStyle(.secondary)
-                Button { Task { await voice.acceptDisclosure() } } label: {
-                    Text("Start call").frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 10))
-                .accessibilityIdentifier("voice-disclosure-continue")
-                Button { voice.end() } label: { Text("Not now").frame(maxWidth: .infinity, minHeight: 44) }
-                    .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10))
-                    .accessibilityIdentifier("voice-disclosure-cancel")
+                disclosureHeader
+                disclosureBullets
+                disclosureButtons
             }
             .padding(20)
+        }
+    }
+
+    private var disclosureHeader: some View {
+        HStack(spacing: 12) {
+            CompanionVoiceFace(agent: dispatcher, name: name, size: 56)
+            Text(CompanionVoiceController.disclosureTitle(name: name))
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private var disclosureBullets: some View {
+        let bullets: [String] = CompanionVoiceController.disclosureBullets(name: name, computer: voice.hostName)
+        return VStack(alignment: .leading, spacing: 10) {
+            ForEach(bullets, id: \.self) { bullet in
+                CompanionVoiceDisclosureBullet(text: bullet)
+            }
+        }
+    }
+
+    private var disclosureButtons: some View {
+        VStack(spacing: 12) {
+            Button { Task { await voice.acceptDisclosure() } } label: {
+                Text("Start voice").frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 10))
+            .accessibilityIdentifier("voice-disclosure-continue")
+            Button { voice.end() } label: { Text("Cancel").frame(maxWidth: .infinity, minHeight: 44) }
+                .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10))
+                .accessibilityIdentifier("voice-disclosure-cancel")
         }
     }
 
     private func finished(_ message: String, failure: CompanionVoiceFailure?, canRetry: Bool = false) -> some View {
         let retryable = canRetry || {
             switch failure {
-            case .network?, .unknown?, .sessionGone?, .resumeRefused?, .renegotiateUnsupported?, .audioUnavailable?: true
+            case .network?, .unknown?, .startFailed?, .requirementUnreadable?, .sessionGone?, .resumeRefused?, .renegotiateUnsupported?, .audioUnavailable?: true
             case .rateLimited?: voice.canStart
             default: false
             }
@@ -704,5 +726,17 @@ struct CompanionVoiceHost: ViewModifier {
                 // Show how the call ended even if it was running behind the app.
                 if finished { minimized = false }
             }
+    }
+}
+
+/// One line of the voice notice.
+private struct CompanionVoiceDisclosureBullet: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(verbatim: "•").accessibilityHidden(true)
+            Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

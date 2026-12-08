@@ -373,6 +373,9 @@ private actor RouteRecordingIO: AnnexIO {
         let path = request.url?.path ?? ""
         sent.append(.init(method: request.httpMethod ?? "", path: path, authorization: request.value(forHTTPHeaderField: "Authorization")))
         guard path.hasPrefix("/api/v1/mobile/voice/") else { throw URLError(.cannotConnectToHost) }
+        if path == "/api/v1/mobile/voice/catalog" {
+            return .init(status: 200, data: Data(#"{"providers":[],"availability":{"dispatcherId":"d","voice":{"enabled":true,"provider":"GPT-Live","providerAvailable":true,"allowPairedCalls":true,"disclosureVersion":2,"reasons":[]}}}"#.utf8))
+        }
         switch request.httpMethod {
         case "POST":
             starts += 1
