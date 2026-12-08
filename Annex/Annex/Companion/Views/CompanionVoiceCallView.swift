@@ -297,7 +297,7 @@ struct CompanionVoiceCallView: View {
     @ViewBuilder private func controls(diameterLimit: CGFloat) -> some View {
         let style = CompanionVoiceControlStyle.self
         VStack(spacing: 10) {
-            HStack(alignment: .top, spacing: style.spacing / 2) {
+            HStack(alignment: .top, spacing: 8) {
                 if voice.isInterrupted {
                     CompanionVoiceRoundControl(title: "Resume", systemImage: style.resumeIcon, fill: style.neutralFill,
                                                foreground: style.neutralForeground, id: "voice-resume", diameterLimit: diameterLimit) { voice.resumeAfterInterruption() }
