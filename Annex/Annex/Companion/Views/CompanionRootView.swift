@@ -81,6 +81,7 @@ struct CompanionRootView: View {
                 open(target)
             }
             .companionTheme(preferences.sharedTheme(hosts: store.hosts))
+            .environment(\.companionVoiceReturn, nil)
         }
         .sheet(item: $spawnLaunch, onDismiss: resumeDispatcherLaunch) { launch in
             CompanionSpawnSheet(store: store, initialProject: launch.project, initialHostID: launch.hostID)
@@ -115,7 +116,7 @@ struct CompanionRootView: View {
         .overlay {
             if navigation.hasDispatcher {
                 CompanionDispatcherPresentation(content: AnyView(rootActions(dispatcherContent())),
-                    warmupContent: dispatcherWarmupKey.map { _ in AnyView(rootActions(dispatcherContent(warming: true))) },
+                    warmupContent: dispatcherWarmupKey.map { _ in AnyView(rootActions(dispatcherContent(warming: true)).environment(\.companionVoiceReturn, nil)) },
                     warmupKey: dispatcherWarmupKey,
                     presented: navigation.isDispatcherPresented, reduceMotion: dispatcherReduceMotion,
                     ready: dispatcherPresentationReady, active: scenePhase == .active,
@@ -207,7 +208,7 @@ struct CompanionRootView: View {
             mirrorSelection()
         })) {
             Tab("Home", systemImage: "house", value: CompanionTab.home) {
-                stack(.home) { homeRoot }
+                stack(.home) { homeRoot.companionVoiceReturnInset() }
                     .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
             }
             Tab("Needs you", systemImage: "tray", value: CompanionTab.needsYou) {
@@ -216,7 +217,7 @@ struct CompanionRootView: View {
             }
             .badge(store.needsYouCount)
             Tab("Search", systemImage: "magnifyingglass", value: CompanionTab.search) {
-                stack(.search) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents) }
+                stack(.search) { CompanionSearchView(store: store, recentAgents: preferences.recentAgents).companionVoiceReturnInset() }
                     .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
             }
             if navigation.hasDispatcher {
@@ -250,6 +251,7 @@ struct CompanionRootView: View {
         .environment(\.companionAgentWake, wake)
         .environment(\.companionOpenReview) { review = $0 }
         .environment(\.companionTerminal, terminalAction)
+        .environment(\.companionVoiceReturn, voiceReturn)
     }
 
     private var dispatcherReduceMotion: Bool {
@@ -331,15 +333,8 @@ struct CompanionRootView: View {
                 case .project(let project):
                     CompanionProjectPage(store: store, preferences: preferences, project: project, onNewAgent: { spawnLaunch = .init(project: $0) })
                         .companionTheme(preferences.theme(forHost: project.hostID, hosts: store.hosts))
+                        .companionVoiceReturnInset()
                 }
-            }
-        }
-        // Inset the real stack, not the outer TabView/Dispatcher overlay. Its navigation and tab
-        // bars keep their system positions; pushed content scrolls clear and sheets present above.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !readOnly, let voiceReturn {
-                CompanionVoiceReturnBar(voice: voiceReturn.voice, name: voiceReturn.name, show: voiceReturn.show)
-                    .padding(.vertical, 8)
             }
         }
     }
@@ -444,6 +439,7 @@ struct CompanionRootView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .companionBackground()
+                        .companionVoiceReturnInset(active: !warming && visible)
                         .accessibilityIdentifier("dispatcher-cached-loading")
                     }
                 }
@@ -499,20 +495,25 @@ struct CompanionRootView: View {
             .toolbar(.hidden, for: .tabBar)
             .id(target)
         } else if store.isAgentLoading(target), let host = store.host(for: target) {
-            switch host.connection {
-            case .offline, .failed:
-                ContentUnavailableView(host.connection.label, systemImage: "wifi.exclamationmark",
-                                       description: Text(host.connection.detail))
-            case .connected:
-                ProgressView("Loading agent…")
-            default:
-                ProgressView(host.connection.label)
+            Group {
+                switch host.connection {
+                case .offline, .failed:
+                    ContentUnavailableView(host.connection.label, systemImage: "wifi.exclamationmark",
+                                           description: Text(host.connection.detail))
+                case .connected:
+                    ProgressView("Loading agent…")
+                default:
+                    ProgressView(host.connection.label)
+                }
             }
+            .companionVoiceReturnInset(active: visible)
         } else if store.isDispatcher(target) {
             CompanionDispatcherUnavailableView(store: store, hostID: target.hostID)
+                .companionVoiceReturnInset(active: visible)
         } else {
             ContentUnavailableView("Agent unavailable", systemImage: "sparkle",
                                    description: Text("This agent is no longer on its computer."))
+                .companionVoiceReturnInset(active: visible)
         }
     }
 }
@@ -1697,6 +1698,7 @@ struct CompanionNeedsYouView: View {
     var decisions: CompanionDecisionQueue
     @Environment(\.companionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.companionVoiceReturn) private var voiceReturn
 
     var body: some View {
         let items = store.attentionItems()
@@ -1754,16 +1756,22 @@ struct CompanionNeedsYouView: View {
         .navigationSubtitle(subtitle(requestCount: items.count))
         .toolbar { ToolbarItem(placement: .topBarTrailing) { CompanionReviewButton(needsYouOnly: true) } }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            GlassEffectContainer(spacing: 4) {
-                VStack(spacing: 8) {
-                    ForEach(decisions.pending) { pending in
-                        CompanionGlassBanner(systemImage: pending.allows ? "checkmark" : "xmark",
-                                             text: Text("\(pending.allows ? "Allowing" : "Denying") \(CompanionAttentionItem.shortToolName(pending.approval.toolName)) for \(pending.agentName)")) {
-                            Button("Undo") { decisions.undo(pending.id) }
+            VStack(spacing: 0) {
+                GlassEffectContainer(spacing: 4) {
+                    VStack(spacing: 8) {
+                        ForEach(decisions.pending) { pending in
+                            CompanionGlassBanner(systemImage: pending.allows ? "checkmark" : "xmark",
+                                                 text: Text("\(pending.allows ? "Allowing" : "Denying") \(CompanionAttentionItem.shortToolName(pending.approval.toolName)) for \(pending.agentName)")) {
+                                Button("Undo") { decisions.undo(pending.id) }
+                            }
                         }
                     }
+                    .padding(.bottom, decisions.pending.isEmpty ? 0 : 8)
                 }
-                .padding(.bottom, 8)
+                if let voiceReturn {
+                    CompanionVoiceReturnBar(voice: voiceReturn.voice, name: voiceReturn.name, show: voiceReturn.show)
+                        .padding(.vertical, 8)
+                }
             }
         }
         .task(id: items.map(\.id)) {
@@ -1853,6 +1861,7 @@ struct CompanionAttentionCard: View {
     var multipleHosts: Bool
     @Environment(\.companionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.companionVoiceReturn) private var voiceReturn
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {

@@ -17,6 +17,27 @@ import XCTest
             XCTAssertFalse(pill.frame.intersects(nav.frame), "Pill stays out of navigation chrome")
         }
     }
+    private func assertComposerClear(_ app: XCUIApplication, screen: String, expectsMic: Bool, landscape: Bool) {
+        let pill = item(app, "voice-return-pill")
+        XCTAssertTrue(pill.waitForExistence(timeout: 5), "\(screen): return pill exists")
+        let composerRegion = item(app, "companion-composer-region")
+        XCTAssertTrue(composerRegion.waitForExistence(timeout: 5), "\(screen): composer region exists")
+        XCTAssertFalse(pill.frame.intersects(composerRegion.frame), "\(screen): return pill must not overlap composer region: pill=\(pill.frame), composerRegion=\(composerRegion.frame)")
+        XCTAssertGreaterThanOrEqual(pill.frame.minY, composerRegion.frame.maxY - 0.5, "\(screen): return pill must sit below composer region: pill=\(pill.frame), composerRegion=\(composerRegion.frame)")
+        let composer = item(app, "companion-composer")
+        XCTAssertTrue(composer.waitForExistence(timeout: 5), "\(screen): composer exists")
+        XCTAssertFalse(pill.frame.intersects(composer.frame), "\(screen): return pill must not overlap composer text field: pill=\(pill.frame), composer=\(composer.frame)")
+        XCTAssertTrue(composer.isHittable, "\(screen): composer remains hittable")
+        var micDescription = "none"
+        if expectsMic {
+            let mic = item(app, "voice-mic")
+            XCTAssertTrue(mic.waitForExistence(timeout: 5), "\(screen): voice-mic exists")
+            XCTAssertFalse(pill.frame.intersects(mic.frame), "\(screen): return pill must not overlap voice-mic: pill=\(pill.frame), mic=\(mic.frame)")
+            XCTAssertTrue(mic.isHittable, "\(screen): voice-mic remains hittable")
+            micDescription = "\(mic.frame)"
+        }
+        print("RETURN_BAR_COMPOSER screen=\(screen) landscape=\(landscape) pill=\(pill.frame) composerRegion=\(composerRegion.frame) composer=\(composer.frame) mic=\(micDescription)")
+    }
     /// Pan only the visible content between navigation and the capsule/composer. A whole-app
     /// swipe can start on the capsule or native tab bar in landscape and never reach the list.
     private func reach(_ target: XCUIElement, in app: XCUIApplication, fullTarget: Bool = false, towardEnd: Bool = true) -> Bool {
@@ -61,6 +82,7 @@ import XCTest
         }
         let ax = XCTAttachment(string: app.debugDescription); ax.name = "Return capsule AX landscape=\(largeLandscape)"; ax.lifetime = .keepAlways; add(ax)
         let capsuleShot = XCTAttachment(screenshot: app.screenshot()); capsuleShot.name = "Return capsule landscape=\(largeLandscape)"; capsuleShot.lifetime = .keepAlways; add(capsuleShot)
+        assertComposerClear(app, screen: "Dispatcher", expectsMic: true, landscape: largeLandscape)
         let close = item(app, "companion-dispatcher-close")
         XCTAssertTrue(close.waitForExistence(timeout: 10))
         clear(app, close, "Close Dispatcher"); close.tap()
@@ -70,6 +92,9 @@ import XCTest
         XCTAssertTrue(reach(river, in: app)); river.tap()
         let composer = item(app, "companion-composer")
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        assertComposerClear(app, screen: "River", expectsMic: false, landscape: largeLandscape)
+        let riverAX = XCTAttachment(string: app.debugDescription); riverAX.name = "Return capsule River AX landscape=\(largeLandscape)"; riverAX.lifetime = .keepAlways; add(riverAX)
+        let riverShot = XCTAttachment(screenshot: app.screenshot()); riverShot.name = "Return capsule River landscape=\(largeLandscape)"; riverShot.lifetime = .keepAlways; add(riverShot)
         let back = app.navigationBars.buttons.firstMatch
         clear(app, back, "Back"); back.tap()
         XCTAssertTrue(composer.waitForNonExistence(timeout: 10), "Back actually leaves the chat")
@@ -78,6 +103,7 @@ import XCTest
         let dismiss = item(app, "settings-close")
         XCTAssertTrue(dismiss.waitForExistence(timeout: 10)); XCTAssertTrue(dismiss.isHittable); dismiss.tap()
         XCTAssertTrue(dismiss.waitForNonExistence(timeout: 10), "Sheet Dismiss actually works")
+        expandCollapsedTabBarIfNeeded(in: app)
         let needs = app.tabBars.buttons["Needs you"]
         clear(app, needs, "Needs you tab"); needs.tap()
         XCTAssertTrue(app.navigationBars["Needs you"].waitForExistence(timeout: 10))

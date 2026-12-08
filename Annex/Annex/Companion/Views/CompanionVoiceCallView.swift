@@ -695,6 +695,29 @@ struct CompanionVoiceReturnBar: View {
     }
 }
 
+/// Non-conversation stack roots and pages reserve a bottom safe-area inset for the return capsule.
+/// Conversations and Needs you place the capsule inside their own bottom `.safeAreaBar` so the
+/// composer, grant footer, and undo banners stack cleanly above it.
+struct CompanionVoiceReturnInsetModifier: ViewModifier {
+    @Environment(\.companionVoiceReturn) private var voiceReturn
+    var active = true
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if active, let voiceReturn {
+                CompanionVoiceReturnBar(voice: voiceReturn.voice, name: voiceReturn.name, show: voiceReturn.show)
+                    .padding(.vertical, 8)
+            }
+        }
+    }
+}
+
+extension View {
+    func companionVoiceReturnInset(active: Bool = true) -> some View {
+        modifier(CompanionVoiceReturnInsetModifier(active: active))
+    }
+}
+
 /// Presents the call over the app, offers the mic button to Dispatcher composers while the setting is on,
 /// and keeps a return bar visible while the call runs behind the app.
 struct CompanionVoiceHost: ViewModifier {
