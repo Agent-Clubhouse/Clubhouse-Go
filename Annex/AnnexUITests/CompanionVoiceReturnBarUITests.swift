@@ -17,6 +17,24 @@ import XCTest
             XCTAssertFalse(pill.frame.intersects(nav.frame), "Pill stays out of navigation chrome")
         }
     }
+    /// Pan only the visible content between navigation and the capsule/composer. A whole-app
+    /// swipe can start on the capsule or native tab bar in landscape and never reach the list.
+    private func reach(_ target: XCUIElement, in app: XCUIApplication, fullTarget: Bool = false, towardEnd: Bool = true) -> Bool {
+        for _ in 0..<6 {
+            let top = app.navigationBars.firstMatch.frame.maxY + 8
+            var bottom = item(app, "voice-return-pill").frame.minY - 8
+            let composer = item(app, "companion-composer-region")
+            if composer.exists { bottom = min(bottom, composer.frame.minY - 8) }
+            let clear = CGRect(x: app.frame.minX + 12, y: top, width: app.frame.width - 24, height: max(0, bottom - top))
+            if target.exists && target.isHittable && (!fullTarget || clear.contains(target.frame)) { return true }
+            guard clear.height > 24 else { XCTFail("No content gesture region clear of the capsule/composer: \(clear)"); return false }
+            let down = target.exists ? target.frame.minY < top : !towardEnd
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: clear.midX, dy: down ? clear.minY + 8 : clear.maxY - 8))
+            let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: clear.midX, dy: down ? clear.maxY - 8 : clear.minY + 8))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.1)
+        }
+        return target.exists && target.isHittable
+    }
     private func exercise(largeLandscape: Bool) {
         defer { XCUIDevice.shared.orientation = .portrait }
         let flags = largeLandscape ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"] : []
@@ -49,7 +67,7 @@ import XCTest
         let home = app.tabBars.buttons["Home"]
         XCTAssertTrue(home.waitForExistence(timeout: 10)); home.tap()
         let river = item(app, "agent-preview-studio-river")
-        XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app)); river.tap()
+        XCTAssertTrue(reach(river, in: app)); river.tap()
         let composer = item(app, "companion-composer")
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         let back = app.navigationBars.buttons.firstMatch
@@ -65,20 +83,20 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Needs you"].waitForExistence(timeout: 10))
         let allow = app.buttons["attention-allow-agent:preview-studio:clubhouse:river"]
         XCTAssertTrue(app.staticTexts["Run xcodebuild"].waitForExistence(timeout: 10))
-        XCTAssertTrue(scrollUntilExists(allow, in: app) && scrollTo(allow, in: app))
+        XCTAssertTrue(reach(allow, in: app, fullTarget: true))
         clear(app, allow, "approval Allow"); allow.tap()
         XCTAssertTrue(app.staticTexts["Run xcodebuild"].waitForNonExistence(timeout: 10), "Allow resolves the first fake-host request")
         let deny = app.buttons["attention-deny-agent:preview-studio:clubhouse:river"]
         XCTAssertTrue(app.staticTexts["Edit Docs/Companion.md"].waitForExistence(timeout: 10))
-        XCTAssertTrue(scrollTo(deny, in: app)); clear(app, deny, "approval Deny"); deny.tap()
+        XCTAssertTrue(reach(deny, in: app, fullTarget: true)); clear(app, deny, "approval Deny"); deny.tap()
         XCTAssertTrue(app.staticTexts["Edit Docs/Companion.md"].waitForNonExistence(timeout: 10), "Deny resolves the second request")
         expandCollapsedTabBarIfNeeded(in: app)
         app.tabBars.buttons["Home"].tap()
-        XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app)); river.tap()
+        XCTAssertTrue(reach(river, in: app)); river.tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         for receipt in ["Synthetic decision: approval-1 / allow-once", "Synthetic decision: approval-2 / reject-once-2"] {
             let received = app.staticTexts[receipt]
-            XCTAssertTrue(scrollUntilExists(received, in: app), "Exact fake-host decision receipt: \(receipt)")
+            XCTAssertTrue(reach(received, in: app, towardEnd: false), "Exact fake-host decision receipt: \(receipt)")
         }
         let returning = item(app, "voice-return")
         XCTAssertTrue(returning.waitForExistence(timeout: 5)); returning.tap()
