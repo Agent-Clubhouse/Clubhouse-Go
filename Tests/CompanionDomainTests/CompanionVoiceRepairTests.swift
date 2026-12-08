@@ -48,7 +48,11 @@ private let repairIdentities = RepairIdentities()
         self.service = service
         store = CompanionStore(service: service)
         store.start()
-        broker = CompanionLiveVoiceBroker(binding: { [weak service] in service?.voiceBinding(hostID: $0) }) { [weak service] binding, route, body in
+        broker = CompanionLiveVoiceBroker(binding: { [weak service] in service?.voiceBinding(hostID: $0) },
+                                          heartbeat: { [weak service] binding, sessionID, seq in
+            guard let service else { throw AnnexTransportError.disconnected }
+            try await service.voiceHeartbeat(binding: binding, sessionID: sessionID, seq: seq)
+        }) { [weak service] binding, route, body in
             guard let service else { throw AnnexTransportError.disconnected }
             return try await service.voice(binding: binding, route: route, body: body)
         }
@@ -660,5 +664,50 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
         #expect(current.transportID == committed.transportID && service.hasRegistration(current))
         await service.register(current, observedBefore: fresh)
         #expect(service.hasRegistration(committed))
+    }
+}
+
+/// C1 heartbeats ride the pairing the session started on: after a re-pair, the old session's beats never go
+/// out with the new pairing (nor at all), and a new call beats over the new pairing only.
+@Suite(.timeLimit(.minutes(1))) @MainActor struct CompanionVoiceHeartbeatPairingTests {
+    @Test func heartbeatsStayOnTheSessionsOwnPairing() async throws {
+        let h = try await RepairHarness()
+        defer { h.stop() }
+        await h.start()
+        #expect(h.controller.phase == .live)
+        let oldSession = try #require(h.controller.sessionID)
+        #expect(await until { await h.original.voiceHeartbeats.count >= 1 })
+        h.clock.advance(by: .seconds(10))
+        #expect(await until { await h.original.voiceHeartbeats.count >= 2 })
+        #expect(await h.original.voiceHeartbeats.map(\.sessionID) == [oldSession, oldSession])
+        #expect(await h.original.voiceHeartbeats.map(\.seq) == [1, 2])
+
+        let fresh = try await h.repair()
+        await settle()
+        let oldCount = await h.original.voiceHeartbeats.count
+        for _ in 0..<6 { h.clock.advance(by: .seconds(10)); await settle() }
+        #expect(await h.original.voiceHeartbeats.count == oldCount, "Nothing more for the old session")
+        #expect(await fresh.voiceHeartbeats.isEmpty, "The new pairing never carries the old session's beats")
+        // A heartbeat for the old session asked of the broker directly is refused too.
+        await h.broker.heartbeat(hostID: RepairHarness.hostID, sessionID: oldSession, seq: 99)
+        #expect(await fresh.voiceHeartbeats.isEmpty)
+        #expect(await h.original.voiceHeartbeats.count == oldCount)
+
+        h.controller.dismiss()
+        await h.start()
+        #expect(h.controller.phase == .live)
+        let newSession = try #require(h.controller.sessionID)
+        #expect(await until { await fresh.voiceHeartbeats.count >= 1 })
+        #expect(await fresh.voiceHeartbeats.map(\.sessionID) == [newSession])
+        #expect(await fresh.voiceHeartbeats.map(\.seq) == [1])
+        h.controller.end()
+    }
+
+    /// A session id the broker never started gets no beat (it never sends for an unknown session).
+    @Test func noBeatForASessionTheBrokerDidNotStart() async throws {
+        let h = try await RepairHarness()
+        defer { h.stop() }
+        await h.broker.heartbeat(hostID: RepairHarness.hostID, sessionID: "vb_" + String(repeating: "0", count: 32), seq: 1)
+        #expect(await h.original.voiceHeartbeats.isEmpty)
     }
 }

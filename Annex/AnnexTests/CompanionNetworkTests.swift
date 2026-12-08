@@ -759,6 +759,15 @@ private final class TaggedRequestLog: @unchecked Sendable {
     private var log: [Entry] = []
     var entries: [Entry] { lock.withLock { log } }
     var routeCount: Int { lock.withLock { routes } }
+    /// `voice.heartbeat` frames sent on each route's event socket.
+    struct Beat: Equatable, Sendable { let route: Int; let sessionID: String; let seq: Int64 }
+    private var sentBeats: [Beat] = []
+    var beats: [Beat] { lock.withLock { sentBeats } }
+    func recordSent(_ route: Int, _ data: Data) {
+        guard let frame = try? JSONDecoder().decode(AnnexJSON.self, from: data), frame["type"]?.string == "voice.heartbeat",
+              let session = frame["payload"]?["sessionId"]?.string, case .integer(let seq)? = frame["payload"]?["seq"] else { return }
+        lock.withLock { sentBeats.append(.init(route: route, sessionID: session, seq: seq)) }
+    }
     func io(_ base: NetworkRuntimeIO) -> TaggedRuntimeIO {
         let route = lock.withLock { routes += 1; return routes }
         return TaggedRuntimeIO(base: base, route: route, log: self)
@@ -779,8 +788,19 @@ private struct TaggedRuntimeIO: AnnexIO {
     }
     func openWebSocket(_ request: URLRequest) async throws -> any AnnexWebSocket {
         log.record(route, request)
-        return await base.openWebSocket(request)
+        return TaggedRuntimeSocket(base: await base.openWebSocket(request), route: route, log: log)
     }
+}
+
+/// Records what the phone sends on a route's event socket; everything else passes through.
+private struct TaggedRuntimeSocket: AnnexWebSocket {
+    let base: any AnnexWebSocket
+    let route: Int
+    let log: TaggedRequestLog
+    func receive() async throws -> Data { try await base.receive() }
+    func send(_ data: Data) async throws { log.recordSent(route, data); try await base.send(data) }
+    func ping() async throws { try await base.ping() }
+    func close() async { await base.close() }
 }
 
 /// F1: a re-pair that the registry commits but whose pair() is cancelled before the service installs it.
@@ -806,7 +826,10 @@ private struct TaggedRuntimeIO: AnnexIO {
         // The live voice graph exactly as CompanionRuntime.makeLiveVoice builds it, bound to the runtime's service.
         final class ServiceRef { weak var service: CompanionLiveService? }
         let ref = ServiceRef()
-        let broker = CompanionLiveVoiceBroker(binding: { ref.service?.voiceBinding(hostID: $0) }) { binding, route, body in
+        let broker = CompanionLiveVoiceBroker(binding: { ref.service?.voiceBinding(hostID: $0) }, heartbeat: { binding, sessionID, seq in
+            guard let service = ref.service else { throw AnnexTransportError.disconnected }
+            try await service.voiceHeartbeat(binding: binding, sessionID: sessionID, seq: seq)
+        }) { binding, route, body in
             guard let service = ref.service else { throw AnnexTransportError.disconnected }
             return try await service.voice(binding: binding, route: route, body: body)
         }
@@ -841,6 +864,11 @@ private struct TaggedRuntimeIO: AnnexIO {
         _ = try? await runtime.service.history(for: target)
         // The routes (transports) of the first pairing; every later route belongs to a later pairing.
         let oldRoutes = log.routeCount
+        // C1: the first heartbeat follows the start answer, on the session's own pairing's event socket.
+        let firstBeat = await eventually { log.beats.contains { $0.sessionID == sessionID } }
+        XCTAssertTrue(firstBeat, "The first voice.heartbeat follows the start answer")
+        XCTAssertEqual(log.beats.first { $0.sessionID == sessionID }?.seq, 1)
+        XCTAssertTrue(log.beats.allSatisfy { $0.route <= oldRoutes })
         XCTAssertTrue(log.entries.contains { $0.route <= oldRoutes && $0.path.hasSuffix("/chat") && $0.authorization == "Bearer fixture-1" },
                       "The non-voice probe reaches the old route before the re-pair")
 
@@ -903,6 +931,12 @@ private struct TaggedRuntimeIO: AnnexIO {
         XCTAssertEqual(after.last?.method, "POST")
         XCTAssertEqual(after.last?.authorization, "Bearer fixture-2")
         XCTAssertEqual(records, 1)
+        // The new call beats over the installed new pairing; the old session never beats on it.
+        let newSession = try XCTUnwrap(voice.sessionID)
+        let newBeat = await eventually { log.beats.contains { $0.sessionID == newSession } }
+        XCTAssertTrue(newBeat)
+        XCTAssertTrue(log.beats.filter { $0.sessionID == newSession }.allSatisfy { $0.route > oldRoutes && $0.seq >= 1 })
+        XCTAssertFalse(log.beats.contains { $0.sessionID == sessionID && $0.route > oldRoutes }, "The old session's beats never ride the new pairing: \(log.beats)")
         // The non-voice probe now goes over the installed new pairing.
         _ = try? await runtime.service.history(for: target)
         XCTAssertTrue(log.entries.contains { $0.route > oldRoutes && $0.path.hasSuffix("/chat") && $0.authorization == "Bearer fixture-2" })
