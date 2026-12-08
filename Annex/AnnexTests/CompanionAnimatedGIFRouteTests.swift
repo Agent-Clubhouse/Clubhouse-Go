@@ -261,6 +261,28 @@ import UniformTypeIdentifiers
         }
         let png = try XCTUnwrap(CompanionImageThumbnail.decode(CompanionSampleImage.png(index: 0), maxPixelSize: 300))
         XCTAssertFalse(png.companionAnimationOmitted, "Ordinary stills carry no label")
+        XCTAssertNil(CompanionImageThumbnail.status(for: png))
+        XCTAssertEqual(CompanionImageThumbnail.status(for: CompanionImageThumbnail.decode(tooManyFrames, maxPixelSize: 300)),
+                       CompanionAnimationPolicy.omittedDescription)
+    }
+
+    /// The undecodable oversized canvas isn't silently blank: the tile's accessibility value says so.
+    func testUndecodableImageReportsThatItCouldNotBeShown() async throws {
+        let hugeCanvas = CompanionMediaSyntheticFixtures.rawGIF(width: 5000, height: 5000, loop: 0, frames: [
+            CompanionMediaSyntheticFixtures.solidFrame(width: 1, height: 1, color: 0),
+            CompanionMediaSyntheticFixtures.solidFrame(width: 1, height: 1, color: 1)
+        ])
+        var reported: String??
+        let (_, _, close) = try CompanionMediaRouteHarness.host(
+            CompanionImageThumbnail(data: hugeCanvas, onStatus: { reported = .some($0) }).frame(width: 96, height: 96))
+        teardown.append(close)
+        let done = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { reported != nil }
+        XCTAssertTrue(done, "The thumbnail reports its outcome")
+        if CompanionImageThumbnail.decode(hugeCanvas, maxPixelSize: 300) == nil {
+            XCTAssertEqual(reported, .some(CompanionImageThumbnail.undecodableDescription), "Undecodable: the tile's accessibility value says it couldn't be shown")
+        } else {
+            XCTAssertEqual(reported, .some(CompanionAnimationPolicy.omittedDescription), "Decodable still: labelled not animated")
+        }
     }
 
     func testStaleDecodeNeverReplacesTheNewerImage() async throws {
