@@ -170,8 +170,8 @@ import UniformTypeIdentifiers
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         let image = try XCTUnwrap(CompanionAnimatedImage.decode(data as Data, maxPixelSize: 64))
         XCTAssertEqual(image.duration, 0.4, accuracy: 0.001)
-        XCTAssertEqual(image.images?.count, 40, "10 ms timeline: 10 + 30 ticks")
-        XCTAssertEqual(Set(image.images?.map { ObjectIdentifier($0) } ?? []).count, 2, "Repeated ticks share the two decoded frames")
+        XCTAssertEqual(image.images?.count, 2, "One entry per decoded frame, no repeated timeline")
+        assertDelays(image.companionFrameDelays, [0.1, 0.3], "True per-frame delays")
     }
 
     // MARK: Review-risk coverage: compositing, delays, loops, bounds, staleness, lifecycle, copy
@@ -208,7 +208,103 @@ import UniformTypeIdentifiers
         ])
         let image = try XCTUnwrap(CompanionAnimatedImage.decode(raw, maxPixelSize: 8))
         XCTAssertEqual(image.duration, 0.25, accuracy: 0.001, "0 and 10 ms play as 100 ms; 50 ms is kept")
-        XCTAssertEqual(image.images?.count, 25, "10 ms timeline: 10 + 10 + 5")
+        XCTAssertEqual(image.images?.count, 3)
+        assertDelays(image.companionFrameDelays, [0.1, 0.1, 0.05])
+    }
+
+    /// Mixed tiny and huge delays keep their true durations: no equalising, no dense allocation (review finding).
+    func testMixedTinyAndHugeDelaysKeepTrueDurations() async throws {
+        let raw = CompanionMediaSyntheticFixtures.rawGIF(width: 8, height: 8, loop: 0, frames: [
+            CompanionMediaSyntheticFixtures.solidFrame(width: 8, height: 8, color: 0, delayCentiseconds: 2),
+            CompanionMediaSyntheticFixtures.solidFrame(width: 8, height: 8, color: 1, delayCentiseconds: 1200),
+            CompanionMediaSyntheticFixtures.solidFrame(width: 8, height: 8, color: 2, delayCentiseconds: 10)
+        ])
+        let image = try XCTUnwrap(CompanionAnimatedImage.decode(raw, maxPixelSize: 8))
+        XCTAssertEqual(image.images?.count, 3, "Three frames, not a 1,212-entry timeline")
+        assertDelays(image.companionFrameDelays, [0.02, 12.0, 0.1])
+        XCTAssertEqual(image.duration, 12.12, accuracy: 0.001)
+        let schedule = CompanionAnimationPolicy.schedule([0.02, 12.0, 0.1])
+        XCTAssertEqual(CompanionAnimationPolicy.frame(at: 0.0, schedule: schedule), 0)
+        XCTAssertEqual(CompanionAnimationPolicy.frame(at: 0.019, schedule: schedule), 0)
+        XCTAssertEqual(CompanionAnimationPolicy.frame(at: 0.03, schedule: schedule), 1)
+        XCTAssertEqual(CompanionAnimationPolicy.frame(at: 11.9, schedule: schedule), 1, "The 12 s frame holds for 12 s")
+        XCTAssertEqual(CompanionAnimationPolicy.frame(at: 12.05, schedule: schedule), 2)
+        XCTAssertEqual(CompanionAnimationPolicy.frame(at: 12.13, schedule: schedule), 0, "Wraps to the next play")
+        // On screen: after the 20 ms frame, the 12 s frame stays put (equalised frames would switch at ~4 s; this
+        // checks the first second, where a dense-timeline or equal-duration bug would already show frame 0 or 2).
+        let (window, _, close) = try CompanionMediaRouteHarness.host(Color.clear)
+        teardown.append(close)
+        let view = CompanionAnimatedImageUIView(frame: CGRect(x: 0, y: 0, width: 32, height: 32), notifications: NotificationCenter())
+        window.addSubview(view)
+        view.configure(image: image, playing: true, fill: false)
+        let reached = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(1)) { view.frameIndex == 1 }
+        XCTAssertTrue(reached, "Advances past the 20 ms frame")
+        var held = true
+        for _ in 0..<10 { try await Task.sleep(for: .milliseconds(100)); if view.frameIndex != 1 { held = false } }
+        XCTAssertTrue(held, "The 12 s frame is still showing a second later")
+    }
+
+    private func assertDelays(_ actual: [Double]?, _ expected: [Double], _ message: String = "", file: StaticString = #filePath, line: UInt = #line) {
+        guard let actual, actual.count == expected.count else { return XCTFail("delays \(String(describing: actual)) != \(expected) \(message)", file: file, line: line) }
+        for (a, e) in zip(actual, expected) { XCTAssertEqual(a, e, accuracy: 0.0001, "delays \(actual) != \(expected) \(message)", file: file, line: line) }
+    }
+
+    /// Review boundary: timing has no tick budget, so delays just under and just over the former 1,200-tick (12 s)
+    /// cap keep their true values, and the representation is one entry per frame. The only frame bound is
+    /// `maximumFrames`: at it, long variable delays still animate exactly; one over, a labelled still.
+    func testTimingBoundaryKeepsTrueDelaysAndBoundedRepresentation() throws {
+        func gif(_ centiseconds: [Int]) -> Data {
+            CompanionMediaSyntheticFixtures.rawGIF(width: 8, height: 8, loop: 0, frames: centiseconds.enumerated().map {
+                CompanionMediaSyntheticFixtures.solidFrame(width: 8, height: 8, color: UInt8($0.offset % 8), delayCentiseconds: $0.element)
+            })
+        }
+        for (label, delays) in [("just under", [10, 1189]), ("at", [10, 1190]), ("just over", [10, 1191]), ("0.1 s / 12 s", [10, 1200])] {
+            let image = try XCTUnwrap(CompanionAnimatedImage.decode(gif(delays), maxPixelSize: 8), label)
+            let expected = delays.map { Double($0) / 100 }
+            XCTAssertEqual(image.images?.count, 2, "\(label): one entry per frame, no expansion")
+            assertDelays(image.companionFrameDelays, expected, "\(label): true per-frame delays, never equalised")
+            XCTAssertEqual(image.duration, expected.reduce(0, +), accuracy: 0.001, label)
+            XCTAssertFalse(image.companionAnimationOmitted, label)
+        }
+        // 0.1 s / 12 s keeps its 1:120 ratio on the play schedule.
+        let schedule = CompanionAnimationPolicy.schedule([0.1, 12.0])
+        assertDelays(schedule, [0.1, 12.1], "cumulative deadlines")
+        XCTAssertEqual(CompanionAnimationPolicy.frame(at: 0.099, schedule: schedule), 0)
+        XCTAssertEqual(CompanionAnimationPolicy.frame(at: 0.101, schedule: schedule), 1)
+        XCTAssertEqual(CompanionAnimationPolicy.frame(at: 12.099, schedule: schedule), 1)
+        XCTAssertEqual(CompanionAnimationPolicy.frame(at: 12.101, schedule: schedule), 0)
+        // Frame-count bound: every frame 0.01 s or 12 s alternately (far beyond any tick cap) at exactly maximumFrames.
+        let maximum = CompanionAnimatedImage.maximumFrames
+        let atBound = try XCTUnwrap(CompanionAnimatedImage.decode(gif((0..<maximum).map { $0.isMultiple(of: 2) ? 2 : 1200 }), maxPixelSize: 8))
+        XCTAssertEqual(atBound.images?.count, maximum, "Entries equal frames: bounded by maximumFrames, not by delay length")
+        XCTAssertEqual(atBound.companionFrameDelays?.count, maximum)
+        XCTAssertEqual(atBound.companionFrameDelays?.first ?? 0, 0.02, accuracy: 0.0001)
+        XCTAssertEqual(atBound.companionFrameDelays?[1] ?? 0, 12.0, accuracy: 0.0001)
+        XCTAssertNil(CompanionAnimatedImage.decode(gif((0...maximum).map { $0.isMultiple(of: 2) ? 2 : 1200 }), maxPixelSize: 8),
+                     "One frame over the bound is not animated")
+        let overStill = try XCTUnwrap(CompanionImageThumbnail.decode(gif((0...maximum).map { $0.isMultiple(of: 2) ? 2 : 1200 }), maxPixelSize: 8))
+        XCTAssertTrue(overStill.companionAnimationOmitted, "Over the bound: a labelled still, never silently re-timed")
+        XCTAssertNil(overStill.images)
+    }
+
+    /// Review: the outer tile fetch is held, the tile moves to new bytes, then the stale fetch completes.
+    /// Only the newer image may show.
+    func testStaleTileFetchNeverReplacesTheNewerImage() async throws {
+        let loader = HeldImageLoader()
+        let source = TileSource(CompanionMessageImage(id: "tile", mimeType: "image/png", mediaRef: "old"))
+        let presenter = CompanionContentPresenter(richContentAvailable: true, open: { _ in }, loadImage: { await loader.load($0) })
+        let (window, _, close) = try CompanionMediaRouteHarness.host(
+            TileHost(source: source).environment(\.companionContentPresenter, presenter), size: CGSize(width: 120, height: 120))
+        teardown.append(close)
+        let held = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) { loader.pending["old"] != nil }
+        XCTAssertTrue(held, "The first fetch is in flight and held")
+        source.image.mediaRef = "new"
+        let shownNew = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { CompanionMediaRouteHarness.dominantFixtureColor(in: window) == 2 }
+        XCTAssertTrue(shownNew, "The newer image shows")
+        loader.release("old", with: CompanionMediaSyntheticFixtures.solidPNG(colorIndex: 0))
+        XCTAssertEqual(loader.released, ["old"], "The stale fetch really completed")
+        let colors = await CompanionMediaRouteHarness.observedColors(in: window, duration: .milliseconds(900))
+        XCTAssertEqual(Set(colors.compactMap { $0 }), [2], "The stale fetch never replaces the newer image: \(colors)")
     }
 
     func testLoopCountSemantics() throws {
@@ -367,4 +463,28 @@ import UniformTypeIdentifiers
 private struct ThumbnailHost: View {
     let source: ThumbnailSource
     var body: some View { CompanionImageThumbnail(data: source.data).frame(width: 200, height: 200) }
+}
+
+@Observable private final class TileSource {
+    var image: CompanionMessageImage
+    init(_ image: CompanionMessageImage) { self.image = image }
+}
+
+private struct TileHost: View {
+    let source: TileSource
+    var body: some View { CompanionMessageImages(images: [source.image]) }
+}
+
+/// Holds the "old" fetch until released; answers anything else at once with a color-2 PNG.
+@MainActor private final class HeldImageLoader {
+    private(set) var pending: [String: CheckedContinuation<Data?, Never>] = [:]
+    private(set) var released: [String] = []
+    func load(_ image: CompanionMessageImage) async -> Data? {
+        guard image.mediaRef == "old" else { return CompanionMediaSyntheticFixtures.solidPNG(colorIndex: 2) }
+        return await withCheckedContinuation { pending["old"] = $0 }
+    }
+    func release(_ key: String, with data: Data) {
+        pending.removeValue(forKey: key)?.resume(returning: data)
+        released.append(key)
+    }
 }

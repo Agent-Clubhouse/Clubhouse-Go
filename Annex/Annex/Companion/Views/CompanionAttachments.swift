@@ -163,7 +163,10 @@ private struct CompanionMessageImageTile: View {
         .accessibilityIdentifier("companion-message-image")
         .task(id: [image.id, image.mediaRef ?? "", presenter?.richContentAvailable == true ? "rich" : ""]) {
             if let local = image.local { data = local.data; return }
-            data = await presenter?.loadImage(image)
+            let loaded = await presenter?.loadImage(image)
+            // The tile moved to other bytes mid-fetch: never show the stale fetch (#1031 review).
+            guard !Task.isCancelled else { return }
+            data = loaded
         }
     }
 
