@@ -192,20 +192,20 @@ struct CompanionVoiceCallView: View {
 
     private func portraitCall(in size: CGSize) -> some View {
         VStack(spacing: 8) {
-            stage(side: min(280, size.height * 0.30))
-            callIdentity
+            stage(side: min(280, max(144, size.height * 0.28)))
+            callIdentity(compact: size.height < 600)
             transcriptPane
-            fixedControls
+            fixedControls(diameterLimit: size.height < 600 ? 64 : 80)
         }
     }
 
     private func landscapeCall(in size: CGSize) -> some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             stage(side: min(280, size.width * 0.35, size.height))
             VStack(spacing: 8) {
-                callIdentity
+                callIdentity(compact: true)
                 transcriptPane
-                fixedControls
+                fixedControls(diameterLimit: 56)
             }
         }
         .padding(.horizontal, 12)
@@ -217,9 +217,10 @@ struct CompanionVoiceCallView: View {
             .frame(maxWidth: .infinity)
     }
 
-    private var callIdentity: some View {
+    private func callIdentity(compact: Bool) -> some View {
         VStack(spacing: 2) {
-            Text(name).font(.title3.weight(.semibold)).lineLimit(1)
+            // The navigation bar already names the Dispatcher. Keep its duplicate out of short layouts.
+            if !compact { Text(name).font(.title3.weight(.semibold)).lineLimit(1) }
             Text([voice.hostName.isEmpty ? nil : "On \(voice.hostName)", status].compactMap { $0 }.joined(separator: " · "))
                 .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 .accessibilityIdentifier("voice-call-status")
@@ -258,14 +259,14 @@ struct CompanionVoiceCallView: View {
                 if new > old, let item = voice.attention.last { proxy.scrollTo(item.id, anchor: .center) }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
         .layoutPriority(-1)
     }
 
-    private var fixedControls: some View {
+    private func fixedControls(diameterLimit: CGFloat) -> some View {
         measured(VStack(spacing: 0) {
             Divider()
-            controls.padding(.horizontal, 16).padding(.vertical, 12)
+            controls(diameterLimit: diameterLimit).padding(.horizontal, 16).padding(.vertical, 12)
         }.fixedSize(horizontal: false, vertical: true), id: "controls")
     }
 
@@ -293,13 +294,13 @@ struct CompanionVoiceCallView: View {
         .accessibilityIdentifier("voice-transcript")
     }
 
-    @ViewBuilder private var controls: some View {
+    @ViewBuilder private func controls(diameterLimit: CGFloat) -> some View {
         let style = CompanionVoiceControlStyle.self
         VStack(spacing: 10) {
             HStack(alignment: .top, spacing: style.spacing / 2) {
                 if voice.isInterrupted {
                     CompanionVoiceRoundControl(title: "Resume", systemImage: style.resumeIcon, fill: style.neutralFill,
-                                               foreground: style.neutralForeground, id: "voice-resume") { voice.resumeAfterInterruption() }
+                                               foreground: style.neutralForeground, id: "voice-resume", diameterLimit: diameterLimit) { voice.resumeAfterInterruption() }
                         .accessibilityHint("Turns the microphone back on after the other call.")
                 } else {
                     // Mute only disables the outgoing mic track; the call carries on.
@@ -307,15 +308,16 @@ struct CompanionVoiceCallView: View {
                                                systemImage: voice.isMuted ? style.mutedIcon : style.muteIcon,
                                                fill: voice.isMuted ? style.activeFill : style.neutralFill,
                                                foreground: voice.isMuted ? style.activeForeground : style.neutralForeground,
-                                               id: "voice-mute") { voice.toggleMute() }
+                                               id: "voice-mute", diameterLimit: diameterLimit) { voice.toggleMute() }
                         .accessibilityLabel("Mute")
                         .accessibilityValue(voice.isMuted ? "Muted" : "Not muted")
                         .accessibilityAddTraits(voice.isMuted ? [.isToggle, .isSelected] : .isToggle)
                         .accessibilityHint("Turns your microphone off or on. The call continues.")
                 }
-                CompanionVoiceRouteControl(route: voice.route)
+                CompanionVoiceRouteControl(route: voice.route, diameterLimit: diameterLimit)
+                    .layoutPriority(1)
                 CompanionVoiceRoundControl(title: "End", systemImage: style.hangUpIcon, fill: style.hangUpFill,
-                                           foreground: style.hangUpForeground, id: "voice-end") { voice.end() }
+                                           foreground: style.hangUpForeground, id: "voice-end", diameterLimit: diameterLimit) { voice.end() }
                     .accessibilityLabel("End call")
                     .accessibilityHint("Hangs up the call with \(name).")
             }
@@ -626,6 +628,7 @@ struct CompanionVoiceRoundControl: View {
     let fill: Color
     let foreground: Color
     let id: String
+    var diameterLimit: CGFloat = 80
     let action: () -> Void
     @ScaledMetric(relativeTo: .title2) private var diameter = CompanionVoiceControlStyle.diameter
     @ScaledMetric(relativeTo: .title2) private var iconSize = CompanionVoiceControlStyle.iconSize
@@ -633,7 +636,7 @@ struct CompanionVoiceRoundControl: View {
     var body: some View {
         Button(action: action) {
             CompanionVoiceRoundFace(title: title, systemImage: systemImage, fill: fill, foreground: foreground,
-                                    diameter: min(diameter, 80), iconSize: min(iconSize, 32))
+                                    diameter: min(diameter, diameterLimit), iconSize: min(iconSize, 32))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
@@ -657,7 +660,6 @@ struct CompanionVoiceRoundFace: View {
                 .background(fill, in: .circle)
             Text(title).font(.caption).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.center)
         }
-        .frame(maxWidth: .infinity)
         .contentShape(.rect)
     }
 }
@@ -666,6 +668,7 @@ struct CompanionVoiceRoundFace: View {
 /// the current route, inverted while it isn't the phone's earpiece.
 struct CompanionVoiceRouteControl: View {
     let route: CompanionVoiceRoute
+    var diameterLimit: CGFloat = 80
     @ScaledMetric(relativeTo: .title2) private var diameter = CompanionVoiceControlStyle.diameter
     @ScaledMetric(relativeTo: .title2) private var iconSize = CompanionVoiceControlStyle.iconSize
     var body: some View {
@@ -674,7 +677,7 @@ struct CompanionVoiceRouteControl: View {
         CompanionVoiceRoundFace(title: route.label, systemImage: style.routeIcon(route),
                                 fill: away ? style.activeFill : style.neutralFill,
                                 foreground: away ? style.activeForeground : style.neutralForeground,
-                                diameter: min(diameter, 80), iconSize: min(iconSize, 32))
+                                diameter: min(diameter, diameterLimit), iconSize: min(iconSize, 32))
             // The real picker sits on top, nearly transparent, so a tap anywhere opens the system list.
             .overlay { CompanionVoiceRoutePicker().opacity(0.02) }
             .accessibilityElement(children: .ignore)

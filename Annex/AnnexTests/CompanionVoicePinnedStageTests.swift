@@ -41,6 +41,7 @@ import SwiftUI
         for (label, frame) in [("stage", stage), ("controls", controls), ("transcript", transcript)] {
             XCTAssertTrue(safe.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(label) within safe bounds: \(frame) safe=\(safe)")
         }
+        XCTAssertGreaterThan(stage.height, 140, "The stage retains the avatar badge, not the compact meter-only rendering")
         XCTAssertGreaterThan(transcript.height, 40, "A usable bounded transcript remains at large type")
         var previousHeight = originalScroll.height
         var log = ["size=\(size) type=\(type) safe=\(safe)", "BEFORE stage=\(stage) controls=\(controls) transcript=\(transcript) scroll=\(originalScroll)"]
