@@ -3,7 +3,7 @@ import SwiftUI
 @testable import ClubhouseGo
 
 @MainActor final class CompanionVoiceIndicatorVisibilityTests: XCTestCase {
-    @Observable private final class Controls {
+    @Observable final class Controls {
         nonisolated deinit {}
         var bottom = false
         var phase: ScenePhase = .active
