@@ -190,13 +190,19 @@ import AVKit
         let (window, controller, close) = try CompanionMediaRouteHarness.host(Host(churn: Churn(), store: store, target: target))
         teardown.append(close)
         _ = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) { service.contentReads == 1 }
-        // AVFoundation decides playability asynchronously; wait for the outcome and record how long it took.
+        // Compare only files this test created: another test's page may finish its own cleanup meanwhile.
+        // Observed in hosted runs: the file is gone within 2 s of the read; 3 s bounds the AVFoundation verdict.
         let started = ContinuousClock.now
-        let cleaned = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(20)) { self.previewFiles() == before }
-        CompanionMediaRouteHarness.attach("unplayable cleanup after \(started.duration(to: .now)); cleaned=\(cleaned); leftover=\(previewFiles().subtracting(before))",
+        var seen: Set<String> = []
+        let cleaned = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) {
+            let created = self.previewFiles().subtracting(before)
+            seen.formUnion(created)
+            return created.isEmpty && service.contentReads == 1
+        }
+        CompanionMediaRouteHarness.attach("unplayable cleanup within \(started.duration(to: .now)); cleaned=\(cleaned); filesSeen=\(seen.count); leftover=\(previewFiles().subtracting(before))",
                                           name: "#1032 unplayable cleanup timing", to: self)
         XCTAssertTrue(CompanionMediaRouteHarness.playerViewControllers(from: controller).isEmpty && CompanionMediaRouteHarness.playerLayers(in: window.layer).isEmpty,
                       "No player for unplayable media")
-        XCTAssertTrue(cleaned, "The temporary file is deleted on error")
+        XCTAssertTrue(cleaned, "The temporary file is deleted on error within 3 s")
     }
 }
