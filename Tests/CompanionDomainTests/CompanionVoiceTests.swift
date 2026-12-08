@@ -303,6 +303,62 @@ import Testing
         #expect(!h.audio.active)
     }
 
+    @Test func rateLimitedPUTWaitsBeforeResumeAndPreservesIdentity() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.rateLimited(retryAfterSeconds: 5))]
+        let task = Task { await h.controller.reconnect() }
+        await h.clock.waitForSleepers()
+        #expect(h.broker.reoffers.count == 1 && h.broker.starts.count == 1)
+        h.clock.advance(by: .seconds(4))
+        await settle()
+        #expect(h.broker.reoffers.count == 1 && h.broker.starts.count == 1)
+        h.clock.advance(by: .seconds(1))
+        await task.value
+        #expect(h.broker.reoffers.count == 1)
+        #expect(h.broker.starts.map(\.resumeOf) == [nil, "mock-session-1"])
+        #expect(h.controller.phase == .live)
+    }
+
+    @Test(arguments: [0, 60, 3600, Int.max])
+    func excessivePUTBackoffSurfacesWithoutFreshStart(_ seconds: Int) async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.rateLimited(retryAfterSeconds: seconds))]
+        await h.controller.reconnect()
+        #expect(h.broker.reoffers.count == 1 && h.broker.starts.count == 1)
+        #expect(h.controller.phase == .failed(.rateLimited(retryAfterSeconds: seconds)))
+        #expect(!h.audio.active && !h.path.running)
+    }
+
+    @Test func shutdownDuringPUTBackoffNeverResumes() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.rateLimited(retryAfterSeconds: 5))]
+        let task = Task { await h.controller.reconnect() }
+        await h.clock.waitForSleepers()
+        h.controller.shutdown()
+        h.clock.advance(by: .seconds(5))
+        await task.value
+        #expect(h.broker.reoffers.count == 1 && h.broker.starts.count == 1)
+        #expect(h.controller.phase == .ended(.stoppedOnPhone))
+        #expect(!h.audio.active && !h.path.running && h.peer.closed)
+    }
+
+    @Test func rateLimitedPUTThenLimitedResumeDoesNotRetryOrStartFresh() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.rateLimited(retryAfterSeconds: 5))]
+        h.broker.startResults = [.fail(.rateLimited(retryAfterSeconds: 10))]
+        let task = Task { await h.controller.reconnect() }
+        await h.clock.waitForSleepers()
+        h.clock.advance(by: .seconds(5))
+        await task.value
+        #expect(h.broker.reoffers.count == 1)
+        #expect(h.broker.starts.map(\.resumeOf) == [nil, "mock-session-1"])
+        #expect(h.controller.phase == .failed(.rateLimited(retryAfterSeconds: 10)))
+    }
+
     @Test func rateLimitedResumeWaitsForRetryAfterThenTriesOnce() async {
         let h = VoiceHarness()
         await h.live()
@@ -620,6 +676,8 @@ import Testing
         var records: [CompanionVoiceCallRecord] = []
         h.controller.onFinalized = { records.append($0) }
         await h.live()
+        h.controller.handle(.transcript(speaker: .person, text: "Private conversation", itemID: "u1", isFinal: true, sessionID: "mock-session-1"), hostID: "host-a")
+        #expect(!h.controller.lines.isEmpty)
         h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
         h.broker.startResults = [.fail(.disclosureRequired)]
         await h.controller.reconnect()
@@ -632,6 +690,7 @@ import Testing
         await settle()
         #expect(records == [.init(hostID: "host-a", sessionIDs: ["mock-session-1"], outcome: .ended(.stoppedOnPhone))])
         #expect(h.broker.starts.count == 2)
+        #expect(h.controller.lines.isEmpty)
     }
 }
 
@@ -1066,6 +1125,8 @@ import Testing
         let h = VoiceHarness()
         let records = recording(h)
         await h.live()
+        h.controller.handle(.transcript(speaker: .person, text: "Private conversation", itemID: "u1", isFinal: true, sessionID: "mock-session-1"), hostID: "host-a")
+        #expect(!h.controller.lines.isEmpty)
         h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
         h.broker.startResults = [.fail(.disclosureRequired)]
         await h.controller.reconnect()
@@ -1078,6 +1139,7 @@ import Testing
         #expect(h.controller.phase == .idle)
         #expect(records().map(\.outcome) == [.ended(.stoppedOnPhone)])
         #expect(h.broker.starts.count == 2)
+        #expect(h.controller.lines.isEmpty)
     }
 
     @Test func resumeFailureEndsOnceWithMediaReleased() async {

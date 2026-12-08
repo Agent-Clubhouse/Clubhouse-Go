@@ -9,13 +9,15 @@ import ClubhouseTransport
     nonisolated deinit {
         // Keep owned subtrees alive until a real main-actor task, avoiding the iOS 26.0
         // isolated-deinit task-local runtime bug during UIKit's deferred root destruction.
-        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle] in
+        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle, voice, terminationCleanup] in
+            terminationCleanup?()
+            voice.shutdown()
             feedbackPresenter.stop()
             store.shutdown()
             appTelemetry?.stop()
             await lifecycle.settle()
             await service.shutdown()
-            withExtendedLifetime((feedback, appTelemetry, feedbackPresenter, store, lifecycle)) {}
+            withExtendedLifetime((feedback, appTelemetry, feedbackPresenter, store, lifecycle, voice)) {}
         }
     }
 
@@ -38,7 +40,8 @@ import ClubhouseTransport
     /// The scene is in the background but a live call keeps the paired connection up for its events.
     private var backgroundDeferredForVoice = false
     private var isInBackground = false
-    private var terminationObserver: NSObjectProtocol?
+    // Written only during init; read after the final strong reference is released.
+    nonisolated(unsafe) private var terminationCleanup: (@MainActor @Sendable () -> Void)?
     var pairingInvitation: CompanionPairingInvitation?
     func receiveInvitation(_ link: CompanionPairingLink, origin: CompanionPairingInvitation.Origin) {
         pairingInvitation?.cancel()
@@ -80,7 +83,7 @@ import ClubhouseTransport
     private var nextRediscovery: [String: Date] = [:]
     private var syncingNetworkRegistrations = false
 
-    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true) {
+    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil) {
         let telemetryExporter = AnnexOTLPExporter()
         self.telemetryExporter = telemetryExporter
         self.telemetryPump = CompanionTelemetryPump(exporter: telemetryExporter, backgroundTasks: CompanionUIKitBackgroundTasks())
@@ -105,7 +108,9 @@ import ClubhouseTransport
         let service = CompanionLiveService(appearanceCache: self.preferences.appearanceCache)
         self.service = service
         #if DEBUG
-        if CompanionVoiceMockScenario.isRequested {
+        if let voice {
+            self.voice = voice
+        } else if CompanionVoiceMockScenario.isRequested {
             self.voice = CompanionVoiceMockScenario.makeController()
         } else {
             self.voice = Self.makeLiveVoice(service: service)
@@ -170,9 +175,10 @@ import ClubhouseTransport
             guard let self, self.voice.isPresented else { return }
             self.voiceMinimized = false
         }
-        terminationObserver = NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.voice.terminate() }
+        let terminationObserver = NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.voice.shutdown() }
         }
+        terminationCleanup = { NotificationCenter.default.removeObserver(terminationObserver) }
     }
 
     /// Background: a call the person started keeps running with the paired connection up; never a hang-up.
