@@ -129,9 +129,30 @@ import Vision
         }
     }
 
-    /// One retained screenshot per state. Only the OCR-identified word is sampled, so a capsule edge or a
-    /// neighboring button can't supply its contrast.
+    private enum SamplingError: Error { case unreadableWord(String) }
+
+    /// A fresh simulator can display a system notification over the toolbar (observed with the
+    /// Apple Intelligence ready banner). Wait at most ten seconds for every word to be visible.
+    /// Retain every capture, and retry only missing OCR words: styling assertions are never retried.
     private func measure(_ buttons: [(String, XCUIElement)], in app: XCUIApplication, dark: Bool, state: String) throws -> [String: Glyphs] {
+        let deadline = Date().addingTimeInterval(10)
+        var attempt = 0
+        while true {
+            attempt += 1
+            do {
+                return try measureCapture(buttons, in: app, dark: dark, state: "\(state)-capture-\(attempt)")
+            } catch SamplingError.unreadableWord(let word) {
+                print("FRAMEBRIAR_BAR \(mode) \(state) capture=\(attempt) missing OCR word=\(word)")
+                guard Date() < deadline else {
+                    XCTFail("\(mode): \(word) must be optically readable after waiting for toolbar visibility")
+                    throw SamplingError.unreadableWord(word)
+                }
+            }
+        }
+    }
+
+    /// Only the OCR-identified word is sampled, so capsule edges and neighboring buttons cannot supply ink.
+    private func measureCapture(_ buttons: [(String, XCUIElement)], in app: XCUIApplication, dark: Bool, state: String) throws -> [String: Glyphs] {
         Thread.sleep(forTimeInterval: 1) // Glass bar buttons animate between states.
         let shot = app.screenshot()
         let attachment = XCTAttachment(screenshot: shot)
@@ -159,8 +180,9 @@ import Vision
         let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate
         request.recognitionLanguages = ["en-US"]; request.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: button).perform([request])
-        let text = try XCTUnwrap(request.results?.first { $0.topCandidates(1).first?.string.lowercased() == word.lowercased() },
-                                 "\(mode): \(word) must be optically readable")
+        guard let text = request.results?.first(where: { $0.topCandidates(1).first?.string.lowercased() == word.lowercased() }) else {
+            throw SamplingError.unreadableWord(word)
+        }
         let box = text.boundingBox
         let word = CGRect(x: box.minX * CGFloat(button.width), y: (1 - box.maxY) * CGFloat(button.height),
                           width: box.width * CGFloat(button.width), height: box.height * CGFloat(button.height))
