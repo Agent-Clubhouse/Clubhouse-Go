@@ -192,28 +192,36 @@ private struct CompanionMarkdownFileImage: View {
                 }
                 data = bytes
             }
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let type = CGImageSourceGetType(source) as String?, ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(type),
-                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
-                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
-                  width > 0, height > 0, width <= 64 * 1024 * 1024 / height,
-                  let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 2048,
-                    kCGImageSourceCreateThumbnailWithTransform: true
-                  ] as CFDictionary) else { throw CompanionServiceError.unavailable("This image cannot be decoded safely.") }
-            // Animated GIFs keep their frames (#1031), within CompanionAnimatedImage's memory bound.
-            var animated: UIImage?
-            if CompanionAnimatedImage.isAnimated(data) {
-                animated = await Task.detached(priority: .userInitiated) { CompanionAnimatedImage.decode(data, maxPixelSize: 2048) }.value
-            }
+            let decoded = try await CompanionMarkdownFileImageDecoder.decode(data)
             guard !Task.isCancelled else { return }
-            image = animated ?? UIImage(cgImage: bitmap)
+            image = decoded
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// Markdown file images: PNG, JPEG, GIF or WebP only, within the pixel bound. Animated GIFs keep
+/// their frames (#1031) within CompanionAnimatedImage's memory bound, decoded off the main actor.
+enum CompanionMarkdownFileImageDecoder {
+    static func decode(_ data: Data) async throws -> UIImage {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source) as String?, ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(type),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= 64 * 1024 * 1024 / height,
+              let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2048,
+                kCGImageSourceCreateThumbnailWithTransform: true
+              ] as CFDictionary) else { throw CompanionServiceError.unavailable("This image cannot be decoded safely.") }
+        if CompanionAnimatedImage.isAnimated(data),
+           let animated = await Task.detached(priority: .userInitiated, operation: { CompanionAnimatedImage.decode(data, maxPixelSize: 2048) }).value {
+            return animated
+        }
+        return UIImage(cgImage: bitmap)
     }
 }
 

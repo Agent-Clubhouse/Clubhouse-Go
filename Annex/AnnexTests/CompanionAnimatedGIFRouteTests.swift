@@ -88,15 +88,22 @@ import UniformTypeIdentifiers
     }
 
     // MARK: G4 Markdown file preview image (data: URI after Load image)
+    // The hosted render probe could not reach the Load image action (no accessibility tree in the
+    // test host), so G4 is checked at its decoder, the exact code the view runs after Load image.
 
-    func testG4MarkdownFileImageRenderAdvancesFrames() async throws {
-        let markdown = "# Synthetic\n\n![synthetic animation](data:image/gif;base64,\(gif.base64EncodedString()))\n"
-        let (window, controller, close) = try CompanionMediaRouteHarness.host(CompanionMarkdownFileView(text: markdown, line: nil, truncated: false))
+    func testG4MarkdownFileImageDecodeKeepsFrames() async throws {
+        let image = try await CompanionMarkdownFileImageDecoder.decode(gif)
+        XCTAssertEqual(image.images?.count ?? 1, 8, "G4 keeps every GIF frame")
+        let png = try await CompanionMarkdownFileImageDecoder.decode(CompanionSampleImage.png(index: 2))
+        XCTAssertNil(png.images, "G4 still images are unchanged")
+    }
+
+    func testG4DecodedAnimatedImageRenderAdvancesFrames() async throws {
+        let image = try await CompanionMarkdownFileImageDecoder.decode(gif)
+        let (window, _, close) = try CompanionMediaRouteHarness.host(CompanionDecodedImage(image: image).frame(width: 200, height: 200))
         teardown.append(close)
-        let found = await CompanionMediaRouteHarness.waitUntil { Self.activate(label: "Load image", in: controller.view) }
-        XCTAssertTrue(found, "G4: the Load image action was not reachable; the probe is inconclusive")
         _ = await CompanionMediaRouteHarness.waitUntil { CompanionMediaRouteHarness.dominantFixtureColor(in: window) != nil }
-        assertAnimates(await CompanionMediaRouteHarness.observedColors(in: window), route: "G4 Markdown file image")
+        assertAnimates(await CompanionMediaRouteHarness.observedColors(in: window), route: "G4 Markdown image display")
     }
 
     // G5 (outgoing re-encode) is a separate follow-up: go-media/gif-outgoing.
