@@ -13,6 +13,9 @@ import ClubhouseTransport
     private var voicePairings: [String: AnnexTransportRegistry.Registration] = [:]
     /// Hosts with a pairing in progress: voice requests are refused until it settles (see `holdVoice`).
     private var voiceHolds: [String: Int] = [:]
+    /// Rotated whenever voice's binding for a host is retired, so sessions bound before it are refused even if
+    /// the same registration stays installed. Value tokens only.
+    private var voiceEpochs: [String: UUID] = [:]
     /// Latest per-host admission, independent of foreground/background generations.
     private var registrationIntents: [String: UUID] = [:]
     private var hosts: [String: CompanionHost] = [:]
@@ -154,8 +157,9 @@ import ClubhouseTransport
     func voiceBinding(hostID: String) -> CompanionVoicePairingBinding? {
         guard voiceHolds[hostID] == nil, let registration = voicePairings[hostID],
               registeredTransportIDs[hostID] != nil else { return nil }
-        return .init(hostID: hostID, incarnation: registration.pairingIncarnation)
+        return .init(hostID: hostID, incarnation: registration.pairingIncarnation, epoch: voiceEpochs[hostID, default: Self.initialVoiceEpoch])
     }
+    private static let initialVoiceEpoch = UUID()
     /// One voice broker request over that host's own authenticated transport, only while the pairing the
     /// session started on is still current. Checked at send time: a request bound to a replaced pairing
     /// is refused rather than sent with the new pairing's credential.
@@ -177,6 +181,22 @@ import ClubhouseTransport
     func releaseVoiceHold(hostID: String) {
         guard let count = voiceHolds[hostID] else { return }
         voiceHolds[hostID] = count > 1 ? count - 1 : nil
+    }
+    /// Ends voice's binding for a host: every session bound before this is refused from now on, and the host's
+    /// call ends. New calls bind to whatever registration is installed next (or still installed).
+    func retireVoicePairing(hostID: String) {
+        voiceEpochs[hostID] = UUID()
+        onVoicePairingReplaced?(hostID)
+    }
+    /// Ends a pairing attempt for a host, on every exit path (success, failure, cancellation). Unless the
+    /// registration the registry committed is the one voice is now bound to, the registry may hold a new
+    /// credential that the installed transport reads at send time, so voice's binding is retired (fail closed),
+    /// then the hold is released. `committed` is nil when no registration was returned (failure or cancellation).
+    func finishVoicePairing(hostID: String, committed: AnnexTransportRegistry.Registration?) {
+        defer { releaseVoiceHold(hostID: hostID) }
+        if let committed, registeredTransportIDs[hostID] == committed.transportID,
+           voicePairings[hostID]?.pairingIncarnation == committed.pairingIncarnation { return }
+        retireVoicePairing(hostID: hostID)
     }
     var registeredHostIDs: Set<String> { Set(transports.keys) }
     func hasRegistration(_ registration: AnnexTransportRegistry.Registration) -> Bool {
@@ -203,16 +223,17 @@ import ClubhouseTransport
     /// registration before icon work without blocking an actor thread or changing platform coverage.
     func register(_ registration: AnnexTransportRegistry.Registration,
                   beforeIconWork: (@Sendable () async -> Void)? = nil) async {
+        let id = registration.host.hostID
+        // Synchronously, before any suspension and even for cancelled work: a new pairing incarnation retires
+        // voice's binding to the old one and ends that host's call, so nothing for the old session can go out
+        // over the new pairing. The registry has already committed it; only installing it may be abandoned.
+        if replacesVoicePairing(registration) {
+            voicePairings.removeValue(forKey: id)
+            retireVoicePairing(hostID: id)
+        }
         guard !Task.isCancelled else { return }
         // Pairing/restore registration remains authoritative across phase changes. Only cancelled
         // work is abandoned; current suspension decides whether the retained host may connect.
-        let id = registration.host.hostID
-        // Synchronously, before any suspension: a new pairing incarnation retires voice's binding to the old
-        // one and ends that host's call, so nothing for the old session can go out over the new pairing.
-        if replacesVoicePairing(registration) {
-            voicePairings.removeValue(forKey: id)
-            onVoicePairingReplaced?(id)
-        }
         let intent = UUID()
         registrationIntents[id] = intent
         await beforeIconWork?()
