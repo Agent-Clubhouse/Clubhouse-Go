@@ -219,7 +219,9 @@ struct CompanionRootView: View {
                     .toolbar(navigation.isDispatcherPresented ? .hidden : .automatic, for: .tabBar)
             }
             if navigation.hasDispatcher {
-                Tab(value: CompanionTab.dispatcher, role: .search) { Color.clear } label: {
+                // iPad's floating search-role item suppresses its badge. A regular tab
+                // keeps unread replies visible in both the floating bar and sidebar.
+                Tab(value: CompanionTab.dispatcher, role: UIDevice.current.userInterfaceIdiom == .pad ? nil : .search) { Color.clear } label: {
                     Label("Dispatcher", systemImage: "point.3.connected.trianglepath.dotted")
                         .accessibilityIdentifier("companion-dispatcher-launch")
                 }

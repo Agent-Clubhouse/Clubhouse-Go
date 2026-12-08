@@ -125,7 +125,7 @@ import XCTest
         if app.tabBars.firstMatch.exists {
             assertMinimumTarget(launcher, "Sidebar or compact Dispatcher launch")
         } else {
-            // iPadOS 26 floating top tab bar renders native role: .search items at 36pt system height.
+            // iPadOS 26 floating top tab bar renders native items at 36pt system height.
             XCTAssertGreaterThanOrEqual(launcher.frame.width, 44, "iPad Dispatcher launch width: \(launcher.frame)")
             XCTAssertGreaterThanOrEqual(launcher.frame.height, 36, "iPad Dispatcher launch height: \(launcher.frame)")
         }

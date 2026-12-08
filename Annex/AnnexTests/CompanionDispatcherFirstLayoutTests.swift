@@ -276,7 +276,11 @@ import ClubhouseTransport
         try await assertCachedRootWarmupPreservesUnreadDispatcherBadge(showsSidebar: true)
     }
 
-    private func assertCachedRootWarmupPreservesUnreadDispatcherBadge(showsSidebar: Bool = false) async throws {
+    func testCachedRootWarmupKeepsDispatcherBadgeRendered() async throws {
+        try await assertCachedRootWarmupPreservesUnreadDispatcherBadge(checksRenderedBadge: true)
+    }
+
+    private func assertCachedRootWarmupPreservesUnreadDispatcherBadge(showsSidebar: Bool = false, checksRenderedBadge: Bool = false) async throws {
         let service = DispatcherWarmupService()
         let store = CompanionStore(service: service)
         let hosts = CompanionPreviewService.hosts(now: Date(), dispatcher: true)
@@ -312,9 +316,40 @@ import ClubhouseTransport
             root.view.layoutIfNeeded()
             XCTAssertFalse(tabs.sidebar.isHidden)
         }
+        // Count actual visible native badge glyphs. A stored item value alone misses
+        // iPad's pinned search-role badge, whose label can exist while hidden or clipped.
+        func renderedBadgeCount(_ view: UIView, clippedTo clip: CGRect) -> Int {
+            guard !view.isHidden, view.alpha > 0.01, view.layer.opacity > 0.01 else { return 0 }
+            let frame = view.convert(view.bounds, to: window)
+            let childClip = view.clipsToBounds ? clip.intersection(frame) : clip
+            guard !childClip.isNull else { return 0 }
+            let visible = clip.intersection(frame)
+            let badge = (view as? UILabel)?.text == "1" && !frame.isEmpty &&
+                visible.width >= frame.width - 0.5 && visible.height >= frame.height - 0.5
+            return (badge ? 1 : 0) + view.subviews.reduce(0) { $0 + renderedBadgeCount($1, clippedTo: childClip) }
+        }
+        func badgeCount() -> Int { renderedBadgeCount(root.view, clippedTo: window.bounds) }
+        func captureBadges(_ name: String) {
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        if checksRenderedBadge {
+            for _ in 0..<250 where badgeCount() != 1 { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(badgeCount(), 1, "The fixture begins with only the visible Needs you badge")
+        }
         store.apply(.upsert(target, .message(.init(id: "unread-arrival", role: .assistant, text: "New cached reply", timestamp: Date())), sequence: 2))
         for _ in 0..<250 where dispatcherItem()?.badgeValue != "1" { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(try XCTUnwrap(dispatcherItem()).badgeValue, "1")
+        if checksRenderedBadge {
+            for _ in 0..<250 where badgeCount() != 2 { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(badgeCount(), 2, "Both Needs you and Dispatcher must visibly render their unread badges")
+            captureBadges("Unread Dispatcher badge before cached warmup")
+        }
         // The real root owns both the native warm-up and the unread checkpoint. Require
         // actual preparation so a skipped warm-up cannot make this assertion vacuously pass.
         func preparedController(_ controller: UIViewController) -> UIHostingController<AnyView>? {
@@ -330,6 +365,10 @@ import ClubhouseTransport
         // Re-read the currently installed tab, since SwiftUI may replace native tab objects.
         XCTAssertEqual(try XCTUnwrap(dispatcherItem()).badgeValue, "1", "Hidden preparation cannot acknowledge an unread reply")
         if showsSidebar { XCTAssertFalse(tabs.sidebar.isHidden) }
+        if checksRenderedBadge {
+            XCTAssertEqual(badgeCount(), 2, "Hidden preparation must preserve the rendered Dispatcher badge")
+            captureBadges("Unread Dispatcher badge after cached warmup")
+        }
         XCTAssertNil(store.selection)
         XCTAssertEqual(service.historyReads, 1)
     }
