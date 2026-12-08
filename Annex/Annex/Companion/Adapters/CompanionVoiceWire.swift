@@ -48,6 +48,30 @@ nonisolated enum CompanionVoiceWire {
         return answer
     }
 
+    /// `GET voice/catalog` (#1061): callable only for HTTP 200 with `availability.voice.enabled === true`, this
+    /// phone's disclosure version and no reasons. Everything else hides Call. `providers[]` and
+    /// `availability.voice.provider` are not read. Only fixed values leave this function, never host text.
+    static func availability(from response: AnnexHTTPResponse, disclosureVersion: Int) -> CompanionVoiceProbeVerdict {
+        guard response.status == 200 else {
+            if failure(from: response) == .notPaired { return .hidden([.notPaired]) }
+            return .hidden([response.status == 404 ? .unsupported : .httpError(response.status)])
+        }
+        guard let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+              let voice = body["availability"]?["voice"] else { return .hidden([.malformed]) }
+        var hidden: [CompanionVoiceHiddenReason] = []
+        switch voice["reasons"] {
+        case nil, .null?: break
+        case .array(let values)?: hidden = values.map { .init(wire: $0.string) }
+        default: hidden = [.malformed]
+        }
+        if voice["enabled"] != .bool(true), hidden.isEmpty { hidden = [.notEnabled] }
+        let version = voice["disclosureVersion"]
+        if version != .integer(Int64(disclosureVersion)), version != .number(Double(disclosureVersion)) {
+            hidden.append(.disclosureVersion)
+        }
+        return hidden.isEmpty ? .callable : .hidden(hidden)
+    }
+
     /// 4xx/5xx with `{error}`. A 404 without a known voice code means the computer predates the voice routes.
     static func failure(from response: AnnexHTTPResponse) -> CompanionVoiceFailure {
         let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data)

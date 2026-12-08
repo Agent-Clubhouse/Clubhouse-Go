@@ -36,6 +36,8 @@ import ClubhouseTransport
     let preferences: CompanionPreferences
     /// Voice prototype (#1024). Idle unless the person starts a call from the Dispatcher composer.
     let voice: CompanionVoiceController
+    /// Which computers can take a call now (#1061).
+    let voiceAvailability: CompanionVoiceAvailability
     var voiceTarget: CompanionTarget?
     var voiceMinimized = false
     /// The scene is in the background but a live call keeps the paired connection up for its events.
@@ -125,8 +127,11 @@ import ClubhouseTransport
         } else {
             self.voice = Self.makeLiveVoice(service: service)
         }
+        self.voiceAvailability = CompanionVoiceMockScenario.isRequested
+            ? CompanionVoiceMockScenario.makeAvailability() : Self.makeLiveVoiceAvailability(service: service)
         #else
         self.voice = Self.makeLiveVoice(service: service)
+        self.voiceAvailability = Self.makeLiveVoiceAvailability(service: service)
         #endif
         self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
             if active { await service.resume() }
@@ -161,7 +166,14 @@ import ClubhouseTransport
             pathMonitor: CompanionSystemVoicePath(), disclosure: CompanionVoiceDefaultsDisclosure())
     }
 
-    /// Mic tap: notification permission is only useful during a call, so it's asked for here, not at launch.
+    private static func makeLiveVoiceAvailability(service: CompanionLiveService) -> CompanionVoiceAvailability {
+        CompanionVoiceAvailability(binding: { [weak service] hostID in service?.voiceBinding(hostID: hostID) },
+                                   fetch: { [weak service] binding in
+            guard let service else { throw AnnexTransportError.disconnected }
+            return try await service.voice(binding: binding, route: .catalog, body: nil)
+        })
+    }
+
     func voiceWillStart() {
         #if DEBUG
         if CompanionVoiceMockScenario.isRequested { return }
@@ -169,11 +181,23 @@ import ClubhouseTransport
         CompanionVoiceNotifications.prepare()
     }
 
+    /// Notification permission is only useful during a call, so it's asked for here, not at launch; and only once
+    /// the call is live, so nothing comes between the mic tap and the call (#1061).
+    func voiceDidGoLive() {
+        #if DEBUG
+        if CompanionVoiceMockScenario.isRequested { return }
+        #endif
+        CompanionVoiceNotifications.requestPermission()
+    }
+
     private func wireVoice() {
         service.onVoiceEvent = { [weak self] hostID, event in self?.voice.handle(event, hostID: hostID) }
         // Every registration path (pairing, restore, membership sync, relocation) goes through service.register,
         // which calls this before installing a transport that does not continue the current pairing.
-        service.onVoicePairingReplaced = { [weak self] hostID in self?.voice.pairingReplaced(hostID) }
+        service.onVoicePairingReplaced = { [weak self] hostID in
+            self?.voice.pairingReplaced(hostID)
+            self?.voiceAvailability.pairingChanged(hostID: hostID)
+        }
         voice.onAttention = { [weak self] item in
             guard let self, self.isInBackground else { return }
             let host = self.store.hosts.first { $0.id == item.hostID }
@@ -394,6 +418,8 @@ import ClubhouseTransport
         service.beginPairing(hostID: host.hostID)
         var committed: AnnexTransportRegistry.Registration?
         defer {
+            // The new pairing answers only once the hold is released.
+            defer { voiceAvailability.pairingChanged(hostID: host.hostID) }
             if service.finishPairing(hostID: host.hostID, committed: committed) {
                 Task { [weak self] in await self?.syncNetworkRegistrations() }
             }
@@ -556,7 +582,8 @@ struct CompanionAppRoot: View {
                 .modifier(CompanionVoiceHost(voice: runtime.voice, store: runtime.store, enabled: voiceEnabled || Self.voiceMockEnabled,
                                              target: Binding(get: { runtime.voiceTarget }, set: { runtime.voiceTarget = $0 }),
                                              minimized: Binding(get: { runtime.voiceMinimized }, set: { runtime.voiceMinimized = $0 }),
-                                             willStart: runtime.voiceWillStart))
+                                             availability: runtime.voiceAvailability,
+                                             willStart: runtime.voiceWillStart, didGoLive: runtime.voiceDidGoLive))
                 .companionFeedbackEntryPoints(runtime.feedbackPresenter)
             if showsWelcome && !welcomeDone && runtime.store.hosts.isEmpty && !runtime.isRestoring {
                 CompanionWelcomeView(onPair: { welcomeDone = true; showPairing = true }, onDemo: { showDemo = true })

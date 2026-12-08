@@ -385,8 +385,12 @@ import WebRTC
     /// Tapping the notification opens the call screen at its approval card.
     static var onOpen: (@MainActor () -> Void)?
     private static let router = Router()
+    /// On the mic tap: routes a tapped notification. Shows nothing.
     static func prepare() {
         UNUserNotificationCenter.current().delegate = router
+    }
+    /// Once a call is live. iOS asks only the first time.
+    static func requestPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
     nonisolated private final class Router: NSObject, UNUserNotificationCenterDelegate, Sendable {

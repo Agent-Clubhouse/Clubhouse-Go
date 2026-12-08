@@ -49,10 +49,12 @@ import SwiftUI
         let store: CompanionStore
         let preferences: CompanionPreferences
         @Bindable var flags: Flags
+        @State private var availability = CompanionVoiceMockScenario.makeAvailability()
         var body: some View {
             CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {})
                 .modifier(CompanionVoiceHost(voice: voice, store: store, enabled: true,
-                                           target: $flags.target, minimized: $flags.minimized))
+                                           target: $flags.target, minimized: $flags.minimized,
+                                           availability: availability))
         }
     }
     func testMountedNavigationAndReturnRetainCallAndTabBar() async throws {

@@ -1,0 +1,166 @@
+import Foundation
+import Observation
+import os
+#if canImport(ClubhouseTransport)
+import ClubhouseTransport
+#endif
+
+// Whether to show Call for a computer's Dispatcher (#1061). The computer says so through `GET voice/catalog`;
+// the phone shows the button only for a fresh yes from the current pairing, and never shows why not.
+
+/// Why Call is hidden. For the local debug log only.
+nonisolated enum CompanionVoiceHiddenReason: Equatable, Sendable {
+    /// The computer's closed set of `availability.voice.reasons`.
+    case voiceOff, callsFromDevicesOff, keyMissing, dispatcherOff, notAllowed
+    /// A reason this app doesn't know. Hides like the others; its text is never kept.
+    case unknownReason
+    /// This phone's own judgement of the answer.
+    case notEnabled, disclosureVersion, unsupported, notPaired, httpError(Int), malformed, unreachable
+
+    init(wire: String?) {
+        self = switch wire {
+        case "voice_off": .voiceOff
+        case "calls_from_devices_off": .callsFromDevicesOff
+        case "key_missing": .keyMissing
+        case "dispatcher_off": .dispatcherOff
+        case "not_allowed": .notAllowed
+        default: .unknownReason
+        }
+    }
+
+    var logValue: String {
+        switch self {
+        case .voiceOff: "voice_off"
+        case .callsFromDevicesOff: "calls_from_devices_off"
+        case .keyMissing: "key_missing"
+        case .dispatcherOff: "dispatcher_off"
+        case .notAllowed: "not_allowed"
+        case .unknownReason: "unknown_reason"
+        case .notEnabled: "not_enabled"
+        case .disclosureVersion: "disclosure_version"
+        case .unsupported: "unsupported"
+        case .notPaired: "not_paired"
+        case .httpError(let status): "http_\(status)"
+        case .malformed: "malformed"
+        case .unreachable: "unreachable"
+        }
+    }
+}
+
+nonisolated enum CompanionVoiceProbeVerdict: Equatable, Sendable {
+    case callable
+    case hidden([CompanionVoiceHiddenReason])
+}
+
+/// The last probe answer per computer, kept for `lifetime`. An answer counts only for the pairing it was asked on.
+@MainActor @Observable final class CompanionVoiceAvailability {
+    // Empty deinit avoids the isolated-deinit runtime bug; probe tasks hold this weakly.
+    nonisolated deinit {}
+    nonisolated static let lifetime: TimeInterval = 30
+
+    private struct Answer {
+        let binding: CompanionVoicePairingBinding
+        let verdict: CompanionVoiceProbeVerdict
+        let at: TimeInterval
+    }
+    private struct Pending {
+        let id: Int
+        let binding: CompanionVoicePairingBinding
+        let task: Task<Void, Never>
+    }
+
+    private var answers: [String: Answer] = [:]
+    /// Bumped by `pairingChanged`; screens that show Call watch it and probe again.
+    private var pairingRevisions: [String: Int] = [:]
+    @ObservationIgnored private var pending: [String: Pending] = [:]
+    @ObservationIgnored private var asked: Set<String> = []
+    @ObservationIgnored private var requests = 0
+
+    private let binding: @MainActor (String) -> CompanionVoicePairingBinding?
+    private let fetch: @MainActor (CompanionVoicePairingBinding) async throws -> AnnexHTTPResponse
+    private let clock: AnnexClock
+    private let log: @MainActor (String) -> Void
+
+    /// `binding` and `fetch` are the voice broker's own: the current pairing, and one request over its transport.
+    init(binding: @escaping @MainActor (String) -> CompanionVoicePairingBinding?,
+         fetch: @escaping @MainActor (CompanionVoicePairingBinding) async throws -> AnnexHTTPResponse,
+         clock: AnnexClock = .live,
+         log: (@MainActor (String) -> Void)? = nil) {
+        self.binding = binding; self.fetch = fetch; self.clock = clock
+        self.log = log ?? { Logger(subsystem: "com.Agent-Clubhouse.Go", category: "VoiceProbe").debug("\($0, privacy: .public)") }
+    }
+
+    /// Whether Call shows for this computer's Dispatcher.
+    func showsCall(hostID: String, enabledLocally: Bool) -> Bool {
+        guard enabledLocally, let answer = answers[hostID], answer.binding == binding(hostID) else { return false }
+        return answer.verdict == .callable
+    }
+
+    func pairingRevision(hostID: String) -> Int { pairingRevisions[hostID, default: 0] }
+
+    /// A screen that offers Call opened, or the connection under it changed: ask again.
+    @discardableResult
+    func screenOpened(hostID: String, enabledLocally: Bool) -> Task<Void, Never>? {
+        refresh(hostID: hostID, enabledLocally: enabledLocally, force: true)
+    }
+
+    /// Back in the foreground: ask again for every computer a screen has asked about.
+    @discardableResult
+    func foregrounded(enabledLocally: Bool) -> [Task<Void, Never>] {
+        asked.sorted().compactMap { refresh(hostID: $0, enabledLocally: enabledLocally, force: true) }
+    }
+
+    /// Paired, re-paired or removed: forget the answer and anything in flight.
+    func pairingChanged(hostID: String) {
+        answers[hostID] = nil
+        pending[hostID] = nil
+        pairingRevisions[hostID, default: 0] += 1
+    }
+
+    /// Asks the computer unless an answer younger than `lifetime` (or a request) already covers it and `force`
+    /// is false. The request outlives the screen that asked, so leaving a chat never records a failure.
+    @discardableResult
+    func refresh(hostID: String, enabledLocally: Bool, force: Bool = false) -> Task<Void, Never>? {
+        guard enabledLocally else { return nil }
+        asked.insert(hostID)
+        guard let current = binding(hostID) else {
+            // Not registered yet, or a pairing is in progress: nothing to ask, and nothing to keep.
+            if answers[hostID] != nil { answers[hostID] = nil }
+            pending[hostID] = nil
+            return nil
+        }
+        let age = answers[hostID].flatMap { $0.binding == current ? clock.monotonicNow() - $0.at : nil }
+        if let age, age < Self.lifetime {
+            if !force { return nil }
+        } else if answers[hostID] != nil {
+            // Too old to show while asking again.
+            answers[hostID] = nil
+        }
+        if !force, let request = pending[hostID], request.binding == current { return request.task }
+        requests += 1
+        let id = requests, fetch = fetch
+        let task = Task { [weak self] in
+            let verdict: CompanionVoiceProbeVerdict
+            do {
+                verdict = CompanionVoiceWire.availability(from: try await fetch(current),
+                                                          disclosureVersion: CompanionVoiceController.disclosureVersion)
+            } catch {
+                verdict = .hidden([CompanionVoiceWire.failure(from: error) == .notPaired ? .notPaired : .unreachable])
+            }
+            self?.record(verdict, hostID: hostID, binding: current, request: id)
+        }
+        pending[hostID] = Pending(id: id, binding: current, task: task)
+        return task
+    }
+
+    private func record(_ verdict: CompanionVoiceProbeVerdict, hostID: String, binding asked: CompanionVoicePairingBinding, request: Int) {
+        // Only the newest request counts, and only while its pairing is still current.
+        guard pending[hostID]?.id == request else { return }
+        pending[hostID] = nil
+        guard binding(hostID) == asked else { return }
+        answers[hostID] = Answer(binding: asked, verdict: verdict, at: clock.monotonicNow())
+        if case .hidden(let reasons) = verdict {
+            log("Call hidden: \(reasons.map(\.logValue).joined(separator: ","))")
+        }
+    }
+}

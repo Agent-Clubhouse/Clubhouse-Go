@@ -148,12 +148,14 @@ nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
     case reoffer(sessionID: String)
     /// `DELETE /api/v1/mobile/voice/session/{id}`
     case hangUp(sessionID: String)
+    /// `GET /api/v1/mobile/voice/catalog`: whether this computer can take a call now (#1061).
+    case catalog
 
     public static let maximumBodyBytes = 64 * 1024
     public static let maximumResponseBytes = 128 * 1024
 
     var method: String {
-        switch self { case .start: "POST"; case .reoffer: "PUT"; case .hangUp: "DELETE" }
+        switch self { case .start: "POST"; case .reoffer: "PUT"; case .hangUp: "DELETE"; case .catalog: "GET" }
     }
     var path: [String]? {
         let base = ["api", "v1", "mobile", "voice", "session"]
@@ -161,6 +163,7 @@ nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
         case .start: return base
         case .reoffer(let id): return Self.validSessionID(id) ? base + [id, "offer"] : nil
         case .hangUp(let id): return Self.validSessionID(id) ? base + [id] : nil
+        case .catalog: return ["api", "v1", "mobile", "voice", "catalog"]
         }
     }
     static func validSessionID(_ id: String) -> Bool {
