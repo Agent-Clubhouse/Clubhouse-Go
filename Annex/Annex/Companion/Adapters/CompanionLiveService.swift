@@ -13,6 +13,9 @@ import ClubhouseTransport
     private var voicePairings: [String: AnnexTransportRegistry.Registration] = [:]
     /// Hosts with a pairing in progress (see `beginPairing`): no transport is installed for them until it settles.
     private var pairingHolds: [String: Int] = [:]
+    /// Per host, bumped when a pairing starts and when it ends. A registration read from the registry before a
+    /// pairing (see `pairingSnapshot`) is stale once its host's generation moves and is refused without teardown.
+    private var pairingGenerations: [String: Int] = [:]
     /// The lease of each installed transport. Retiring it refuses every later call through that transport,
     /// including from holders outside `transports` (icon fetcher, archive readers, terminals, suspended work).
     private var transportLeases: [String: CompanionLeasedTransport] = [:]
@@ -208,6 +211,7 @@ import ClubhouseTransport
     /// the host (other than by the pairing itself) until `finishPairing`.
     func beginPairing(hostID: String) {
         pairingHolds[hostID, default: 0] += 1
+        pairingGenerations[hostID, default: 0] += 1
         retireInstalledTransport(hostID: hostID)
     }
     func isPairing(hostID: String) -> Bool { pairingHolds[hostID] != nil }
@@ -217,10 +221,20 @@ import ClubhouseTransport
     @discardableResult
     func finishPairing(hostID: String, committed: AnnexTransportRegistry.Registration?) -> Bool {
         if let count = pairingHolds[hostID] { pairingHolds[hostID] = count > 1 ? count - 1 : nil }
+        pairingGenerations[hostID, default: 0] += 1
         if let committed, registeredTransportIDs[hostID] == committed.transportID,
            voicePairings[hostID]?.pairingIncarnation == committed.pairingIncarnation { return false }
         retireInstalledTransport(hostID: hostID)
         return true
+    }
+    /// What callers that register registrations read from the registry capture BEFORE that read: a pairing of a
+    /// host that starts or ends after it makes such a registration stale, however long the caller suspends.
+    struct PairingSnapshot: Sendable, Equatable { fileprivate let generations: [String: Int] }
+    func pairingSnapshot() -> PairingSnapshot { .init(generations: pairingGenerations) }
+    /// True when a registration read after `snapshot` may still be installed: no pairing of its host started or
+    /// ended since, and none is in progress.
+    func isCurrent(_ snapshot: PairingSnapshot, hostID: String) -> Bool {
+        pairingHolds[hostID] == nil && snapshot.generations[hostID, default: 0] == pairingGenerations[hostID, default: 0]
     }
     var registeredHostIDs: Set<String> { Set(transports.keys) }
     func hasRegistration(_ registration: AnnexTransportRegistry.Registration) -> Bool {
@@ -245,9 +259,12 @@ import ClubhouseTransport
 
     /// The optional barrier is scoped to this call (never retained) so tests can hold initial
     /// registration before icon work without blocking an actor thread or changing platform coverage.
-    func register(_ registration: AnnexTransportRegistry.Registration, duringPairing: Bool = false,
-                  beforeIconWork: (@Sendable () async -> Void)? = nil) async {
+    func register(_ registration: AnnexTransportRegistry.Registration, observedBefore snapshot: PairingSnapshot? = nil,
+                  duringPairing: Bool = false, beforeIconWork: (@Sendable () async -> Void)? = nil) async {
         let id = registration.host.hostID
+        // A registration read from the registry before a pairing of its host started or ended may be the one that
+        // pairing replaced: refuse it, touching nothing, so it can never displace the pairing's registration.
+        if let snapshot, !isCurrent(snapshot, hostID: id) { return }
         // Synchronously, before any suspension and even for cancelled work: a new pairing incarnation retires
         // voice's binding to the old one and ends that host's call, so nothing for the old session can go out
         // over the new pairing. The registry has already committed it; only installing it may be abandoned.

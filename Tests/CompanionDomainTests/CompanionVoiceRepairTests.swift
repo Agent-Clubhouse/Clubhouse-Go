@@ -382,6 +382,14 @@ private actor RouteRecordingIO: AnnexIO {
         }
     }
     func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket { throw URLError(.cannotConnectToHost) }
+    /// After `before`, the old route may only see the old transport's own reconnect probes with the OLD bearer
+    /// (its socket fails here, so it retries until the registry's commit disconnects it). No chat, command, voice,
+    /// or any request with another bearer.
+    static func onlyOwnReconnects(_ sent: [Sent], after before: [Sent]) -> Bool {
+        sent.starts(with: before) && sent.dropFirst(before.count).allSatisfy {
+            $0.method == "GET" && $0.path == "/api/v1/identity" && $0.authorization == "Bearer old-bearer"
+        }
+    }
 }
 
 private actor RegistrationGate {
@@ -428,7 +436,12 @@ enum CommitCancel: String, CaseIterable, Sendable {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("build/harness-icons/\(UUID().uuidString)")
         let service = CompanionLiveService(iconStore: CompanionIconStore(directory: root))
-        defer { service.remove(hostID: oldHost.hostID); service.remove(hostID: RepairHarness.otherHostID) }
+        defer {
+            service.remove(hostID: oldHost.hostID); service.remove(hostID: RepairHarness.otherHostID)
+            // Stop every real transport's reconnect loop (their fixture sockets always fail), including the replaced
+            // old one the registry no longer lists, so nothing keeps running into later suites.
+            Task { await registry.disconnectAll(); await old.transport.disconnect(); await other.transport.disconnect() }
+        }
         let broker = CompanionLiveVoiceBroker(binding: { [weak service] in service?.voiceBinding(hostID: $0) }) { [weak service] binding, route, body in
             guard let service else { throw AnnexTransportError.disconnected }
             return try await service.voice(binding: binding, route: route, body: body)
@@ -463,6 +476,10 @@ enum CommitCancel: String, CaseIterable, Sendable {
 
         // pair(): begin, the registry commits the NEW pairing, then cancellation before install.
         service.beginPairing(hostID: oldHost.hostID)
+        // As the registry's commit does: the replaced transport is disconnected (its own reconnect loop stops). The
+        // commit saves first and disconnects after; that narrow on-wire window is the documented desktop residual,
+        // so the fixture disconnects first to test only the phone's routes.
+        await old.transport.disconnect()
         await credentials.save(try AnnexCredential(bearerToken: "new-bearer"), for: oldHost.hostID)
         let committed = try await registry.restore(host: newHost, alias: "Studio Mac", clientIdentity: identities[1])
         #expect(!committed.continuesPairing(of: old))
@@ -495,7 +512,7 @@ enum CommitCancel: String, CaseIterable, Sendable {
 
         let oldSent = await oldIO.sent
         #expect(!oldSent.contains { $0.authorization == "Bearer new-bearer" }, "The new bearer never reaches the old endpoint/pin: \(oldSent)")
-        #expect(oldSent == before, "Nothing at all on the old route after the pairing started")
+        #expect(RouteRecordingIO.onlyOwnReconnects(oldSent, after: before), "Nothing on the old route after the pairing started but the old transport's own old-bearer reconnect probes: \(oldSent)")
         #expect(await newIO.sent.isEmpty, "Nothing for the old session over the new pairing")
         #expect(box.finalized == 1)
         #expect(box.peers.count == 1 && !audio.active && !pathMonitor.running, "Capture never reopens")
@@ -520,9 +537,128 @@ enum CommitCancel: String, CaseIterable, Sendable {
         #expect(newSent.allSatisfy { $0.authorization == "Bearer new-bearer" })
         #expect(newSent.contains { $0.method == "POST" && $0.path == "/api/v1/mobile/voice/session" })
         #expect(newSent.contains { $0.path == "/api/v1/mobile/agents/agent/chat" })
-        #expect(await oldIO.sent == before)
+        #expect(RouteRecordingIO.onlyOwnReconnects(await oldIO.sent, after: before))
         #expect(box.finalized == 1)
         controller.end()
         #expect(box.finalized == 2)
+    }
+}
+
+// MARK: - A registration read before a completed re-pair (restore / sync loops)
+
+enum StaleSnapshot: String, CaseIterable, Sendable {
+    /// Restore loop: the launch snapshot is read, then the person re-pairs while the loop is still on another host.
+    case readBeforePairing
+    /// Sync pass: the registry is read while the pairing is in progress but before it commits.
+    case readDuringPairing
+}
+
+@Suite @MainActor struct CompanionVoiceRepairStaleSnapshotTests {
+    /// The re-pair commits AND installs the new pairing; then a loop registers the OLD registration it read earlier.
+    /// The service refuses it without touching anything: the new pairing stays installed, its call continues, and
+    /// no request (identity, chat, voice) ever carries the new bearer over the old endpoint/pin/identity. An
+    /// unrelated host registered from the same snapshot is unaffected.
+    @Test(arguments: StaleSnapshot.allCases)
+    func staleRegistrationAfterCompletedRepairIsRefusedWithoutTeardown(read: StaleSnapshot) async throws {
+        let identities = try await repairIdentities.get()
+        let oldHost = try RepairHarness.host("127.0.0.1", pin: CompanionVoiceRepairCommitCancelTests.oldPin)
+        let newHost = try RepairHarness.host("100.81.200.13", pin: CompanionVoiceRepairCommitCancelTests.newPin)
+        let oldIO = RouteRecordingIO(), newIO = RouteRecordingIO(), otherIO = RouteRecordingIO()
+        let credentials = MemoryAnnexCredentialStore()
+        await credentials.save(try AnnexCredential(bearerToken: "old-bearer"), for: oldHost.hostID)
+        await credentials.save(try AnnexCredential(bearerToken: "other-bearer"), for: RepairHarness.otherHostID)
+        let otherID = RepairHarness.otherHostID, oldPin = CompanionVoiceRepairCommitCancelTests.oldPin
+        let registry = AnnexTransportRegistry(credentials: credentials, pairings: nil, pairingIO: { host, _ in
+            host.hostID == otherID ? otherIO : host.certificatePin.sha256 == oldPin ? oldIO : newIO
+        })
+        let old = try await registry.restore(host: oldHost, alias: "Studio Mac", clientIdentity: identities[0])
+        let other = try await registry.restore(host: RepairHarness.host("10.0.0.9", hostID: RepairHarness.otherHostID, pin: String(repeating: "0c", count: 32)),
+                                               alias: "Other Mac", clientIdentity: identities[1])
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("build/harness-icons/\(UUID().uuidString)")
+        let service = CompanionLiveService(iconStore: CompanionIconStore(directory: root))
+        defer {
+            service.remove(hostID: oldHost.hostID); service.remove(hostID: RepairHarness.otherHostID)
+            // Stop every real transport's reconnect loop (their fixture sockets always fail), including the replaced
+            // old one the registry no longer lists, so nothing keeps running into later suites.
+            Task { await registry.disconnectAll(); await old.transport.disconnect(); await other.transport.disconnect() }
+        }
+        let broker = CompanionLiveVoiceBroker(binding: { [weak service] in service?.voiceBinding(hostID: $0) }) { [weak service] binding, route, body in
+            guard let service else { throw AnnexTransportError.disconnected }
+            return try await service.voice(binding: binding, route: route, body: body)
+        }
+        final class Box { var finalized = 0 }
+        let box = Box()
+        let controller = CompanionVoiceController(broker: broker, makePeer: { CompanionMockVoicePeer() },
+            audio: CompanionMockVoiceAudio(), pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion))
+        controller.onFinalized = { _ in box.finalized += 1 }
+        service.onVoicePairingReplaced = { [weak controller] in controller?.pairingReplaced($0) }
+        await service.register(old)
+        await service.register(other)
+        let target = CompanionTarget(hostID: oldHost.hostID, projectID: "project", agentID: "agent")
+        let otherTarget = CompanionTarget(hostID: RepairHarness.otherHostID, projectID: "project", agentID: "agent")
+        _ = try? await service.history(for: target)
+
+        // The loop captures its snapshot and reads the registry (R0), at the case's moment.
+        var snapshot = service.pairingSnapshot()
+        var staleRead = try #require(await registry.all().first { $0.host.hostID == oldHost.hostID })
+        service.beginPairing(hostID: oldHost.hostID)
+        if read == .readDuringPairing {
+            snapshot = service.pairingSnapshot()
+            staleRead = try #require(await registry.all().first { $0.host.hostID == oldHost.hostID })
+        }
+        #expect(staleRead.transportID == old.transportID)
+        let before = await oldIO.sent
+        #expect(before.allSatisfy { $0.authorization == "Bearer old-bearer" })
+
+        // The re-pair commits the NEW pairing and installs it; the pairing ends normally.
+        // As the registry's commit does: the replaced transport is disconnected (its own reconnect loop stops). The
+        // commit saves first and disconnects after; that narrow on-wire window is the documented desktop residual,
+        // so the fixture disconnects first to test only the phone's routes.
+        await old.transport.disconnect()
+        await credentials.save(try AnnexCredential(bearerToken: "new-bearer"), for: oldHost.hostID)
+        let committed = try await registry.restore(host: newHost, alias: "Studio Mac", clientIdentity: identities[1])
+        await service.register(committed, duringPairing: true)
+        #expect(!service.finishPairing(hostID: oldHost.hostID, committed: committed))
+        #expect(service.hasRegistration(committed))
+        // A call on the new pairing.
+        await controller.start(hostID: oldHost.hostID, hostName: "Studio Mac", targetName: "Navi")
+        #expect(controller.phase == .live)
+        let binding = try #require(service.voiceBinding(hostID: oldHost.hostID))
+
+        // The loop resumes and registers what it read: refused, nothing torn down.
+        #expect(!service.isCurrent(snapshot, hostID: oldHost.hostID))
+        #expect(service.isCurrent(snapshot, hostID: RepairHarness.otherHostID), "Generations are per host")
+        await service.register(staleRead, observedBefore: snapshot)
+        await service.register(other, observedBefore: snapshot)
+        for _ in 0..<40 { await Task.yield() }
+        #expect(service.hasRegistration(committed), "The completed pairing stays installed")
+        #expect(!service.hasRegistration(old))
+        #expect(service.voiceBinding(hostID: oldHost.hostID) == binding, "The new pairing's call binding is untouched")
+        #expect(controller.phase == .live)
+        #expect(box.finalized == 0)
+
+        // Non-voice and voice routes after the stale register go over the new pairing only.
+        _ = try? await service.history(for: target)
+        controller.end()
+        #expect(box.finalized == 1)
+        let oldSent = await oldIO.sent
+        #expect(!oldSent.contains { $0.authorization == "Bearer new-bearer" }, "The new bearer never reaches the old endpoint/pin: \(oldSent)")
+        #expect(RouteRecordingIO.onlyOwnReconnects(oldSent, after: before), "Nothing on the old route after the pairing started but the old transport's own old-bearer reconnect probes: \(oldSent)")
+        let newSent = await newIO.sent
+        #expect(newSent.allSatisfy { $0.authorization == "Bearer new-bearer" })
+        #expect(newSent.contains { $0.path == "/api/v1/mobile/agents/agent/chat" })
+        #expect(newSent.contains { $0.method == "POST" && $0.path == "/api/v1/mobile/voice/session" })
+
+        // Unrelated host intact; a fresh loop pass (new snapshot, current registry) is a no-op for H.
+        #expect(service.hasRegistration(other))
+        _ = try? await service.history(for: otherTarget)
+        #expect(await otherIO.sent.allSatisfy { $0.authorization == "Bearer other-bearer" })
+        let fresh = service.pairingSnapshot()
+        let current = try #require(await registry.all().first { $0.host.hostID == oldHost.hostID })
+        #expect(current.transportID == committed.transportID && service.hasRegistration(current))
+        await service.register(current, observedBefore: fresh)
+        #expect(service.hasRegistration(committed))
     }
 }
