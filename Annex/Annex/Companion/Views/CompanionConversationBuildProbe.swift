@@ -6,6 +6,8 @@
     enum ChromeKind: Equatable { case composer, header }
     static var recordChrome: ((ChromeKind, CompanionTarget) -> Void)?
     static var recordMessage: ((String) -> Void)?
+    /// A worker render receipt published to the transcript (#959): snapshot keys only, never source text.
+    static var recordRenderReceipt: ((CompanionTarget, [String: CompanionDeferredMarkdown.Input.Key]) -> Void)?
 }
 
 /// Opt-in, read-only evidence of the exact values passed to actual transcript row constructors.
