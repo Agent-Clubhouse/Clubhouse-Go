@@ -322,9 +322,11 @@ import ClubhouseTransport
             return controller.children.lazy.compactMap { preparedController($0) }.first
         }
         XCTAssertNil(preparedController(root))
+        XCTAssertTrue(window.isKeyWindow, "The mounted fixture must be eligible for idle preparation")
         root.rootView = content.environment(\.scenePhase, .active)
         for _ in 0..<50 where preparedController(root) == nil { try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertNotNil(preparedController(root))
+        XCTAssertTrue(window.isKeyWindow, "The fixture must stay eligible through preparation")
         // Re-read the currently installed tab, since SwiftUI may replace native tab objects.
         XCTAssertEqual(try XCTUnwrap(dispatcherTab()).badgeValue, "1", "Hidden preparation cannot acknowledge an unread reply")
         if showsSidebar { XCTAssertFalse(tabs.sidebar.isHidden) }
