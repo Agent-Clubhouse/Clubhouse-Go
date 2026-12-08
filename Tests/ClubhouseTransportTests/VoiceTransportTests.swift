@@ -15,7 +15,7 @@ private actor VoiceIO: AnnexIO {
     func all() -> [URLRequest] { requests }
 }
 
-private func transport(_ io: VoiceIO, token: Bool = true) async throws -> AnnexTransport {
+private func makeTransport(_ io: VoiceIO, token: Bool = true) async throws -> AnnexTransport {
     let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 4321), verifiedHostID: "01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef",
                                    verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "ab", count: 32)))
     let credentials = MemoryAnnexCredentialStore()
@@ -28,7 +28,7 @@ private func transport(_ io: VoiceIO, token: Bool = true) async throws -> AnnexT
     let io = VoiceIO([AnnexHTTPResponse(status: 200, data: Data(#"{"sessionId":"s1","answerSdp":"a"}"#.utf8)),
                       AnnexHTTPResponse(status: 409, data: Data(#"{"error":"renegotiate_unsupported"}"#.utf8)),
                       AnnexHTTPResponse(status: 204, data: Data())])
-    let transport = try await transport(io)
+    let transport = try await makeTransport(io)
     let body = Data(#"{"offerSdp":"o"}"#.utf8)
     #expect(try await transport.voice(.start, body: body).status == 200)
     let refused = try await transport.voice(.reoffer(sessionID: "s1"), body: body)
@@ -48,12 +48,12 @@ private func transport(_ io: VoiceIO, token: Bool = true) async throws -> AnnexT
 
 @Test func voiceRefusesBadSessionIDsOversizedBodiesAndMissingCredentials() async throws {
     let io = VoiceIO([])
-    let transport = try await transport(io)
+    let transport = try await makeTransport(io)
     await #expect(throws: AnnexTransportError.invalidEndpoint) { try await transport.voice(.hangUp(sessionID: "../pairing"), body: nil) }
     await #expect(throws: AnnexTransportError.commandTooLarge) {
         try await transport.voice(.start, body: Data(count: AnnexVoiceRoute.maximumBodyBytes + 1))
     }
     #expect(await io.all().isEmpty)
-    let unpaired = try await transport(VoiceIO([]), token: false)
+    let unpaired = try await makeTransport(VoiceIO([]), token: false)
     await #expect(throws: AnnexTransportError.credentialMissing) { try await unpaired.voice(.start, body: nil) }
 }
