@@ -636,13 +636,15 @@ extension CompanionNetworkTests {
         voice.handle(.transcript(speaker: .voice, text: "Kept", itemID: nil, isFinal: true, sessionID: "mock-session-1"), hostID: memberA.fingerprint)
 
         // Same pairing, new route (network move): the call stays live.
-        let before = try XCTUnwrap(await registry.all().first { $0.host.hostID == memberA.fingerprint })
+        let registeredBefore = await registry.all()
+        let before = try XCTUnwrap(registeredBefore.first { $0.host.hostID == memberA.fingerprint })
         let moved = await runtime.switchToAnsweringRoutes(resolveRoute: { registration in
             guard registration.host.hostID == memberA.fingerprint else { return registration }
             return (try? await registry.relocate(hostID: registration.host.hostID, to: AnnexEndpoint(host: "localhost", port: 7432, route: .localNetwork))) ?? registration
         })
         XCTAssertEqual(moved, [memberA.fingerprint])
-        let after = try XCTUnwrap(await registry.all().first { $0.host.hostID == memberA.fingerprint })
+        let registeredAfter = await registry.all()
+        let after = try XCTUnwrap(registeredAfter.first { $0.host.hostID == memberA.fingerprint })
         XCTAssertNotEqual(after.transportID, before.transportID)
         XCTAssertTrue(after.continuesPairing(of: before))
         XCTAssertTrue(runtime.service.hasRegistration(after))
