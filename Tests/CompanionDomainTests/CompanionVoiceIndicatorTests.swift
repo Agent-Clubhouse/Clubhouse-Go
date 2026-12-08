@@ -468,3 +468,119 @@ private func run(_ engine: inout CompanionVoiceIndicatorEngine, _ i: CompanionVo
     }
 }
 #endif
+
+#if canImport(CoreGraphics)
+@Suite("Voice harmonic regressions") struct CompanionVoiceHarmonicRegressionTests {
+    @Test(arguments: [0.0, 600.0])
+    func harmonicGeometryDoesNotJumpAcrossStateThresholds(_ elapsed: Double) {
+        var i = input(.listen, level: 0.6)
+        var e = CompanionVoiceIndicatorEngine(initial: i)
+        run(&e, i, seconds: elapsed)
+        for state in [CompanionVoiceIndicatorState.speak, .listen, .think, .listen] {
+            i.state = state
+            for _ in 0..<120 {
+                let before = CompanionVoiceIndicatorRenderer.harmonicTrace(size: 320, engine: e, input: i)
+                let phase = e.harmonicPhase
+                e.step(i, realDt: 1.0 / 120, visualDt: 1.0 / 120)
+                let after = CompanionVoiceIndicatorRenderer.harmonicTrace(size: 320, engine: e, input: i)
+                let delta = (e.harmonicPhase - phase + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
+                #expect(delta >= 4.2 / 120 - 1e-9 && delta <= 6.4 / 120 + 1e-9)
+                #expect(zip(before, after).map { abs($0.y - $1.y) }.max()! < 1.5)
+            }
+        }
+    }
+
+    @Test(arguments: [220.0, 320.0])
+    func entireMutedListenTraceIsFlatAndSpeakUnaffected(_ size: Double) {
+        var i = input(.listen, level: 1, muted: true)
+        var e = CompanionVoiceIndicatorEngine(initial: i)
+        run(&e, i, seconds: 2)
+        let points = CompanionVoiceIndicatorRenderer.harmonicTrace(size: size, engine: e, input: i)
+        #expect(Set(points.map(\.y)).count == 1)
+        #expect(e.bars.allSatisfy { abs($0 - C.aliveFloor) < 1e-9 })
+        i.state = .speak
+        run(&e, i, seconds: 2)
+        let muted = CompanionVoiceIndicatorRenderer.harmonicTrace(size: size, engine: e, input: i)
+        i.muted = false
+        let unmuted = CompanionVoiceIndicatorRenderer.harmonicTrace(size: size, engine: e, input: i)
+        #expect(muted == unmuted)
+        #expect(Set(muted.map(\.y)).count > 1)
+    }
+}
+#endif
+
+#if canImport(SwiftUI)
+@Suite("Voice indicator lifetime regressions") @MainActor struct CompanionVoiceIndicatorLifetimeRegressionTests {
+    @Test func mountedOffscreenAndBackgroundStopFramesAndPollsWithoutCatchup() async {
+        let model = CompanionVoiceIndicatorModel(input: input(.listen))
+        model.setActivity(mounted: true, inViewport: true, sceneActive: true)
+        #expect(model.advanceFrame(now: 0))
+        #expect(model.advanceFrame(now: 0.1))
+        let clock = model.clock.realClock, phase = model.engine.harmonicPhase
+        var polls = 0
+        #expect(await model.pollLevel { polls += 1; return 0.5 } == 0.5)
+        for (viewport, active) in [(false, true), (true, false)] {
+            model.setActivity(mounted: true, inViewport: viewport, sceneActive: active)
+            for now in [1.0, 2, 600] { #expect(!model.advanceFrame(now: now)) }
+            #expect(await model.pollLevel { polls += 1; return 1 } == nil)
+            #expect(model.clock.realClock == clock && model.engine.harmonicPhase == phase)
+        }
+        #expect(polls == 1)
+        model.setActivity(mounted: true, inViewport: true, sceneActive: true)
+        #expect(model.advanceFrame(now: 1000))
+        #expect(model.clock.realClock == clock)
+        #expect(model.advanceFrame(now: 1000.1))
+        #expect(abs(model.clock.realClock - clock - 0.1) < 1e-9)
+    }
+
+    @MainActor private final class HeldSample {
+        var pending: CheckedContinuation<[UInt8]?, Never>?
+        func load() async -> [UInt8]? { await withCheckedContinuation { pending = $0 } }
+        func release() { pending?.resume(returning: [UInt8](repeating: 255, count: 48 * 48 * 4)); pending = nil }
+    }
+
+    @Test func delayedOldPaletteCannotReplaceNewOrRepopulateAfterUnmount() async throws {
+        let model = CompanionVoiceIndicatorModel(input: input(.listen))
+        model.setActivity(mounted: true, inViewport: true, sceneActive: true)
+        model.input.picture = .init(cacheKey: "old")
+        let old = try #require(model.beginPaletteRead(pictureKey: "old"))
+        let held = HeldSample()
+        let task = Task { model.completePaletteRead(old, sample: await held.load()) }
+        while held.pending == nil { await Task.yield() }
+        model.input.picture = .init(cacheKey: "new")
+        let new = try #require(model.beginPaletteRead(pictureKey: "new"))
+        model.completePaletteRead(new, sample: nil)
+        let key = model.paletteKey
+        #expect(key == CompanionVoiceIndicatorPalette.cacheKey(pictureKey: "new", fallbackColor: model.input.fallbackColor, highContrast: false))
+        held.release(); await task.value
+        #expect(model.paletteKey == key)
+        let late = try #require(model.beginPaletteRead(pictureKey: "new"))
+        let afterUnmount = Task { model.completePaletteRead(late, sample: await held.load()) }
+        while held.pending == nil { await Task.yield() }
+        model.setActivity(mounted: false, inViewport: false, sceneActive: true)
+        held.release(); await afterUnmount.value
+        #expect(model.paletteKey == nil)
+        #expect(model.beginPaletteRead(pictureKey: "new") == nil)
+    }
+}
+#endif
+
+@Suite("Voice badge cache regression") struct CompanionVoiceBadgeCacheRegressionTests {
+    private actor Requests {
+        var count = 0
+        func fetch() -> CompanionIconStore.Response { count += 1; return .init(status: 404, contentType: "", data: Data()) }
+    }
+    @Test func badgeCacheMissNeverCallsRegisteredFetcher() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "voice-badge-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CompanionIconStore(directory: directory)
+        let requests = Requests()
+        await store.setFetcher(for: "desktop") { _, _ in await requests.fetch() }
+        let icon = CompanionIconReference(host: "desktop", kind: .agent, id: "dispatcher", version: "v1")
+        #expect(await CompanionVoiceIndicatorBadgeImage.load(icon: icon, points: 48, store: store) == nil)
+        #expect(await requests.count == 0)
+        // Positive control: the registered fetcher is usable, so zero isn't an inert stub.
+        _ = await store.image(for: icon, points: 48)
+        #expect(await requests.count == 1)
+    }
+}

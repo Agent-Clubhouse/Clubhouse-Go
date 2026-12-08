@@ -141,6 +141,7 @@ nonisolated struct CompanionVoiceIndicatorEngine: Equatable, Sendable {
     private(set) var yawPhase = 0.65
     private(set) var orbitPhase = 42.0
     private(set) var fluidPhase = 42.0
+    private(set) var harmonicPhase = 0.0
     private(set) var thinkPhase = 0.0
     private(set) var pulsePhase = 0.0
     private(set) var visualTime = 42.0
@@ -198,6 +199,7 @@ nonisolated struct CompanionVoiceIndicatorEngine: Equatable, Sendable {
         fluidPhase += visualDt * fluidRate
         thinkPhase = (thinkPhase + visualDt * 1.25).truncatingRemainder(dividingBy: Self.tau)
         pulsePhase = (pulsePhase + visualDt * 0.65 * Self.tau).truncatingRemainder(dividingBy: Self.tau)
+        harmonicPhase = (harmonicPhase + visualDt * (6.4 - 2.2 * wT)).truncatingRemainder(dividingBy: Self.tau)
         visualTime += visualDt
 
         // Waveform (alive floor; flat muted baseline in listen overrides the carrier).

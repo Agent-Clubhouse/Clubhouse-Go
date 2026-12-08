@@ -67,6 +67,23 @@ nonisolated enum CompanionVoiceIndicatorRenderer {
         var mutedGlyphRadius: Double { max(7, (7.5 * scale * 1.6).rounded()) }
     }
 
+    /// Production harmonic geometry, also used to assert continuity and the full muted baseline.
+    static func harmonicTrace(size: Double, engine e: CompanionVoiceIndicatorEngine, input: CompanionVoiceIndicatorInput) -> [CGPoint] {
+        let l = Layout(size: size)
+        guard l.showsHarmonicTrace else { return [] }
+        let barW = max(3, (6.5 * max(l.scale, 0.6)).rounded())
+        let gap = max(3, (6.5 * max(l.scale, 0.6)).rounded())
+        let span = Double(l.barCount) * barW + Double(l.barCount - 1) * gap + 24 * l.scale
+        let cy = l.half + max(18, (26 * l.scale).rounded())
+        let mutedListen = input.muted && input.state == .listen
+        let amp = mutedListen ? 0 : (4 + e.envFast * 18 + e.weights.think * 8) * max(l.scale, 0.55)
+        return (0...36).map { k in
+            let u = Double(k) / 36
+            return CGPoint(x: l.half - span / 2 + u * span,
+                           y: cy + sin(u * .pi * 3 - e.harmonicPhase) * amp * sin(u * .pi))
+        }
+    }
+
     static let mutedRed = CompanionVoiceRGB(hex: "#ff7b89")!
 
     static func draw(in ctx: CGContext, size: Double, engine e: CompanionVoiceIndicatorEngine, input: CompanionVoiceIndicatorInput,
@@ -260,21 +277,17 @@ nonisolated enum CompanionVoiceIndicatorRenderer {
             ctx.setStrokeColor(cg(pal.secondary))
             ctx.setAlpha(voiceClamp(0.24 + wS * 0.24 + wT * 0.28 + wL * 0.16, 0.15, 0.55) * (1 - 0.5 * e.mutedWeight * wL))
             ctx.setLineWidth(max(1.2, 1.5 * scale))
-            let span = totalW + 24 * scale, x0 = cx - span / 2
-            let amp = (4 + (mutedShown && wL > 0.5 ? 0 : e.envFast) * 18 + wT * 8) * max(scale, 0.55)
             let path = CGMutablePath()
-            for k in 0...36 {
-                let u = Double(k) / 36
-                let y = waveCy + sin(u * .pi * 3 - e.visualTime * (wT > 0.4 ? 4.2 : 6.4)) * amp * sin(u * .pi)
-                let pt = CGPoint(x: x0 + u * span, y: y)
+            for (k, pt) in harmonicTrace(size: L.size, engine: e, input: input).enumerated() {
                 if k == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
             }
             ctx.addPath(path); ctx.strokePath()
         }
-        let flat = wI > 0.65 || (mutedShown && wL > 0.5)
+        let mutedListen = input.muted && input.state == .listen
+        let flat = wI > 0.65 || mutedListen
         for j in 0..<count {
             let idx = startIndex + j
-            let h = max(barW, e.bars[idx] * maxH)
+            let h = max(barW, (mutedListen ? CompanionVoiceIndicatorEngine.mutedBaseline : e.bars[idx]) * maxH)
             let rect = CGRect(x: startX + Double(j) * (barW + gap), y: waveCy - h / 2, width: barW, height: h)
             let path = CGPath(roundedRect: rect, cornerWidth: barW / 2, cornerHeight: barW / 2, transform: nil)
             ctx.setAlpha((wI > 0.65 ? 0.72 : 0.96) * (1 - 0.35 * e.mutedWeight * wL))
@@ -288,7 +301,7 @@ nonisolated enum CompanionVoiceIndicatorRenderer {
             if input.highContrast {
                 ctx.setStrokeColor(cg(pal.flare)); ctx.setLineWidth(max(1, 1.2 * scale)); ctx.addPath(path); ctx.strokePath()
             }
-            if !compact, wS > 0.25 || (wL > 0.25 && !mutedShown), e.peaks[idx] > e.bars[idx] + 0.045 {
+            if !compact, !mutedListen, wS > 0.25 || (wL > 0.25 && !mutedShown), e.peaks[idx] > e.bars[idx] + 0.045 {
                 let py = waveCy - e.peaks[idx] * maxH / 2 - 4 * scale
                 ctx.setAlpha(0.85); ctx.setFillColor(cg(pal.flare))
                 ctx.addPath(CGPath(roundedRect: CGRect(x: rect.minX, y: py, width: barW, height: max(2, 2.2 * scale)),

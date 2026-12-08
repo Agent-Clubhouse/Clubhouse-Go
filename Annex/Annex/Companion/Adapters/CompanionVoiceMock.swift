@@ -65,9 +65,11 @@ import ClubhouseTransport
     }
     func setMicrophoneEnabled(_ enabled: Bool) { microphoneEnabled = enabled }
     /// A gentle synthetic level so the simulator's ring moves; tests can pin it.
+    private(set) var levelReads = 0
     var level: Double? = nil
     func remoteAudioLevel() async -> Double {
-        level ?? (0.35 + 0.3 * sin(Date().timeIntervalSinceReferenceDate * 6))
+        levelReads += 1
+        return level ?? (0.35 + 0.3 * sin(Date().timeIntervalSinceReferenceDate * 6))
     }
     func close() { closed = true; microphoneEnabled = false }
     func drop() { onStateChange?(.disconnected) }

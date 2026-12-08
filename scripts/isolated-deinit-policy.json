@@ -1531,6 +1531,35 @@
         },
         "storageMacros": []
       }
+    },
+    "CompanionVoiceIndicatorModel": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Domain/CompanionVoiceIndicatorModel.swift",
+      "reason": "Explicit nonisolated deinit avoids the older runtime bug. Model owns only Sendable value inputs, clocks, engine, particle field, adapter, generation and activity flags, String key and UI-free LRU of immutable CGImage sprites. Its palette closures synchronously capture only colour/contrast/sample values. It owns no task or observer; delayed completion tasks are external and carry a generation/key witness. Unmount retires that witness and explicitly releases all sprites on MainActor. Model moved from Views to Domain to exercise production geometry/admission/publication in SwiftPM. No UIKit graph or off-main teardown effect is introduced.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionVoiceIndicatorModel.PaletteRead": {
+            "generation": "Int",
+            "identity": "String",
+            "key": "String ?"
+          }
+        },
+        "properties": {
+          "adapter": "CompanionVoiceIndicatorAdapter",
+          "clock": "CompanionVoiceIndicatorClock",
+          "current": "CompanionVoiceIndicatorSprites ?",
+          "engine": "CompanionVoiceIndicatorEngine",
+          "field": "CompanionVoiceParticleField",
+          "input": "CompanionVoiceIndicatorInput",
+          "mounted": "Bool",
+          "paletteGeneration": "Int",
+          "paletteKey": "String ?",
+          "running": "Bool",
+          "sprites": "CompanionVoiceLRU < String , CompanionVoiceIndicatorSprites >"
+        },
+        "storageMacros": []
+      }
     }
   },
   "captureSites": {
