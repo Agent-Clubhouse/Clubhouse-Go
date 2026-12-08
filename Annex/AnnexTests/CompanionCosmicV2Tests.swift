@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import ClubhouseGo
 
-/// Essential parity, render, performance, and visual capture tests for Cosmic V2 (#1044).
+/// Essential parity, lifecycle pause, render, performance, and visual capture tests for Cosmic V2 (#1044).
 /// Golden fixture values come directly from desktop Agent-Clubhouse/Clubhouse PR #5200 (aeaa03228).
 final class CompanionCosmicV2Tests: XCTestCase {
     private func makeInput(
@@ -134,35 +134,26 @@ final class CompanionCosmicV2Tests: XCTestCase {
         let phoneDust = CompanionCosmicV2Orbit.dust(for: phone, seed: CompanionCosmicV2Orbit.defaultSeed)
         let desktopDust = CompanionCosmicV2Orbit.dust(for: desktop, seed: CompanionCosmicV2Orbit.defaultSeed)
         XCTAssertEqual(phoneDust.count, CompanionCosmicV2Orbit.phoneMoteCount)
-        XCTAssertEqual(phoneDust.count, 1200)
+        XCTAssertEqual(phoneDust.count, 900)
         XCTAssertEqual(desktopDust.count, 2800)
 
         let phoneCrossing = phoneDust.filter(\.crossing)
         let desktopCrossing = desktopDust.filter(\.crossing)
-        XCTAssertEqual(phoneCrossing.count, 91)
+        let phoneCrossShare = Double(phoneCrossing.count) / Double(phoneDust.count)
+        XCTAssertGreaterThanOrEqual(phoneCrossShare, 0.07)
+        XCTAssertLessThanOrEqual(phoneCrossShare, 0.09)
         XCTAssertEqual(desktopCrossing.count, 213)
 
-        // Exact mote parameters (PRNG + Kepler + inclination + node)
-        let m0 = phoneDust[0]
-        XCTAssertEqual(m0.family, .halo)
-        XCTAssertEqual(m0.a, 0.7669402326585648, accuracy: 1e-12)
-        XCTAssertEqual(m0.theta0, 4.998894038493221, accuracy: 1e-12)
-        XCTAssertEqual(m0.kepler, 0.23286743823403103, accuracy: 1e-12)
-        XCTAssertEqual(m0.inc, 0.39568198547067107, accuracy: 1e-12)
-        XCTAssertEqual(m0.omega0, -1.5290104973788057, accuracy: 1e-12)
-        XCTAssertEqual(m0.tint, .secondary)
-
-        let pc5 = phoneCrossing[5]
-        XCTAssertEqual(pc5.index, 74)
-        XCTAssertEqual(pc5.family, .crossingB)
-        XCTAssertEqual(pc5.a, 0.8663379242355875, accuracy: 1e-12)
-        XCTAssertEqual(pc5.kepler, 0.18998493925599694, accuracy: 1e-12)
-        XCTAssertEqual(pc5.inc, 1.3710856682238666, accuracy: 1e-12)
-
+        // Exact desktop tier L golden mote parameters (PRNG + Kepler + inclination + node)
         let dc10 = desktopCrossing[10]
         XCTAssertEqual(dc10.index, 137)
+        XCTAssertEqual(dc10.family, .crossingB)
         XCTAssertEqual(dc10.a, 0.8323912053303049, accuracy: 1e-12)
+        XCTAssertEqual(dc10.theta0, 1.0838019622562927, accuracy: 1e-12)
         XCTAssertEqual(dc10.kepler, 0.21138411354898984, accuracy: 1e-12)
+        XCTAssertEqual(dc10.inc, 1.3360476143546376, accuracy: 1e-12)
+        XCTAssertEqual(dc10.omega0, 0.38673825192458705, accuracy: 1e-12)
+        XCTAssertEqual(dc10.tint, .analogous)
 
         // Advance clock 1s listen + 1s speak (matching desktop golden script)
         var clock = CompanionCosmicV2Clock(state: .listen, reducedMotion: false)
@@ -171,31 +162,22 @@ final class CompanionCosmicV2Tests: XCTestCase {
         for i in 0...30 { clock.step(nowMs: Double(i) * 1000.0 / 30.0, input: listen) }
         for i in 31...60 { clock.step(nowMs: Double(i) * 1000.0 / 30.0, input: speak) }
 
-        let pose0 = CompanionCosmicV2Orbit.motePose(m0, layout: phone, clock: clock, corona: clock.coronaAlpha)
-        XCTAssertEqual(pose0.x, 124.32759504902721, accuracy: 1e-9)
-        XCTAssertEqual(pose0.y, 58.09619105125907, accuracy: 1e-9)
-        XCTAssertEqual(pose0.z, -0.21784102129745747, accuracy: 1e-9)
-        XCTAssertEqual(pose0.persp, 0.9502945152731036, accuracy: 1e-9)
-        XCTAssertEqual(pose0.r, 1.393923369603876, accuracy: 1e-9)
-        XCTAssertEqual(pose0.alpha, 0.5103233929083295, accuracy: 1e-9)
-        XCTAssertFalse(pose0.insideDisc)
-
-        let poseCross5 = CompanionCosmicV2Orbit.motePose(pc5, layout: phone, clock: clock, corona: clock.coronaAlpha)
-        XCTAssertEqual(poseCross5.x, 183.09966801904253, accuracy: 1e-9)
-        XCTAssertEqual(poseCross5.y, 95.36510351429428, accuracy: 1e-9)
-        XCTAssertEqual(poseCross5.z, -0.8817292059828322, accuracy: 1e-9)
-        XCTAssertTrue(poseCross5.insideDisc)
-        XCTAssertTrue(poseCross5.occluded)
-        XCTAssertFalse(poseCross5.overFace)
-
         let poseDesktop10 = CompanionCosmicV2Orbit.motePose(dc10, layout: desktop, clock: clock, corona: clock.coronaAlpha)
         XCTAssertEqual(poseDesktop10.x, 709.8406791386699, accuracy: 1e-9)
         XCTAssertEqual(poseDesktop10.y, 257.05294967411083, accuracy: 1e-9)
         XCTAssertEqual(poseDesktop10.z, 0.5031571687483928, accuracy: 1e-9)
+        XCTAssertEqual(poseDesktop10.persp, 1.0842323569443062, accuracy: 1e-9)
         XCTAssertEqual(poseDesktop10.r, 1.6435596998073898, accuracy: 1e-9)
         XCTAssertEqual(poseDesktop10.alpha, 0.7219449633383631, accuracy: 1e-9)
 
-        // Face safety, elliptical containment, and yaw wrap continuity on phone stage
+        // Phone stage invariants: Kepler bounds, safe z=0 floor, face caps, elliptical containment, yaw wrap
+        for m in phoneDust {
+            XCTAssertGreaterThanOrEqual(m.a, phone.minOrbitNdc)
+            let baseK = 0.14 / pow(max(0.35, m.a), 1.5)
+            XCTAssertGreaterThanOrEqual(m.kepler, baseK * 0.85 - 1e-12)
+            XCTAssertLessThanOrEqual(m.kepler, baseK * 1.15 + 1e-12)
+        }
+
         var poses = CompanionCosmicV2Orbit.allocatePoses(count: phoneDust.count)
         CompanionCosmicV2Orbit.evaluatePoses(dust: phoneDust, poses: &poses, layout: phone, clock: clock, corona: clock.coronaAlpha)
         let metrics = CompanionCosmicV2Orbit.faceMetrics(poses: poses, layout: phone)
@@ -297,7 +279,194 @@ final class CompanionCosmicV2Tests: XCTestCase {
         )
     }
 
-    // MARK: - 4. Render Verification, Frame Budget Perf & Optional Side-by-Side Captures
+    // MARK: - 4. Mounted Lifecycle Pause, Initial State & Late Read Safety
+
+    @Observable final class HostedControls {
+        nonisolated deinit {}
+        var bottom = false
+        var phase: ScenePhase = .active
+    }
+
+    private struct HostedStageFixture: View {
+        let voice: CompanionVoiceController
+        let renderState: CompanionCosmicV2RenderState
+        @Bindable var controls: HostedControls
+
+        var body: some View {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack {
+                        CompanionCosmicV2View(voice: voice, agent: nil, name: "Dispatcher", renderState: renderState)
+                            .frame(width: 360, height: 220)
+                            .id("indicator")
+                        Color.clear.frame(height: 2400)
+                        Text("Bottom").id("bottom")
+                    }
+                }
+                .onChange(of: controls.bottom) { _, bottom in
+                    proxy.scrollTo(bottom ? "bottom" : "indicator", anchor: bottom ? .bottom : .top)
+                }
+            }
+            .environment(\.scenePhase, controls.phase)
+        }
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Condition not met within timeout")
+    }
+
+    @MainActor
+    private func makeVoiceController(peer: CompanionMockVoicePeer) -> CompanionVoiceController {
+        CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(),
+            makePeer: { peer },
+            audio: CompanionMockVoiceAudio(),
+            pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion)
+        )
+    }
+
+    @MainActor
+    private func mountInWindow<V: View>(_ view: V) throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        window.rootViewController?.view.layoutIfNeeded()
+        return window
+    }
+
+    @MainActor
+    func testMountedScrollOffscreenAndBackgroundPauseAndResumeWithoutCatchup() async throws {
+        let peer = CompanionMockVoicePeer()
+        let controls = HostedControls()
+        let voice = makeVoiceController(peer: peer)
+        await voice.start(hostID: "fixture", hostName: "Fixture", targetName: "Dispatcher")
+        defer { voice.shutdown() }
+
+        let renderState = CompanionCosmicV2RenderState(input: makeInput(.listen))
+        let window = try mountInWindow(HostedStageFixture(voice: voice, renderState: renderState, controls: controls))
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        try await waitUntil { renderState.running && renderState.clock.realClock > 0 && peer.levelReads > 0 }
+
+        // Scroll off-screen: stays mounted, stops running, suspends clock, stops level polling.
+        controls.bottom = true
+        try await waitUntil { !renderState.running }
+        XCTAssertTrue(renderState.mounted)
+        XCTAssertNil(renderState.clock.lastMs)
+        let offscreenClock = renderState.clock.realClock
+        let offscreenPolls = peer.levelReads
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(renderState.clock.realClock, offscreenClock)
+        XCTAssertEqual(peer.levelReads, offscreenPolls)
+
+        // Scroll back on-screen: resumes with zero catch-up.
+        controls.bottom = false
+        try await waitUntil { renderState.running && renderState.clock.lastMs != nil }
+        XCTAssertLessThan(renderState.clock.realClock - offscreenClock, 0.14)
+        try await waitUntil { peer.levelReads > offscreenPolls }
+
+        // App backgrounded: pauses and suspends cleanly.
+        controls.phase = .background
+        try await waitUntil { !renderState.running }
+        XCTAssertNil(renderState.clock.lastMs)
+        let bgClock = renderState.clock.realClock
+        let bgPolls = peer.levelReads
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(renderState.clock.realClock, bgClock)
+        XCTAssertEqual(peer.levelReads, bgPolls)
+
+        // App foregrounded: resumes with zero catch-up.
+        controls.phase = .active
+        try await waitUntil { renderState.running && renderState.clock.lastMs != nil }
+        XCTAssertLessThan(renderState.clock.realClock - bgClock, 0.14)
+    }
+
+    @MainActor
+    private final class PendingVoiceBroker: CompanionVoiceBroker {
+        nonisolated deinit {}
+        var pending: CheckedContinuation<CompanionVoiceSession, Error>?
+        func start(hostID: String, _ request: CompanionVoiceStartRequest) async throws -> CompanionVoiceSession {
+            try await withCheckedThrowingContinuation { cont in self.pending = cont }
+        }
+        func reoffer(hostID: String, sessionID: String, offerSDP: String) async throws -> String { "" }
+        func hangUp(hostID: String, sessionID: String) async {}
+        func cancel() { pending?.resume(throwing: CancellationError()); pending = nil }
+    }
+
+    @MainActor
+    func testConnectingPhaseDerivesThinkAndLateUnmountedReadIsIgnored() async throws {
+        // Mounted view appearing during .connecting must derive .think immediately (never stuck at .idle).
+        let broker = PendingVoiceBroker()
+        let peer = CompanionMockVoicePeer()
+        let voice = CompanionVoiceController(
+            broker: broker,
+            makePeer: { peer },
+            audio: CompanionMockVoiceAudio(),
+            pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion)
+        )
+        let startTask = Task { await voice.start(hostID: "fixture", hostName: "Fixture", targetName: "Navi") }
+        defer { broker.cancel(); startTask.cancel(); voice.shutdown() }
+        try await waitUntil { voice.phase == .connecting }
+
+        XCTAssertEqual(CompanionCosmicV2View.derivedState(for: voice), .think)
+        let connectingState = CompanionCosmicV2RenderState(input: makeInput(.idle))
+        let window = try mountInWindow(
+            CompanionCosmicV2View(voice: voice, agent: nil, name: "Navi", renderState: connectingState)
+                .frame(width: 360, height: 220)
+        )
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitUntil { connectingState.mounted && connectingState.input.state == .think }
+        XCTAssertEqual(connectingState.input.state, .think)
+        XCTAssertEqual(connectingState.clock.weights.think, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(
+            CompanionVoiceIndicatorAnnouncer.label(.init(state: connectingState.input.state, muted: false, attention: false), name: "Navi"),
+            "Navi is thinking"
+        )
+
+        // .reconnecting also maps to .think.
+        var adapter = CompanionVoiceIndicatorAdapter()
+        XCTAssertEqual(
+            adapter.state(phase: .reconnecting, isStandby: false, isInterrupted: false, remoteLevel: 0, voiceLineInProgress: false, now: 0),
+            .think
+        )
+
+        // Late avatar/palette completion after unmount must not resurrect state.
+        let icon = CompanionIconReference(host: "h", kind: .agent, id: "a", version: "1")
+        let rs = CompanionCosmicV2RenderState(input: makeInput(.listen))
+        rs.setActivity(mounted: true, inViewport: true, sceneActive: true)
+        rs.input.picture = CompanionVoiceIndicatorPicture(cacheKey: "h/agent/a@1")
+        let read = try XCTUnwrap(rs.beginPaletteRead(pictureKey: "h/agent/a@1"))
+        rs.setActivity(mounted: false, inViewport: false, sceneActive: true)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let cg = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let fakeImg = try XCTUnwrap(cg.makeImage())
+        rs.completePaletteRead(read, icon: icon, avatarImage: fakeImg, sample: [UInt8](repeating: 255, count: 48 * 48 * 4))
+        XCTAssertNil(rs.avatarImage)
+        XCTAssertNil(rs.loadedIcon)
+        XCTAssertNil(rs.sprites)
+        XCTAssertNil(rs.paletteKey)
+
+        // Cached avatar disc reuses the same bitmap across frames without rebuilding.
+        rs.setActivity(mounted: true, inViewport: true, sceneActive: true)
+        let layout = try XCTUnwrap(CompanionCosmicV2Layout.layout(width: 393, height: 220))
+        let pal = CompanionCosmicV2Palette.fromColor("cyan", highContrast: false, backdrop: .default)
+        let disc1 = try XCTUnwrap(rs.avatarDisc(for: layout, palette: pal, initials: "NV"))
+        let disc2 = try XCTUnwrap(rs.avatarDisc(for: layout, palette: pal, initials: "NV"))
+        XCTAssertTrue(disc1.cgImage === disc2.cgImage)
+        let disc3 = try XCTUnwrap(rs.avatarDisc(for: layout, palette: pal, initials: "AB"))
+        XCTAssertFalse(disc1.cgImage === disc3.cgImage)
+    }
+
+    // MARK: - 5. Render Verification, Frame Budget Perf & Optional Side-by-Side Captures
 
     @MainActor
     func testRenderContainmentPerfAndOptionalCaptures() throws {
@@ -317,22 +486,27 @@ final class CompanionCosmicV2Tests: XCTestCase {
             width: 393, height: 220, scale: 1.0, backdrop: auroraNavy, fillBackdrop: false,
             scene: phoneScene, clock: clock, sprites: sprites, initials: "NV"
         ))
-        let cornerAlpha = pixelAlpha(transparentImg, x: 0, y: 0)
-        XCTAssertEqual(cornerAlpha, 0, "Cosmic V2 must draw transparently with zero black void")
+        XCTAssertEqual(pixelAlpha(transparentImg, x: 0, y: 0), 0, "Cosmic V2 must draw transparently with zero black void")
 
-        // Measure per-frame draw timing on Simulator:
-        // 1) CPU evaluatePoses + CGContext render at phone tier M (1200 motes)
-        // 2) SwiftUI Canvas GPU GraphicsContext (via ImageRenderer) at phone tier M (1200 motes) & desktop tier L (2800 motes)
-        let phoneCG = measureDrawMs(scene: phoneScene, sprites: sprites, input: speak, frames: 45, useSwiftUICanvas: false)
-        let phoneCanvas = measureDrawMs(scene: phoneScene, sprites: sprites, input: speak, frames: 45, useSwiftUICanvas: true)
-        let desktopCanvas = measureDrawMs(scene: desktopScene, sprites: sprites, input: speak, frames: 30, useSwiftUICanvas: true)
+        let phoneRS = CompanionCosmicV2RenderState(input: speak, backdrop: auroraNavy)
+        let phoneDisc = phoneRS.avatarDisc(for: phoneScene.layout, palette: pal, initials: "NV")
+        let desktopDisc = phoneRS.avatarDisc(for: desktopScene.layout, palette: pal, initials: "NV")
 
-        print("COSMIC_V2_PERF phone_1200_cg median=\(String(format: "%.2f", phoneCG.median))ms p95=\(String(format: "%.2f", phoneCG.p95))ms evalMedian=\(String(format: "%.2f", phoneCG.evalMedian))ms")
-        print("COSMIC_V2_PERF phone_1200_canvas median=\(String(format: "%.2f", phoneCanvas.median))ms p95=\(String(format: "%.2f", phoneCanvas.p95))ms")
-        print("COSMIC_V2_PERF desktop_2800_canvas median=\(String(format: "%.2f", desktopCanvas.median))ms p95=\(String(format: "%.2f", desktopCanvas.p95))ms")
+        let phoneCG = measureDrawMs(scene: phoneScene, sprites: sprites, disc: phoneDisc, input: speak, frames: 45, useSwiftUICanvas: false)
+        let phoneCanvas = measureDrawMs(scene: phoneScene, sprites: sprites, disc: phoneDisc, input: speak, frames: 45, useSwiftUICanvas: true)
+        let desktopCanvas = measureDrawMs(scene: desktopScene, sprites: sprites, disc: desktopDisc, input: speak, frames: 30, useSwiftUICanvas: true)
+
+        let perfSummary = [
+            "phone_\(CompanionCosmicV2Orbit.phoneMoteCount)_cg median=\(String(format: "%.2f", phoneCG.median))ms p95=\(String(format: "%.2f", phoneCG.p95))ms evalMedian=\(String(format: "%.2f", phoneCG.evalMedian))ms",
+            "phone_\(CompanionCosmicV2Orbit.phoneMoteCount)_canvas median=\(String(format: "%.2f", phoneCanvas.median))ms p95=\(String(format: "%.2f", phoneCanvas.p95))ms",
+            "desktop_2800_canvas median=\(String(format: "%.2f", desktopCanvas.median))ms p95=\(String(format: "%.2f", desktopCanvas.p95))ms"
+        ].joined(separator: "\n")
+        print("COSMIC_V2_PERF\n\(perfSummary)")
 
         if let outDir = ProcessInfo.processInfo.environment["GO_1044_CAPTURE_DIR"], !outDir.isEmpty {
-            try generateCaptures(to: URL(fileURLWithPath: outDir))
+            let dirURL = URL(fileURLWithPath: outDir)
+            try generateCaptures(to: dirURL)
+            try perfSummary.write(to: dirURL.appendingPathComponent("perf.txt"), atomically: true, encoding: .utf8)
         }
     }
 
@@ -353,6 +527,7 @@ final class CompanionCosmicV2Tests: XCTestCase {
     private func measureDrawMs(
         scene: CompanionCosmicV2Scene,
         sprites: CompanionCosmicV2Sprites,
+        disc: CompanionCosmicV2AvatarDisc?,
         input: CompanionVoiceIndicatorInput,
         frames: Int,
         useSwiftUICanvas: Bool
@@ -376,7 +551,7 @@ final class CompanionCosmicV2Tests: XCTestCase {
             if useSwiftUICanvas {
                 let c = clock
                 let canvas = Canvas(rendersAsynchronously: false) { ctx, _ in
-                    CompanionCosmicV2Renderer.draw(in: &ctx, scene: scene, clock: c, sprites: sprites, avatarImage: nil, initials: "NV")
+                    CompanionCosmicV2Renderer.draw(in: &ctx, scene: scene, clock: c, sprites: sprites, avatarDisc: disc, initials: "NV")
                 }
                 .frame(width: w, height: h)
                 let renderer = ImageRenderer(content: canvas)
@@ -405,10 +580,10 @@ final class CompanionCosmicV2Tests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let auroraNavy = CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: 0x0b, g: 0x1a, b: 0x24))
+        let elevatedDark = CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: 0x1c, g: 0x1c, b: 0x1e))
         let auroraTeal = CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: 0x0c, g: 0x35, b: 0x30))
         let lightLatte = CompanionCosmicV2Backdrop.from(rgb: CompanionCosmicV2RGB(r: 0xef, g: 0xf1, b: 0xf5))
 
-        // Render via SwiftUI Canvas (ImageRenderer) to prove the exact production SwiftUI Canvas output.
         struct Shot {
             let name: String
             let width: Double
@@ -425,11 +600,13 @@ final class CompanionCosmicV2Tests: XCTestCase {
 
         let shots: [Shot] = [
             Shot(name: "ios-idle", width: 393, height: 220, state: .idle, level: 0.0, muted: false, approval: false, reducedMotion: false, backdrop: auroraNavy, color: "cyan", seconds: 2.0),
+            Shot(name: "ios-thinking", width: 393, height: 220, state: .think, level: 0.0, muted: false, approval: false, reducedMotion: false, backdrop: auroraNavy, color: "cyan", seconds: 2.5),
             Shot(name: "ios-listening", width: 393, height: 220, state: .listen, level: 0.25, muted: false, approval: false, reducedMotion: false, backdrop: auroraNavy, color: "cyan", seconds: 2.5),
             Shot(name: "ios-speaking", width: 393, height: 220, state: .speak, level: 0.9, muted: false, approval: false, reducedMotion: false, backdrop: auroraNavy, color: "cyan", seconds: 3.0),
             Shot(name: "ios-attention", width: 393, height: 220, state: .listen, level: 0.2, muted: false, approval: true, reducedMotion: false, backdrop: auroraNavy, color: "cyan", seconds: 2.5),
-            Shot(name: "ios-reduced-motion", width: 393, height: 220, state: .speak, level: 0.9, muted: false, approval: false, reducedMotion: true, backdrop: auroraNavy, color: "cyan", seconds: 3.0),
             Shot(name: "ios-muted", width: 393, height: 220, state: .listen, level: 0.5, muted: true, approval: false, reducedMotion: false, backdrop: auroraNavy, color: "cyan", seconds: 2.5),
+            Shot(name: "ios-reduced-motion", width: 393, height: 220, state: .speak, level: 0.9, muted: false, approval: false, reducedMotion: true, backdrop: auroraNavy, color: "cyan", seconds: 3.0),
+            Shot(name: "ios-elevated-dark-sheet", width: 393, height: 220, state: .speak, level: 0.85, muted: true, approval: false, reducedMotion: false, backdrop: elevatedDark, color: "cyan", seconds: 3.0),
             Shot(name: "ios-light-backdrop", width: 393, height: 220, state: .speak, level: 0.85, muted: false, approval: false, reducedMotion: false, backdrop: lightLatte, color: "cyan", seconds: 3.0),
             Shot(name: "ios-aurora-teal", width: 393, height: 220, state: .speak, level: 0.85, muted: false, approval: false, reducedMotion: false, backdrop: auroraTeal, color: "cyan", seconds: 3.0),
             Shot(name: "ios-landscape-speaking", width: 680, height: 148, state: .speak, level: 0.9, muted: false, approval: false, reducedMotion: false, backdrop: auroraNavy, color: "cyan", seconds: 3.0),
@@ -449,26 +626,21 @@ final class CompanionCosmicV2Tests: XCTestCase {
             }
             scene.evaluate(clock: clock)
 
+            let rs = CompanionCosmicV2RenderState(input: inp, backdrop: shot.backdrop)
+            let disc = rs.avatarDisc(for: scene.layout, palette: pal, initials: "NV")
             let bg = Color(.sRGB, red: shot.backdrop.rgb.red, green: shot.backdrop.rgb.green, blue: shot.backdrop.rgb.blue, opacity: 1.0)
             let c = clock
             let layout = scene.layout
             let view = ZStack(alignment: .topLeading) {
                 bg
                 Canvas(rendersAsynchronously: false) { ctx, _ in
-                    CompanionCosmicV2Renderer.draw(in: &ctx, scene: scene, clock: c, sprites: sprites, avatarImage: nil, initials: "NV")
+                    CompanionCosmicV2Renderer.draw(in: &ctx, scene: scene, clock: c, sprites: sprites, avatarDisc: disc, initials: "NV")
                 }
                 if shot.muted {
                     let center = layout.mutedBadgeCenter
                     let diameter = CGFloat(layout.mutedBadgeSize)
-                    ZStack {
-                        Circle().fill(Color(.sRGB, red: 0.043, green: 0.102, blue: 0.141, opacity: 0.92))
-                        Circle().stroke(Color(.sRGB, red: 0.35, green: 0.42, blue: 0.48, opacity: 0.85), lineWidth: 1.0)
-                        Image(systemName: "mic.slash")
-                            .font(.system(size: max(7, diameter * 0.54), weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: diameter, height: diameter)
-                    .position(x: CGFloat(center.x), y: CGFloat(center.y))
+                    CompanionCosmicV2MutedBadge(diameter: diameter, dark: shot.backdrop.mode == .dark)
+                        .position(x: CGFloat(center.x), y: CGFloat(center.y))
                 }
             }
             .frame(width: shot.width, height: shot.height)
