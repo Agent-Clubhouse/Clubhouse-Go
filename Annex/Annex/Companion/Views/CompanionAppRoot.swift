@@ -175,7 +175,7 @@ import ClubhouseTransport
         }
     }
 
-    /// Background: a call that isn't live yet stops; a live call keeps running with the paired connection up.
+    /// Background: a call the person started keeps running with the paired connection up; never a hang-up.
     func enterBackground() {
         isInBackground = true
         voice.sceneBackgrounded()

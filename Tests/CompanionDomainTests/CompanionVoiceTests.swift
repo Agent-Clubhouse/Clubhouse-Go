@@ -479,19 +479,159 @@ import Testing
         }
     }
 
-    @Test func backgroundBeforeLiveStopsCapture() async {
+    /// Backgrounding never hangs up a call the person started, connecting included; only a pending disclosure goes.
+    @Test func backgroundKeepsAConnectingCallAndDropsOnlyTheDisclosure() async {
         let h = VoiceHarness()
         h.peers.connects = false
         await h.start()
         #expect(h.controller.phase == .connecting)
         h.controller.sceneBackgrounded()
-        #expect(h.controller.phase == .ended(.stoppedOnPhone))
-        #expect(!h.audio.active)
+        await settle()
+        #expect(h.controller.phase == .connecting)
+        #expect(h.audio.active && h.broker.hangUps.isEmpty)
+        #expect(h.controller.keepsConnectionInBackground)
 
         let d = VoiceHarness(accepted: false)
         await d.start()
         d.controller.sceneBackgrounded()
         #expect(d.controller.phase == .idle)
+        #expect(d.broker.starts.isEmpty)
+    }
+
+    // MARK: After-call finalization
+
+    enum TerminalPath: CaseIterable, Sendable {
+        case hangUp, desktopEnded, providerError, lifetimeCap, startFailed, lostConnection, notPairedOnResume
+        case audioReset, settingOff, unpaired, terminated
+    }
+
+    /// Every real end finalizes exactly once. Later ends, events, End, Close or termination add nothing,
+    /// and finalizing starts no session and replays nothing.
+    @Test(arguments: TerminalPath.allCases)
+    func everyTerminalPathFinalizesExactlyOnce(_ path: TerminalPath) async {
+        let h = VoiceHarness()
+        var records: [CompanionVoiceCallRecord] = []
+        h.controller.onFinalized = { records.append($0) }
+        if path == .startFailed { h.broker.startResults = [.fail(.voiceOff)] }
+        await h.start()
+        switch path {
+        case .hangUp: h.controller.end()
+        case .desktopEnded: h.controller.handle(.ended(.hangup, sessionID: "mock-session-1"), hostID: "host-a")
+        case .providerError: h.controller.handle(.ended(.providerError, sessionID: nil), hostID: "host-a")
+        case .lifetimeCap: h.controller.handle(.ended(.lifetimeCap, sessionID: "mock-session-1"), hostID: "host-a")
+        case .startFailed: break
+        case .lostConnection:
+            h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+            h.broker.startResults = [.fail(.network), .fail(.network)]
+            await h.controller.reconnect()
+        case .notPairedOnResume:
+            h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+            h.broker.startResults = [.fail(.notPaired)]
+            await h.controller.reconnect()
+        case .audioReset:
+            h.audio.activationFails = true
+            h.audio.send(.reset)
+        case .settingOff: h.controller.settingDisabled()
+        case .unpaired: h.controller.hostRemoved("host-a")
+        case .terminated: h.controller.terminate()
+        }
+        await settle()
+        #expect(h.controller.phase.isFinished, "\(path)")
+        #expect(records.count == 1, "\(path)")
+        #expect(records.first?.hostID == "host-a")
+        #expect(records.first?.outcome == h.controller.phase)
+        #expect(records.first?.sessionIDs == (path == .startFailed ? [] : ["mock-session-1"]))
+        let starts = h.broker.starts.count
+        let hangUps = h.broker.hangUps.count
+
+        // Duplicates of every kind after the end.
+        h.controller.handle(.ended(.hangup, sessionID: "mock-session-1"), hostID: "host-a")
+        h.controller.handle(.ended(.providerError, sessionID: nil), hostID: "host-a")
+        h.controller.end()
+        h.controller.terminate()
+        h.controller.settingDisabled()
+        h.controller.hostRemoved("host-a")
+        h.controller.sceneBackgrounded()
+        h.controller.dismiss()
+        await settle()
+        #expect(records.count == 1, "\(path): no duplicate finalization")
+        #expect(h.broker.starts.count == starts, "\(path): finalizing starts no session")
+        #expect(h.broker.hangUps.count == hangUps, "\(path): nothing replayed")
+        #expect(h.controller.phase == .idle)
+    }
+
+    /// Mute, approvals, hide/navigation (no controller call at all), backgrounding, interruptions, route loss and
+    /// a network switch keep the same call; it finalizes once at the real end with every session it used.
+    @Test func ordinaryCallEventsNeverFinalize() async {
+        let h = VoiceHarness()
+        var records: [CompanionVoiceCallRecord] = []
+        h.controller.onFinalized = { records.append($0) }
+        await h.live()
+        h.controller.toggleMute(); h.controller.toggleMute()
+        h.controller.handle(.attention(agentID: "builder", sessionID: "mock-session-1"), hostID: "host-a")
+        h.controller.clearAttention(.init(hostID: "host-a", agentID: "builder"))
+        h.controller.sceneBackgrounded()
+        h.audio.send(.interruptionBegan); h.audio.send(.interruptionEnded(shouldResume: true))
+        h.audio.send(.routeChanged(.receiver, deviceRemoved: true))
+        h.controller.handle(.mode(standby: true, sessionID: nil), hostID: "host-a")
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        await h.controller.reconnect()
+        h.controller.handle(.ended(.replaced, sessionID: "mock-session-1"), hostID: "host-a")
+        await settle()
+        #expect(records.isEmpty)
+        #expect(h.controller.phase == .live)
+        #expect(h.controller.sessionID == "mock-session-2")
+        #expect(h.broker.hangUps.isEmpty)
+
+        h.controller.end()
+        await settle()
+        #expect(records.count == 1)
+        #expect(records.first?.sessionIDs == ["mock-session-1", "mock-session-2"])
+        #expect(records.first?.lastSessionID == "mock-session-2")
+        #expect(records.first?.outcome == .ended(.hangup))
+    }
+
+    /// Retry is a new call with its own single finalization; a disclosure cancelled before anything started
+    /// finalizes nothing.
+    @Test func retryIsANewCallAndAnUnstartedDisclosureFinalizesNothing() async {
+        let h = VoiceHarness()
+        var records: [CompanionVoiceCallRecord] = []
+        h.controller.onFinalized = { records.append($0) }
+        await h.live()
+        h.controller.handle(.ended(.providerError, sessionID: "mock-session-1"), hostID: "host-a")
+        await h.controller.retry()
+        #expect(h.controller.phase == .live)
+        h.controller.end()
+        await settle()
+        #expect(records.map(\.sessionIDs) == [["mock-session-1"], ["mock-session-2"]])
+
+        let d = VoiceHarness(accepted: false)
+        var none: [CompanionVoiceCallRecord] = []
+        d.controller.onFinalized = { none.append($0) }
+        await d.start()
+        d.controller.end()
+        #expect(none.isEmpty)
+    }
+
+    /// The computer asks for a newer disclosure during a resume; cancelling it ends a call that reached the computer,
+    /// once.
+    @Test func cancellingAReshownDisclosureFinalizesOnce() async {
+        let h = VoiceHarness()
+        var records: [CompanionVoiceCallRecord] = []
+        h.controller.onFinalized = { records.append($0) }
+        await h.live()
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        h.broker.startResults = [.fail(.disclosureRequired)]
+        await h.controller.reconnect()
+        await settle()
+        #expect(h.controller.phase == .disclosure)
+        #expect(h.broker.hangUps == ["mock-session-1"])
+        #expect(records.isEmpty)
+        h.controller.end()
+        h.controller.dismiss()
+        await settle()
+        #expect(records == [.init(hostID: "host-a", sessionIDs: ["mock-session-1"], outcome: .ended(.stoppedOnPhone))])
+        #expect(h.broker.starts.count == 2)
     }
 }
 

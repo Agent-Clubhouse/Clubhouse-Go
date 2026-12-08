@@ -69,6 +69,17 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
     }
 }
 
+/// One call that really ended, handed to after-call work exactly once. Not sent anywhere by the phone: the
+/// computer's broker owns the summary and transcript, and nothing here is stored.
+nonisolated struct CompanionVoiceCallRecord: Equatable, Sendable {
+    let hostID: String
+    /// Every session this call used, oldest first: the first start, then each resume or fresh start.
+    let sessionIDs: [String]
+    /// `.ended` or `.failed`.
+    let outcome: CompanionVoicePhase
+    var lastSessionID: String? { sessionIDs.last }
+}
+
 nonisolated enum CompanionVoicePhase: Equatable, Sendable {
     case idle
     /// The one-time disclosure is showing; nothing has been sent and the mic is off.
@@ -245,6 +256,11 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     var onAttention: (@MainActor (CompanionVoiceAttention) -> Void)?
     /// The call stopped holding the mic and audio session (ended, failed or dismissed).
     var onReleased: (@MainActor () -> Void)?
+    /// After-call finalization. Called exactly once per call that really ended: hang-up, a desktop end, a failure,
+    /// an interruption or route loss that ends it, unpair, the setting turned off, or orderly app termination.
+    /// Hide, navigation, mute, approvals, backgrounding a call and network switches never call it.
+    /// A crash or force-quit runs no code here; the computer notices the call is gone on its side.
+    var onFinalized: (@MainActor (CompanionVoiceCallRecord) -> Void)?
 
     private let broker: any CompanionVoiceBroker
     private let makePeer: @MainActor () -> any CompanionVoicePeer
@@ -263,6 +279,9 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private var replacedSessions: Set<String> = []
     /// The broker refused an ICE-restart re-offer once; resume is the primary network-switch path, so skip it after that.
     private var reofferUnsupported = false
+    /// Session ids this call has used, and whether its one finalization has run. A new call resets both.
+    private var callSessionIDs: [String] = []
+    private var finalized = true
 
     init(broker: any CompanionVoiceBroker, makePeer: @escaping @MainActor () -> any CompanionVoicePeer,
          audio: any CompanionVoiceAudio, pathMonitor: any CompanionVoicePathMonitoring,
@@ -314,6 +333,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// Returns to idle. The in-call UI goes away.
     func dismiss() {
         if phase.holdsMicrophone { end() }
+        // Cancelling a re-shown disclosure ends a call that had already reached the computer.
+        if phase == .disclosure, !callSessionIDs.isEmpty { finalize(.ended(.stoppedOnPhone)) }
         phase = .idle
         attention = []
     }
@@ -354,14 +375,11 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     func settingDisabled() { stopOnPhone() }
     /// A computer was forgotten or its session pairing ended.
     func hostRemoved(_ id: String) { if hostID == id { stopOnPhone() } }
-    /// The app went to the background. A live call keeps running (background audio, mic indicator shown);
-    /// anything not yet live, or a pending disclosure, is torn down so no capture starts out of sight.
+    /// The app went to the background. A call the person started keeps running, connecting included: its audio
+    /// session is active, so iOS shows the mic indicator and keeps the app running (background audio). Only a
+    /// pending disclosure goes away, since no call has started and nothing may capture out of sight.
     func sceneBackgrounded() {
-        switch phase {
-        case .disclosure: dismiss()
-        case .connecting: stopOnPhone()
-        default: break
-        }
+        if phase == .disclosure { dismiss() }
     }
     /// The app is terminating: best-effort hang-up, then release everything.
     func terminate() { stopOnPhone() }
@@ -398,6 +416,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         mutedByPerson = false; mutedForRouteLoss = false
         transcript.clear(); attention = []
         chainResumes = 0; replacedSessions = []; outage = nil; reofferUnsupported = false
+        callSessionIDs = []; finalized = false
     }
 
     private func connect() async {
@@ -424,6 +443,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
                 return
             }
             sessionID = session.sessionID; expiresAt = session.expiresAt
+            callSessionIDs.append(session.sessionID)
             try await peer.accept(answerSDP: session.answerSDP)
             guard current == attempt else { return }
             pathMonitor.start()
@@ -582,6 +602,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
                 if let old = sessionID { replacedSessions.insert(old); let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: old) } }
             }
             sessionID = session.sessionID; expiresAt = session.expiresAt
+            callSessionIDs.append(session.sessionID)
             try await peer.accept(answerSDP: session.answerSDP)
             guard current == attempt else { return }
             armConnectDeadline(current)
@@ -676,6 +697,13 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         transcript.clear(); attention = []
         phase = final
         onReleased?()
+        finalize(final)
+    }
+
+    private func finalize(_ outcome: CompanionVoicePhase) {
+        guard !finalized, let hostID else { return }
+        finalized = true
+        onFinalized?(.init(hostID: hostID, sessionIDs: callSessionIDs, outcome: outcome))
     }
 
     private func releaseMedia() {
