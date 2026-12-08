@@ -669,18 +669,23 @@ struct CompanionVoiceReturnBar: View {
                 } icon: {
                     Image(systemName: voice.attention.isEmpty ? "waveform" : "hand.raised.fill")
                 }
-                .frame(minHeight: 44, alignment: .leading)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .accessibilityIdentifier("voice-return")
             Button(role: .destructive) { voice.end() } label: {
-                Label("End call", systemImage: "phone.down.fill").labelStyle(.iconOnly).frame(width: 44, height: 44)
+                Label("End call", systemImage: "phone.down.fill").labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .foregroundStyle(.red)
             }
             .accessibilityLabel("End call with \(name)")
             .accessibilityIdentifier("voice-return-end")
         }
         .font(.subheadline)
         .buttonStyle(.plain)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
         .fixedSize(horizontal: false, vertical: true)
         .background(.regularMaterial, in: Capsule())
         .contentShape(Capsule())

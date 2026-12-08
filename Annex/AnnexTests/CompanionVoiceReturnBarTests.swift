@@ -60,6 +60,8 @@ import SwiftUI
         let voice = CompanionVoiceController(broker: broker, makePeer: { peer }, audio: CompanionMockVoiceAudio(), pathMonitor: CompanionMockVoicePath(), disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion))
         await voice.start(hostID: "fixture", hostName: "Studio", targetName: "Navi")
         let session = try XCTUnwrap(voice.sessionID)
+        var finalized: [CompanionVoiceCallRecord] = []
+        voice.onFinalized = { finalized.append($0) }
         let store = CompanionStore(service: CompanionPreviewService())
         let suite = "return-call-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -95,6 +97,18 @@ import SwiftUI
         XCTAssertEqual(broker.starts.count, 1, "No new POST/start while navigating or returning")
         XCTAssertEqual(broker.hangUps.count, 0, "No End/finalize while minimized")
         CompanionMediaRouteHarness.attach("session=\(session) starts=\(broker.starts.count) hangUps=\(broker.hangUps.count) muted=\(voice.isMuted) microphone=\(peer.microphoneEnabled) tabFrame=\(originalTabFrame)", name: "P0 same-call mounted proof", to: self)
+        voice.end()
+        voice.end() // A second action/late teardown must not finalize or DELETE twice.
+        let ended = await CompanionMediaRouteHarness.waitUntil { broker.hangUps == [session] && finalized.count == 1 }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(voice.phase, .ended(.hangup))
+        XCTAssertTrue(peer.closed)
+        voice.dismiss()
+        voice.shutdown()
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        XCTAssertEqual(broker.hangUps, [session])
+        XCTAssertEqual(finalized.count, 1)
+        CompanionMediaRouteHarness.attach("end receipts=\(broker.hangUps) finalizations=\(finalized.count)", name: "P0 End finalizes once", to: self)
     }
 
 }
