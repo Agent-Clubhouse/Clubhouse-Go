@@ -168,6 +168,8 @@ protocol CompanionVoicePeer: AnyObject {
     @MainActor func makeOffer(iceRestart: Bool) async throws -> String
     @MainActor func accept(answerSDP: String) async throws
     @MainActor func setMicrophoneEnabled(_ enabled: Bool)
+    /// The Dispatcher's current speaking level, 0…1, for the call screen's activity ring. Never recorded.
+    @MainActor func remoteAudioLevel() async -> Double
     @MainActor func close()
 }
 
@@ -210,6 +212,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     nonisolated deinit {}
 
     static let disclosureVersion = 1
+    /// Labels use the Dispatcher's own name; the voice speaks as that Dispatcher and hands work to it.
     static let disclosureText = "Voice sends your speech from this phone straight to the voice service your computer uses, and plays its replies here. Your computer keeps the service key and starts each call; it never sends the key to this phone. Approvals always need a tap: voice can't approve or deny anything."
     static let maximumLines = 200
     /// The desktop resumes a session at most this long after it ended; later, a fresh session starts instead.
@@ -338,6 +341,12 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     }
 
     func clearAttention(_ item: CompanionVoiceAttention) { attention.removeAll { $0 == item } }
+
+    /// 0…1 while the Dispatcher speaks; 0 when there's no live call.
+    func remoteAudioLevel() async -> Double {
+        guard phase == .live, let peer else { return 0 }
+        return min(1, max(0, await peer.remoteAudioLevel()))
+    }
 
     // MARK: Lifecycle teardown (security: never leave a session running without its owner)
 
@@ -673,6 +682,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         attempt += 1
         releaseMedia()
         sessionID = nil
+        // The computer keeps the summary and transcript; the phone keeps none of it after the call.
+        lines = []; attention = []
         phase = final
         onReleased?()
     }

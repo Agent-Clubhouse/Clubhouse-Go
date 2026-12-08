@@ -437,6 +437,12 @@ import Testing
         ] { h.controller.handle(event, hostID: "host-a") }
         #expect(h.controller.lines.map(\.text) == ["Hi", "Hello there.", "Next."])
         #expect(h.controller.lines.map(\.speaker) == [.person, .voice, .voice])
+        h.peer.level = 0.8
+        #expect(await h.controller.remoteAudioLevel() == 0.8)
+        // The phone keeps no transcript after the call; the computer stores it.
+        h.controller.end()
+        #expect(h.controller.lines.isEmpty)
+        #expect(await h.controller.remoteAudioLevel() == 0)
     }
 
     @Test func modeAndAttentionNeverAnswerAnything() async {
