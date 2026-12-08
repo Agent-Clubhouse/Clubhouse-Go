@@ -65,6 +65,15 @@ import WebRTC
 
     func setMicrophoneEnabled(_ enabled: Bool) { track.isEnabled = enabled }
 
+    /// The inbound audio level from WebRTC's own stats (RFC 8834 audioLevel, 0…1). Read only, never stored.
+    func remoteAudioLevel() async -> Double {
+        let report = await connection.statistics()
+        for stat in report.statistics.values where stat.type == "inbound-rtp" && (stat.values["kind"] as? String) == "audio" {
+            if let level = stat.values["audioLevel"] as? NSNumber { return level.doubleValue }
+        }
+        return 0
+    }
+
     func close() {
         disconnectGrace?.cancel(); disconnectGrace = nil
         track.isEnabled = false
@@ -249,8 +258,20 @@ import WebRTC
 /// Local notification for `voice.attention` while the app isn't in front. It only invites a tap into the app.
 @MainActor enum CompanionVoiceNotifications {
     static let category = "companion.voice.attention"
+    /// Tapping the notification opens the call screen at its approval card.
+    static var onOpen: (@MainActor () -> Void)?
+    private static let router = Router()
     static func prepare() {
+        UNUserNotificationCenter.current().delegate = router
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+    nonisolated private final class Router: NSObject, UNUserNotificationCenterDelegate, Sendable {
+        func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+            guard response.notification.request.content.categoryIdentifier == CompanionVoiceNotifications.category else { return }
+            await MainActor.run { CompanionVoiceNotifications.onOpen?() }
+        }
+        /// In the foreground the call screen already shows the card.
+        func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [] }
     }
     static func approvalNeeded(agentName: String, hostName: String, hostID: String, agentID: String) {
         let content = UNMutableNotificationContent()

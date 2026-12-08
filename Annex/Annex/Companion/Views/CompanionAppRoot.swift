@@ -31,6 +31,14 @@ import ClubhouseTransport
     let registry: AnnexTransportRegistry
     let lifecycle: CompanionLifecycle
     let preferences: CompanionPreferences
+    /// Voice prototype (#1024). Idle unless the person starts a call from the Dispatcher composer.
+    let voice: CompanionVoiceController
+    var voiceTarget: CompanionTarget?
+    var voiceMinimized = false
+    /// The scene is in the background but a live call keeps the paired connection up for its events.
+    private var backgroundDeferredForVoice = false
+    private var isInBackground = false
+    private var terminationObserver: NSObjectProtocol?
     var pairingInvitation: CompanionPairingInvitation?
     func receiveInvitation(_ link: CompanionPairingLink, origin: CompanionPairingInvitation.Origin) {
         pairingInvitation?.cancel()
@@ -96,6 +104,15 @@ import ClubhouseTransport
         #endif
         let service = CompanionLiveService(appearanceCache: self.preferences.appearanceCache)
         self.service = service
+        #if DEBUG
+        if CompanionVoiceMockScenario.isRequested {
+            self.voice = CompanionVoiceMockScenario.makeController()
+        } else {
+            self.voice = Self.makeLiveVoice(service: service)
+        }
+        #else
+        self.voice = Self.makeLiveVoice(service: service)
+        #endif
         self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
             if active { await service.resume() }
             else { await service.suspend() }
@@ -115,9 +132,66 @@ import ClubhouseTransport
         CompanionSceneTestSupport.didCreateRuntime?(self)
         #endif
     }
+    private static func makeLiveVoice(service: CompanionLiveService) -> CompanionVoiceController {
+        CompanionVoiceController(
+            broker: CompanionLiveVoiceBroker { [weak service] hostID, route, body in
+                guard let service else { throw AnnexTransportError.disconnected }
+                return try await service.voice(hostID: hostID, route: route, body: body)
+            },
+            makePeer: { CompanionWebRTCVoicePeer() }, audio: CompanionSystemVoiceAudio(),
+            pathMonitor: CompanionSystemVoicePath(), disclosure: CompanionVoiceDefaultsDisclosure())
+    }
+
+    /// Mic tap: notification permission is only useful during a call, so it's asked for here, not at launch.
+    func voiceWillStart() {
+        #if DEBUG
+        if CompanionVoiceMockScenario.isRequested { return }
+        #endif
+        CompanionVoiceNotifications.prepare()
+    }
+
+    private func wireVoice() {
+        service.onVoiceEvent = { [weak self] hostID, event in self?.voice.handle(event, hostID: hostID) }
+        voice.onAttention = { [weak self] item in
+            guard let self, self.isInBackground else { return }
+            let host = self.store.hosts.first { $0.id == item.hostID }
+            let name = host?.allAgents.first { $0.id.agentID == item.agentID }?.displayName ?? "An agent"
+            CompanionVoiceNotifications.approvalNeeded(agentName: name, hostName: host?.name ?? "your computer",
+                                                       hostID: item.hostID, agentID: item.agentID)
+        }
+        voice.onReleased = { [weak self] in
+            // The call kept the connection up in the background; now let the normal suspension run.
+            guard let self, self.backgroundDeferredForVoice else { return }
+            self.backgroundDeferredForVoice = false
+            self.lifecycle.update(.background)
+        }
+        CompanionVoiceNotifications.onOpen = { [weak self] in
+            // A tapped approval notification opens straight to the call screen and its card.
+            guard let self, self.voice.isPresented else { return }
+            self.voiceMinimized = false
+        }
+        terminationObserver = NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.voice.terminate() }
+        }
+    }
+
+    /// Background: a call that isn't live yet stops; a live call keeps running with the paired connection up.
+    func enterBackground() {
+        isInBackground = true
+        voice.sceneBackgrounded()
+        if voice.keepsConnectionInBackground { backgroundDeferredForVoice = true }
+        else { lifecycle.update(.background) }
+    }
+    func enterForeground() {
+        isInBackground = false
+        backgroundDeferredForVoice = false
+        lifecycle.update(.active)
+    }
+
     func start() async {
         guard !started else { return }
         started = true; isRestoring = true
+        wireVoice()
         #if DEBUG
         launchKeychainDiagnostic = .probe()
         #endif
@@ -177,6 +251,7 @@ import ClubhouseTransport
             let changed = registrations.filter { !service.hasRegistration($0) }
             guard !removed.isEmpty || !changed.isEmpty else { return }
             for id in removed {
+                voice.hostRemoved(id)
                 service.remove(hostID: id)
                 restoredHostIDs?.remove(id)
                 sessionHosts.remove(id)
@@ -314,6 +389,7 @@ import ClubhouseTransport
         }
     }
     func forget(hostID: String) async throws {
+        voice.hostRemoved(hostID)
         try await registry.remove(hostID: hostID)
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
@@ -321,6 +397,7 @@ import ClubhouseTransport
         if store.selection?.hostID == hostID { store.selection = nil }
     }
     func endSession(hostID: String) async throws {
+        voice.hostRemoved(hostID)
         try await registry.revokeSessionAndRemove(hostID: hostID)
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
@@ -337,6 +414,7 @@ struct CompanionAppRoot: View {
     @State private var diagnostics = AnnexDiagnosticSettings.shared
     @AppStorage(CompanionFeedback.shakePreferenceKey) private var shakeFeedbackEnabled = true
     @AppStorage(CompanionFeedback.shakeScreenshotPreferenceKey) private var shakeAttachesScreenshot = true
+    @AppStorage(CompanionVoiceSetting.key) private var voiceEnabled = false
     /// Set once someone moves past the welcome screen; deleting the app shows it again.
     @AppStorage("companion.welcomeDone") private var welcomeDone = false
     @State private var showDemo = false
@@ -347,6 +425,14 @@ struct CompanionAppRoot: View {
         .init(phase: scenePhase == .active ? .active : scenePhase == .background ? .background : .inactive,
               consent: .init(destination: diagnostics.destination, enabled: diagnostics.remoteEnabled && diagnostics.mode != .off,
                              revision: diagnostics.revision))
+    }
+
+    private static var voiceMockEnabled: Bool {
+        #if DEBUG
+        CompanionVoiceMockScenario.isRequested
+        #else
+        false
+        #endif
     }
 
     init(runtimeLifetime: CompanionStateLifetime<CompanionRuntime>) {
@@ -367,6 +453,10 @@ struct CompanionAppRoot: View {
                                 && settingsCapture == nil && !showPairing && !showDemo && !externalLaunchDismissal,
                               externalLaunchRestoreFailed: runtime.externalLaunchRestorationFailed)
                 .environment(\.companionDispatcherLaunchDiagnostics, runtime.externalLaunchDiagnosticJSON)
+                .modifier(CompanionVoiceHost(voice: runtime.voice, store: runtime.store, enabled: voiceEnabled || Self.voiceMockEnabled,
+                                             target: Binding(get: { runtime.voiceTarget }, set: { runtime.voiceTarget = $0 }),
+                                             minimized: Binding(get: { runtime.voiceMinimized }, set: { runtime.voiceMinimized = $0 }),
+                                             willStart: runtime.voiceWillStart))
                 .companionFeedbackEntryPoints(runtime.feedbackPresenter)
             if showsWelcome && !welcomeDone && runtime.store.hosts.isEmpty && !runtime.isRestoring {
                 CompanionWelcomeView(onPair: { welcomeDone = true; showPairing = true }, onDemo: { showDemo = true })
@@ -462,13 +552,13 @@ struct CompanionAppRoot: View {
                     #if DEBUG
                     AnnexTelemetry.shared.record(.foreground, event: .scenePhaseObserved)
                     #endif
-                    runtime.lifecycle.update(.active)
+                    runtime.enterForeground()
                 case .background:
                     runtime.store.flushDrafts()
                     #if DEBUG
                     AnnexTelemetry.shared.record(.background, event: .scenePhaseObserved)
                     #endif
-                    runtime.lifecycle.update(.background)
+                    runtime.enterBackground()
                 default: runtime.lifecycle.update(.inactive)
                 }
             }
