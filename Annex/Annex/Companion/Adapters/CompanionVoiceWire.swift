@@ -19,6 +19,7 @@ nonisolated enum CompanionVoiceWire {
             "disclosureVersion": .integer(Int64(request.disclosureVersion))
         ]
         if let resumeOf = request.resumeOf { body["resumeOf"] = .string(resumeOf) }
+        // TODO(contract): `voiceId` is proposed, not agreed. request.voiceID is deliberately not sent.
         return (try? JSONEncoder().encode(AnnexJSON.object(body))) ?? Data()
     }
 

@@ -15,19 +15,93 @@ struct CompanionVoiceStartAction {
 
 extension EnvironmentValues {
     @Entry var companionVoiceStart: CompanionVoiceStartAction? = nil
+    /// The app's voice controller, for the experimental settings.
+    @Entry var companionVoiceController: CompanionVoiceController? = nil
 }
 
 struct CompanionVoiceSettingsSection: View {
+    @Bindable var store: CompanionStore
     @AppStorage(CompanionVoiceSetting.key) private var enabled = false
+    @Environment(\.companionVoiceController) private var voice
+
     var body: some View {
         Section {
             Toggle("Voice (prototype)", isOn: $enabled)
                 .accessibilityIdentifier("settings-voice-prototype")
+            // Only when the computer offers a voice catalog (DEBUG mock today); otherwise nothing more shows.
+            if enabled, let voice, voice.settings.isAvailable {
+                CompanionVoiceChoices(settings: voice.settings, store: store, callInProgress: voice.phase.holdsMicrophone,
+                                      hostID: voice.hostID ?? store.hosts.first?.id)
+            }
         } header: {
             Text("Experimental")
         } footer: {
-            Text("Adds a microphone button to your Dispatcher. Your computer keeps the voice service key and starts each call; audio goes from this device straight to the voice service. Approvals still need a tap.")
+            Text("Adds a call button to your Dispatcher. Your computer keeps the voice service key and starts each call; audio goes from this device straight to the voice service. Approvals still need a tap.")
         }
+    }
+}
+
+/// Voice service and voice for the next call, plus "Test this voice". The computer supplies every choice.
+struct CompanionVoiceChoices: View {
+    @Bindable var settings: CompanionVoiceSettingsModel
+    @Bindable var store: CompanionStore
+    let callInProgress: Bool
+    let hostID: String?
+
+    private var dispatcherName: String {
+        hostID.flatMap { id in store.hosts.first { $0.id == id }?.dispatcherDisplayName } ?? CompanionDispatcher.name
+    }
+
+    var body: some View {
+        Group {
+            switch settings.state {
+            case .unavailable: EmptyView()
+            case .loading: ProgressView().frame(maxWidth: .infinity, minHeight: 44)
+            case .failed:
+                Button("Couldn't load voices from your computer. Try again") { Task { await load() } }
+                    .frame(minHeight: 44)
+            case .loaded(let catalog):
+                Picker("Voice service", selection: Binding(get: { settings.providerID ?? "" }, set: { settings.selectProvider($0) })) {
+                    ForEach(catalog.visibleProviders) { provider in
+                        Text(provider.isAvailable ? provider.name : "\(provider.name) — \(provider.unavailableReason ?? "unavailable")")
+                            .tag(provider.id)
+                            .selectionDisabled(!provider.isAvailable)
+                    }
+                }
+                .accessibilityIdentifier("settings-voice-provider")
+                if let providerID = settings.providerID {
+                    Picker("Voice", selection: Binding(get: { settings.voiceID ?? "" }, set: { settings.selectVoice($0) })) {
+                        ForEach(catalog.voices(for: providerID)) { Text($0.name).tag($0.id) }
+                    }
+                    .accessibilityIdentifier("settings-voice-voice")
+                }
+                if callInProgress {
+                    Text("Changes apply to your next call.").font(.footnote).foregroundStyle(.secondary)
+                }
+                Button { Task { await test() } } label: {
+                    Text("Test this voice").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .disabled(settings.nextCallVoiceID == nil || settings.intro == .loading || hostID == nil)
+                .accessibilityIdentifier("settings-voice-test")
+                switch settings.intro {
+                case .ready(let text): Text(text).accessibilityIdentifier("settings-voice-intro")
+                case .failed: Text("Couldn't test this voice.").foregroundStyle(.secondary)
+                case .loading: ProgressView()
+                case .idle: EmptyView()
+                }
+            }
+        }
+        .task(id: hostID) { await load() }
+    }
+
+    private func load() async {
+        guard let hostID else { return }
+        await settings.load(hostID: hostID)
+    }
+    /// TODO(contract): the Dispatcher's personality and custom instructions aren't on this device; only its name is used.
+    private func test() async {
+        guard let hostID else { return }
+        await settings.testVoice(hostID: hostID, dispatcherName: dispatcherName, personality: nil)
     }
 }
 
@@ -667,6 +741,7 @@ struct CompanionVoiceHost: ViewModifier {
                     CompanionVoiceReturnBar(voice: voice, name: name, show: { minimized = false })
                 }
             }
+            .environment(\.companionVoiceController, voice)
             .onChange(of: enabled) { _, on in if !on { voice.settingDisabled() } }
             .onChange(of: voice.phase.isFinished) { _, finished in
                 // Show how the call ended even if it was running behind the app.

@@ -156,6 +156,43 @@ import ClubhouseTransport
     }
 }
 
+/// Models the PROPOSED catalog shape (see CompanionVoiceCatalog.swift). Fixture data, not a verified catalog:
+/// the real list, its size and its default come from the computer once the contract is agreed.
+@MainActor final class CompanionMockVoiceCatalogSource: CompanionVoiceCatalogSource {
+    nonisolated deinit {}
+    var isAvailable = true
+    var failure: CompanionVoiceFailure?
+    var fixture = CompanionVoiceCatalog(
+        providers: [
+            .init(id: "mock-live", name: "Voice service (mock)", isAvailable: true, unavailableReason: nil),
+            .init(id: "copilot-voice", name: "Copilot (mock)", isAvailable: true, unavailableReason: nil),
+            .init(id: "mock-other", name: "Other service (mock)", isAvailable: false, unavailableReason: "No key on your computer."),
+        ],
+        voices: [
+            .init(id: "mock-marin", name: "Marin (mock)", providerID: "mock-live"),
+            .init(id: "mock-cedar", name: "Cedar (mock)", providerID: "mock-live"),
+            .init(id: "mock-copilot", name: "Copilot voice (mock)", providerID: "copilot-voice"),
+            .init(id: "mock-other-1", name: "Other (mock)", providerID: "mock-other"),
+        ],
+        defaultVoiceID: "mock-marin")
+    private(set) var catalogReads = 0
+    private(set) var intros: [(voiceID: String, name: String)] = []
+
+    func catalog(hostID: String) async throws -> CompanionVoiceCatalog {
+        catalogReads += 1
+        if let failure { throw failure }
+        return fixture
+    }
+    /// Written from the Dispatcher's name (and personality when known). Text only: no audio, no provider, no spend.
+    func testIntro(hostID: String, voiceID: String, dispatcherName: String, personality: String?) async throws -> String {
+        intros.append((voiceID, dispatcherName))
+        if let failure { throw failure }
+        let voice = fixture.voice(voiceID)?.name ?? voiceID
+        let style = personality.map { " \($0)" } ?? ""
+        return "Hi, I'm \(dispatcherName).\(style) This is how I'd sound as \(voice). Ask me what your projects are doing."
+    }
+}
+
 @MainActor final class CompanionMemoryVoiceDisclosure: CompanionVoiceDisclosureStore {
     nonisolated deinit {}
     var acceptedVersion: Int
@@ -180,7 +217,8 @@ import ClubhouseTransport
         let controller = CompanionVoiceController(
             broker: broker, makePeer: { CompanionMockVoicePeer() }, audio: CompanionMockVoiceAudio(), pathMonitor: path,
             disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: arguments.contains("--voice-mock-accepted") ? CompanionVoiceController.disclosureVersion : 0),
-            summarySource: CompanionMockVoiceSummarySource.scenario())
+            summarySource: CompanionMockVoiceSummarySource.scenario(),
+            settings: CompanionVoiceSettingsModel(source: CompanionMockVoiceCatalogSource()))
         broker.onStarted = { [weak controller] hostID, session in
             Task { @MainActor in
                 let script: [CompanionVoiceEvent] = [

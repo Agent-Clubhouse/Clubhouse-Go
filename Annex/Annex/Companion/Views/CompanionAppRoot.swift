@@ -606,6 +606,7 @@ struct CompanionSettingsSheet: View {
                     feedback: runtime.feedback, initialCapture: initialCapture, exporter: runtime.telemetryExporter,
                     sessionHosts: runtime.sessionHosts, removingHostID: removingHostID, operationError: error, pair: pair,
                     forget: { hostToForget = $0 }, endSession: { hostToEnd = $0 })
+                    .environment(\.companionVoiceController, runtime.voice)
                 if let error { Section { Text(error).foregroundStyle(.red) } }
                 CompanionBuildInfoSection()
             }

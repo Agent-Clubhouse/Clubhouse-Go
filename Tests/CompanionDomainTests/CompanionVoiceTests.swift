@@ -647,6 +647,9 @@ import Testing
                                  "disclosureVersion": .integer(1), "resumeOf": .string("s0")]))
         let fresh = try JSONDecoder().decode(AnnexJSON.self, from: CompanionVoiceWire.startBody(.init(offerSDP: "o", clientSessionID: "c", disclosureVersion: 1, resumeOf: nil)))
         #expect(fresh["resumeOf"] == nil)
+        // The proposed voiceId is not agreed: a chosen voice never reaches the wire.
+        let voiced = try JSONDecoder().decode(AnnexJSON.self, from: CompanionVoiceWire.startBody(.init(offerSDP: "o", clientSessionID: "c", disclosureVersion: 1, resumeOf: nil, voiceID: "marin")))
+        #expect(voiced == fresh)
         #expect(try JSONDecoder().decode(AnnexJSON.self, from: CompanionVoiceWire.reofferBody(offerSDP: "o2")) == .object(["offerSdp": .string("o2")]))
     }
 
@@ -923,10 +926,14 @@ import Testing
             clock: clock.clock, summarySource: source)
         await controller.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
         controller.end()
-        controller.end()
+        // A late desktop end for the same call doesn't finalize again or start another read.
+        controller.handle(.ended(.hangup, sessionID: "mock-session-1"), hostID: "host-a")
         await until { controller.afterCall.card?.summary == .written("ok") }
         #expect(controller.afterCall.card?.sessionID == "mock-session-1")
         #expect(source.summaryReads == ["mock-session-1"])
+        // Close (End on a finished call) forgets the card.
+        controller.end()
+        #expect(controller.afterCall.card == nil)
     }
 }
 
@@ -1104,5 +1111,101 @@ import Testing
         #expect(h.controller.attention.isEmpty && attentions == 0)
         #expect(records().isEmpty)
         #expect(h.controller.phase == .live)
+    }
+}
+
+// MARK: Voice settings catalog (proposed contract; DEBUG mock only)
+
+@Suite @MainActor struct CompanionVoiceCatalogTests {
+    private func defaults() -> UserDefaults {
+        let name = "voice-catalog-\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
+        return d
+    }
+
+    @Test func theUnavailableSourceRequestsNothingAndOffersNothing() async {
+        let model = CompanionVoiceSettingsModel(source: CompanionUnavailableVoiceCatalogSource(), defaults: defaults())
+        await model.load(hostID: "host-a")
+        await model.testVoice(hostID: "host-a", dispatcherName: "Navi", personality: nil)
+        #expect(!model.isAvailable && model.state == .unavailable)
+        #expect(model.nextCallVoiceID == nil && model.intro == .idle)
+    }
+
+    @Test func copilotIsHiddenAndChoicesComeOnlyFromTheCatalog() async throws {
+        let source = CompanionMockVoiceCatalogSource()
+        let model = CompanionVoiceSettingsModel(source: source, defaults: defaults())
+        await model.load(hostID: "host-a")
+        let catalog = try #require(model.catalog)
+        #expect(!catalog.visibleProviders.map(\.id).contains("copilot-voice"))
+        #expect(catalog.voices(for: "copilot-voice").isEmpty)
+        // The computer's default.
+        #expect(model.providerID == "mock-live" && model.nextCallVoiceID == "mock-marin")
+        model.selectProvider("copilot-voice")
+        model.selectProvider("mock-other")      // unavailable: refused
+        model.selectVoice("mock-copilot")       // hidden provider's voice: refused
+        model.selectVoice("not-in-catalog")
+        #expect(model.providerID == "mock-live")
+        #expect(model.nextCallVoiceID == "mock-marin")
+        model.selectVoice("mock-cedar")
+        #expect(model.nextCallVoiceID == "mock-cedar")
+    }
+
+    @Test func aSavedChoiceTheComputerNoLongerListsFallsBackToItsDefault() async {
+        let d = defaults()
+        d.set("mock-live", forKey: CompanionVoiceSettingsModel.providerKey)
+        d.set("retired-voice", forKey: CompanionVoiceSettingsModel.voiceKey)
+        let model = CompanionVoiceSettingsModel(source: CompanionMockVoiceCatalogSource(), defaults: d)
+        await model.load(hostID: "host-a")
+        #expect(model.nextCallVoiceID == "mock-marin")
+        let kept = CompanionVoiceSettingsModel(source: CompanionMockVoiceCatalogSource(), defaults: d)
+        kept.selectVoice("mock-cedar")          // no catalog yet: ignored
+        await kept.load(hostID: "host-a")
+        kept.selectVoice("mock-cedar")
+        let reloaded = CompanionVoiceSettingsModel(source: CompanionMockVoiceCatalogSource(), defaults: d)
+        await reloaded.load(hostID: "host-a")
+        #expect(reloaded.nextCallVoiceID == "mock-cedar")
+    }
+
+    @Test func catalogFailureAndTestIntroAreMockOnly() async {
+        let source = CompanionMockVoiceCatalogSource()
+        let model = CompanionVoiceSettingsModel(source: source, defaults: defaults())
+        await model.load(hostID: "host-a")
+        await model.testVoice(hostID: "host-a", dispatcherName: "Navi", personality: nil)
+        guard case .ready(let text) = model.intro else { Issue.record("no intro"); return }
+        #expect(text.contains("Navi") && text.contains("Marin (mock)"))
+        #expect(source.intros.map(\.voiceID) == ["mock-marin"])
+        source.failure = .network
+        await model.load(hostID: "host-a")
+        #expect(model.state == .failed && model.nextCallVoiceID == nil)
+    }
+
+    /// A choice applies to the NEXT call: the call in progress (and its resumes) keep the voice they started with.
+    @Test func theVoiceIsFixedWhenACallStarts() async {
+        let h = VoiceHarnessWithCatalog()
+        await h.settings.load(hostID: "host-a")
+        await h.controller.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
+        #expect(h.controller.phase == .live)
+        h.settings.selectVoice("mock-cedar")
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        await h.controller.reconnect()
+        #expect(h.broker.starts.map(\.voiceID) == ["mock-marin", "mock-marin"])
+        h.controller.end()
+        h.controller.dismiss()
+        await h.controller.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
+        #expect(h.broker.starts.last?.voiceID == "mock-cedar")
+    }
+}
+
+@MainActor private struct VoiceHarnessWithCatalog {
+    let broker = CompanionMockVoiceBroker()
+    let settings: CompanionVoiceSettingsModel
+    let controller: CompanionVoiceController
+    init() {
+        let name = "voice-harness-\(UUID().uuidString)"
+        settings = CompanionVoiceSettingsModel(source: CompanionMockVoiceCatalogSource(), defaults: UserDefaults(suiteName: name)!)
+        controller = CompanionVoiceController(
+            broker: broker, makePeer: { CompanionMockVoicePeer() }, audio: CompanionMockVoiceAudio(), pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion), settings: settings)
     }
 }

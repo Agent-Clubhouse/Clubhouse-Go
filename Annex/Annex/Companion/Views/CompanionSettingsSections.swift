@@ -74,7 +74,7 @@ struct CompanionSettingsSections: View {
             }.accessibilityIdentifier("settings-phone-name")
         }
         CompanionFeedbackSettings(model: feedback, initialCapture: initialCapture, compact: true)
-        CompanionVoiceSettingsSection()
+        CompanionVoiceSettingsSection(store: store)
         Section("Advanced") {
             NavigationLink { CompanionDiagnosticsView(exporter: exporter) } label: {
                 CompanionSettingsRowLabel("Connection diagnostics", symbol: "waveform.path.ecg", tone: .secondary)

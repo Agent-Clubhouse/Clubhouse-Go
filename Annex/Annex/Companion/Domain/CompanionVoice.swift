@@ -133,6 +133,9 @@ nonisolated struct CompanionVoiceStartRequest: Equatable, Sendable {
     let clientSessionID: String
     let disclosureVersion: Int
     let resumeOf: String?
+    /// The voice chosen for this call in settings. TODO(contract): never encoded on the wire until POST /session's
+    /// voiceId is agreed (see CompanionVoiceWire.startBody); only the DEBUG mock reads it.
+    var voiceID: String? = nil
 }
 
 nonisolated struct CompanionVoiceSession: Equatable, Sendable {
@@ -264,6 +267,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     /// The after-call card. Reads the computer's summary for a finalized call; unavailable in shipped builds.
     let afterCall: CompanionVoiceAfterCall
+    /// Experimental voice choices. Read once when a call starts, so a change never affects a call in progress.
+    let settings: CompanionVoiceSettingsModel
+    /// The voice this call uses, fixed at its start (resumes keep it).
+    private(set) var callVoiceID: String?
     private let broker: any CompanionVoiceBroker
     private let makePeer: @MainActor () -> any CompanionVoicePeer
     private let audio: any CompanionVoiceAudio
@@ -291,8 +298,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
          audio: any CompanionVoiceAudio, pathMonitor: any CompanionVoicePathMonitoring,
          disclosure: any CompanionVoiceDisclosureStore, clock: AnnexClock = .live,
          makeID: @escaping @MainActor () -> String = { UUID().uuidString.lowercased() },
-         summarySource: any CompanionVoiceSummarySource = CompanionUnavailableVoiceSummarySource()) {
+         summarySource: any CompanionVoiceSummarySource = CompanionUnavailableVoiceSummarySource(),
+         settings: CompanionVoiceSettingsModel? = nil) {
         self.afterCall = CompanionVoiceAfterCall(source: summarySource, clock: clock)
+        self.settings = settings ?? CompanionVoiceSettingsModel(source: CompanionUnavailableVoiceCatalogSource())
         self.broker = broker; self.makePeer = makePeer; self.audio = audio; self.pathMonitor = pathMonitor
         self.disclosure = disclosure; self.clock = clock; self.makeID = makeID
         audio.onEvent = { [weak self] event in self?.handle(audio: event) }
@@ -431,6 +440,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         transcript.clear(); attention = []
         chainResumes = 0; replacedSessions = []; outage = nil; reofferUnsupported = false
         callSessionIDs = []; finalized = false
+        callVoiceID = settings.nextCallVoiceID
         afterCall.clear()
     }
 
@@ -454,7 +464,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             let offer = try await peer.makeOffer(iceRestart: false)
             guard current == attempt else { return }
             let session = try await broker.start(hostID: hostID, .init(offerSDP: offer, clientSessionID: makeID(),
-                                                                       disclosureVersion: Self.disclosureVersion, resumeOf: nil))
+                                                                       disclosureVersion: Self.disclosureVersion, resumeOf: nil, voiceID: callVoiceID))
             guard current == attempt else {
                 // Superseded while the broker answered: don't leave an orphan session on the computer.
                 let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: session.sessionID) }
@@ -606,7 +616,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             let offer = try await peer.makeOffer(iceRestart: false)
             guard current == attempt else { return }
             let session = try await broker.start(hostID: hostID, .init(offerSDP: offer, clientSessionID: makeID(),
-                                                                       disclosureVersion: Self.disclosureVersion, resumeOf: previous))
+                                                                       disclosureVersion: Self.disclosureVersion, resumeOf: previous, voiceID: callVoiceID))
             guard current == attempt else {
                 let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: session.sessionID) }
                 return
