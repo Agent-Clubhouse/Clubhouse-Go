@@ -316,10 +316,14 @@ import ClubhouseTransport
     private func pair(host: TrustedAnnexHost, pin: String, names: CompanionPairingNames, routes: [AnnexEndpoint] = [], remember: Bool, confirmation: AnnexPairingConfirmation? = nil, invitationID: UUID? = nil) async throws {
         // The registry stores the new credential before this registration reaches the service; refuse voice
         // requests for this host until the pairing settles so none can carry it for the current session.
+        // On every exit (including cancellation or a throw after the registry committed), voice's binding is
+        // retired unless the committed registration is the one the service installed.
         service.holdVoice(hostID: host.hostID)
-        defer { service.releaseVoiceHold(hostID: host.hostID) }
+        var committed: AnnexTransportRegistry.Registration?
+        defer { service.finishVoicePairing(hostID: host.hostID, committed: committed) }
         var registration = try await registry.pair(host: host, pin: pin, alias: names.alias, label: names.desktopLabel, routes: routes,
                                                    persistence: remember ? .persistent : .sessionOnly, confirmation: confirmation)
+        if confirmation == nil { committed = registration }
         try confirmation?.check(host)
         try Task.checkCancellation()
         if let confirmation {
@@ -327,6 +331,7 @@ import ClubhouseTransport
             try confirmation.complete(host)
             pairingInvitation = nil
             registration = try await registry.approveInvitationPairing(hostID: host.hostID, confirmation: confirmation)
+            committed = registration
         }
         store.invalidateFileStatsForPairing(hostID: host.hostID, inProgress: true)
         defer { store.invalidateFileStatsForPairing(hostID: host.hostID) }

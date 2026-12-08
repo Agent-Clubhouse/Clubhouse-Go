@@ -190,6 +190,8 @@ nonisolated enum CompanionVoiceWire {
 nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
     let hostID: String
     let incarnation: UUID
+    /// The host's voice epoch: rotated when voice's binding is retired without a new registration installed.
+    let epoch: UUID
 }
 
 @MainActor final class CompanionLiveVoiceBroker: CompanionVoiceBroker {
