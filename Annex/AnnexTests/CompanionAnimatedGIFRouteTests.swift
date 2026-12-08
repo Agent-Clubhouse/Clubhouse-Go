@@ -45,8 +45,41 @@ import UniformTypeIdentifiers
     func testG1InlineTileRenderAdvancesFrames() async throws {
         let (window, _, close) = try CompanionMediaRouteHarness.host(CompanionImageThumbnail(data: gif).frame(width: 200, height: 200))
         teardown.append(close)
-        _ = await CompanionMediaRouteHarness.waitUntil { CompanionMediaRouteHarness.dominantFixtureColor(in: window) != nil }
-        assertAnimates(await CompanionMediaRouteHarness.observedColors(in: window), route: "G1 inline tile")
+        assertAnimates(try await CompanionMediaRouteHarness.displayedAnimationColors(in: window), route: "G1 inline tile")
+        XCTAssertNotNil(CompanionMediaRouteHarness.dominantFixtureColor(in: window), "G1 inline tile: fixture pixels must render in the window")
+    }
+
+    /// #1056 negative control (1): on the real G1 inline tile, freezing the installed UIImageView image
+    /// while display-link callbacks continue fails the ≥4 distinct / ≥4 transitions progression gate.
+    func testG1NegativeControlInstalledStillFailsAnimationProgression() async throws {
+        let (window, _, close) = try CompanionMediaRouteHarness.host(CompanionImageThumbnail(data: gif).frame(width: 200, height: 200))
+        teardown.append(close)
+        let colors = try await CompanionMediaRouteHarness.displayedAnimationColors(in: window, negativeControlHoldImage: true)
+        let result = CompanionMediaRouteHarness.summary(colors)
+        XCTAssertGreaterThan(colors.compactMap { $0 }.count, 4, "Real display callbacks must keep firing during the G1 control")
+        XCTAssertEqual(result.distinct, 1, "The frozen G1 inline tile image remains still")
+        XCTAssertEqual(result.transitions, 0, "Intended frame changes must not count as displayed G1 transitions")
+        XCTAssertNotNil(CompanionMediaRouteHarness.dominantFixtureColor(in: window), "The frozen G1 fixture remains visible")
+        XCTExpectFailure("Frozen installed G1 image must fail the normal ≥4 distinct / ≥4 transitions animation gate") {
+            assertAnimates(colors, route: "G1 installed-still negative control")
+        }
+    }
+
+    /// #1056 negative control (2): reproduces the old fixed-duration 1.6 s window-snapshot sampler
+    /// dropping below 4 distinct frames (3 < 4) when each drawHierarchy snapshot stalls on a busy runner,
+    /// while the exact same live G1 inline tile passes display-link installed-image observation.
+    func testG1NegativeControlOldSnapshotSamplerFailsUnderCaptureStall() async throws {
+        let (window, _, close) = try CompanionMediaRouteHarness.host(CompanionImageThumbnail(data: gif).frame(width: 200, height: 200))
+        teardown.append(close)
+        assertAnimates(try await CompanionMediaRouteHarness.displayedAnimationColors(in: window), route: "G1 live baseline")
+        let stalled = await CompanionMediaRouteHarness.observedColors(in: window, duration: .milliseconds(1600), interval: .milliseconds(550))
+        let result = CompanionMediaRouteHarness.summary(stalled)
+        XCTAssertGreaterThan(stalled.compactMap { $0 }.count, 0, "The live G1 fixture stays rendered during snapshot sampling")
+        XCTAssertLessThan(result.distinct, 4, "Slow captures inside a fixed 1.6 s snapshot window reproduce <4 distinct frames")
+        XCTAssertLessThan(result.transitions, 4, "Slow captures inside a fixed 1.6 s snapshot window reproduce <4 transitions")
+        XCTExpectFailure("Old fixed-duration snapshot sampler fails ≥4 distinct / ≥4 transitions under slow snapshot captures") {
+            assertAnimates(stalled, route: "G1 old snapshot sampler negative control")
+        }
     }
 
     // MARK: G2 preview sheet (image, localImage, file, link, folder/ZIP entry all decode here)
