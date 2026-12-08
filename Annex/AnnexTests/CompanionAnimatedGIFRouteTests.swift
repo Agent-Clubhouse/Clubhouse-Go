@@ -105,6 +105,25 @@ import UniformTypeIdentifiers
         assertAnimates(try await CompanionMediaRouteHarness.displayedAnimationColors(in: window), route: "G4 Markdown image display")
     }
 
+    /// Proves the progression collector rejects a still image even when real display-link callbacks
+    /// keep firing. Only this view's later UIImageView assignments are suppressed, in-process.
+    func testNegativeControlInstalledStillFailsAnimationProgression() async throws {
+        let image = try await CompanionMarkdownFileImageDecoder.decode(gif)
+        let (window, _, close) = try CompanionMediaRouteHarness.host(CompanionDecodedImage(image: image).frame(width: 200, height: 200))
+        teardown.append(close)
+        let shown = await CompanionMediaRouteHarness.waitUntil { CompanionMediaRouteHarness.dominantFixtureColor(in: window) != nil }
+        XCTAssertTrue(shown, "The control must start with a visible fixture image")
+        let colors = try await CompanionMediaRouteHarness.displayedAnimationColors(in: window, negativeControlHoldImage: true)
+        let result = CompanionMediaRouteHarness.summary(colors)
+        XCTAssertGreaterThan(colors.compactMap { $0 }.count, 4, "Real display callbacks must keep firing during the control")
+        XCTAssertEqual(result.distinct, 1, "The installed image remains still")
+        XCTAssertLessThan(result.transitions, 4, "A frozen image cannot satisfy the normal progression threshold")
+        XCTAssertEqual(result.transitions, 0, "Intended frame changes must not count as displayed transitions")
+        XCTAssertNotNil(CompanionMediaRouteHarness.dominantFixtureColor(in: window), "The frozen fixture remains visible")
+        CompanionMediaRouteHarness.attach("negative control: samples=\(colors) distinct=\(result.distinct) transitions=\(result.transitions) acceptanceWouldFail=\(result.distinct < 4 || result.transitions < 4)",
+                                          name: "#1031 installed-still negative control", to: self)
+    }
+
     // G5 (outgoing re-encode) is a separate follow-up: go-media/gif-outgoing.
 
     // MARK: Animation lifecycle, policy and bounds (#1031 acceptance)

@@ -89,7 +89,7 @@ import ObjectiveC
 
     /// Callback-sourced installed-image samples with condition polling. Readiness uses the existing
     /// ten-second setup bound; transitions must occur within 1.6 s of the actual animation start.
-    static func displayedAnimationColors(in window: UIWindow) async throws -> [Int?] {
+    static func displayedAnimationColors(in window: UIWindow, negativeControlHoldImage: Bool = false) async throws -> [Int?] {
         func animation(in view: UIView) -> CompanionAnimatedImageUIView? {
             if let animation = view as? CompanionAnimatedImageUIView { return animation }
             return view.subviews.lazy.compactMap { animation(in: $0) }.first
@@ -106,9 +106,8 @@ import ObjectiveC
         let startedAt = try XCTUnwrap(view.animationStartedAt)
         let deadline = startedAt + 1.6
         let imageView = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
-        // A test-only fault injection can be enabled by an uncommitted xctestrun environment patch.
-        // It freezes the installed first image, while display-link callbacks continue normally.
-        let restore = try negativeControlFreezeInstalledImageIfRequested(imageView)
+        // Explicit in-process negative control: preserve the installed image while callbacks continue.
+        let restore = try negativeControlHoldImage ? negativeControlFreezeInstalledImage(imageView) : {}
         defer { restore() }
         var colors: [Int?] = []
         view.displayedFrame = { image in
@@ -128,10 +127,9 @@ import ObjectiveC
         return colors
     }
 
-    /// Native-build-once negative control. Only the selected image view's setter is suppressed;
+    /// In-process negative control. Only the selected image view's setter is suppressed;
     /// the already installed image and all display-link scheduling/callbacks are left intact.
-    private static func negativeControlFreezeInstalledImageIfRequested(_ view: UIImageView) throws -> () -> Void {
-        guard ProcessInfo.processInfo.environment["GO_MEDIA_NEGATIVE_HOLD_IMAGE"] == "1" else { return {} }
+    private static func negativeControlFreezeInstalledImage(_ view: UIImageView) throws -> () -> Void {
         let original = try XCTUnwrap(object_getClass(view))
         let subclass = try XCTUnwrap(objc_allocateClassPair(original, "GoMediaFrozenImage_" + UUID().uuidString.replacingOccurrences(of: "-", with: ""), 0))
         let selector = NSSelectorFromString("setImage:")
