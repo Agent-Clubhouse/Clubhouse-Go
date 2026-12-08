@@ -146,7 +146,7 @@ private struct CompanionMarkdownFileImage: View {
     @State private var requested = false
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let image { Image(uiImage: image).resizable().scaledToFit().accessibilityLabel(alt) }
+            if let image { CompanionDecodedImage(image: image).accessibilityLabel(alt) }
             else {
                 Label(alt.isEmpty ? "Image not shown" : "Image not shown: \(alt)", systemImage: "photo")
                     .foregroundStyle(.secondary)
@@ -161,6 +161,8 @@ private struct CompanionMarkdownFileImage: View {
         .task(id: requested) {
             if requested { await load(); requested = false }
         }
+        // A re-parsed document can reuse this row for another image: drop the old one (#1031).
+        .onChange(of: resource) { _, _ in image = nil; error = nil; requested = false }
     }
     private func load() async {
         loading = true; error = nil
@@ -192,22 +194,37 @@ private struct CompanionMarkdownFileImage: View {
                 }
                 data = bytes
             }
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let type = CGImageSourceGetType(source) as String?, ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(type),
-                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
-                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
-                  width > 0, height > 0, width <= 64 * 1024 * 1024 / height,
-                  let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 2048,
-                    kCGImageSourceCreateThumbnailWithTransform: true
-                  ] as CFDictionary) else { throw CompanionServiceError.unavailable("This image cannot be decoded safely.") }
-            image = UIImage(cgImage: bitmap)
+            let started = resource
+            let decoded = try await CompanionMarkdownFileImageDecoder.decode(data)
+            guard !Task.isCancelled, resource == started else { return }
+            image = decoded
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// Markdown file images: PNG, JPEG, GIF or WebP only, within the pixel bound. Animated GIFs keep
+/// their frames (#1031) within CompanionAnimatedImage's memory bound, decoded off the main actor.
+enum CompanionMarkdownFileImageDecoder {
+    static func decode(_ data: Data) async throws -> UIImage {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source) as String?, ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp"].contains(type),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= 64 * 1024 * 1024 / height,
+              let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2048,
+                kCGImageSourceCreateThumbnailWithTransform: true
+              ] as CFDictionary) else { throw CompanionServiceError.unavailable("This image cannot be decoded safely.") }
+        if CompanionAnimatedImage.isAnimated(data),
+           let animated = await Task.detached(priority: .userInitiated, operation: { CompanionAnimatedImage.decode(data, maxPixelSize: 2048) }).value {
+            return animated
+        }
+        return CompanionAnimatedImage.still(bitmap, from: data)
     }
 }
 
