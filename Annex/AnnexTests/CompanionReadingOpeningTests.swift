@@ -10,6 +10,9 @@ import UIKit
         var visible = true
         var selected = 0
         var revision = 0
+        /// A real input of the Equatable conversation view (#975): changing it re-evaluates that view's body
+        /// without remounting it, now that streamed chunks no longer do (#926).
+        var parentInput = 0
         var jump: CompanionDecisionChatJump?
     }
     private struct Host: View {
@@ -17,7 +20,9 @@ import UIKit
         let agents: [CompanionAgent]
         @Bindable var navigation: Navigation
         private var chat: CompanionConversationView {
-            var view = CompanionConversationView(store: store, agent: agents[navigation.selected], isVisible: navigation.visible)
+            var agent = agents[navigation.selected]
+            if navigation.parentInput > 0 { agent.subtitle = "Parent input \(navigation.parentInput)" }
+            var view = CompanionConversationView(store: store, agent: agent, isVisible: navigation.visible)
             view.debugReadingJump = navigation.jump
             return view
         }
@@ -66,6 +71,18 @@ import UIKit
             bookmark.position = .init(followsLatest: false, entryID: "message:reading-90", distanceFromEntry: distance,
                                       offset: 0, shownEntries: 300)
             bookmark.hasMounted = true
+        }
+        /// The reading scenario ends with a streaming helper reply. Since #959 its parsed snapshot is published by the
+        /// off-main worker after arrival; that layout change below the anchor re-saves the unchanged bookmark. Save-count
+        /// contracts about handoff and idle finish the reply first, so they observe only the saves they specify.
+        func finishStreamingTail(_ index: Int = 0) {
+            let target = agents[index].id
+            store.apply(.upsert(target, .message(.init(id: "reading-helper", role: .assistant,
+                text: "Preview helper streamed update.", subagentID: "preview-helper")), sequence: nil))
+            #expect(!store.conversation(for: target).items.contains {
+                if case .message(let message) = $0 { return message.isStreaming }
+                return false
+            }, "No streaming row may publish a deferred render receipt during the measured opening")
         }
         func wait(_ condition: () -> Bool) async throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
@@ -168,6 +185,8 @@ import UIKit
         let beforeChunks = seedCounts[target, default: 0]
         let parentBefore = parentBodies
         for _ in 0..<20 {
+            // Streamed chunks alone no longer re-evaluate the parent (#926), so change a parent input with each one.
+            f.navigation.parentInput += 1
             f.store.apply(.textDelta(target, messageID: "reading-helper", text: " streamed", sequence: nil))
             try await f.settle()
         }
@@ -421,6 +440,7 @@ import UIKit
         let f = try await Fixture()
         defer { f.close() }
         f.pause(distance: 40)
+        f.finishStreamingTail()
         var samples: [CompanionReadingOpeningProbe.Sample] = []
         CompanionReadingOpeningProbe.record = { samples.append($0) }
         f.mount()
@@ -453,6 +473,39 @@ import UIKit
         #expect(samples.filter { $0.phase == .saved }.count == 1,
                 "Only the original arrival save is allowed; the marker handoff adds none")
         #expect(viewport.restoration?.attempts == 0)
+    }
+
+    /// #959: a streaming tail's parsed snapshot published after arrival re-saves, but never moves the bookmark or viewport.
+    @Test func streamingTailReceiptAfterArrivalKeepsTheSavedBookmark() async throws {
+        let f = try await Fixture()
+        defer { f.close(); CompanionConversationBuildProbe.recordRenderReceipt = nil }
+        f.pause(distance: 40)
+        let target = f.agents[0].id
+        let bookmark = f.store.readingBookmark(for: target)
+        let viewport = bookmark.viewport
+        var saved: [CompanionReadingPosition] = []
+        CompanionReadingOpeningProbe.record = { if $0.target == target && $0.phase == .saved { saved.append(bookmark.position) } }
+        var receipts = 0
+        CompanionConversationBuildProbe.recordRenderReceipt = { if $0 == target && $1["message:reading-helper"] != nil { receipts += 1 } }
+        f.mount()
+        try await f.wait { viewport.restoration?.outcome == .arrived && receipts > 0 }
+        try await f.settle()
+        let arrival = try #require(saved.first)
+        #expect(arrival.entryID == "message:reading-90" && !arrival.followsLatest)
+        #expect(abs(arrival.distanceFromEntry - 40) <= 0.5, "Arrival saves the seeded bookmark, not a moved one")
+        let offset = try #require(viewport.metrics?.normalizedOffset)
+        // Force a receipt strictly after arrival: grow the tail below the anchor and require its layout re-save.
+        let savesBefore = saved.count, receiptsBefore = receipts
+        f.store.apply(.textDelta(target, messageID: "reading-helper", text: "\n\nA second paragraph.", sequence: nil))
+        try await f.wait { receipts > receiptsBefore && saved.count > savesBefore }
+        try await f.settle()
+        #expect(saved.count > savesBefore, "The post-arrival receipt must be observed through a real re-save")
+        for position in saved.dropFirst() {
+            #expect(position.entryID == arrival.entryID && position.followsLatest == arrival.followsLatest)
+            #expect(abs(position.distanceFromEntry - arrival.distanceFromEntry) <= 0.5)
+            #expect(abs(position.offset - arrival.offset) <= 0.5)
+        }
+        #expect(abs((viewport.metrics?.normalizedOffset ?? -.infinity) - offset) <= 1, "Tail growth below the anchor cannot move the viewport")
     }
 
     /// #569 can still trim on an open reload; bookmark-first remounts themselves must retain their boundary.
@@ -564,6 +617,7 @@ import UIKit
         let f = try await Fixture()
         defer { f.close() }
         f.pause(distance: 40)
+        f.finishStreamingTail()
         var samples: [CompanionReadingOpeningProbe.Sample] = []
         CompanionReadingOpeningProbe.record = { samples.append($0) }
         var drivePhase: ((ScrollPhase) -> Void)?

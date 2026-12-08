@@ -46,6 +46,7 @@ import UIKit
         func close() {
             CompanionTranscriptActionProbe.record = nil
             CompanionConversationBuildProbe.record = nil
+            CompanionConversationBuildProbe.recordRenderReceipt = nil
             CompanionReadingOpeningProbe.didComputeSeed = nil
             window.isHidden = true
             window.rootViewController = nil
@@ -122,12 +123,25 @@ import UIKit
         }
     }
 
-    @Test func pausedStreamingProjectsTheTranscriptExactlyOncePerRenderedBatch() async throws {
+    /// Since #959 a streamed row renders a source-stamped snapshot published by the off-main parser worker. A batch
+    /// therefore has exactly two observed projections: one for the coalesced source change, one for its receipt.
+    @Test func pausedStreamingProjectsOnceForTheSourceAndOnceForItsRenderReceiptPerBatch() async throws {
         let f = try await Fixture()
         defer { f.close() }
         var timeline = 0
+        var receipts: [(timeline: Int, key: CompanionDeferredMarkdown.Input.Key?)] = []
         CompanionConversationBuildProbe.record = { kind, target in
             if target == f.target, case .timeline = kind { timeline += 1 }
+        }
+        CompanionConversationBuildProbe.recordRenderReceipt = { target, keys in
+            if target == f.target { receipts.append((timeline, keys["message:reading-helper"])) }
+        }
+        func latest() throws -> CompanionDeferredMarkdown.Input.Key {
+            let message = try #require(f.store.conversation(for: f.target).items.lazy.compactMap { item -> CompanionMessage? in
+                if case .message(let message) = item, message.id == "reading-helper" { return message }
+                return nil
+            }.first)
+            return .init(id: "message:reading-helper", source: message.streamRevision, streaming: message.isStreaming)
         }
         f.mount()
         let bookmark = f.store.readingBookmark(for: f.target)
@@ -135,11 +149,17 @@ import UIKit
         try await f.settle()
         for batch in 0..<10 {
             let before = timeline
+            receipts.removeAll()
             for _ in 0..<10 { f.store.apply(.textDelta(f.target, messageID: "reading-helper", text: " streamed", sequence: nil)) }
             f.window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(150))
-            f.window.layoutIfNeeded()
-            #expect(timeline - before == 1, "Exactly one real observed projection for streamed batch \(batch)")
+            #expect(timeline - before == 1, "Ten deltas coalesce into one source projection for streamed batch \(batch)")
+            let expected = try latest()
+            try await f.wait { receipts.contains { $0.key == expected } }
+            try await f.settle()
+            #expect(receipts.count == 1 && receipts.first?.key == expected,
+                    "One worker receipt renders the latest source of streamed batch \(batch)")
+            #expect(receipts.first?.timeline == before + 1, "The receipt follows exactly the source projection")
+            #expect(timeline - before == 2, "Exactly one real observed projection per source change and per receipt in batch \(batch)")
             #expect(!bookmark.position.followsLatest)
         }
     }
