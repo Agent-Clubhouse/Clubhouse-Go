@@ -185,23 +185,28 @@ struct CompanionImageThumbnail: View {
 
     var body: some View {
         Group {
-            if let image { Image(uiImage: image).resizable().scaledToFill() }
+            if let image { CompanionDecodedImage(image: image, contentMode: .fill) }
             else { Color(palette.fill) }
         }
         .task(id: data) {
             let data = data, size = pixelSize
-            image = await Task.detached(priority: .userInitiated) { Self.decode(data, maxPixelSize: size) }.value
+            let decoded = await Task.detached(priority: .userInitiated) { Self.decode(data, maxPixelSize: size) }.value
+            // A newer image replaced this one mid-decode: never show the stale result (#1031).
+            guard !Task.isCancelled else { return }
+            image = decoded
         }
     }
 
     nonisolated static func decode(_ data: Data, maxPixelSize: Int) -> UIImage? {
+        // Animated GIFs keep their frames (#1031); everything else stays a single downsampled frame.
+        if let animated = CompanionAnimatedImage.decode(data, maxPixelSize: maxPixelSize) { return animated }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
               ] as CFDictionary) else { return nil }
-        return UIImage(cgImage: image)
+        return CompanionAnimatedImage.still(image, from: data)
     }
 }
 
