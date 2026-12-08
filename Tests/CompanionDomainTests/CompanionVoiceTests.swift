@@ -359,6 +359,33 @@ import Testing
         #expect(h.controller.phase == .failed(.rateLimited(retryAfterSeconds: 10)))
     }
 
+    @Test(arguments: [false, true], [60, 61])
+    func delayedRateLimitWakeNeverStartsFresh(resumePOST: Bool, wakeSeconds: Int) async {
+        let h = VoiceHarness()
+        var records: [CompanionVoiceCallRecord] = []
+        h.controller.onFinalized = { records.append($0) }
+        await h.live()
+        if resumePOST {
+            h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+            h.broker.startResults = [.fail(.rateLimited(retryAfterSeconds: 5))]
+        } else {
+            h.broker.reofferResults = [.fail(.rateLimited(retryAfterSeconds: 5))]
+        }
+        let task = Task { await h.controller.reconnect() }
+        await h.clock.waitForSleepers()
+        let count = h.broker.starts.count
+        h.clock.advance(by: .seconds(wakeSeconds))
+        await task.value
+        await settle()
+        #expect(h.controller.phase == .failed(.rateLimited(retryAfterSeconds: 5)))
+        #expect(h.broker.starts.count == count && h.broker.reoffers.count == 1)
+        #expect(h.broker.starts.filter { $0.resumeOf == nil }.count == 1)
+        #expect(!h.audio.active && !h.path.running)
+        #expect(h.peers.all.allSatisfy { $0.closed && !$0.microphoneEnabled })
+        h.controller.shutdown()
+        #expect(records.count == 1)
+    }
+
     @Test func rateLimitedResumeWaitsForRetryAfterThenTriesOnce() async {
         let h = VoiceHarness()
         await h.live()

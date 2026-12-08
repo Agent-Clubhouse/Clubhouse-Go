@@ -21,6 +21,7 @@ import ClubhouseTransport
         }
     }
 
+    private let terminationNotifications: NotificationCenter
     let telemetryExporter: AnnexOTLPExporter
     /// Owns the exporter's sessions, including the one bounded best-effort flush on entering the background.
     let telemetryPump: CompanionTelemetryPump
@@ -40,7 +41,8 @@ import ClubhouseTransport
     /// The scene is in the background but a live call keeps the paired connection up for its events.
     private var backgroundDeferredForVoice = false
     private var isInBackground = false
-    // Written only during init; read after the final strong reference is released.
+    // Assigned once by guarded MainActor start; the strong method call prevents final release
+    // during the write. The deinit only copies it into the MainActor cleanup task.
     nonisolated(unsafe) private var terminationCleanup: (@MainActor @Sendable () -> Void)?
     var pairingInvitation: CompanionPairingInvitation?
     func receiveInvitation(_ link: CompanionPairingLink, origin: CompanionPairingInvitation.Origin) {
@@ -83,7 +85,8 @@ import ClubhouseTransport
     private var nextRediscovery: [String: Date] = [:]
     private var syncingNetworkRegistrations = false
 
-    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil) {
+    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, terminationNotifications: NotificationCenter = .default) {
+        self.terminationNotifications = terminationNotifications
         let telemetryExporter = AnnexOTLPExporter()
         self.telemetryExporter = telemetryExporter
         self.telemetryPump = CompanionTelemetryPump(exporter: telemetryExporter, backgroundTasks: CompanionUIKitBackgroundTasks())
@@ -175,10 +178,11 @@ import ClubhouseTransport
             guard let self, self.voice.isPresented else { return }
             self.voiceMinimized = false
         }
-        let terminationObserver = NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+        let terminationObserver = terminationNotifications.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.voice.shutdown() }
         }
-        terminationCleanup = { NotificationCenter.default.removeObserver(terminationObserver) }
+        let notifications = terminationNotifications
+        terminationCleanup = { notifications.removeObserver(terminationObserver) }
     }
 
     /// Background: a call the person started keeps running with the paired connection up; never a hang-up.
