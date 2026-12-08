@@ -20,6 +20,11 @@
         "storageMacros": []
       }
     },
+    "CompanionMediaPlayback": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
+      "reason": "Preview page owner of an AVPlayer and its protected temporary media file (#1032). Its isolated deinit pauses the player, clears its item and deletes the file on MainActor when the page is destroyed. Keep isolated teardown."
+    },
     "CompanionStore": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionStore.swift",
