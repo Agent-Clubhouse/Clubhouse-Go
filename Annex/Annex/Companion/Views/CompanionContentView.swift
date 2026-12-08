@@ -257,6 +257,7 @@ private struct CompanionContentPage: View {
     @State private var player: AVPlayer?
     /// Owns the player and its protected temporary file until the page itself goes away (#1032).
     @State private var playback = CompanionMediaPlayback()
+    @Environment(\.companionMediaLoadProbe) private var probe
     @State private var loading = false
     @State private var linkError: CompanionLinkError?
     @State private var loadID = UUID()
@@ -451,27 +452,30 @@ private struct CompanionContentPage: View {
                 try payload.bytes.write(to: file, options: [.atomic, .completeFileProtection])
                 ownFile = file
                 playback.adopt(file: file)
+                await probe?.created(file)
                 // Only local, complete bytes. No playlists, external references or network fallback.
                 let asset = AVURLAsset(url: file, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
                 guard try await asset.load(.isPlayable) else {
                     throw CompanionContentError.unavailable("This media codec can't be played on this device. Open it on your computer.")
                 }
                 // A stale load removes only its own file, never a newer load's.
-                guard !Task.isCancelled, loadID == id else { discard(file); return }
+                guard !Task.isCancelled, loadID == id else { discard(file); probe?.finished(.stale(file)); return }
                 let created = AVPlayer(playerItem: AVPlayerItem(asset: asset))
                 playback.adopt(player: created, for: source)
                 player = created
+                probe?.finished(.playable(file))
 
             }
         } catch let error as CompanionLinkError {
             if let ownFile { discard(ownFile) }
-            guard !Task.isCancelled, loadID == id else { return }
+            guard !Task.isCancelled, loadID == id else { if let ownFile { probe?.finished(.stale(ownFile)) }; return }
             content = nil; linkError = error
         } catch {
             if let ownFile { discard(ownFile) }
-            guard !Task.isCancelled, loadID == id else { return }
+            guard !Task.isCancelled, loadID == id else { if let ownFile { probe?.finished(.stale(ownFile)) }; return }
             clearPlayback()
             self.error = error.localizedDescription
+            probe?.finished(.failed(ownFile, error.localizedDescription))
         }
     }
     private func clearPlayback() {
@@ -481,6 +485,25 @@ private struct CompanionContentPage: View {
     /// Removes one load's temporary file; clears playback only if that file is still the current one.
     private func discard(_ file: URL) {
         if playback.file == file { clearPlayback() } else { try? FileManager.default.removeItem(at: file) }
+    }
+}
+
+/// Test observation of one preview page's media load (#1032 review): when its temporary file exists, and how the
+/// load ended. `created` is awaited, so a test can hold a load after its file is written. Absent in the app.
+struct CompanionMediaLoadProbe {
+    enum Outcome: Equatable { case playable(URL), failed(URL?, String), stale(URL) }
+    var created: @MainActor (URL) async -> Void = { _ in }
+    var finished: @MainActor (Outcome) -> Void = { _ in }
+}
+
+private struct CompanionMediaLoadProbeKey: EnvironmentKey {
+    static let defaultValue: CompanionMediaLoadProbe? = nil
+}
+
+extension EnvironmentValues {
+    var companionMediaLoadProbe: CompanionMediaLoadProbe? {
+        get { self[CompanionMediaLoadProbeKey.self] }
+        set { self[CompanionMediaLoadProbeKey.self] = newValue }
     }
 }
 

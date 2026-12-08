@@ -17,6 +17,7 @@ import AVKit
         let churn: Churn
         let store: CompanionStore
         let target: CompanionTarget
+        var probe: CompanionMediaLoadProbe? = nil
         var body: some View {
             // Mirrors CompanionContentPreviews: every store change re-runs the sheet closure with new closures.
             let tick = churn.tick
@@ -24,6 +25,7 @@ import AVKit
                 CompanionContentView(reference: .image(churn.id), store: store, target: target, archiveRoots: nil,
                                      loaded: { _ in _ = tick }, close: {})
                     .background(Color.black.opacity(Double(tick % 2) * 0.001))
+                    .environment(\.companionMediaLoadProbe, probe)
             }
         }
     }
@@ -180,29 +182,98 @@ import AVKit
         XCTAssertEqual(currentPlayer()?.rate, 0, "The new source also waits for the user's tap")
     }
 
-    /// An unplayable file ends in an error with no player and no temporary file left behind.
+    /// An unplayable file: its temporary file is created (path recorded, on disk), the load reaches its terminal
+    /// error, and that exact file is gone by then, with no player. Deterministic: waits for the error outcome.
     func testV1UnplayableMediaLeavesNoPlayerOrTemporaryFile() async throws {
         let service = CompanionMediaRouteService()
         let junk = Data((0..<4096).map { UInt8(truncatingIfNeeded: $0 &* 31) })
         service.contents["video"] = CompanionContent(kind: "video", name: "broken.mp4", mimeType: "video/mp4", size: junk.count, bytes: junk)
         let (store, target) = try await CompanionMediaRouteHarness.store(service)
-        let before = previewFiles()
-        let (window, controller, close) = try CompanionMediaRouteHarness.host(Host(churn: Churn(), store: store, target: target))
+        let recorder = MediaLoadRecorder()
+        let (window, controller, close) = try CompanionMediaRouteHarness.host(Host(churn: Churn(), store: store, target: target, probe: recorder.probe))
         teardown.append(close)
-        _ = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) { service.contentReads == 1 }
-        // Compare only files this test created: another test's page may finish its own cleanup meanwhile.
-        // Observed in hosted runs: the file is gone within 2 s of the read; 3 s bounds the AVFoundation verdict.
-        let started = ContinuousClock.now
-        var seen: Set<String> = []
-        let cleaned = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) {
-            let created = self.previewFiles().subtracting(before)
-            seen.formUnion(created)
-            return created.isEmpty && service.contentReads == 1
+        let ended = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) { !recorder.outcomes.isEmpty }
+        XCTAssertTrue(ended, "The load reached a terminal outcome")
+        XCTAssertEqual(recorder.created.count, 1, "(a) exactly one temporary file was created")
+        let created = try XCTUnwrap(recorder.created.first)
+        XCTAssertTrue(created.existed, "(a) the file was on disk when created")
+        XCTAssertTrue(created.url.lastPathComponent.hasPrefix("clubhouse-preview-"), created.url.path)
+        XCTAssertEqual(recorder.outcomes.count, 1, "One terminal outcome: \(recorder.outcomes)")
+        guard case .failed(let failedFile, let message)? = recorder.outcomes.first else {
+            return XCTFail("(b) expected the unplayable error, got \(recorder.outcomes)")
         }
-        CompanionMediaRouteHarness.attach("unplayable cleanup within \(started.duration(to: .now)); cleaned=\(cleaned); filesSeen=\(seen.count); leftover=\(previewFiles().subtracting(before))",
-                                          name: "#1032 unplayable cleanup timing", to: self)
+        XCTAssertEqual(failedFile, created.url, "(b) the error belongs to this load's file")
+        XCTAssertTrue(message.contains("can't be played"), "(b) the unplayable message: \(message)")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: created.url.path), "(c) that exact file is deleted by the time the error shows")
+        let elapsed = try XCTUnwrap(recorder.finishedAt).timeIntervalSince(created.at)
+        XCTAssertLessThan(elapsed, 3, "(c) created → error and deletion within 3 s")
         XCTAssertTrue(CompanionMediaRouteHarness.playerViewControllers(from: controller).isEmpty && CompanionMediaRouteHarness.playerLayers(in: window.layer).isEmpty,
                       "No player for unplayable media")
-        XCTAssertTrue(cleaned, "The temporary file is deleted on error within 3 s")
+        CompanionMediaRouteHarness.attach("created=\(created.url.lastPathComponent) existed=\(created.existed) outcome=\(recorder.outcomes) createdToError=\(elapsed)s existsAfter=\(FileManager.default.fileExists(atPath: created.url.path))",
+                                          name: "#1032 unplayable cleanup", to: self)
+    }
+
+    /// A load held after writing its file, then superseded by a new source, then released: the stale completion
+    /// deletes only its own file; the current source's file and player are untouched.
+    func testV1HeldStaleCompletionDeletesOnlyItsOwnFile() async throws {
+        let clip = try await steadyClip()
+        let service = CompanionMediaRouteService()
+        service.contents["video"] = CompanionContent(kind: "video", name: "a.mp4", mimeType: "video/mp4", size: clip.count, bytes: clip)
+        service.contents["other"] = CompanionContent(kind: "video", name: "b.mp4", mimeType: "video/mp4", size: clip.count, bytes: clip)
+        let (store, target) = try await CompanionMediaRouteHarness.store(service)
+        let recorder = MediaLoadRecorder()
+        recorder.holdFirst = true
+        let churn = Churn()
+        let (window, controller, close) = try CompanionMediaRouteHarness.host(Host(churn: churn, store: store, target: target, probe: recorder.probe))
+        teardown.append(close)
+        func currentPlayer() -> AVPlayer? {
+            CompanionMediaRouteHarness.playerViewControllers(from: controller).first?.player ?? CompanionMediaRouteHarness.playerLayers(in: window.layer).first?.player
+        }
+        let held = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) { recorder.holding }
+        XCTAssertTrue(held, "The first load is held after writing its file")
+        let stale = try XCTUnwrap(recorder.created.first)
+        XCTAssertTrue(stale.existed, "The held load's file exists")
+        churn.id = "other"
+        let playable = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(15)) { recorder.playableFile != nil && currentPlayer()?.currentItem != nil }
+        XCTAssertTrue(playable, "The new source loads while the old load is held: \(recorder.outcomes)")
+        let current = try XCTUnwrap(recorder.playableFile)
+        XCTAssertNotEqual(current, stale.url)
+        let player = try XCTUnwrap(currentPlayer())
+        let staleExistedAtRelease = FileManager.default.fileExists(atPath: stale.url.path)
+        recorder.release()
+        let finished = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) { recorder.outcomes.contains(.stale(stale.url)) }
+        XCTAssertTrue(finished, "The stale completion ran: \(recorder.outcomes)")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.url.path), "The stale load's own file is deleted")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: current.path), "The current source's file is never deleted")
+        XCTAssertTrue(currentPlayer() === player && player.currentItem != nil, "The current player is untouched")
+        XCTAssertEqual(service.contentReads, 2)
+        CompanionMediaRouteHarness.attach("stale=\(stale.url.lastPathComponent) existedAtRelease=\(staleExistedAtRelease) current=\(current.lastPathComponent) outcomes=\(recorder.outcomes)",
+                                          name: "#1032 held stale completion", to: self)
     }
 }
+
+/// Records one page's media loads through the production probe; can hold the first load after its file is written.
+@MainActor private final class MediaLoadRecorder {
+    struct Created { let url: URL; let existed: Bool; let at: Date }
+    var holdFirst = false
+    private(set) var created: [Created] = []
+    private(set) var outcomes: [CompanionMediaLoadProbe.Outcome] = []
+    private(set) var finishedAt: Date?
+    private var waiting: CheckedContinuation<Void, Never>?
+    var holding: Bool { waiting != nil }
+    var playableFile: URL? {
+        for outcome in outcomes { if case .playable(let url) = outcome { return url } }
+        return nil
+    }
+    var probe: CompanionMediaLoadProbe {
+        CompanionMediaLoadProbe(created: { [self] url in
+            created.append(Created(url: url, existed: FileManager.default.fileExists(atPath: url.path), at: .now))
+            if holdFirst, created.count == 1 { await withCheckedContinuation { waiting = $0 } }
+        }, finished: { [self] outcome in
+            outcomes.append(outcome); finishedAt = finishedAt ?? .now
+        })
+    }
+    func release() { waiting?.resume(); waiting = nil }
+}
+
