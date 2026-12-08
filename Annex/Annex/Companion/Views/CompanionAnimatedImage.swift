@@ -17,9 +17,6 @@ nonisolated enum CompanionAnimatedImage {
     static let minimumPixelLength = 96
     /// Like WebKit and Chromium, a delay of 0 or under 11 ms plays as 100 ms.
     static let minimumDelay = 0.011, defaultDelay = 0.1
-    /// Timing uses the GIF's own 10 ms granularity; frames are repeated (sharing pixels) to keep it exact.
-    static let tick = 0.01
-    static let maximumTimelineFrames = 1_200
 
     static func isAnimated(_ data: Data) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -59,18 +56,10 @@ nonisolated enum CompanionAnimatedImage {
             frames.append(UIImage(cgImage: frame))
             delays.append(delay(source, at: index))
         }
-        let total = delays.reduce(0, +)
-        let image: UIImage?
-        if Set(delays.map { Int(($0 / tick).rounded()) }).count == 1 {
-            image = UIImage.animatedImage(with: frames, duration: total)
-        } else {
-            // UIImage plays frames at one uniform rate; repeat frames on a 10 ms timeline for exact delays.
-            var timeline: [UIImage] = []
-            for (frame, delay) in zip(frames, delays) {
-                timeline.append(contentsOf: repeatElement(frame, count: max(1, Int((delay / tick).rounded()))))
-            }
-            image = UIImage.animatedImage(with: timeline.count > maximumTimelineFrames ? frames : timeline, duration: total)
-        }
+        // One entry per decoded frame: true per-frame delays travel with the image as a schedule,
+        // never as a dense repeated-frame timeline, so nothing grows with the delay values.
+        let image = UIImage.animatedImage(with: frames, duration: delays.reduce(0, +))
+        image?.companionFrameDelays = delays
         image?.companionAnimationPlays = plays(source)
         return image
     }
@@ -105,9 +94,15 @@ nonisolated enum CompanionAnimatedImage {
 }
 
 nonisolated(unsafe) private let companionPlaysKey = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
+nonisolated(unsafe) private let companionDelaysKey = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
 nonisolated(unsafe) private let companionOmittedKey = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
 
 extension UIImage {
+    /// Per-frame display durations of an animated GIF decode, one per entry of `images`.
+    nonisolated var companionFrameDelays: [Double]? {
+        get { (objc_getAssociatedObject(self, companionDelaysKey) as? [NSNumber])?.map(\.doubleValue) }
+        set { objc_setAssociatedObject(self, companionDelaysKey, newValue?.map { NSNumber(value: $0) }, .OBJC_ASSOCIATION_RETAIN) }
+    }
     /// Total plays of an animated GIF decode, nil for endless.
     nonisolated var companionAnimationPlays: Int? {
         get { (objc_getAssociatedObject(self, companionPlaysKey) as? NSNumber)?.intValue }
@@ -122,6 +117,22 @@ extension UIImage {
 
 /// Whether an animated image may advance. Reduce Motion always shows the still first frame.
 nonisolated enum CompanionAnimationPolicy {
+    /// Running end times of each frame within one play: [d0, d0 + d1, …].
+    static func schedule(_ delays: [Double]) -> [Double] {
+        var total = 0.0
+        return delays.map { total += $0; return total }
+    }
+    /// The frame showing at `time` seconds into one play, by binary search of the schedule.
+    static func frame(at time: Double, schedule: [Double]) -> Int {
+        guard let total = schedule.last, total > 0 else { return 0 }
+        let t = time.truncatingRemainder(dividingBy: total)
+        var low = 0, high = schedule.count - 1
+        while low < high {
+            let mid = (low + high) / 2
+            if schedule[mid] > t { high = mid } else { low = mid + 1 }
+        }
+        return low
+    }
     static func plays(visible: Bool, reduceMotion: Bool) -> Bool { visible && !reduceMotion }
     static let omittedDescription = "Animated GIF shown as a still frame because it is too large to animate on this device"
 }
@@ -180,7 +191,7 @@ final class CompanionAnimatedImageUIView: UIView {
     private let notifications: NotificationCenter
     private var source: UIImage?
     private var frames: [UIImage] = []
-    private var frameDuration: CFTimeInterval = CompanionAnimatedImage.defaultDelay
+    private var schedule: [Double] = []
     private var plays: Int?
     private var requested = false
     private var reduceMotion = false
@@ -215,7 +226,9 @@ final class CompanionAnimatedImageUIView: UIView {
             stop()
             source = image
             frames = image.images ?? [image]
-            frameDuration = frames.count > 1 ? max(0.01, image.duration / Double(frames.count)) : 0
+            let delays = image.companionFrameDelays.flatMap { $0.count == frames.count ? $0 : nil }
+                ?? Array(repeating: frames.count > 1 ? image.duration / Double(frames.count) : 0, count: frames.count)
+            schedule = CompanionAnimationPolicy.schedule(delays)
             plays = image.companionAnimationPlays
             elapsed = 0; frameIndex = 0; finished = false
             imageView.image = frames.first
@@ -254,7 +267,8 @@ final class CompanionAnimatedImageUIView: UIView {
         }
         if mayPlay, link == nil {
             let link = CADisplayLink(target: CompanionAnimatedImageTarget(view: self), selector: #selector(CompanionAnimatedImageTarget.tick))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: Float(min(30, max(8, 1 / frameDuration))))
+            let shortest = zip(schedule, [0] + schedule).map { $0 - $1 }.filter { $0 > 0 }.min() ?? CompanionAnimatedImage.defaultDelay
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: Float(min(30, max(8, 1 / shortest))))
             resumedAt = CACurrentMediaTime()
             link.add(to: .main, forMode: .common)
             self.link = link
@@ -272,9 +286,9 @@ final class CompanionAnimatedImageUIView: UIView {
     }
 
     fileprivate func advance(_ timestamp: CFTimeInterval) {
-        guard frames.count > 1, frameDuration > 0 else { return }
-        let position = Int((elapsed + (timestamp - resumedAt)) / frameDuration)
-        if let plays, position >= plays * frames.count {
+        guard frames.count > 1, let total = schedule.last, total > 0 else { return }
+        let time = elapsed + (timestamp - resumedAt)
+        if let plays, time >= Double(plays) * total {
             // A finite loop count ends on the last frame and releases the display link.
             finished = true
             frameIndex = frames.count - 1
@@ -282,8 +296,8 @@ final class CompanionAnimatedImageUIView: UIView {
             stop()
             return
         }
-        let index = position % frames.count
-        guard index != frameIndex, index >= 0 else { return }
+        let index = CompanionAnimationPolicy.frame(at: time, schedule: schedule)
+        guard index != frameIndex else { return }
         frameIndex = index
         imageView.image = frames[index]
     }
