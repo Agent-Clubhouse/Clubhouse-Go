@@ -32,59 +32,89 @@ struct CompanionVoiceIndicatorView: View {
     private var attention: Bool { !voice.attention.isEmpty }
     private var running: Bool { visible && inViewport && scenePhase == .active }
 
+    // `body` is split into explicitly typed pieces: as one nested expression the Release (optimised) build could
+    // not type-check it in reasonable time. The view tree, modifiers and their order are unchanged.
     var body: some View {
-        GeometryReader { geo in
-            let side = min(geo.size.width, geo.size.height)
-            let layout = CompanionVoiceIndicatorRenderer.Layout(size: side)
-            ZStack(alignment: .topLeading) {
-                if let model {
-                    TimelineView(.animation(minimumInterval: reduceMotion ? 1.0 / 12 : 1.0 / 30, paused: !running)) { timeline in
-                        Canvas(rendersAsynchronously: false) { ctx, size in
-                            model.frame(&ctx, size: size, now: timeline.date.timeIntervalSinceReferenceDate)
-                        }
-                    }
-                }
-                if layout.showsBadge {
-                    let dx = (geo.size.width - side) / 2, dy = (geo.size.height - side) / 2
-                    CompanionVoiceIndicatorBadge(agent: agent, name: name, size: layout.badgeRadius * 2)
-                        .position(x: dx + layout.badgeCenter.x, y: dy + layout.badgeCenter.y)
-                    if voice.isMuted {
-                        // Re-stamp the muted glyph above the picture so the face never hides it.
-                        CompanionVoiceMutedGlyph(radius: layout.mutedGlyphRadius)
-                            .position(x: dx + layout.mutedGlyphCenter.x, y: dy + layout.mutedGlyphCenter.y)
-                    }
-                }
+        observingLifecycle(accessibleIndicator)
+    }
+
+    private var accessibleIndicator: some View {
+        GeometryReader { (geo: GeometryProxy) in layers(in: geo.size) }
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: 300)
+            .accessibilityElement()
+            .accessibilityLabel(accessibilityText)
+            .accessibilityIdentifier("voice-avatar")
+    }
+
+    private var accessibilityText: String {
+        let snapshot = CompanionVoiceIndicatorAnnouncer.Snapshot(state: state, muted: voice.isMuted, attention: attention)
+        return CompanionVoiceIndicatorAnnouncer.label(snapshot, name: name)
+    }
+
+    /// Same tree as before the split: an optional animated frame, then the optional badge layer.
+    @ViewBuilder private func layers(in size: CGSize) -> some View {
+        let side: CGFloat = min(size.width, size.height)
+        let layout = CompanionVoiceIndicatorRenderer.Layout(size: side)
+        ZStack(alignment: .topLeading) {
+            if let model { animatedFrame(model) }
+            if layout.showsBadge { badgeLayer(layout: layout, size: size, side: side) }
+        }
+    }
+
+    private func animatedFrame(_ model: CompanionVoiceIndicatorModel) -> TimelineView<AnimationTimelineSchedule, Canvas<EmptyView>> {
+        let interval: Double = reduceMotion ? 1.0 / 12 : 1.0 / 30
+        let schedule: AnimationTimelineSchedule = .animation(minimumInterval: interval, paused: !running)
+        return TimelineView(schedule) { (timeline: TimelineViewDefaultContext) -> Canvas<EmptyView> in
+            Canvas(rendersAsynchronously: false) { (ctx: inout GraphicsContext, size: CGSize) in
+                model.frame(&ctx, size: size, now: timeline.date.timeIntervalSinceReferenceDate)
             }
         }
-        .aspectRatio(1, contentMode: .fit)
-        .frame(maxWidth: 300)
-        .accessibilityElement()
-        .accessibilityLabel(CompanionVoiceIndicatorAnnouncer.label(.init(state: state, muted: voice.isMuted, attention: attention), name: name))
-        .accessibilityIdentifier("voice-avatar")
-        .onAppear {
-            visible = true
-            if model == nil { model = CompanionVoiceIndicatorModel(input: input(level: 0)) }
-            syncActivity()
-            refreshPalette()
+    }
+
+    @ViewBuilder private func badgeLayer(layout: CompanionVoiceIndicatorRenderer.Layout, size: CGSize, side: CGFloat) -> some View {
+        let dx: CGFloat = (size.width - side) / 2, dy: CGFloat = (size.height - side) / 2
+        CompanionVoiceIndicatorBadge(agent: agent, name: name, size: layout.badgeRadius * 2)
+            .position(x: dx + layout.badgeCenter.x, y: dy + layout.badgeCenter.y)
+        if voice.isMuted {
+            // Re-stamp the muted glyph above the picture so the face never hides it.
+            CompanionVoiceMutedGlyph(radius: layout.mutedGlyphRadius)
+                .position(x: dx + layout.mutedGlyphCenter.x, y: dy + layout.mutedGlyphCenter.y)
         }
-        .onDisappear { visible = false; syncActivity() }
-        .onScrollVisibilityChange(threshold: 0.01) { inViewport = $0; syncActivity() }
-        .onChange(of: running) { _, _ in syncActivity() }
-        .onChange(of: reduceMotion) { _, _ in model?.input = input(level: model?.input.level ?? 0) }
-        .onChange(of: contrast) { _, _ in model?.input = input(level: model?.input.level ?? 0); refreshPalette() }
-        .onChange(of: agent?.color) { _, _ in model?.input = input(level: model?.input.level ?? 0); refreshPalette() }
-        .onChange(of: agent?.icon) { _, _ in refreshPalette() }
-        .onChange(of: voice.isMuted) { _, _ in update(level: model?.input.level ?? 0) }
-        .onChange(of: attention) { _, _ in update(level: model?.input.level ?? 0) }
-        .onChange(of: voice.phase) { _, _ in update(level: 0) }
-        .task(id: voice.phase == .live && running) {
-            syncActivity()
-            guard voice.phase == .live, running else { return }
-            while !Task.isCancelled {
-                guard let model, let level = await model.pollLevel({ await voice.remoteAudioLevel() }) else { return }
-                update(level: level)
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+    }
+
+    private func observingLifecycle<Content: View>(_ content: Content) -> some View {
+        observingInputs(content
+            .onAppear {
+                visible = true
+                if model == nil { model = CompanionVoiceIndicatorModel(input: input(level: 0)) }
+                syncActivity()
+                refreshPalette()
             }
+            .onDisappear { visible = false; syncActivity() }
+            .onScrollVisibilityChange(threshold: 0.01) { inViewport = $0; syncActivity() }
+            .onChange(of: running) { _, _ in syncActivity() })
+        .task(id: voice.phase == .live && running) { await pollLevels() }
+    }
+
+    private func observingInputs<Content: View>(_ content: Content) -> some View {
+        content
+            .onChange(of: reduceMotion) { _, _ in model?.input = input(level: model?.input.level ?? 0) }
+            .onChange(of: contrast) { _, _ in model?.input = input(level: model?.input.level ?? 0); refreshPalette() }
+            .onChange(of: agent?.color) { _, _ in model?.input = input(level: model?.input.level ?? 0); refreshPalette() }
+            .onChange(of: agent?.icon) { _, _ in refreshPalette() }
+            .onChange(of: voice.isMuted) { _, _ in update(level: model?.input.level ?? 0) }
+            .onChange(of: attention) { _, _ in update(level: model?.input.level ?? 0) }
+            .onChange(of: voice.phase) { _, _ in update(level: 0) }
+    }
+
+    private func pollLevels() async {
+        syncActivity()
+        guard voice.phase == .live, running else { return }
+        while !Task.isCancelled {
+            guard let model, let level = await model.pollLevel({ await voice.remoteAudioLevel() }) else { return }
+            update(level: level)
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
     }
 
