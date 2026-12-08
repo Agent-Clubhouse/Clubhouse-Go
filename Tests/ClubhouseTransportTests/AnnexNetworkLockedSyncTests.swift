@@ -59,7 +59,10 @@ private actor FaultablePairingStore: AnnexPairingStore {
     private var gated: CheckedContinuation<Void, Never>?
     private var gateEntered: CheckedContinuation<Void, Never>?
     private var gateIsHeld = false
+    private var removeFaultAfter: Int?
     func setFault(_ status: OSStatus?) { faultStatus = status }
+    /// Removes beyond the first `count` fail as locked, as if the device locked partway through.
+    func setRemoveFault(after count: Int?) { removeFaultAfter = count }
     /// The next loadAll suspends until `openGate()`.
     func armGate() { gateArmed = true }
     func waitUntilGated() async {
@@ -82,7 +85,14 @@ private actor FaultablePairingStore: AnnexPairingStore {
     }
     func loadAll() async throws -> [AnnexSavedPairing] { await passGate(); try check(); return await base.loadAll() }
     func save(_ pairing: AnnexSavedPairing) async throws { try check(); await base.save(pairing) }
-    func remove(hostID: String) async throws { try check(); removed.append(hostID); await base.remove(hostID: hostID) }
+    func remove(hostID: String) async throws {
+        try check()
+        if let removeFaultAfter, removed.count >= removeFaultAfter {
+            faultHits += 1
+            throw AnnexTransportError.persistenceFailed(errSecInteractionNotAllowed)
+        }
+        removed.append(hostID); await base.remove(hostID: hostID)
+    }
     func snapshotAll() async -> [AnnexSavedPairing] { await base.loadAll() }
 }
 
@@ -286,13 +296,21 @@ private func makeTwoDesktopNetwork(pairings: FaultablePairingStore = FaultablePa
 }
 
 
-@Test func deferredSyncDropsWhenSourceHostIsRemoved() async throws {
+@Test func deferredSyncOfARemovedSourceKeepsOnlyItsRevocations() async throws {
     let (registry, pairings, a, b, _) = try await makeTwoDesktopNetwork()
+    let c = try lockedMember(AnnexClientIdentity.ephemeral(), name: "Office")
     await pairings.setFault(errSecInteractionNotAllowed)
-    _ = try await registry.reconcileNetwork(lockedSnapshot([a, b], removals: [lockedRemoval(b.fingerprint)]), from: b.fingerprint, deferWhenLocked: true)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([a, b, c], removals: [lockedRemoval(b.fingerprint)]), from: b.fingerprint, deferWhenLocked: true)
     #expect(await registry.hasDeferredNetworkSync())
     await pairings.setFault(nil)
     try await registry.remove(hostID: b.fingerprint)
+    // B's revocations move to a desktop still in the network; its members (C) do not.
+    #expect(await registry.hasDeferredNetworkSync())
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    #expect(await registry.transport(for: b.fingerprint) == nil)
+    #expect(await registry.transport(for: c.fingerprint) == nil)
+    let savedA = await pairings.snapshotAll().first { $0.host.hostID == a.fingerprint }
+    #expect(savedA?.network?.removals.contains(lockedRemoval(b.fingerprint)) == true)
     #expect(await !registry.hasDeferredNetworkSync())
     #expect(try await !registry.reapplyDeferredNetworkSync())
 }
@@ -416,7 +434,9 @@ private func makeTwoDesktopNetwork(pairings: FaultablePairingStore = FaultablePa
     _ = try await reapplied
     #expect(await registry.transport(for: a.fingerprint) == nil)
     #expect(await pairings.snapshotAll().allSatisfy { $0.host.hostID != a.fingerprint })
-    #expect(await registry.transport(for: b.fingerprint) != nil)
+    // The removed source's members are gone with it, but its revocation of B still applies.
+    #expect(await registry.transport(for: b.fingerprint) == nil)
+    #expect(await registry.all().isEmpty)
     #expect(await !registry.hasDeferredNetworkSync())
     #expect(try await !registry.reapplyDeferredNetworkSync())
 }
@@ -433,13 +453,244 @@ private func makeTwoDesktopNetwork(pairings: FaultablePairingStore = FaultablePa
     await pairings.waitUntilGated()
     let relocated = try await registry.relocate(hostID: a.fingerprint, to: AnnexEndpoint(host: "127.0.0.2", port: 7432))
     await pairings.openGate()
-    _ = try await reapplied
+    // The interrupted pass keeps the view and the same call applies it in another pass.
+    #expect(try await reapplied)
     #expect(relocated.pairingIncarnation == original.pairingIncarnation)
-    #expect(await registry.transport(for: b.fingerprint) != nil)
-    #expect(await registry.hasDeferredNetworkSync())
+    #expect(await registry.transport(for: b.fingerprint) == nil)
+    #expect(await pairings.removed == [b.fingerprint])
+    #expect(await !registry.hasDeferredNetworkSync())
+    #expect(try await !registry.reapplyDeferredNetworkSync())
+}
+
+@Test(.timeLimit(.minutes(1))) func restoreDuringReapplyKeepsAndAppliesTheRevocation() async throws {
+    let (registry, pairings, a, b, phone) = try await makeTwoDesktopNetwork()
+    let original = try #require(await registry.all().first { $0.host.hostID == a.fingerprint })
+    await pairings.setFault(errSecInteractionNotAllowed)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([a], removals: [lockedRemoval(b.fingerprint)]), from: a.fingerprint, deferWhenLocked: true)
+    await pairings.setFault(nil)
+
+    await pairings.armGate()
+    async let reapplied = registry.reapplyDeferredNetworkSync()
+    await pairings.waitUntilGated()
+    // Restore replaces the registration (new incarnation) without a re-pair.
+    let restored = try await registry.restore(host: a.trustedHost(), alias: "Phone", clientIdentity: phone)
+    await pairings.openGate()
+    _ = try await reapplied
+    #expect(restored.pairingIncarnation != original.pairingIncarnation)
+    #expect(await registry.transport(for: b.fingerprint) == nil)
+    #expect(await pairings.removed == [b.fingerprint])
+    #expect(await !registry.hasDeferredNetworkSync())
+}
+
+/// A network of `count` desktops, paired through the lowest fingerprint; returned in fingerprint order.
+private func makeDesktopNetwork(count: Int, pairings: FaultablePairingStore = FaultablePairingStore()) async throws -> (
+    registry: AnnexTransportRegistry, pairings: FaultablePairingStore, members: [AnnexNetworkMember]
+) {
+    let phone = try AnnexClientIdentity.ephemeral()
+    var identities: [String: AnnexClientIdentity] = [:]
+    var members: [AnnexNetworkMember] = []
+    for index in 0..<count {
+        let identity = try AnnexClientIdentity.ephemeral()
+        let member = try lockedMember(identity, name: "Desktop \(index)")
+        identities[member.fingerprint] = identity
+        members.append(member)
+    }
+    members.sort { $0.fingerprint < $1.fingerprint }
+    var ios: [String: LockedSyncIO] = [:]
+    for (id, identity) in identities { ios[id] = LockedSyncIO(identity) }
+    let routed = ios
+    let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { host, _ in routed[host.hostID]! })
+    let first = members[0]
+    try await registry.pair(host: first.trustedHost(), pin: "123456", alias: "Phone", clientIdentity: phone, persistence: .persistent)
+    try await registry.reconcileNetwork(lockedSnapshot(members), from: first.fingerprint)
+    #expect(await registry.all().count == count)
+    return (registry, pairings, members)
+}
+
+private func registeredIDs(_ registry: AnnexTransportRegistry) async -> [String] {
+    await registry.all().map(\.host.hostID).sorted()
+}
+
+// Drain order: the first entry (lowest ID) removes the second entry's source. The second
+// entry's own revocation must still apply. Fails on the drop-on-skip drain.
+@Test func drainKeepsRevocationsOfASourceRemovedByAnEarlierEntry() async throws {
+    let (registry, pairings, m) = try await makeDesktopNetwork(count: 3)
+    let (x, y, z) = (m[0], m[1], m[2])
+    await pairings.setFault(errSecInteractionNotAllowed)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([x, z], removals: [lockedRemoval(y.fingerprint)]), from: x.fingerprint, deferWhenLocked: true)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([x, y], removals: [lockedRemoval(z.fingerprint)]), from: y.fingerprint, deferWhenLocked: true)
+    #expect(await registeredIDs(registry) == [x, y, z].map(\.fingerprint))
+    await pairings.setFault(nil)
+
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    #expect(await registeredIDs(registry) == [x.fingerprint])
+    #expect(Set(await pairings.removed) == [y.fingerprint, z.fingerprint])
+    #expect(await !registry.hasDeferredNetworkSync())
+    #expect(try await !registry.reapplyDeferredNetworkSync())
+}
+
+// The opposite order: the second entry removes the first entry's source.
+@Test func drainKeepsRevocationsOfASourceRemovedByALaterEntry() async throws {
+    let (registry, pairings, m) = try await makeDesktopNetwork(count: 3)
+    let (x, y, z) = (m[0], m[1], m[2])
+    await pairings.setFault(errSecInteractionNotAllowed)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([x, y], removals: [lockedRemoval(z.fingerprint)]), from: x.fingerprint, deferWhenLocked: true)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([y, z], removals: [lockedRemoval(x.fingerprint)]), from: y.fingerprint, deferWhenLocked: true)
+    await pairings.setFault(nil)
+
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    #expect(await registeredIDs(registry) == [y.fingerprint])
+    #expect(Set(await pairings.removed) == [x.fingerprint, z.fingerprint])
+    #expect(await !registry.hasDeferredNetworkSync())
+}
+
+@Test func deferredRevocationsFromSeveralSourcesAllApply() async throws {
+    let (registry, pairings, m) = try await makeDesktopNetwork(count: 4)
+    let (w, x, y, z) = (m[0], m[1], m[2], m[3])
+    await pairings.setFault(errSecInteractionNotAllowed)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([w, x, z], removals: [lockedRemoval(y.fingerprint)]), from: w.fingerprint, deferWhenLocked: true)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([w, x, y], removals: [lockedRemoval(z.fingerprint)]), from: x.fingerprint, deferWhenLocked: true)
+    // Later views from both sources omit their removals; the union keeps them.
+    _ = try await registry.reconcileNetwork(lockedSnapshot([w, x, y, z]), from: w.fingerprint, deferWhenLocked: true)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([w, x, y, z]), from: x.fingerprint, deferWhenLocked: true)
+    #expect(await registeredIDs(registry).count == 4)
+    await pairings.setFault(nil)
+
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    #expect(await registeredIDs(registry) == [w.fingerprint, x.fingerprint])
+    #expect(Set(await pairings.removed) == [y.fingerprint, z.fingerprint])
+    #expect(await !registry.hasDeferredNetworkSync())
+}
+
+@Test func oversizedDeferredUnionIsBoundedAndKeepsKnownRevocations() async throws {
+    let (registry, pairings, a, b, _) = try await makeTwoDesktopNetwork()
+    let unknown = (0..<(AnnexTransportRegistry.maximumDeferredRemovals + 64)).map { lockedRemoval(String(format: "%064x", $0 + 1)) }
+    await pairings.setFault(errSecInteractionNotAllowed)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([a], removals: unknown + [lockedRemoval(b.fingerprint)]), from: a.fingerprint, deferWhenLocked: true)
+    #expect(await registry.deferredNetworkRemovalCount() == AnnexTransportRegistry.maximumDeferredRemovals)
+    await pairings.setFault(nil)
 
     #expect(try await registry.reapplyDeferredNetworkSync())
     #expect(await registry.transport(for: b.fingerprint) == nil)
-    #expect(await pairings.removed == [b.fingerprint])
+    #expect(await !registry.hasDeferredNetworkSync())
+}
+
+@Test func lockedLeaveInterruptedAfterRemovingTheRefusingDesktopIsKept() async throws {
+    let (registry, pairings, a, b, _) = try await makeTwoDesktopNetwork()
+    #expect(try await registry.networkPeerNotPaired(hostID: b.fingerprint, deferWhenLocked: true))
+    // The leave removes one desktop, then the device locks before the second removal.
+    await pairings.setRemoveFault(after: 1)
+    #expect(try await !registry.networkPeerNotPaired(hostID: a.fingerprint, deferWhenLocked: true))
+    #expect(await registry.all().count == 1)
+    #expect(await registry.hasDeferredNetworkSync())
+
+    await pairings.setRemoveFault(after: nil)
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    #expect(await registry.all().isEmpty)
+    #expect(await pairings.snapshotAll().isEmpty)
+    #expect(await !registry.hasDeferredNetworkSync())
+}
+
+// Security-review acceptance repros (#1053): failed on the pre-fix drain.
+private func secrevThreeDesktops() async throws -> (AnnexTransportRegistry, FaultablePairingStore, [AnnexNetworkMember]) {
+    let phone = try AnnexClientIdentity.ephemeral()
+    var ids = [try AnnexClientIdentity.ephemeral(), try AnnexClientIdentity.ephemeral(), try AnnexClientIdentity.ephemeral()]
+    ids.sort { (try! $0.fingerprint) < (try! $1.fingerprint) }
+    let m = try ids.enumerated().map { try lockedMember($0.element, name: "D\($0.offset)", isSelf: $0.offset == 0) }
+    let ios = ids.map { LockedSyncIO($0) }
+    let pairings = FaultablePairingStore()
+    let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { host, _ in
+        ios[m.firstIndex { $0.fingerprint == host.hostID }!]
+    })
+    try await registry.pair(host: m[0].trustedHost(), pin: "123456", alias: "Phone", clientIdentity: phone, persistence: .persistent)
+    try await registry.reconcileNetwork(lockedSnapshot(m), from: m[0].fingerprint)
+    #expect(await registry.all().count == 3)
+    return (registry, pairings, m)
+}
+
+/// Control: the same two views applied live in arrival order remove both m1 and m2.
+@Test func secrevControlLiveOrderRemovesBoth() async throws {
+    let (registry, _, m) = try await secrevThreeDesktops()
+    try await registry.reconcileNetwork(lockedSnapshot([m[0], m[1]], removals: [lockedRemoval(m[2].fingerprint)]), from: m[1].fingerprint)
+    try await registry.reconcileNetwork(lockedSnapshot([m[0], m[2]], removals: [lockedRemoval(m[1].fingerprint)]), from: m[0].fingerprint)
+    #expect(await registry.transport(for: m[1].fingerprint) == nil)
+    #expect(await registry.transport(for: m[2].fingerprint) == nil)
+}
+
+/// P2-2: deferred while locked, drained in sorted order: m0's entry removes m1 first, m1's entry is skipped.
+@Test func secrevDrainOrderLosesRemovalFromRemovedSource() async throws {
+    let (registry, pairings, m) = try await secrevThreeDesktops()
+    await pairings.setFault(errSecInteractionNotAllowed)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([m[0], m[1]], removals: [lockedRemoval(m[2].fingerprint)]), from: m[1].fingerprint, deferWhenLocked: true)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([m[0], m[2]], removals: [lockedRemoval(m[1].fingerprint)]), from: m[0].fingerprint, deferWhenLocked: true)
+    await pairings.setFault(nil)
+    _ = try await registry.reapplyDeferredNetworkSync()
+    #expect(await registry.transport(for: m[1].fingerprint) == nil)
+    #expect(await registry.transport(for: m[2].fingerprint) == nil, "SECREV P2-2: m1's deferred removal of m2 was lost")
+}
+
+/// P2-1: a relocate during the unlock drain bumps the revision; applyNetwork returns early and the union is cleared.
+@Test func secrevRevisionInterruptedDrainLosesRevocation() async throws {
+    let (registry, pairings, a, b, _) = try await makeTwoDesktopNetwork()
+    await pairings.setFault(errSecInteractionNotAllowed)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([a], removals: [lockedRemoval(b.fingerprint)]), from: a.fingerprint, deferWhenLocked: true)
+    await pairings.setFault(nil)
+    await pairings.armGate()
+    async let reapplied = registry.reapplyDeferredNetworkSync()
+    await pairings.waitUntilGated()
+    _ = try await registry.relocate(hostID: a.fingerprint, to: AnnexEndpoint.advertised(host: "other.tail1234.ts.net", port: 7432))
+    await pairings.openGate()
+    _ = try? await reapplied
+    let bGone = await registry.transport(for: b.fingerprint) == nil
+    let kept = await registry.hasDeferredNetworkSync()
+    #expect(bGone || kept, "SECREV P2-1: revocation neither applied nor kept after an interrupted drain")
+}
+
+// MARK: Retry handler (not in the pre-fix API)
+
+@Test(.timeLimit(.minutes(1))) func syncKeptWhileItsHostIsBusyRetriesWhenTheHoldClears() async throws {
+    let (registry, pairings, a, b, _) = try await makeTwoDesktopNetwork()
+    let (retries, retry) = AsyncStream<Void>.makeStream()
+    await registry.setDeferredNetworkRetryHandler { retry.yield() }
+    var retryRequests = retries.makeAsyncIterator()
+    await pairings.setFault(errSecInteractionNotAllowed)
+    _ = try await registry.reconcileNetwork(lockedSnapshot([a], removals: [lockedRemoval(b.fingerprint)]), from: a.fingerprint, deferWhenLocked: true)
+    await pairings.setFault(nil)
+
+    // A relocation holds A while the unlock re-apply runs: the entry is kept, not applied or lost.
+    await pairings.armGate()
+    async let relocated = registry.relocate(hostID: a.fingerprint, to: AnnexEndpoint(host: "127.0.0.2", port: 7432))
+    await pairings.waitUntilGated()
+    #expect(try await !registry.reapplyDeferredNetworkSync())
+    #expect(await registry.hasDeferredNetworkSync())
+    #expect(await registry.transport(for: b.fingerprint) != nil)
+
+    // Releasing the hold asks for a retry, which applies the revocation.
+    await pairings.openGate()
+    _ = try await relocated
+    #expect(await retryRequests.next() != nil)
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    #expect(await registry.transport(for: b.fingerprint) == nil)
+    #expect(await !registry.hasDeferredNetworkSync())
+}
+
+@Test(.timeLimit(.minutes(1))) func liveApplyInterruptedByRelocateKeepsTheRevocationAndAsksForRetry() async throws {
+    let (registry, pairings, a, b, _) = try await makeTwoDesktopNetwork()
+    let (retries, retry) = AsyncStream<Void>.makeStream()
+    await registry.setDeferredNetworkRetryHandler { retry.yield() }
+    var retryRequests = retries.makeAsyncIterator()
+
+    await pairings.armGate()
+    async let applied = registry.reconcileNetwork(lockedSnapshot([a], removals: [lockedRemoval(b.fingerprint)]), from: a.fingerprint)
+    await pairings.waitUntilGated()
+    _ = try await registry.relocate(hostID: a.fingerprint, to: AnnexEndpoint(host: "127.0.0.2", port: 7432))
+    await pairings.openGate()
+    #expect(try await !applied)
+    #expect(await registry.transport(for: b.fingerprint) != nil)
+    #expect(await registry.hasDeferredNetworkSync())
+    #expect(await retryRequests.next() != nil)
+
+    #expect(try await registry.reapplyDeferredNetworkSync())
+    #expect(await registry.transport(for: b.fingerprint) == nil)
     #expect(await !registry.hasDeferredNetworkSync())
 }
