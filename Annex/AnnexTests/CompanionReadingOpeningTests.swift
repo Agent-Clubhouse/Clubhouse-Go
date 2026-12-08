@@ -10,6 +10,9 @@ import UIKit
         var visible = true
         var selected = 0
         var revision = 0
+        /// A real input of the Equatable conversation view (#975): changing it re-evaluates that view's body
+        /// without remounting it, now that streamed chunks no longer do (#926).
+        var parentInput = 0
         var jump: CompanionDecisionChatJump?
     }
     private struct Host: View {
@@ -17,7 +20,9 @@ import UIKit
         let agents: [CompanionAgent]
         @Bindable var navigation: Navigation
         private var chat: CompanionConversationView {
-            var view = CompanionConversationView(store: store, agent: agents[navigation.selected], isVisible: navigation.visible)
+            var agent = agents[navigation.selected]
+            if navigation.parentInput > 0 { agent.subtitle = "Parent input \(navigation.parentInput)" }
+            var view = CompanionConversationView(store: store, agent: agent, isVisible: navigation.visible)
             view.debugReadingJump = navigation.jump
             return view
         }
@@ -168,6 +173,8 @@ import UIKit
         let beforeChunks = seedCounts[target, default: 0]
         let parentBefore = parentBodies
         for _ in 0..<20 {
+            // Streamed chunks alone no longer re-evaluate the parent (#926), so change a parent input with each one.
+            f.navigation.parentInput += 1
             f.store.apply(.textDelta(target, messageID: "reading-helper", text: " streamed", sequence: nil))
             try await f.settle()
         }
