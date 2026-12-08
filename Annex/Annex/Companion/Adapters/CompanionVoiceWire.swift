@@ -62,6 +62,18 @@ nonisolated enum CompanionVoiceWire {
         }
     }
 
+    /// GET …/voice/catalog → `{providers, availability: {dispatcherId, voice: {…, provider, disclosureVersion, reasons}}}`.
+    /// Only `availability.voice.disclosureVersion` (an integer 0…1,000,000) and `.provider` (a short label) are
+    /// read. Anything else fails closed.
+    static func requirement(from response: AnnexHTTPResponse) throws -> CompanionVoiceRequirement {
+        guard (200...299).contains(response.status) else { throw failure(from: response) }
+        guard let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data),
+              let voice = body["availability"]?["voice"],
+              case .integer(let version)? = voice["disclosureVersion"], (0...1_000_000).contains(version),
+              let provider = voice["provider"]?.string, provider.utf8.count <= 80 else { throw CompanionVoiceFailure.requirementUnreadable }
+        return .init(disclosureVersion: Int(version), provider: provider)
+    }
+
     static func failure(code: String, retryAfter: Int?) -> CompanionVoiceFailure? {
         switch code {
         case "voice_off": .voiceOff
@@ -253,6 +265,15 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
     func heartbeat(hostID: String, sessionID: String, seq: Int) async {
         guard let pairing = bound(hostID, sessionID), let sendHeartbeat else { return }
         try? await sendHeartbeat(pairing, sessionID, seq)
+    }
+
+    /// Read only, over the pairing a new session would start on now. No session, mic or SDP is involved.
+    func voiceRequirement(hostID: String) async throws -> CompanionVoiceRequirement {
+        guard let current = binding(hostID) else { throw CompanionVoiceFailure.notPaired }
+        let response: AnnexHTTPResponse
+        do { response = try await send(current, .catalog, nil) }
+        catch { throw CompanionVoiceWire.failure(from: error) }
+        return try CompanionVoiceWire.requirement(from: response)
     }
 
     /// Best effort, and only over the pairing the session started on. After a re-pair that pairing's

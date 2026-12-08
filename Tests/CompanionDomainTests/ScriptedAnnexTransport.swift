@@ -150,7 +150,15 @@ actor ScriptedAnnexTransport: AnnexTransporting {
     /// Holds the n-th voice request (1-based) after it is recorded, until `releaseVoice`.
     func holdVoiceRequest(number: Int) { voiceHoldAt = number }
     func releaseVoice() { heldVoice?.resume(); heldVoice = nil }
+    /// Catalog reads (the required disclosure version) are counted apart from session routes.
+    private(set) var catalogReads = 0
+    var catalogDisclosureVersion = 2
+    func setCatalogDisclosureVersion(_ version: Int) { catalogDisclosureVersion = version }
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse {
+        if route == .catalog {
+            catalogReads += 1
+            return .init(status: 200, data: Data(#"{"providers":[],"availability":{"dispatcherId":"d","voice":{"enabled":true,"provider":"GPT-Live","providerAvailable":true,"allowPairedCalls":true,"disclosureVersion":\#(catalogDisclosureVersion),"reasons":[]}}}"#.utf8))
+        }
         voiceRoutes.append(route)
         let number = voiceRoutes.count
         if voiceHoldAt == number { voiceHoldAt = nil; await withCheckedContinuation { heldVoice = $0 } }
@@ -159,6 +167,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         case .start: return .init(status: 200, data: Data(#"{"sessionId":"\#(voiceTag)-\#(number)","answerSdp":"v=0 \#(voiceTag)-answer-\#(number)"}"#.utf8))
         case .reoffer: return .init(status: 200, data: Data(#"{"answerSdp":"v=0 \#(voiceTag)-reanswer-\#(number)"}"#.utf8))
         case .hangUp: return .init(status: 204, data: Data())
+        case .catalog: return .init(status: 500, data: Data())
         }
     }
     /// `voice.heartbeat` frames this transport was asked to send (session id, seq).

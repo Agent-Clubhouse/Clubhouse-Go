@@ -137,6 +137,8 @@ private actor NetworkRuntimeIO: AnnexIO {
     /// Voice broker requests with the bearer they carried (fixture tokens only).
     struct VoiceRequest: Equatable, Sendable { let method: String; let path: String; let authorization: String? }
     private(set) var voiceRequests: [VoiceRequest] = []
+    /// The voice requirement reads (authorization of each).
+    private(set) var catalogReads: [String?] = []
     private var socket: NetworkRuntimeSocket?
     init(desktop: AnnexClientIdentity, view: AnnexNetworkSnapshot, showsDispatcher: Bool = false, distinctPairingTokens: Bool = false) throws {
         self.desktop = desktop
@@ -159,6 +161,11 @@ private actor NetworkRuntimeIO: AnnexIO {
     func perform(_ request: URLRequest) throws -> AnnexHTTPResponse {
         let path = request.url?.path ?? ""
         let value: AnnexJSON
+        if path == "/api/v1/mobile/voice/catalog" {
+            // Build 13 availability (desktop 588ce820 annex-voice-broker.ts availability()); a read, not a call.
+            catalogReads.append(request.value(forHTTPHeaderField: "Authorization"))
+            return .init(status: 200, data: Data(#"{"providers":[],"availability":{"dispatcherId":"d","voice":{"enabled":true,"provider":"GPT-Live","providerAvailable":true,"allowPairedCalls":true,"disclosureVersion":2,"reasons":[]}}}"#.utf8))
+        }
         if path.hasPrefix("/api/v1/mobile/voice/") {
             voiceRequests.append(.init(method: request.httpMethod ?? "", path: path, authorization: request.value(forHTTPHeaderField: "Authorization")))
             switch request.httpMethod {
@@ -860,6 +867,8 @@ private struct TaggedRuntimeSocket: AnnexWebSocket {
         voice.handle(.transcript(speaker: .voice, text: "Before", itemID: nil, isFinal: true, sessionID: sessionID), hostID: memberA.fingerprint)
         let started = await io.voiceRequests
         XCTAssertEqual(started.map(\.authorization), ["Bearer fixture-1"])
+        let requirementReads = await io.catalogReads
+        XCTAssertEqual(requirementReads, ["Bearer fixture-1"], "The requirement is read once, over the bound pairing")
         let target = CompanionTarget(hostID: memberA.fingerprint, projectID: "project", agentID: "agent")
         _ = try? await runtime.service.history(for: target)
         // The routes (transports) of the first pairing; every later route belongs to a later pairing.

@@ -25,6 +25,8 @@ import Testing
             return .init(status: 200, data: Data(#"{"sessionId":"\#(id)","answerSdp":"v=0 answer","expiresAt":"2026-12-08T10:00:00.000Z"}"#.utf8))
         case .reoffer: puts += 1; return put
         case .hangUp: deletes += 1; return .init(status: 204, data: Data())
+        case .catalog:
+            return .init(status: 200, data: Data(#"{"providers":[],"availability":{"dispatcherId":"d","voice":{"enabled":true,"provider":"GPT-Live","providerAvailable":true,"allowPairedCalls":true,"disclosureVersion":2,"reasons":[]}}}"#.utf8))
         }
     }
 }
@@ -175,7 +177,8 @@ enum StartRefusalBody: String, CaseIterable, Sendable {
 enum CompanionVoiceFailureSentinel {
     static let all: [CompanionVoiceFailure] = [.voiceOff, .keyMissing, .disclosureRequired, .busy, .rateLimited(retryAfterSeconds: 5),
         .notPaired, .sessionGone, .renegotiateUnsupported, .resumeRefused, .updateDesktop, .dispatcherOff, .notAllowed,
-        .requestRejected, .startFailed, .microphoneDenied, .audioUnavailable, .network, .unknown(code: nil)]
+        .requestRejected, .startFailed, .microphoneDenied, .audioUnavailable, .network, .unknown(code: nil),
+        .updateApp, .requirementUnreadable, .providerUnsupported]
 
     /// Index per case; `all` must cover every index.
     static func index(_ failure: CompanionVoiceFailure) -> Int {
@@ -184,16 +187,17 @@ enum CompanionVoiceFailureSentinel {
         case .notPaired: 5; case .sessionGone: 6; case .renegotiateUnsupported: 7; case .resumeRefused: 8; case .updateDesktop: 9
         case .dispatcherOff: 10; case .notAllowed: 11; case .requestRejected: 12; case .startFailed: 13; case .microphoneDenied: 14
         case .audioUnavailable: 15; case .network: 16; case .unknown: 17
+        case .updateApp: 18; case .requirementUnreadable: 19; case .providerUnsupported: 20
         }
     }
-    static let caseCount = 18
+    static let caseCount = 21
 
     /// The intended policy, written independently of production: only these may lead to the one automatic fresh start.
     static func mayStartAutomatically(_ failure: CompanionVoiceFailure) -> Bool {
         switch failure {
         case .sessionGone, .renegotiateUnsupported, .resumeRefused, .network, .audioUnavailable, .rateLimited: true
         case .voiceOff, .keyMissing, .disclosureRequired, .busy, .notPaired, .updateDesktop, .dispatcherOff, .notAllowed,
-             .requestRejected, .startFailed, .microphoneDenied, .unknown: false
+             .requestRejected, .startFailed, .microphoneDenied, .unknown, .updateApp, .requirementUnreadable, .providerUnsupported: false
         }
     }
 }

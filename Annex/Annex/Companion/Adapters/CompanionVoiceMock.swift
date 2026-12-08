@@ -47,6 +47,17 @@ import ClubhouseTransport
     struct Heartbeat: Equatable { let hostID: String; let sessionID: String; let seq: Int }
     private(set) var heartbeats: [Heartbeat] = []
     func heartbeat(hostID: String, sessionID: String, seq: Int) async { heartbeats.append(.init(hostID: hostID, sessionID: sessionID, seq: seq)) }
+
+    /// What the computer's catalog reports; `.fail` simulates an unreadable or refused read.
+    var requiredVersion: Result = .ok
+    var requiredVersionValue = CompanionVoiceController.disclosureVersion
+    var providerValue = CompanionVoiceRequirement.supportedProvider
+    private(set) var requirementReads = 0
+    func voiceRequirement(hostID: String) async throws -> CompanionVoiceRequirement {
+        requirementReads += 1
+        if case .fail(let failure) = requiredVersion { throw failure }
+        return .init(disclosureVersion: requiredVersionValue, provider: providerValue)
+    }
 }
 
 /// A peer that "connects" as soon as it has an answer, unless told otherwise.
