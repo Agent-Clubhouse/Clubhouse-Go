@@ -298,9 +298,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
          audio: any CompanionVoiceAudio, pathMonitor: any CompanionVoicePathMonitoring,
          disclosure: any CompanionVoiceDisclosureStore, clock: AnnexClock = .live,
          makeID: @escaping @MainActor () -> String = { UUID().uuidString.lowercased() },
-         summarySource: any CompanionVoiceSummarySource = CompanionUnavailableVoiceSummarySource(),
+         summarySource: (any CompanionVoiceSummarySource)? = nil,
          settings: CompanionVoiceSettingsModel? = nil) {
-        self.afterCall = CompanionVoiceAfterCall(source: summarySource, clock: clock)
+        // Defaults are built here, not as default arguments: those are evaluated nonisolated in the app target.
+        self.afterCall = CompanionVoiceAfterCall(source: summarySource ?? CompanionUnavailableVoiceSummarySource(), clock: clock)
         self.settings = settings ?? CompanionVoiceSettingsModel(source: CompanionUnavailableVoiceCatalogSource())
         self.broker = broker; self.makePeer = makePeer; self.audio = audio; self.pathMonitor = pathMonitor
         self.disclosure = disclosure; self.clock = clock; self.makeID = makeID
