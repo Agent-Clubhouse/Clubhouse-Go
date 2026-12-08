@@ -177,8 +177,8 @@ struct CompanionVoiceCallView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 12) {
-                        CompanionVoiceAvatar(voice: voice, agent: dispatcher, name: name)
-                            .padding(.top, 12)
+                        CompanionVoiceIndicatorView(voice: voice, agent: dispatcher, name: name)
+                            .padding(.top, 4)
                         VStack(spacing: 2) {
                             Text(name).font(.title3.weight(.semibold))
                             Text([voice.hostName.isEmpty ? nil : "On \(voice.hostName)", status].compactMap { $0 }.joined(separator: " · "))
@@ -349,49 +349,6 @@ struct CompanionVoiceFace: View {
     var body: some View {
         CompanionIdentityFace(name: agent?.name ?? name, color: agent?.color, emoji: agent?.emoji, icon: agent?.icon, size: size)
             .accessibilityHidden(true)
-    }
-}
-
-/// Avatar with an activity ring in the Dispatcher's colour. The ring follows the remote audio level while it
-/// talks, with faint outer rings; under Reduce Motion it only changes opacity, without scaling.
-struct CompanionVoiceAvatar: View {
-    @Bindable var voice: CompanionVoiceController
-    let agent: CompanionAgent?
-    let name: String
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 112
-    @State private var level: Double = 0
-
-    var body: some View {
-        let color = Color(CompanionIdentityColor.agentRGB(agent?.color))
-        let speaking = level > 0.05
-        ZStack {
-            if !reduceMotion {
-                ForEach(0..<2) { ring in
-                    Circle().stroke(color.opacity(speaking ? 0.18 - Double(ring) * 0.07 : 0), lineWidth: 2)
-                        .frame(width: size + 28 + CGFloat(ring) * 22, height: size + 28 + CGFloat(ring) * 22)
-                        .scaleEffect(1 + level * (0.08 + Double(ring) * 0.05))
-                }
-            }
-            Circle().stroke(color.opacity(voice.phase == .live ? 0.35 + level * 0.65 : 0.25), lineWidth: 4 + (reduceMotion ? 0 : level * 4))
-                .frame(width: size + 14, height: size + 14)
-                .scaleEffect(reduceMotion ? 1 : 1 + level * 0.06)
-            CompanionVoiceFace(agent: agent, name: name, size: size)
-        }
-        .frame(width: size + 80, height: size + 80)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: level)
-        .accessibilityElement()
-        .accessibilityLabel(name)
-        .accessibilityValue(speaking ? "Talking" : "Listening")
-        .accessibilityIdentifier("voice-avatar")
-        .task(id: voice.phase == .live) {
-            guard voice.phase == .live else { level = 0; return }
-            while !Task.isCancelled {
-                level = await voice.remoteAudioLevel()
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-            }
-            level = 0
-        }
     }
 }
 
