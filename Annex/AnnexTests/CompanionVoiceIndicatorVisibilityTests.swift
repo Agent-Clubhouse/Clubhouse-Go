@@ -17,7 +17,7 @@ import SwiftUI
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack {
-                        CompanionVoiceIndicatorView(voice: voice, agent: agent, name: "Dispatcher", model: model)
+                        CompanionVoiceIndicatorView(voice: voice, agent: agent, name: "Dispatcher", model: model, useV1: true)
                             .frame(width: 280, height: 280).id("indicator")
                         Color.clear.frame(height: 2400)
                         Text("Bottom").id("bottom")
