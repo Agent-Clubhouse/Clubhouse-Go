@@ -198,6 +198,8 @@ nonisolated public protocol AnnexTransporting: Sendable {
     func supportsShellReattach() async -> Bool?
     /// One voice broker request with an opaque JSON body. Returns the raw response, including 4xx, for the caller to map.
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse
+    /// One `voice.heartbeat` for a live voice session, over the paired event WebSocket. The host never answers.
+    func sendVoiceHeartbeat(sessionID: String, seq: Int) async throws
 }
 
 nonisolated public extension AnnexTransporting {
@@ -220,6 +222,24 @@ nonisolated public extension AnnexTransporting {
     func sendTerminal(_ frame: AnnexTerminalFrame) async throws { throw AnnexTransportError.unsupportedCapability("terminal") }
     func supportsShellReattach() async -> Bool? { false }
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("voice") }
+    func sendVoiceHeartbeat(sessionID: String, seq: Int) async throws { throw AnnexTransportError.unsupportedCapability("voice") }
+}
+
+/// `{"type":"voice.heartbeat","payload":{"type":"voice.heartbeat","sessionId":…,"seq":…}}`: the payload has exactly
+/// these three keys (any other key makes the host ignore the frame). Desktop contract voice-broker-v1 §7.
+nonisolated enum AnnexVoiceHeartbeat {
+    static let type = "voice.heartbeat"
+    /// The host's range for `seq`.
+    static let seqRange = 1...2_147_483_647
+
+    /// Nil for a value the host would not count: `seq` outside its range or a session id that isn't a plain token.
+    static func frame(sessionID: String, seq: Int) -> Data? {
+        guard seqRange.contains(seq), (1...128).contains(sessionID.utf8.count),
+              sessionID.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "-") })
+        else { return nil }
+        let payload: AnnexJSON = .object(["type": .string(type), "sessionId": .string(sessionID), "seq": .integer(Int64(seq))])
+        return try? JSONEncoder().encode(AnnexJSON.object(["type": .string(type), "payload": payload]))
+    }
 }
 
 nonisolated extension AnnexReadRoute {

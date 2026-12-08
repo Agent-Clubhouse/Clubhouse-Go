@@ -623,6 +623,15 @@ public actor AnnexTransport: AnnexTransporting {
     /// Voice broker requests over the same pinned, authenticated request path as commands. Never retried here:
     /// a lost reply may already have started a session, and the voice controller owns retry and resume.
     /// The SDP body is not recorded: the HTTP span keeps only status and byte counts.
+    /// Voice heartbeats go on the connected event socket, like terminal frames. Nothing is queued or retried: a
+    /// beat that can't go now is dropped and the next one follows (the host counts any higher `seq`). Old hosts
+    /// ignore unknown messages.
+    public func sendVoiceHeartbeat(sessionID: String, seq: Int) async throws {
+        guard let frame = AnnexVoiceHeartbeat.frame(sessionID: sessionID, seq: seq) else { throw AnnexTransportError.commandNotSent }
+        guard state == .connected, let socket else { throw AnnexTransportError.disconnected }
+        try await socket.send(frame)
+    }
+
     public func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse {
         guard let path = route.path else { throw AnnexTransportError.invalidEndpoint }
         guard (body?.count ?? 0) <= AnnexVoiceRoute.maximumBodyBytes else { throw AnnexTransportError.commandTooLarge }

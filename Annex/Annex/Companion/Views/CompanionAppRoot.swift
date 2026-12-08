@@ -142,7 +142,11 @@ import ClubhouseTransport
     }
     private static func makeLiveVoice(service: CompanionLiveService) -> CompanionVoiceController {
         CompanionVoiceController(
-            broker: CompanionLiveVoiceBroker(binding: { [weak service] hostID in service?.voiceBinding(hostID: hostID) }) { [weak service] binding, route, body in
+            broker: CompanionLiveVoiceBroker(binding: { [weak service] hostID in service?.voiceBinding(hostID: hostID) },
+                                             heartbeat: { [weak service] binding, sessionID, seq in
+                guard let service else { throw AnnexTransportError.disconnected }
+                try await service.voiceHeartbeat(binding: binding, sessionID: sessionID, seq: seq)
+            }) { [weak service] binding, route, body in
                 guard let service else { throw AnnexTransportError.disconnected }
                 return try await service.voice(binding: binding, route: route, body: body)
             },

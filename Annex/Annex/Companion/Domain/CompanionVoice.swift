@@ -198,6 +198,8 @@ protocol CompanionVoiceBroker: AnyObject {
     @MainActor func start(hostID: String, _ request: CompanionVoiceStartRequest) async throws -> CompanionVoiceSession
     @MainActor func reoffer(hostID: String, sessionID: String, offerSDP: String) async throws -> String
     @MainActor func hangUp(hostID: String, sessionID: String) async
+    /// One `voice.heartbeat` (seq ≥ 1) for a session this phone holds. Best effort; the host never answers.
+    @MainActor func heartbeat(hostID: String, sessionID: String, seq: Int) async
 }
 
 /// One WebRTC peer connection (mic track out, remote audio in, data channel unused on the phone).
@@ -268,6 +270,11 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// The desktop allows about five resumes per chain; past this, start a fresh chain.
     static let maximumChainResumes = 5
     static let connectTimeout: Duration = .seconds(20)
+    /// The host ends a call once both its last counted heartbeat and its last media event are over 60 s old, and
+    /// asks for a heartbeat at least every 15 s. 10 s leaves room for one late beat.
+    static let heartbeatInterval: Duration = .seconds(10)
+    /// The host's largest `seq` (it accepts 1…2,147,483,647).
+    static let heartbeatSeqLimit = 2_147_483_647
 
     private(set) var phase: CompanionVoicePhase = .idle
     private(set) var hostID: String?
@@ -317,6 +324,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private var mutedByPerson = false
     private var mutedForRouteLoss = false
     private var connectDeadline: Task<Void, Never>?
+    /// The heartbeat loop for the current session; replaced when a resume or fresh start changes the session.
+    private var heartbeat: Task<Void, Never>?
     /// Resumes in the current chain, and every session id that chain has replaced (their `replaced` ends are silent).
     private var chainResumes = 0
     private var replacedSessions: Set<String> = []
@@ -530,6 +539,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             }
             sessionID = session.sessionID; expiresAt = session.expiresAt
             callSessionIDs.append(session.sessionID)
+            startHeartbeat(hostID: hostID, sessionID: session.sessionID)
             try await peer.accept(answerSDP: session.answerSDP)
             guard current == attempt else { return }
             pathMonitor.start()
@@ -578,6 +588,30 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             if phase == .live { Task { await reconnect() } }
         case .connecting, .closed: break
         }
+    }
+
+    /// `voice.heartbeat` for one session: the first right after the start answers, then every `heartbeatInterval`
+    /// while this phone still holds that session. `seq` starts at 1 for each session (a resume is a new session).
+    /// Never retried: a beat that fails is dropped and the next one follows. Stops when the session changes or
+    /// ends, media is released, or `seq` would leave the host's range.
+    private func startHeartbeat(hostID: String, sessionID: String) {
+        heartbeat?.cancel()
+        let broker = broker, clock = clock
+        heartbeat = Task { [weak self] in
+            var seq = 0
+            while seq < Self.heartbeatSeqLimit {
+                do {
+                    guard !Task.isCancelled, let self, self.hostID == hostID, self.sessionID == sessionID, self.phase.holdsMicrophone else { return }
+                }
+                seq += 1
+                await broker.heartbeat(hostID: hostID, sessionID: sessionID, seq: seq)
+                do { try await clock.sleep(Self.heartbeatInterval) } catch { return }
+            }
+        }
+    }
+
+    private func stopHeartbeat() {
+        heartbeat?.cancel(); heartbeat = nil
     }
 
     private func armConnectDeadline(_ owner: Int) {
@@ -695,6 +729,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             }
             sessionID = session.sessionID; expiresAt = session.expiresAt
             callSessionIDs.append(session.sessionID)
+            startHeartbeat(hostID: hostID, sessionID: session.sessionID)
             try await peer.accept(answerSDP: session.answerSDP)
             guard current == attempt else { return }
             armConnectDeadline(current)
@@ -809,6 +844,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     private func releaseMedia() {
         connectDeadline?.cancel(); connectDeadline = nil
+        stopHeartbeat()
         pathMonitor.stop()
         peer?.onStateChange = nil
         peer?.close(); peer = nil
