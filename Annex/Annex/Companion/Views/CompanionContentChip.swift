@@ -6,6 +6,8 @@ struct CompanionContentChipDetails {
     var type: String
     var status: String
     var thumbnail: Data?
+    /// The file is an animated GIF. Its 48 pt chip thumbnail deliberately stays still (#1031); the preview animates.
+    var animated = false
 
     static func type(for reference: CompanionContentReference) -> String {
         switch reference {
@@ -39,7 +41,9 @@ struct CompanionContentChipDetails {
                 return data as Data
             }.value
         }
-        return .init(type: content.typeLabel, status: content.sizeLabel, thumbnail: thumbnail)
+        let animated = content.kind == "image" && !content.tooLarge && !content.truncated
+            && (content.bytes.map(CompanionAnimatedImage.isAnimated) ?? false)
+        return .init(type: content.typeLabel, status: content.sizeLabel, thumbnail: thumbnail, animated: animated)
     }
 }
 
@@ -63,6 +67,11 @@ struct CompanionContentChip: View {
     @State private var loading = false
     private var displayedHTMLThumbnail: Data? { htmlScope == presenter.statScope ? htmlThumbnail : nil }
     private var detail: CompanionContentChipDetails? { presenter.details[reference.id] }
+    /// The chip's thumbnail is deliberately still; an animated GIF says so in its label (#1031).
+    static func accessibilityLabel(reference: CompanionContentReference, detail: CompanionContentChipDetails?, htmlPreview: Bool) -> String {
+        if htmlPreview { return "Preview of \(reference.label)" }
+        return reference.label + (detail?.animated == true ? ", Animated GIF" : "")
+    }
     var body: some View {
         HStack(spacing: 8) {
             Button { presenter.open(reference) } label: {
@@ -83,7 +92,7 @@ struct CompanionContentChip: View {
                 }.frame(minHeight: 44).frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.bordered)
-            .accessibilityLabel(displayedHTMLThumbnail == nil ? reference.label : "Preview of \(reference.label)")
+            .accessibilityLabel(Self.accessibilityLabel(reference: reference, detail: detail, htmlPreview: displayedHTMLThumbnail != nil))
             .accessibilityValue("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)), \(detail?.status ?? "Size not loaded")")
             .accessibilityHint("Opens the shared file preview")
             .accessibilityIdentifier("companion-content-link")

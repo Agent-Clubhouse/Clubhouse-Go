@@ -73,6 +73,74 @@ nonisolated enum CompanionMediaSyntheticFixtures {
         return context.makeImage()!
     }
 
+    // MARK: Hand-written GIF89a (partial frames, disposal, loop extension, logical canvas)
+
+    struct RawGIFFrame {
+        var x = 0, y = 0, width: Int, height: Int
+        /// Indexes into the 4-color palette, row-major, `width * height` long.
+        var pixels: [UInt8]
+        var delayCentiseconds = 10
+        /// 1 = leave in place, 2 = restore to background.
+        var disposal = 1
+    }
+
+    /// A GIF written byte by byte, so partial frames, disposal methods, an absent loop extension and
+    /// a large logical canvas can be expressed exactly. Palette: red, blue, green, black.
+    static func rawGIF(width: Int, height: Int, loop: Int?, frames: [RawGIFFrame]) -> Data {
+        var out = Data("GIF89a".utf8)
+        func u16(_ value: Int) { out.append(UInt8(value & 0xFF)); out.append(UInt8((value >> 8) & 0xFF)) }
+        u16(width); u16(height)
+        out.append(contentsOf: [0x91, 0x00, 0x00])
+        out.append(contentsOf: [255, 0, 0, 0, 0, 255, 0, 255, 0, 0, 0, 0])
+        if let loop {
+            out.append(contentsOf: [0x21, 0xFF, 0x0B]); out.append(contentsOf: Array("NETSCAPE2.0".utf8))
+            out.append(contentsOf: [0x03, 0x01]); u16(loop); out.append(0x00)
+        }
+        for frame in frames {
+            out.append(contentsOf: [0x21, 0xF9, 0x04, UInt8((frame.disposal & 0x7) << 2)]); u16(frame.delayCentiseconds); out.append(contentsOf: [0x00, 0x00])
+            out.append(0x2C); u16(frame.x); u16(frame.y); u16(frame.width); u16(frame.height); out.append(0x00)
+            out.append(0x02) // LZW minimum code size: 4 colors.
+            // Uncompressed LZW: a clear code before every pixel pair keeps all codes at 3 bits.
+            var codes: [Int] = []
+            var index = 0
+            while index < frame.pixels.count {
+                codes.append(4)
+                codes.append(Int(frame.pixels[index])); index += 1
+                if index < frame.pixels.count { codes.append(Int(frame.pixels[index])); index += 1 }
+            }
+            codes.append(5)
+            var bytes: [UInt8] = [], accumulator = 0, bits = 0
+            for code in codes {
+                accumulator |= code << bits; bits += 3
+                while bits >= 8 { bytes.append(UInt8(accumulator & 0xFF)); accumulator >>= 8; bits -= 8 }
+            }
+            if bits > 0 { bytes.append(UInt8(accumulator & 0xFF)) }
+            var offset = 0
+            while offset < bytes.count {
+                let chunk = bytes[offset..<min(offset + 255, bytes.count)]
+                out.append(UInt8(chunk.count)); out.append(contentsOf: chunk); offset += chunk.count
+            }
+            out.append(0x00)
+        }
+        out.append(0x3B)
+        return out
+    }
+
+    static func solidFrame(width: Int, height: Int, x: Int = 0, y: Int = 0, color: UInt8, delayCentiseconds: Int = 10, disposal: Int = 1) -> RawGIFFrame {
+        RawGIFFrame(x: x, y: y, width: width, height: height, pixels: Array(repeating: color, count: width * height),
+                    delayCentiseconds: delayCentiseconds, disposal: disposal)
+    }
+
+    /// A one-frame PNG of a fixture color, for a still image that render probes can recognize.
+    static func solidPNG(colorIndex: Int, side: Int = 64) -> Data {
+        let color = gifColors[colorIndex]
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, solid(side: side, r: color.r, g: color.g, b: color.b), nil)
+        precondition(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
     // MARK: Steady H.264
 
     static let videoWidth = 160, videoHeight = 96, videoBits = 7
