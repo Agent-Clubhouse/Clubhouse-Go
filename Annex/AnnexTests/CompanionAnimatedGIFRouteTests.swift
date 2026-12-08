@@ -77,14 +77,13 @@ import UniformTypeIdentifiers
         XCTAssertFalse(still.animated, "G3 still images are not labelled animated")
     }
 
-    func testG3ChipAccessibilityLabelSaysAnimatedGIF() async throws {
+    func testG3ChipAccessibilityLabelSaysAnimatedGIF() async {
         let content = CompanionContent(kind: "image", name: "synthetic.gif", mimeType: "image/gif", size: gif.count, bytes: gif)
         let details = await CompanionContentChipDetails.make(content)
-        let presenter = CompanionContentPresenter(richContentAvailable: true, open: { _ in }, details: ["file:synthetic.gif": details])
-        let (_, controller, close) = try CompanionMediaRouteHarness.host(CompanionContentChip(reference: .file("synthetic.gif"), presenter: presenter))
-        teardown.append(close)
-        let found = await CompanionMediaRouteHarness.waitUntil { Self.element(label: "synthetic.gif, Animated GIF", in: controller.view) != nil }
-        XCTAssertTrue(found, "G3 chip's accessibility label includes Animated GIF")
+        XCTAssertEqual(CompanionContentChip.accessibilityLabel(reference: .file("synthetic.gif"), detail: details, htmlPreview: false),
+                       "synthetic.gif, Animated GIF")
+        XCTAssertEqual(CompanionContentChip.accessibilityLabel(reference: .file("synthetic.gif"), detail: nil, htmlPreview: false),
+                       "synthetic.gif", "Before details load, nothing is claimed")
     }
 
     // MARK: G4 Markdown file preview image (data: URI after Load image)
@@ -175,6 +174,146 @@ import UniformTypeIdentifiers
         XCTAssertEqual(Set(image.images?.map { ObjectIdentifier($0) } ?? []).count, 2, "Repeated ticks share the two decoded frames")
     }
 
+    // MARK: Review-risk coverage: compositing, delays, loops, bounds, staleness, lifecycle, copy
+
+    private func pixelColor(_ image: UIImage, x: Int, y: Int) -> Int? {
+        guard let cg = image.cgImage, let pixel = CompanionMediaSyntheticFixtures.rgba(of: cg, x: x * cg.width / 8, y: y * cg.height / 8),
+              pixel.3 > 128 else { return nil }
+        return CompanionMediaSyntheticFixtures.gifColorIndex(r: pixel.0, g: pixel.1, b: pixel.2)
+    }
+
+    /// Partial frames are composited onto the canvas and disposal is honoured (ImageIO compositing, checked).
+    func testPartialFramesAreCompositedWithDisposal() throws {
+        let raw = CompanionMediaSyntheticFixtures.rawGIF(width: 8, height: 8, loop: 0, frames: [
+            .init(width: 8, height: 8, pixels: Array(repeating: 0, count: 64)),                      // red, leave
+            CompanionMediaSyntheticFixtures.solidFrame(width: 2, height: 2, x: 3, y: 3, color: 1, disposal: 2), // blue patch, then restore
+            CompanionMediaSyntheticFixtures.solidFrame(width: 2, height: 2, x: 0, y: 0, color: 2)          // green corner
+        ])
+        XCTAssertEqual(CompanionMediaSyntheticFixtures.decodedGIFFrames(raw).count, 3, "Fixture is a valid 3-frame GIF")
+        let image = try XCTUnwrap(CompanionAnimatedImage.decode(raw, maxPixelSize: 8))
+        let frames = try XCTUnwrap(image.images)
+        XCTAssertEqual(frames.count, 3)
+        XCTAssertEqual(pixelColor(frames[1], x: 3, y: 3), 2, "Frame 2 shows its blue patch")
+        XCTAssertEqual(pixelColor(frames[1], x: 0, y: 0), 0, "Frame 2 keeps the red canvas around the patch")
+        XCTAssertEqual(pixelColor(frames[2], x: 0, y: 0), 1, "Frame 3 shows its green corner")
+        XCTAssertNotEqual(pixelColor(frames[2], x: 3, y: 3), 2, "Frame 2's restore-to-background disposal removed the blue patch")
+        XCTAssertEqual(pixelColor(frames[2], x: 6, y: 6), 0, "Untouched canvas stays red")
+    }
+
+    func testZeroAndTinyDelaysClampLikeBrowsers() throws {
+        let raw = CompanionMediaSyntheticFixtures.rawGIF(width: 8, height: 8, loop: 0, frames: [
+            CompanionMediaSyntheticFixtures.solidFrame(width: 8, height: 8, color: 0, delayCentiseconds: 0),
+            CompanionMediaSyntheticFixtures.solidFrame(width: 8, height: 8, color: 1, delayCentiseconds: 1),
+            CompanionMediaSyntheticFixtures.solidFrame(width: 8, height: 8, color: 2, delayCentiseconds: 5)
+        ])
+        let image = try XCTUnwrap(CompanionAnimatedImage.decode(raw, maxPixelSize: 8))
+        XCTAssertEqual(image.duration, 0.25, accuracy: 0.001, "0 and 10 ms play as 100 ms; 50 ms is kept")
+        XCTAssertEqual(image.images?.count, 25, "10 ms timeline: 10 + 10 + 5")
+    }
+
+    func testLoopCountSemantics() throws {
+        func plays(_ loop: Int?) throws -> Int? {
+            let raw = CompanionMediaSyntheticFixtures.rawGIF(width: 8, height: 8, loop: loop, frames: [
+                CompanionMediaSyntheticFixtures.solidFrame(width: 8, height: 8, color: 0),
+                CompanionMediaSyntheticFixtures.solidFrame(width: 8, height: 8, color: 1)
+            ])
+            return try XCTUnwrap(CompanionAnimatedImage.decode(raw, maxPixelSize: 8)).companionAnimationPlays
+        }
+        XCTAssertNil(try plays(0), "Loop count 0 loops forever")
+        XCTAssertEqual(try plays(nil), 1, "No loop extension plays once")
+        XCTAssertEqual(try plays(2), 3, "Loop count 2 repeats twice after the first play")
+    }
+
+    func testFiniteLoopEndsOnLastFrameAndReleasesDisplayLink() async throws {
+        let raw = CompanionMediaSyntheticFixtures.rawGIF(width: 8, height: 8, loop: nil, frames: [
+            CompanionMediaSyntheticFixtures.solidFrame(width: 8, height: 8, color: 0, delayCentiseconds: 5),
+            CompanionMediaSyntheticFixtures.solidFrame(width: 8, height: 8, color: 1, delayCentiseconds: 5)
+        ])
+        let image = try XCTUnwrap(CompanionAnimatedImage.decode(raw, maxPixelSize: 8))
+        let (window, _, close) = try CompanionMediaRouteHarness.host(Color.clear)
+        teardown.append(close)
+        let view = CompanionAnimatedImageUIView(frame: CGRect(x: 0, y: 0, width: 32, height: 32), notifications: NotificationCenter())
+        window.addSubview(view)
+        view.configure(image: image, playing: true, fill: false)
+        XCTAssertTrue(view.isPlaying)
+        let ended = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) { view.isFinished }
+        XCTAssertTrue(ended, "A play-once GIF finishes")
+        XCTAssertFalse(view.isPlaying, "No display link after the last play")
+        XCTAssertEqual(view.frameIndex, 1, "Ends on the last frame")
+    }
+
+    func testOverBoundsGIFsFallBackToALabelledStill() throws {
+        let tooManyFrames = CompanionMediaSyntheticFixtures.animatedGIF(side: 8, frames: CompanionAnimatedImage.maximumFrames + 1)
+        let hugeCanvas = CompanionMediaSyntheticFixtures.rawGIF(width: 5000, height: 5000, loop: 0, frames: [
+            CompanionMediaSyntheticFixtures.solidFrame(width: 1, height: 1, color: 0),
+            CompanionMediaSyntheticFixtures.solidFrame(width: 1, height: 1, color: 1)
+        ])
+        for (name, data) in [("frame cap", tooManyFrames), ("canvas cap", hugeCanvas)] {
+            XCTAssertTrue(CompanionAnimatedImage.isAnimated(data), name)
+            XCTAssertNil(CompanionAnimatedImage.decode(data, maxPixelSize: 300), "\(name): no animated decode past the bound")
+            let still = try XCTUnwrap(CompanionImageThumbnail.decode(data, maxPixelSize: 300), name)
+            XCTAssertNil(still.images, "\(name): one still frame, not a truncated animation")
+            XCTAssertTrue(still.companionAnimationOmitted, "\(name): the still is labelled as not animated")
+        }
+        let png = try XCTUnwrap(CompanionImageThumbnail.decode(CompanionSampleImage.png(index: 0), maxPixelSize: 300))
+        XCTAssertFalse(png.companionAnimationOmitted, "Ordinary stills carry no label")
+    }
+
+    func testStaleDecodeNeverReplacesTheNewerImage() async throws {
+        let slow = CompanionMediaSyntheticFixtures.animatedGIF(side: 1600, frames: 40)
+        let still = CompanionMediaSyntheticFixtures.solidPNG(colorIndex: 2)
+        let source = ThumbnailSource(slow)
+        let (window, _, close) = try CompanionMediaRouteHarness.host(ThumbnailHost(source: source))
+        teardown.append(close)
+        try await Task.sleep(for: .milliseconds(30))
+        source.data = still
+        try await Task.sleep(for: .seconds(3))
+        let colors = await CompanionMediaRouteHarness.observedColors(in: window, duration: .milliseconds(600))
+        XCTAssertEqual(Set(colors.compactMap { $0 }), [2], "Only the newer image shows after the older decode completes: \(colors)")
+    }
+
+    func testBackgroundStopsAndForegroundResumesWithoutAnyDisplayLinkInBetween() throws {
+        let image = try XCTUnwrap(CompanionAnimatedImage.decode(gif, maxPixelSize: 64))
+        let center = NotificationCenter()
+        let (window, _, close) = try CompanionMediaRouteHarness.host(Color.clear)
+        teardown.append(close)
+        let view = CompanionAnimatedImageUIView(frame: CGRect(x: 0, y: 0, width: 64, height: 64), notifications: center)
+        window.addSubview(view)
+        view.configure(image: image, playing: true, fill: false)
+        XCTAssertTrue(view.isPlaying)
+        let scene = try XCTUnwrap(window.windowScene)
+        center.post(name: UIScene.didEnterBackgroundNotification, object: nil)
+        XCTAssertTrue(view.isPlaying, "Another scene's background does not pause this one")
+        center.post(name: UIScene.didEnterBackgroundNotification, object: scene)
+        XCTAssertFalse(view.isPlaying, "Backgrounded: no display link")
+        view.configure(image: image, playing: true, fill: false)
+        XCTAssertFalse(view.isPlaying, "SwiftUI updates while backgrounded don't restart it")
+        center.post(name: UIScene.willEnterForegroundNotification, object: scene)
+        XCTAssertTrue(view.isPlaying, "Foreground resumes")
+    }
+
+    func testReduceMotionShowsFrameZeroWithNoDisplayLink() async throws {
+        let image = try XCTUnwrap(CompanionAnimatedImage.decode(gif, maxPixelSize: 64))
+        let (window, _, close) = try CompanionMediaRouteHarness.host(Color.clear)
+        teardown.append(close)
+        let view = CompanionAnimatedImageUIView(frame: CGRect(x: 0, y: 0, width: 64, height: 64), notifications: NotificationCenter())
+        window.addSubview(view)
+        view.configure(image: image, playing: true, fill: false)
+        let advanced = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(2)) { view.frameIndex != 0 }
+        XCTAssertTrue(advanced, "Animating before Reduce Motion")
+        view.configure(image: image, playing: false, reduceMotion: true, fill: false)
+        XCTAssertFalse(view.isPlaying, "Reduce Motion: no display link")
+        XCTAssertEqual(view.frameIndex, 0, "Reduce Motion shows frame 0")
+    }
+
+    func testCopyKeepsTheOriginalGIFBytesOnlyForAnimatedGIFs() throws {
+        let animated = try XCTUnwrap(CompanionAnimatedImage.decode(gif, maxPixelSize: 300))
+        XCTAssertEqual(CompanionAnimatedImage.pasteboardGIF(for: animated, original: gif), gif, "Animated: the exact original bytes")
+        let png = CompanionSampleImage.png(index: 0)
+        let still = try XCTUnwrap(CompanionImageThumbnail.decode(png, maxPixelSize: 300))
+        XCTAssertNil(CompanionAnimatedImage.pasteboardGIF(for: still, original: png), "Stills keep copying pixels as before")
+    }
+
     // MARK: Accessibility activation (no window driving; same as VoiceOver's activate)
 
     static func activate(label: String, in view: UIView) -> Bool {
@@ -192,4 +331,14 @@ import UniformTypeIdentifiers
         }
         return search(view)
     }
+}
+
+@Observable private final class ThumbnailSource {
+    var data: Data
+    init(_ data: Data) { self.data = data }
+}
+
+private struct ThumbnailHost: View {
+    let source: ThumbnailSource
+    var body: some View { CompanionImageThumbnail(data: source.data).frame(width: 200, height: 200) }
 }

@@ -190,7 +190,10 @@ struct CompanionImageThumbnail: View {
         }
         .task(id: data) {
             let data = data, size = pixelSize
-            image = await Task.detached(priority: .userInitiated) { Self.decode(data, maxPixelSize: size) }.value
+            let decoded = await Task.detached(priority: .userInitiated) { Self.decode(data, maxPixelSize: size) }.value
+            // A newer image replaced this one mid-decode: never show the stale result (#1031).
+            guard !Task.isCancelled else { return }
+            image = decoded
         }
     }
 
@@ -203,7 +206,7 @@ struct CompanionImageThumbnail: View {
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
               ] as CFDictionary) else { return nil }
-        return UIImage(cgImage: image)
+        return CompanionAnimatedImage.still(image, from: data)
     }
 }
 

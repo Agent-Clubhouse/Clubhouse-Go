@@ -67,6 +67,11 @@ struct CompanionContentChip: View {
     @State private var loading = false
     private var displayedHTMLThumbnail: Data? { htmlScope == presenter.statScope ? htmlThumbnail : nil }
     private var detail: CompanionContentChipDetails? { presenter.details[reference.id] }
+    /// The chip's thumbnail is deliberately still; an animated GIF says so in its label (#1031).
+    static func accessibilityLabel(reference: CompanionContentReference, detail: CompanionContentChipDetails?, htmlPreview: Bool) -> String {
+        if htmlPreview { return "Preview of \(reference.label)" }
+        return reference.label + (detail?.animated == true ? ", Animated GIF" : "")
+    }
     var body: some View {
         HStack(spacing: 8) {
             Button { presenter.open(reference) } label: {
@@ -87,7 +92,7 @@ struct CompanionContentChip: View {
                 }.frame(minHeight: 44).frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.bordered)
-            .accessibilityLabel(displayedHTMLThumbnail == nil ? reference.label + (detail?.animated == true ? ", Animated GIF" : "") : "Preview of \(reference.label)")
+            .accessibilityLabel(Self.accessibilityLabel(reference: reference, detail: detail, htmlPreview: displayedHTMLThumbnail != nil))
             .accessibilityValue("\(detail?.type ?? CompanionContentChipDetails.type(for: reference)), \(detail?.status ?? "Size not loaded")")
             .accessibilityHint("Opens the shared file preview")
             .accessibilityIdentifier("companion-content-link")

@@ -316,7 +316,7 @@ private struct CompanionContentPage: View {
                         HStack {
                             Button("Copy image", systemImage: "doc.on.doc") {
                                 // An animated GIF copies as its GIF bytes, not a still first frame.
-                                if image.images != nil, let bytes = content.bytes { UIPasteboard.general.setData(bytes, forPasteboardType: UTType.gif.identifier) }
+                                if let gif = CompanionAnimatedImage.pasteboardGIF(for: image, original: content.bytes) { UIPasteboard.general.setData(gif, forPasteboardType: UTType.gif.identifier) }
                                 else { UIPasteboard.general.image = image }
                             }
                         }.buttonStyle(.bordered)
@@ -447,7 +447,7 @@ private struct CompanionContentPage: View {
                     animated = await Task.detached(priority: .userInitiated) { CompanionAnimatedImage.decode(bytes, maxPixelSize: 2048) }.value
                 }
                 guard !Task.isCancelled, loadID == id else { return }
-                image = animated ?? UIImage(cgImage: bitmap)
+                image = animated ?? CompanionAnimatedImage.still(bitmap, from: bytes)
             } else if value.kind == "pdf" {
                 pdf = try CompanionPDFPreview.document(for: value)
             } else if ["audio", "video"].contains(value.kind) {

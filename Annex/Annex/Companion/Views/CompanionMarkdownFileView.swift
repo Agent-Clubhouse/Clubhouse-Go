@@ -161,6 +161,8 @@ private struct CompanionMarkdownFileImage: View {
         .task(id: requested) {
             if requested { await load(); requested = false }
         }
+        // A re-parsed document can reuse this row for another image: drop the old one (#1031).
+        .onChange(of: resource) { _, _ in image = nil; error = nil; requested = false }
     }
     private func load() async {
         loading = true; error = nil
@@ -192,8 +194,9 @@ private struct CompanionMarkdownFileImage: View {
                 }
                 data = bytes
             }
+            let started = resource
             let decoded = try await CompanionMarkdownFileImageDecoder.decode(data)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, resource == started else { return }
             image = decoded
         } catch {
             guard !Task.isCancelled else { return }
@@ -221,7 +224,7 @@ enum CompanionMarkdownFileImageDecoder {
            let animated = await Task.detached(priority: .userInitiated, operation: { CompanionAnimatedImage.decode(data, maxPixelSize: 2048) }).value {
             return animated
         }
-        return UIImage(cgImage: bitmap)
+        return CompanionAnimatedImage.still(bitmap, from: data)
     }
 }
 
