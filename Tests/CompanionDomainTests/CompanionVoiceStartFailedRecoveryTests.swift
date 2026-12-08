@@ -6,7 +6,6 @@ import Testing
 /// `failed` / `replayed` mid-call: the real controller and the real live broker/wire mapping, fed exact desktop
 /// response bodies (588ce820). The call ends with the readable reason; nothing starts again until a Retry tap.
 @MainActor private final class ScriptedDesktop {
-    var posts: [CompanionVoiceStartRequest] = []
     var postBodies: [AnnexJSON] = []
     var puts = 0
     var deletes = 0
@@ -60,10 +59,24 @@ import Testing
 /// Exact desktop refusal bodies for a start (voice-broker.ts VOICE_BROKER_REFUSAL_TEXT / _STATUS).
 enum StartRefusalBody: String, CaseIterable, Sendable {
     case failed, replayed
+    /// Answers this app can't classify: an uncoded server error, a 200 without a session, a code it doesn't know.
+    case uncoded5xx, malformed200, unknownCode
     var response: AnnexHTTPResponse {
         switch self {
         case .failed: .init(status: 502, data: Data(#"{"code":"failed","message":"Voice couldn't start."}"#.utf8))
         case .replayed: .init(status: 409, data: Data(#"{"code":"replayed","message":"That voice start was already used."}"#.utf8))
+        case .uncoded5xx: .init(status: 500, data: Data())
+        case .malformed200: .init(status: 200, data: Data(#"{"ok":true}"#.utf8))
+        case .unknownCode: .init(status: 409, data: Data(#"{"code":"brand_new_refusal","message":"x"}"#.utf8))
+        }
+    }
+    /// The reason the call ends with (the wire adapter's mapping of that exact answer).
+    var failure: CompanionVoiceFailure {
+        switch self {
+        case .failed, .replayed: .startFailed
+        case .uncoded5xx: .unknown(code: "server_500")
+        case .malformed200: .unknown(code: "malformed_response")
+        case .unknownCode: .unknown(code: "brand_new_refusal")
         }
     }
 }
@@ -84,9 +97,9 @@ enum StartRefusalBody: String, CaseIterable, Sendable {
         #expect(h.desktop.puts == 1)
         #expect(h.postCount == 2, "The first start and the refused resume")
         #expect(h.desktop.postBodies[1]["resumeOf"] == .string(firstSession))
-        #expect(h.controller.phase == .failed(.startFailed))
+        #expect(h.controller.phase == .failed(refusal.failure))
         #expect(h.controller.phase.isFinished && !h.controller.phase.holdsMicrophone)
-        #expect(CompanionVoiceFailure.startFailed.message == "Voice couldn't start. Try again in a moment.")
+        #expect(!refusal.failure.message.isEmpty && !refusal.failure.message.contains("brand_new_refusal"))
         #expect(!h.audio.active && h.box.peers.allSatisfy(\.closed) && !h.path.running)
         let peersAfterFailure = h.box.peers.count, permissions = h.audio.permissionRequests
 
@@ -95,12 +108,12 @@ enum StartRefusalBody: String, CaseIterable, Sendable {
         #expect(h.freshPosts == 0)
         #expect(h.box.peers.count == peersAfterFailure && h.audio.permissionRequests == permissions && !h.audio.active,
                 "Nothing reopens capture")
-        #expect(h.controller.phase == .failed(.startFailed))
+        #expect(h.controller.phase == .failed(refusal.failure))
         #expect(h.box.finalized.count == 1, "Finalized exactly once")
-        #expect(h.box.finalized.first?.outcome == .failed(.startFailed))
+        #expect(h.box.finalized.first?.outcome == .failed(refusal.failure))
 
         // Only the tap starts again: a fresh call (no resumeOf) with a new attempt id.
-        #expect(CompanionVoiceFailure.offersRetry(.startFailed, canStart: h.controller.canStart))
+        #expect(CompanionVoiceFailure.offersRetry(refusal.failure, canStart: h.controller.canStart))
         await h.controller.retry()
         #expect(h.postCount == 3)
         #expect(h.desktop.postBodies[2]["resumeOf"] == nil)
@@ -123,7 +136,7 @@ enum StartRefusalBody: String, CaseIterable, Sendable {
         await h.waitOut()
         #expect(h.desktop.puts == 1)
         #expect(h.postCount == 1, "No resume and no fresh POST after the refused PUT")
-        #expect(h.controller.phase == .failed(.startFailed))
+        #expect(h.controller.phase == .failed(refusal.failure))
         #expect(!h.audio.active && h.box.peers.allSatisfy(\.closed))
         #expect(h.box.finalized.count == 1)
     }
@@ -178,9 +191,9 @@ enum CompanionVoiceFailureSentinel {
     /// The intended policy, written independently of production: only these may lead to the one automatic fresh start.
     static func mayStartAutomatically(_ failure: CompanionVoiceFailure) -> Bool {
         switch failure {
-        case .sessionGone, .renegotiateUnsupported, .resumeRefused, .network, .audioUnavailable, .unknown, .rateLimited: true
+        case .sessionGone, .renegotiateUnsupported, .resumeRefused, .network, .audioUnavailable, .rateLimited: true
         case .voiceOff, .keyMissing, .disclosureRequired, .busy, .notPaired, .updateDesktop, .dispatcherOff, .notAllowed,
-             .requestRejected, .startFailed, .microphoneDenied: false
+             .requestRejected, .startFailed, .microphoneDenied, .unknown: false
         }
     }
 }

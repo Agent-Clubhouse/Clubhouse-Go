@@ -160,10 +160,11 @@ struct DesktopRefusal: CustomTestStringConvertible, Sendable {
     /// Exactly the reasons the start path ends on also stop every automatic recovery.
     @Test func everyNonRetriedReasonStopsAutomaticRecovery() {
         let stopping: [CompanionVoiceFailure] = [.notPaired, .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy,
-                                                 .microphoneDenied, .dispatcherOff, .notAllowed, .requestRejected, .startFailed]
+                                                 .microphoneDenied, .dispatcherOff, .notAllowed, .requestRejected, .startFailed,
+                                                 .unknown(code: nil), .unknown(code: "server_500")]
         #expect(stopping.allSatisfy { $0.stopsAutomaticRecovery })
         let recovering: [CompanionVoiceFailure] = [.network, .sessionGone, .resumeRefused, .renegotiateUnsupported, .audioUnavailable,
-                                                   .rateLimited(retryAfterSeconds: 5), .unknown(code: nil)]
+                                                   .rateLimited(retryAfterSeconds: 5)]
         #expect(!recovering.contains { $0.stopsAutomaticRecovery })
     }
 

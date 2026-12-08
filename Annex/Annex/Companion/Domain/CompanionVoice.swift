@@ -84,7 +84,10 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
         switch self {
         case .notPaired, .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .microphoneDenied,
              .dispatcherOff, .notAllowed, .requestRejected, .startFailed: true
-        case .rateLimited, .sessionGone, .renegotiateUnsupported, .resumeRefused, .audioUnavailable, .network, .unknown: false
+        // A reason this app can't classify (an unknown code, an uncoded server error, a malformed answer that may
+        // already have started a session) fails closed: only the person's Retry starts again.
+        case .unknown: true
+        case .rateLimited, .sessionGone, .renegotiateUnsupported, .resumeRefused, .audioUnavailable, .network: false
         }
     }
 
@@ -753,9 +756,6 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private func stepFailed(_ failure: CompanionVoiceFailure, fresh: Bool) async {
         guard let hostID else { return }
         switch failure {
-        case .notPaired:
-            // Unpaired or re-paired: voice ends, no fresh start.
-            fail(failure, hostID: hostID)
         case .rateLimited(let seconds):
             guard outage?.rateLimitWaited == false else { fail(failure, hostID: hostID); return }
             // One bounded wait per outage. Never shorten Retry-After or start a fresh call because it
