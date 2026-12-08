@@ -274,15 +274,76 @@ import Testing
         #expect(h.controller.phase == .live)
     }
 
-    @Test func resumeGivesUpAfterTwoFailures() async {
+    @Test func outageEndsAfterOneFreshStartAndRetryStartsANewCall() async {
         let h = VoiceHarness()
         await h.live()
         h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
         h.broker.startResults = [.fail(.network), .fail(.network)]
         await h.controller.reconnect()
-        #expect(h.broker.starts.count == 3)
+        // Resume, then exactly one fresh start, then stop: never loop.
+        #expect(h.broker.starts.map(\.resumeOf) == [nil, "mock-session-1", nil])
         #expect(h.controller.phase == .ended(.lostConnection))
         #expect(!h.audio.active)
+        await settle()
+        #expect(h.broker.hangUps == ["mock-session-1"])
+        await h.controller.retry()
+        #expect(h.controller.phase == .live)
+        #expect(h.broker.starts.count == 4)
+        #expect(h.broker.starts[3].resumeOf == nil)
+    }
+
+    @Test func notPairedDuringResumeEndsWithoutAFreshStart() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        h.broker.startResults = [.fail(.notPaired)]
+        await h.controller.reconnect()
+        #expect(h.broker.starts.count == 2)
+        #expect(h.controller.phase == .failed(.notPaired))
+        #expect(!h.audio.active)
+    }
+
+    @Test func rateLimitedResumeWaitsForRetryAfterThenTriesOnce() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        h.broker.startResults = [.fail(.rateLimited(retryAfterSeconds: 5))]
+        let task = Task { await h.controller.reconnect() }
+        await h.clock.waitForSleepers()
+        #expect(h.broker.starts.count == 2)
+        #expect(h.controller.phase == .reconnecting)
+        h.clock.advance(by: .seconds(5))
+        await task.value
+        #expect(h.broker.starts.map(\.resumeOf) == [nil, "mock-session-1", "mock-session-1"])
+        #expect(h.controller.phase == .live)
+    }
+
+    @Test func secondRateLimitEndsTheCallWithItsWait() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        h.broker.startResults = [.fail(.rateLimited(retryAfterSeconds: 5)), .fail(.rateLimited(retryAfterSeconds: 30))]
+        let task = Task { await h.controller.reconnect() }
+        await h.clock.waitForSleepers()
+        h.clock.advance(by: .seconds(5))
+        await task.value
+        #expect(h.broker.starts.count == 3)
+        #expect(h.controller.phase == .failed(.rateLimited(retryAfterSeconds: 30)))
+        #expect(!h.controller.canStart)
+    }
+
+    @Test func anotherNetworkChangeDuringAnOutageDoesNotRestartIt() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.peers.connects = false
+        h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
+        await h.controller.reconnect()
+        #expect(h.controller.phase == .reconnecting)
+        h.path.change()
+        await h.controller.reconnect()
+        await settle()
+        #expect(h.broker.starts.count == 2)
+        #expect(h.broker.reoffers.count == 1)
     }
 
     @Test func terminalErrorDuringResumeFailsTheCall() async {
@@ -463,7 +524,7 @@ import Testing
         ("disclosure_required", 428, .disclosureRequired), ("busy", 409, .busy),
         ("rate_limited", 429, .rateLimited(retryAfterSeconds: 42)), ("not_paired", 401, .notPaired),
         ("session_gone", 404, .sessionGone), ("renegotiate_unsupported", 409, .renegotiateUnsupported),
-        ("resume_limit", 409, .resumeRefused)
+        ("resume_refused", 409, .resumeRefused)
     ])
     func everyErrorCode(code: String, status: Int, expected: CompanionVoiceFailure) {
         #expect(CompanionVoiceWire.failure(from: response(status, #"{"error":"\#(code)","message":"ignored"}"#, retryAfter: 42)) == expected)

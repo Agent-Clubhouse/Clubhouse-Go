@@ -36,7 +36,7 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
     case voiceOff, keyMissing, disclosureRequired, busy
     case rateLimited(retryAfterSeconds: Int)
     case notPaired, sessionGone, renegotiateUnsupported
-    /// The desktop refused a resume (chain limit, resume rate limit, already resumed, too old). A fresh session may still work.
+    /// `resume_refused`: a desktop resume guard failed (window, chain, once-only). One fresh session may still work.
     case resumeRefused
     /// The computer's Clubhouse has no voice broker route (404 without a voice error code).
     case updateDesktop
@@ -61,14 +61,6 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
         case .audioUnavailable: "The microphone is in use by another app or call."
         case .network: "Couldn't reach your computer. Check the connection and try again."
         case .unknown(let code): code.map { "Voice couldn't start (\($0))." } ?? "Voice couldn't start."
-        }
-    }
-
-    /// Resuming can't help: the computer or the person has to change something first.
-    var isTerminal: Bool {
-        switch self {
-        case .voiceOff, .keyMissing, .notPaired, .updateDesktop, .microphoneDenied, .busy, .rateLimited, .disclosureRequired: true
-        default: false
         }
     }
 
@@ -220,8 +212,6 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     static let disclosureVersion = 1
     static let disclosureText = "Voice sends your speech from this phone straight to the voice service your computer uses, and plays its replies here. Your computer keeps the service key and starts each call; it never sends the key to this phone. Approvals always need a tap: voice can't approve or deny anything."
     static let maximumLines = 200
-    /// Failed reconnect attempts in one outage before giving up.
-    static let maximumResumes = 2
     /// The desktop resumes a session at most this long after it ended; later, a fresh session starts instead.
     static let resumeWindow: TimeInterval = 60
     /// The desktop allows about five resumes per chain; past this, start a fresh chain.
@@ -243,8 +233,6 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private(set) var lines: [CompanionVoiceLine] = []
     private(set) var attention: [CompanionVoiceAttention] = []
     private(set) var rateLimitedUntil: Date?
-    /// Resumes since the call was last live; bounded by `maximumResumes`.
-    private(set) var resumeCount = 0
 
     var isPresented: Bool { phase != .idle }
     var canStart: Bool { rateLimitedUntil.map { clock.now() >= $0 } ?? true }
@@ -270,11 +258,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// Resumes in the current chain, and every session id that chain has replaced (their `replaced` ends are silent).
     private var chainResumes = 0
     private var replacedSessions: Set<String> = []
-    /// When the current outage began, for the resume window.
-    private var lostAt: Date?
     /// The broker refused an ICE-restart re-offer once; resume is the primary network-switch path, so skip it after that.
     private var reofferUnsupported = false
-    private var freshNext = false
 
     init(broker: any CompanionVoiceBroker, makePeer: @escaping @MainActor () -> any CompanionVoicePeer,
          audio: any CompanionVoiceAudio, pathMonitor: any CompanionVoicePathMonitoring,
@@ -402,8 +387,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         self.hostID = hostID; self.hostName = hostName; self.targetName = targetName
         sessionID = nil; expiresAt = nil; isStandby = false; isMuted = false; isInterrupted = false
         mutedByPerson = false; mutedForRouteLoss = false
-        lines = []; attention = []; resumeCount = 0
-        chainResumes = 0; replacedSessions = []; lostAt = nil; reofferUnsupported = false
+        lines = []; attention = []
+        chainResumes = 0; replacedSessions = []; outage = nil; reofferUnsupported = false
     }
 
     private func connect() async {
@@ -472,7 +457,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         switch state {
         case .connected:
             connectDeadline?.cancel(); connectDeadline = nil
-            if phase == .connecting || phase == .reconnecting { phase = .live; resumeCount = 0; lostAt = nil }
+            if phase == .connecting || phase == .reconnecting { phase = .live; outage = nil }
         case .disconnected, .failed:
             if phase == .live { Task { await reconnect() } }
         case .connecting, .closed: break
@@ -484,24 +469,43 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         let clock = clock
         connectDeadline = Task { [weak self] in
             do { try await clock.sleep(Self.connectTimeout) } catch { return }
-            guard let self, owner == self.attempt, self.phase == .connecting || self.phase == .reconnecting else { return }
-            if self.phase == .connecting, self.sessionID == nil { self.finish(.failed(.network)); return }
-            await self.resume()
+            guard let self, owner == self.attempt else { return }
+            switch self.phase {
+            case .connecting where self.sessionID != nil:
+                // The first connection never came up: treat it as an outage from the start.
+                self.outage = .init(lostAt: self.clock.now())
+                self.phase = .reconnecting
+                await self.nextStep(after: nil)
+            case .connecting: self.finish(.failed(.network))
+            case .reconnecting: await self.nextStep(after: nil)
+            default: break
+            }
         }
     }
 
     private func networkChanged() {
-        guard phase == .live || phase == .reconnecting else { return }
+        guard phase == .live else { return }
         Task { await reconnect() }
     }
 
-    /// ICE restart first; the broker may refuse it, and then a fresh session resumes the old one.
+    /// One outage: an optional ICE-restart re-offer, then a resume, then at most ONE fresh session.
+    /// Never loops: when those are spent the call ends with a readable failure and a Retry button.
+    private struct Outage {
+        let lostAt: Date
+        var resumeTried = false
+        var freshUsed = false
+        var rateLimitWaited = false
+    }
+    private var outage: Outage?
+
+    /// Network change or a dropped peer while live. A second change during an outage doesn't restart it;
+    /// the connect deadline moves the outage on if a step stalls.
     func reconnect() async {
-        guard phase == .live || phase == .reconnecting, let hostID, let sessionID, let peer else { return }
-        if lostAt == nil { lostAt = clock.now() }
+        guard phase == .live, let hostID, let sessionID, let peer else { return }
+        outage = .init(lostAt: clock.now())
         phase = .reconnecting
         // Resume is the primary path: the broker refuses re-offers unless the provider supports them.
-        guard !reofferUnsupported else { await resume(); return }
+        guard !reofferUnsupported else { await nextStep(after: nil); return }
         attempt += 1
         let current = attempt
         // Re-key the existing peer's callbacks to this attempt.
@@ -516,25 +520,40 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             armConnectDeadline(current)
         } catch {
             guard current == attempt else { return }
-            if let failure = error as? CompanionVoiceFailure, failure.isTerminal { fail(failure, hostID: hostID); return }
-            if (error as? CompanionVoiceFailure) == .renegotiateUnsupported { reofferUnsupported = true }
-            await resume()
+            let failure = (error as? CompanionVoiceFailure) ?? .network
+            if failure == .renegotiateUnsupported { reofferUnsupported = true }
+            switch failure {
+            case .notPaired, .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy: fail(failure, hostID: hostID)
+            default: await nextStep(after: nil)
+            }
         }
     }
 
-    /// A new session that names the old one, with a fresh client id and a fresh peer.
-    private func resume() async {
-        guard let hostID, phase.holdsMicrophone else { return }
-        guard resumeCount < Self.maximumResumes else { finish(.ended(.lostConnection)); return }
-        resumeCount += 1
+    /// Resume while the desktop still can (live or ended ≤ 60 s ago, chain not exhausted); otherwise the one fresh start.
+    private func nextStep(after last: CompanionVoiceFailure?) async {
+        guard let outage, phase == .reconnecting, let hostID else { return }
+        let withinWindow = clock.now().timeIntervalSince(outage.lostAt) <= Self.resumeWindow
+        if !outage.resumeTried, withinWindow, chainResumes < Self.maximumChainResumes, sessionID != nil {
+            await runStep(fresh: false)
+        } else if !outage.freshUsed {
+            await runStep(fresh: true)
+        } else {
+            if let sessionID { let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: sessionID) } }
+            switch last {
+            case nil, .network?, .unknown?, .sessionGone?, .resumeRefused?, .renegotiateUnsupported?, .audioUnavailable?:
+                finish(.ended(.lostConnection))
+            case let failure?: finish(.failed(failure))
+            }
+        }
+    }
+
+    /// A resume names the old session; a fresh start doesn't. Each has a fresh client id and a fresh peer.
+    private func runStep(fresh: Bool) async {
+        guard let hostID, phase == .reconnecting else { return }
         attempt += 1
         let current = attempt
-        if lostAt == nil { lostAt = clock.now() }
-        // Past the desktop's window or chain limit, or after it said the session is gone, start a fresh chain.
-        let withinWindow = lostAt.map { clock.now().timeIntervalSince($0) <= Self.resumeWindow } ?? true
-        let previous = withinWindow && chainResumes < Self.maximumChainResumes && !freshNext ? sessionID : nil
-        freshNext = false
-        phase = .reconnecting
+        let previous = fresh ? nil : sessionID
+        if fresh { outage?.freshUsed = true } else { outage?.resumeTried = true }
         let peer = newPeer()
         do {
             let offer = try await peer.makeOffer(iceRestart: false)
@@ -546,9 +565,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
                 return
             }
             if let previous {
+                // The desktop ends the old session with `replaced`; that end is silent here.
                 chainResumes += 1; replacedSessions.insert(previous)
             } else {
-                // A fresh chain: the old session was not resumed, so end it on the computer if it's still there.
+                // A fresh chain: the old session wasn't resumed, so end it on the computer if it's still there.
                 chainResumes = 0
                 if let old = sessionID { replacedSessions.insert(old); let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: old) } }
             }
@@ -558,14 +578,37 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             armConnectDeadline(current)
         } catch {
             guard current == attempt else { return }
-            let failure = error as? CompanionVoiceFailure
-            if let failure, failure.isTerminal { fail(failure, hostID: hostID); return }
-            // The desktop won't resume this session: the next try starts a fresh session without spending an attempt.
-            if previous != nil, failure == .sessionGone || failure == .resumeRefused {
-                resumeCount -= 1; freshNext = true
-            }
-            await resume()
+            await stepFailed((error as? CompanionVoiceFailure) ?? .network, fresh: fresh)
         }
+    }
+
+    private func stepFailed(_ failure: CompanionVoiceFailure, fresh: Bool) async {
+        guard let hostID else { return }
+        switch failure {
+        case .notPaired:
+            // Unpaired or re-paired: voice ends, no fresh start.
+            fail(failure, hostID: hostID)
+        case .rateLimited(let seconds):
+            guard outage?.rateLimitWaited == false else { fail(failure, hostID: hostID); return }
+            // Honour Retry-After, then make one more attempt of the same kind.
+            outage?.rateLimitWaited = true
+            if fresh { outage?.freshUsed = false } else { outage?.resumeTried = false }
+            let current = attempt
+            do { try await clock.sleep(.seconds(seconds)) } catch { return }
+            guard current == attempt, phase == .reconnecting else { return }
+            await nextStep(after: failure)
+        case .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .microphoneDenied:
+            fail(failure, hostID: hostID)
+        default:
+            // session_gone, resume_refused, network: the one fresh start, if it hasn't been used.
+            await nextStep(after: failure)
+        }
+    }
+
+    /// Retry after a failed or lost call: a brand-new call to the same computer.
+    func retry() async {
+        guard phase.isFinished, let hostID else { return }
+        await start(hostID: hostID, hostName: hostName, targetName: targetName)
     }
 
     // MARK: Audio

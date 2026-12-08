@@ -68,7 +68,8 @@ nonisolated enum CompanionVoiceWire {
         case "not_paired", "peer_not_paired": .notPaired
         case "session_gone": .sessionGone
         case "renegotiate_unsupported": .renegotiateUnsupported
-        case "resume_refused", "resume_limit", "chain_limit", "resume_chain_limit", "resume_rate_limited", "already_resumed", "resume_expired": .resumeRefused
+        // Any resume guard failure; its optional `reason` is for the computer's logs only and is not read here.
+        case "resume_refused": .resumeRefused
         default: nil
         }
     }
