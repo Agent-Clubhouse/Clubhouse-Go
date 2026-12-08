@@ -1,5 +1,25 @@
 {
   "classes": {
+    "CompanionAnimatedImageUIView": {
+      "policy": "main_actor",
+      "source": "Annex/Annex/Companion/Views/CompanionAnimatedImage.swift",
+      "reason": "UIView owning a UIImageView, decoded GIF frames and an optional CADisplayLink. Stop, window removal, background and dismantle invalidate the link on MainActor. Keep main-thread destruction of the view graph; no ARC-only exemption."
+    },
+    "CompanionAnimatedImageTarget": {
+      "policy": "arc_only",
+      "source": "Annex/Annex/Companion/Views/CompanionAnimatedImage.swift",
+      "reason": "NSObject display-link target stores only a weak view pointer supplied by its constructor. The view owns and invalidates the link on MainActor; the selector delegates synchronously there. No retained UI owner, closure capture or deinit cleanup.",
+      "surface": {
+        "bases": [
+          "NSObject"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "view": "weak CompanionAnimatedImageUIView ?"
+        },
+        "storageMacros": []
+      }
+    },
     "CompanionStore": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionStore.swift",

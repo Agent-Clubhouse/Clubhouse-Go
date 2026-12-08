@@ -146,7 +146,7 @@ private struct CompanionMarkdownFileImage: View {
     @State private var requested = false
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let image { Image(uiImage: image).resizable().scaledToFit().accessibilityLabel(alt) }
+            if let image { CompanionDecodedImage(image: image).accessibilityLabel(alt) }
             else {
                 Label(alt.isEmpty ? "Image not shown" : "Image not shown: \(alt)", systemImage: "photo")
                     .foregroundStyle(.secondary)
@@ -203,7 +203,13 @@ private struct CompanionMarkdownFileImage: View {
                     kCGImageSourceThumbnailMaxPixelSize: 2048,
                     kCGImageSourceCreateThumbnailWithTransform: true
                   ] as CFDictionary) else { throw CompanionServiceError.unavailable("This image cannot be decoded safely.") }
-            image = UIImage(cgImage: bitmap)
+            // Animated GIFs keep their frames (#1031), within CompanionAnimatedImage's memory bound.
+            var animated: UIImage?
+            if CompanionAnimatedImage.isAnimated(data) {
+                animated = await Task.detached(priority: .userInitiated) { CompanionAnimatedImage.decode(data, maxPixelSize: 2048) }.value
+            }
+            guard !Task.isCancelled else { return }
+            image = animated ?? UIImage(cgImage: bitmap)
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
