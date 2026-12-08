@@ -1,5 +1,6 @@
 import AnnexTestSupport
 import Foundation
+import Security
 import XCTest
 import SwiftUI
 import Testing
@@ -292,6 +293,129 @@ extension CompanionNetworkTests {
         await runtime.service.reconnect(hostID: memberA.fingerprint)
         #expect(await eventually { runtime.store.hosts.first?.connection == .connected })
         #expect(runtime.store.hosts.map(\.id) == [memberA.fingerprint])
+        await runtime.service.suspend()
+        runtime.store.stop()
+        await registry.disconnectAll()
+    }
+
+    /// #1053 Option A regression: a locked Keychain during background network sync produces no alert,
+    /// coalesces per host/incarnation without losing revocations, and re-applies once on unlock.
+    @Test func lockedBackgroundNetworkSyncDefersWithoutAlertAndAppliesRevocationOnUnlock() async throws {
+        let a = try AnnexClientIdentity.ephemeral(), b = try AnnexClientIdentity.ephemeral()
+        func member(_ identity: AnnexClientIdentity, isSelf: Bool) throws -> AnnexNetworkMember {
+            .init(fingerprint: try identity.fingerprint, publicKey: identity.pairingIdentity.publicKeyBase64, name: isSelf ? "Studio" : "Travel", icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
+                  certFingerprint: identity.certificateFingerprint, certPem: "-----BEGIN CERTIFICATE-----\n" + identity.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+                  online: isSelf, isSelf: isSelf, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        }
+        let memberA = try member(a, isSelf: true), memberB = try member(b, isSelf: false)
+        let initial = AnnexNetworkSnapshot(version: 1, joined: true, members: [memberA, memberB], removals: [])
+        let ioA = try NetworkRuntimeIO(desktop: a, view: initial), ioB = try NetworkRuntimeIO(desktop: b, view: initial)
+        let pairings = LockablePairingStore()
+        let notifications = NotificationCenter()
+        var protectedDataAvailable = true
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { host, _ in host.hostID == memberA.fingerprint ? ioA : ioB })
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, terminationNotifications: notifications,
+                                       isProtectedDataAvailable: { protectedDataAvailable })
+        await runtime.start()
+        try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        #expect(await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
+        #expect(runtime.restoreError == nil)
+        #expect(runtime.networkSyncError == nil)
+
+        // Simulate screen sleep / locked Keychain while a call keeps the connection alive.
+        protectedDataAvailable = false
+        await pairings.setFault(errSecInteractionNotAllowed)
+        let removed = AnnexNetworkSnapshot(version: 1, joined: true, members: [memberA], removals: [
+            .init(fingerprint: memberB.fingerprint, removedAt: "2026-11-08T12:00:00.000Z", pairingId: "desktop", joinedAt: memberB.joinedAt)
+        ])
+        try await ioA.change(removed)
+        #expect(await eventually { await registry.hasDeferredNetworkSync() })
+        #expect(runtime.restoreError == nil)
+        #expect(runtime.networkSyncError == nil)
+        // Option A boundary: persist-before-delete keeps B registered until unlock.
+        #expect(await registry.transport(for: memberB.fingerprint) != nil)
+
+        // A second snapshot while still locked (without repeating B's removal) coalesces without losing B's revocation.
+        try await ioA.change(initial)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(runtime.restoreError == nil)
+        #expect(runtime.networkSyncError == nil)
+        #expect(await registry.hasDeferredNetworkSync())
+
+        // Device unlocks: protectedDataDidBecomeAvailable re-applies once without needing another snapshot.
+        await pairings.setFault(nil)
+        protectedDataAvailable = true
+        notifications.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        #expect(await eventually { runtime.store.hosts.map(\.id) == [memberA.fingerprint] })
+        #expect(await registry.transport(for: memberB.fingerprint) == nil)
+        #expect(await !registry.hasDeferredNetworkSync())
+        #expect(runtime.restoreError == nil)
+        #expect(runtime.networkSyncError == nil)
+
+        // Foreground after unlock is a clean no-op with no alert.
+        runtime.enterForeground()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(runtime.restoreError == nil)
+        #expect(runtime.networkSyncError == nil)
+
+        await runtime.service.suspend()
+        runtime.store.stop()
+        await registry.disconnectAll()
+    }
+
+    /// Real, unlocked, and persistent re-apply failures surface in `networkSyncError` (never launch `restoreError`)
+    /// and never block the launch-only `externalLaunchRestorationReady` gate.
+    @Test func unlockedAndPersistentNetworkSyncFailuresSurfaceInNetworkSyncErrorOnly() async throws {
+        let a = try AnnexClientIdentity.ephemeral(), b = try AnnexClientIdentity.ephemeral()
+        func member(_ identity: AnnexClientIdentity, isSelf: Bool) throws -> AnnexNetworkMember {
+            .init(fingerprint: try identity.fingerprint, publicKey: identity.pairingIdentity.publicKeyBase64, name: isSelf ? "Studio" : "Travel", icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
+                  certFingerprint: identity.certificateFingerprint, certPem: "-----BEGIN CERTIFICATE-----\n" + identity.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+                  online: isSelf, isSelf: isSelf, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        }
+        let memberA = try member(a, isSelf: true), memberB = try member(b, isSelf: false)
+        let initial = AnnexNetworkSnapshot(version: 1, joined: true, members: [memberA, memberB], removals: [])
+        let ioA = try NetworkRuntimeIO(desktop: a, view: initial), ioB = try NetworkRuntimeIO(desktop: b, view: initial)
+        let pairings = LockablePairingStore()
+        let notifications = NotificationCenter()
+        var protectedDataAvailable = true
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { host, _ in host.hostID == memberA.fingerprint ? ioA : ioB })
+        let runtime = CompanionRuntime(registry: registry, persistsDrafts: false, terminationNotifications: notifications,
+                                       isProtectedDataAvailable: { protectedDataAvailable })
+        await runtime.start()
+        try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        #expect(await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
+        #expect(runtime.externalLaunchRestorationReady)
+
+        // 1. Unlocked foreground failure (even -25308) surfaces immediately in networkSyncError, NOT restoreError.
+        await pairings.setFault(errSecInteractionNotAllowed)
+        try await ioA.change(initial)
+        #expect(await eventually { runtime.networkSyncError != nil })
+        #expect(runtime.restoreError == nil)
+        #expect(runtime.externalLaunchRestorationReady)
+        #expect(await !registry.hasDeferredNetworkSync())
+        runtime.acknowledgeNetworkSyncError()
+        #expect(runtime.networkSyncError == nil)
+
+        // 2. Non-lock Keychain failure while locked (errSecIO) surfaces immediately in networkSyncError.
+        protectedDataAvailable = false
+        await pairings.setFault(errSecIO)
+        try await ioA.change(initial)
+        #expect(await eventually { runtime.networkSyncError != nil })
+        #expect(runtime.restoreError == nil)
+        #expect(await !registry.hasDeferredNetworkSync())
+        runtime.acknowledgeNetworkSyncError()
+
+        // 3. Deferred -25308 that STILL fails on unlock retries ONCE and surfaces in networkSyncError.
+        await pairings.setFault(errSecInteractionNotAllowed)
+        try await ioA.change(initial)
+        #expect(await eventually { await registry.hasDeferredNetworkSync() })
+        #expect(runtime.networkSyncError == nil)
+        protectedDataAvailable = true
+        notifications.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        #expect(await eventually { runtime.networkSyncError != nil })
+        #expect(runtime.restoreError == nil)
+        #expect(await !registry.hasDeferredNetworkSync())
+
         await runtime.service.suspend()
         runtime.store.stop()
         await registry.disconnectAll()
@@ -735,6 +859,19 @@ private actor HeldPairingStore: AnnexPairingStore {
         await base.save(pairing)
     }
     func remove(hostID: String) async { await base.remove(hostID: hostID) }
+}
+
+/// Throws configurable Keychain persistence errors (e.g. errSecInteractionNotAllowed while locked, or errSecIO).
+private actor LockablePairingStore: AnnexPairingStore {
+    private let base = MemoryAnnexPairingStore()
+    private var faultStatus: OSStatus?
+    func setFault(_ status: OSStatus?) { faultStatus = status }
+    private func check() throws {
+        if let faultStatus { throw AnnexTransportError.persistenceFailed(faultStatus) }
+    }
+    func loadAll() async throws -> [AnnexSavedPairing] { try check(); return await base.loadAll() }
+    func save(_ pairing: AnnexSavedPairing) async throws { try check(); await base.save(pairing) }
+    func remove(hostID: String) async throws { try check(); await base.remove(hostID: hostID) }
 }
 
 /// Saves, then holds after the next save once `armed` returns true: the registry has stored the NEW credential and

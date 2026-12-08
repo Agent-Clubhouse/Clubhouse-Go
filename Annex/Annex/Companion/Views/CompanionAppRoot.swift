@@ -58,6 +58,8 @@ import ClubhouseTransport
         pairingInvitation?.setComparison(confirmed)
     }
     var restoreError: String?
+    /// Background network-sync errors stay separate from the launch-only `restoreError` gate.
+    var networkSyncError: String?
     var isRestoring = false
     private(set) var sessionHosts: Set<String> = []
     private(set) var restoredHostIDs: Set<String>?
@@ -80,13 +82,17 @@ import ClubhouseTransport
         if restoredHostIDs == nil && !isRestoring { externalRestoreFailureAcknowledged = true }
         restoreError = nil
     }
+    func acknowledgeNetworkSyncError() { networkSyncError = nil }
     private var started = false
     private var rediscovering: Set<String> = []
     private var nextRediscovery: [String: Date] = [:]
     private var syncingNetworkRegistrations = false
+    private var reapplyingDeferredNetworkSync = false
+    private let isProtectedDataAvailable: @MainActor () -> Bool
 
-    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, terminationNotifications: NotificationCenter = .default) {
+    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, terminationNotifications: NotificationCenter = .default, isProtectedDataAvailable: (@MainActor () -> Bool)? = nil) {
         self.terminationNotifications = terminationNotifications
+        self.isProtectedDataAvailable = isProtectedDataAvailable ?? { UIApplication.shared.isProtectedDataAvailable }
         let telemetryExporter = AnnexOTLPExporter()
         self.telemetryExporter = telemetryExporter
         self.telemetryPump = CompanionTelemetryPump(exporter: telemetryExporter, backgroundTasks: CompanionUIKitBackgroundTasks())
@@ -188,8 +194,45 @@ import ClubhouseTransport
         let terminationObserver = terminationNotifications.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.voice.shutdown() }
         }
+        let protectedDataObserver = terminationNotifications.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleDeferredNetworkReapply() }
+        }
         let notifications = terminationNotifications
-        terminationCleanup = { notifications.removeObserver(terminationObserver) }
+        terminationCleanup = {
+            notifications.removeObserver(terminationObserver)
+            notifications.removeObserver(protectedDataObserver)
+        }
+    }
+
+    private var shouldDeferLockedNetworkSync: Bool {
+        isInBackground || !isProtectedDataAvailable()
+    }
+    private func scheduleDeferredNetworkReapply() {
+        guard isProtectedDataAvailable(), !reapplyingDeferredNetworkSync else { return }
+        reapplyingDeferredNetworkSync = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.reapplyingDeferredNetworkSync = false }
+            await self.reapplyDeferredNetworkSync()
+        }
+    }
+    private func reapplyDeferredNetworkSync() async {
+        guard isProtectedDataAvailable() else { return }
+        var reapplied = false
+        var syncError: Error?
+        do {
+            reapplied = try await registry.reapplyDeferredNetworkSync()
+        } catch {
+            syncError = error
+            reapplied = true
+        }
+        if reapplied {
+            if syncError == nil { await registry.introduceNetworkMembers() }
+            await syncNetworkRegistrations()
+        }
+        if let syncError {
+            networkSyncError = CompanionLiveService.readableError(syncError)
+        }
     }
 
     /// Background: a call the person started keeps running with the paired connection up; never a hang-up.
@@ -204,6 +247,7 @@ import ClubhouseTransport
         voice.sceneForegrounded()
         backgroundDeferredForVoice = false
         lifecycle.update(.active)
+        scheduleDeferredNetworkReapply()
     }
 
     func start() async {
@@ -222,17 +266,21 @@ import ClubhouseTransport
         service.onNetwork = { [weak self] hostID, snapshot in
             guard let self else { return }
             do {
-                try await self.registry.reconcileNetwork(snapshot, from: hostID)
-                await self.registry.introduceNetworkMembers()
-                await self.syncNetworkRegistrations()
-            } catch { self.restoreError = CompanionLiveService.readableError(error) }
+                let applied = try await self.registry.reconcileNetwork(snapshot, from: hostID, deferWhenLocked: self.shouldDeferLockedNetworkSync)
+                if applied {
+                    await self.registry.introduceNetworkMembers()
+                    await self.syncNetworkRegistrations()
+                }
+            } catch { self.networkSyncError = CompanionLiveService.readableError(error) }
         }
         service.onNetworkRefusal = { [weak self] hostID in
             guard let self else { return }
             do {
-                try await self.registry.networkPeerNotPaired(hostID: hostID)
-                await self.syncNetworkRegistrations()
-            } catch { self.restoreError = CompanionLiveService.readableError(error) }
+                let applied = try await self.registry.networkPeerNotPaired(hostID: hostID, deferWhenLocked: self.shouldDeferLockedNetworkSync)
+                if applied {
+                    await self.syncNetworkRegistrations()
+                }
+            } catch { self.networkSyncError = CompanionLiveService.readableError(error) }
         }
         service.prepareResume = { [weak self] in await self?.switchToAnsweringRoutes() ?? [] }
         defer { isRestoring = false }
@@ -544,6 +592,9 @@ struct CompanionAppRoot: View {
             .alert("Could not restore computers", isPresented: Binding(get: { runtime.restoreError != nil }, set: { if !$0 { runtime.acknowledgeRestoreError() } })) {
                 Button("OK", action: runtime.acknowledgeRestoreError)
             } message: { Text(runtime.restoreError ?? "") }
+            .alert("Could not sync computers", isPresented: Binding(get: { runtime.restoreError == nil && runtime.networkSyncError != nil }, set: { if !$0 { runtime.acknowledgeNetworkSyncError() } })) {
+                Button("OK", action: runtime.acknowledgeNetworkSyncError)
+            } message: { Text(runtime.networkSyncError ?? "") }
             .task {
                 await runtime.start()
                 #if DEBUG
