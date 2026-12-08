@@ -69,7 +69,15 @@ nonisolated enum CompanionVoiceWire {
         case "disclosure_required": .disclosureRequired
         case "busy": .busy
         case "rate_limited": .rateLimited(retryAfterSeconds: retrySeconds(retryAfter))
-        case "not_paired", "peer_not_paired": .notPaired
+        // Not paired (any more) or not authorised as this pairing: the voice layer's `{code: not_paired}`, the
+        // authorizer's `{error: unauthorized | peer_not_paired | needs_pairing}`, `{error: authorization_revoked}`
+        // and `{error: client_certificate_required}`. Never retried.
+        case "not_paired", "peer_not_paired", "unauthorized", "needs_pairing", "authorization_revoked", "client_certificate_required": .notPaired
+        case "not_allowed", "peer_role_not_allowed": .notAllowed
+        case "dispatcher_off": .dispatcherOff
+        case "bad_request", "too_large": .requestRejected
+        case "failed", "replayed": .startFailed
+        case "not_found": .updateDesktop
         case "session_gone": .sessionGone
         case "renegotiate_unsupported": .renegotiateUnsupported
         // Any resume guard failure; its optional `reason` is for the computer's logs only and is not read here.
@@ -84,6 +92,7 @@ nonisolated enum CompanionVoiceWire {
         guard let transport = error as? AnnexTransportError else { return .network }
         switch transport {
         case .unsupportedCapability: return .updateDesktop
+        case .commandTooLarge: return .requestRejected
         case .credentialMissing, .unauthorized, .trustRequired, .identityMismatch: return .notPaired
         case .rejected(let status, let code, _):
             return code.flatMap { failure(code: $0, retryAfter: nil) } ?? (status == 404 ? .updateDesktop : .unknown(code: code))

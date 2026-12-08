@@ -31,7 +31,7 @@ nonisolated enum CompanionVoiceEndReason: Equatable, Sendable {
     }
 }
 
-/// A call that could not start or continue. Unknown codes keep a readable generic message.
+/// A call that could not start or continue. Every reason has fixed local text; unknown codes get a generic one.
 nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
     case voiceOff, keyMissing, disclosureRequired, busy
     case rateLimited(retryAfterSeconds: Int)
@@ -40,6 +40,14 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
     case resumeRefused
     /// The computer's Clubhouse has no voice broker route (404 without a voice error code).
     case updateDesktop
+    /// `dispatcher_off`: the computer's Dispatcher is off or its chat isn't running.
+    case dispatcherOff
+    /// `not_allowed` / `peer_role_not_allowed`: paired, but this device may not use voice on that computer.
+    case notAllowed
+    /// `bad_request` / `too_large`: the computer refused the request's shape. Starting again sends the same shape.
+    case requestRejected
+    /// `failed` / `replayed`: the computer or its voice service couldn't start this one. A new call may work.
+    case startFailed
     case microphoneDenied
     case audioUnavailable
     case network
@@ -57,10 +65,26 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
         case .renegotiateUnsupported: "Couldn't move the call to the new network."
         case .resumeRefused: "Couldn't continue the call."
         case .updateDesktop: "Update Clubhouse on your computer to use voice."
+        case .dispatcherOff: "The Dispatcher is off on your computer. Turn it on in Clubhouse on your computer."
+        case .notAllowed: "This device isn't allowed to use voice on that computer."
+        case .requestRejected: "Your computer couldn't accept this call request. Update Clubhouse Go and Clubhouse on your computer."
+        case .startFailed: "Voice couldn't start. Try again in a moment."
         case .microphoneDenied: "Clubhouse Go can't use the microphone. Allow it in Settings > Clubhouse Go."
         case .audioUnavailable: "The microphone is in use by another app or call."
         case .network: "Couldn't reach your computer. Check the connection and try again."
-        case .unknown(let code): code.map { "Voice couldn't start (\($0))." } ?? "Voice couldn't start."
+        // Fixed text only: a code the phone doesn't know, and the computer's own message, are never shown.
+        case .unknown: "Voice couldn't start."
+        }
+    }
+
+    /// Whether the finished screen offers Retry. A refusal that would refuse the same way again (busy, pairing,
+    /// authorisation, shape, settings on the computer) doesn't; a rate limit does only once Retry-After has passed.
+    /// Retry is always a tap and a brand-new attempt, never automatic.
+    static func offersRetry(_ failure: CompanionVoiceFailure?, canStart: Bool) -> Bool {
+        switch failure {
+        case .network?, .unknown?, .startFailed?, .sessionGone?, .resumeRefused?, .renegotiateUnsupported?, .audioUnavailable?: true
+        case .rateLimited?: canStart
+        default: false
         }
     }
 
@@ -525,6 +549,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         if failure == .disclosureRequired {
             // The computer wants a newer disclosure than this phone accepted: show it again, then start fresh.
             releaseMedia()
+            transcript.clear(); attention = []
             disclosure.acceptedVersion = 0
             sessionID = nil
             phase = .disclosure
@@ -618,7 +643,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             switch failure {
             case .rateLimited:
                 await stepFailed(failure, fresh: false)
-            case .notPaired, .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy: fail(failure, hostID: hostID)
+            case .notPaired, .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .dispatcherOff, .notAllowed, .requestRejected:
+                fail(failure, hostID: hostID)
             default: await nextStep(after: nil)
             }
         }
@@ -700,7 +726,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
                 fail(failure, hostID: hostID); return
             }
             await nextStep(after: failure)
-        case .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .microphoneDenied:
+        case .voiceOff, .keyMissing, .updateDesktop, .disclosureRequired, .busy, .microphoneDenied, .dispatcherOff, .notAllowed, .requestRejected:
             fail(failure, hostID: hostID)
         default:
             // session_gone, resume_refused, network: the one fresh start, if it hasn't been used.

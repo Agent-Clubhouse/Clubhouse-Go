@@ -309,13 +309,7 @@ struct CompanionVoiceCallView: View {
     }
 
     private func finished(_ message: String, failure: CompanionVoiceFailure?, canRetry: Bool = false) -> some View {
-        let retryable = canRetry || {
-            switch failure {
-            case .network?, .unknown?, .sessionGone?, .resumeRefused?, .renegotiateUnsupported?, .audioUnavailable?: true
-            case .rateLimited?: voice.canStart
-            default: false
-            }
-        }()
+        let retryable = canRetry || CompanionVoiceFailure.offersRetry(failure, canStart: voice.canStart)
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Label {
