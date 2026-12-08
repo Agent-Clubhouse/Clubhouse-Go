@@ -268,6 +268,15 @@ import ClubhouseTransport
     }
 
     func testCachedRootWarmupPreservesUnreadDispatcherBadge() async throws {
+        try await assertCachedRootWarmupPreservesUnreadDispatcherBadge()
+    }
+
+    func testCachedRootWarmupPreservesUnreadDispatcherBadgeInSidebar() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "The tab sidebar is an iPad layout")
+        try await assertCachedRootWarmupPreservesUnreadDispatcherBadge(showsSidebar: true)
+    }
+
+    private func assertCachedRootWarmupPreservesUnreadDispatcherBadge(showsSidebar: Bool = false) async throws {
         let service = DispatcherWarmupService()
         let store = CompanionStore(service: service)
         let hosts = CompanionPreviewService.hosts(now: Date(), dispatcher: true)
@@ -281,28 +290,46 @@ import ClubhouseTransport
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
         window.frame = scene.screen.bounds
-        let root = UIHostingController(rootView: CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {})
-            .environment(\.scenePhase, .active))
+        let content = CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {})
+        // Hold idle preparation until the mounted native tab has displayed the unread badge.
+        let root = UIHostingController(rootView: content.environment(\.scenePhase, .inactive))
         window.rootViewController = root; window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible(); store.shutdown(); defaults.removePersistentDomain(forName: suite) }
-        func tabBar(_ view: UIView) -> UITabBar? {
-            (view as? UITabBar) ?? view.subviews.lazy.compactMap { tabBar($0) }.first
+        func tabController(_ controller: UIViewController) -> UITabBarController? {
+            (controller as? UITabBarController) ?? controller.children.lazy.compactMap { tabController($0) }.first
         }
-        try await Task.sleep(for: .milliseconds(200))
+        func dispatcherItem() -> UITabBarItem? {
+            tabController(root)?.viewControllers?.first { $0.tabBarItem.title == "Dispatcher" }?.tabBarItem
+        }
+        // sidebarAdaptable mounts a floating bar on iPad, not a UITabBar in this hierarchy.
+        // Read each child controller's native item, shared by the bar and sidebar, once installed.
+        for _ in 0..<250 where dispatcherItem() == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let tabs = try XCTUnwrap(tabController(root))
+        _ = try XCTUnwrap(dispatcherItem())
+        if showsSidebar {
+            tabs.mode = .tabSidebar
+            tabs.sidebar.isHidden = false
+            root.view.layoutIfNeeded()
+            XCTAssertFalse(tabs.sidebar.isHidden)
+        }
         store.apply(.upsert(target, .message(.init(id: "unread-arrival", role: .assistant, text: "New cached reply", timestamp: Date())), sequence: 2))
-        try await Task.sleep(for: .milliseconds(200))
-        let bar = try XCTUnwrap(tabBar(root.view))
-        let dispatcher = try XCTUnwrap(bar.items?.first { $0.title == "Dispatcher" })
-        XCTAssertEqual(dispatcher.badgeValue, "1")
+        for _ in 0..<250 where dispatcherItem()?.badgeValue != "1" { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(try XCTUnwrap(dispatcherItem()).badgeValue, "1")
         // The real root owns both the native warm-up and the unread checkpoint. Require
         // actual preparation so a skipped warm-up cannot make this assertion vacuously pass.
         func preparedController(_ controller: UIViewController) -> UIHostingController<AnyView>? {
             if let hosting = controller as? UIHostingController<AnyView>, hosting.viewIfLoaded?.isHidden == true { return hosting }
             return controller.children.lazy.compactMap { preparedController($0) }.first
         }
+        XCTAssertNil(preparedController(root))
+        XCTAssertTrue(window.isKeyWindow, "The mounted fixture must be eligible for idle preparation")
+        root.rootView = content.environment(\.scenePhase, .active)
         for _ in 0..<50 where preparedController(root) == nil { try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertNotNil(preparedController(root))
-        XCTAssertEqual(dispatcher.badgeValue, "1", "Hidden preparation cannot acknowledge an unread reply")
+        XCTAssertTrue(window.isKeyWindow, "The fixture must stay eligible through preparation")
+        // Re-read the currently installed tab, since SwiftUI may replace native tab objects.
+        XCTAssertEqual(try XCTUnwrap(dispatcherItem()).badgeValue, "1", "Hidden preparation cannot acknowledge an unread reply")
+        if showsSidebar { XCTAssertFalse(tabs.sidebar.isHidden) }
         XCTAssertNil(store.selection)
         XCTAssertEqual(service.historyReads, 1)
     }
