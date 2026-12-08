@@ -309,29 +309,48 @@ enum RepairPhase: String, CaseIterable, Sendable { case permissionPending, conne
         #expect(await h.original.voiceRoutes == [.start])
     }
 
-    /// A pairing that failed without returning a registration is treated as possibly committed (fail closed).
-    @Test func failedPairingAttemptFailsClosed() async throws {
+    /// A pairing attempt for the call's host retires the installed transport at its start (fail closed): the call
+    /// ends without a DELETE, and nothing can be sent for the host until a registration is installed again.
+    @Test func pairingStartRetiresTheInstalledTransportAndEndsTheCall() async throws {
         let h = try await RepairHarness()
         defer { h.stop() }
         await h.start()
-        h.service.holdVoice(hostID: RepairHarness.hostID)
-        h.service.finishVoicePairing(hostID: RepairHarness.hostID, committed: nil)
+        h.say("Before", session: "old-1")
+        let binding = try #require(h.service.voiceBinding(hostID: RepairHarness.hostID))
+        h.service.beginPairing(hostID: RepairHarness.hostID)
         #expect(h.controller.phase == .ended(.stoppedOnPhone))
-        #expect(h.box.finalized.count == 1)
+        #expect(h.controller.lines.isEmpty && h.box.finalized.count == 1)
+        #expect(h.service.voiceBinding(hostID: RepairHarness.hostID) == nil)
+        #expect(!h.service.hasRegistration(h.first))
+        h.controller.end()
+        await #expect(throws: AnnexTransportError.credentialMissing) {
+            _ = try await h.service.voice(binding: binding, route: .hangUp(sessionID: "old-1"), body: nil)
+        }
+        // Other registration paths cannot reinstall the host while it is being paired.
+        await h.service.register(h.first)
+        #expect(!h.service.hasRegistration(h.first))
         await settle()
         #expect(await h.original.voiceRoutes == [.start])
+        // A failed pairing (nothing committed) asks for a re-sync, which reinstalls the registry's registration.
+        #expect(h.service.finishPairing(hostID: RepairHarness.hostID, committed: nil))
+        await h.service.register(h.first)
+        #expect(h.service.hasRegistration(h.first))
+        await h.start()
+        #expect(h.controller.phase == .live)
+        #expect(await h.original.voiceRoutes == [.start, .start])
+        #expect(h.box.finalized.count == 1)
     }
 
     /// The normal success path does not over-retire: the installed new pairing stays bound for new calls.
     @Test func completedPairingKeepsTheNewBinding() async throws {
         let h = try await RepairHarness()
         defer { h.stop() }
-        h.service.holdVoice(hostID: RepairHarness.hostID)
+        h.service.beginPairing(hostID: RepairHarness.hostID)
         let fresh = await ScriptedAnnexTransport()
         await fresh.setVoiceTag("new")
         let committed = try RepairHarness.registration(fresh, identity: h.identity)
-        await h.service.register(committed)
-        h.service.finishVoicePairing(hostID: RepairHarness.hostID, committed: committed)
+        await h.service.register(committed, duringPairing: true)
+        #expect(!h.service.finishPairing(hostID: RepairHarness.hostID, committed: committed))
         let binding = try #require(h.service.voiceBinding(hostID: RepairHarness.hostID))
         #expect(binding.incarnation == committed.pairingIncarnation)
         await h.start()
@@ -340,35 +359,20 @@ enum RepairPhase: String, CaseIterable, Sendable { case permissionPending, conne
         #expect(await h.original.voiceRoutes.isEmpty)
         #expect(h.box.finalized.isEmpty)
     }
-
-    /// While a pairing for the call's host is in progress (the registry may already hold the new credential),
-    /// voice requests for that host are refused rather than sent with whatever credential the store now has.
-    @Test func voiceHoldDuringPairingRefusesRequests() async throws {
-        let h = try await RepairHarness()
-        defer { h.stop() }
-        await h.start()
-        h.service.holdVoice(hostID: RepairHarness.hostID)
-        #expect(h.service.voiceBinding(hostID: RepairHarness.hostID) == nil)
-        h.controller.end()
-        await settle()
-        #expect(await h.original.voiceRoutes == [.start], "The DELETE is skipped while the pairing is held")
-        h.service.releaseVoiceHold(hostID: RepairHarness.hostID)
-        #expect(h.service.voiceBinding(hostID: RepairHarness.hostID) != nil)
-        #expect(h.box.finalized.count == 1)
-    }
 }
 
-// MARK: - F1: cancel after the registry committed (real registry, real transports, recorded bearers)
+// MARK: - Cancel after the registry committed (real registry, real transports, recorded routes and bearers)
 
-/// Records every voice request a real `AnnexTransport` sends, with its Authorization header. Fake tokens only.
-private actor BearerRecordingIO: AnnexIO {
+/// One desktop route (endpoint + pinned certificate + client identity) as seen by a real `AnnexTransport`: records
+/// every request with its Authorization header. Labelled fixture tokens only.
+private actor RouteRecordingIO: AnnexIO {
     struct Sent: Equatable, Sendable { let method: String; let path: String; let authorization: String? }
     private(set) var sent: [Sent] = []
     private var starts = 0
     func perform(_ request: URLRequest) throws -> AnnexHTTPResponse {
         let path = request.url?.path ?? ""
-        guard path.hasPrefix("/api/v1/mobile/voice/") else { throw URLError(.cannotConnectToHost) }
         sent.append(.init(method: request.httpMethod ?? "", path: path, authorization: request.value(forHTTPHeaderField: "Authorization")))
+        guard path.hasPrefix("/api/v1/mobile/voice/") else { throw URLError(.cannotConnectToHost) }
         switch request.httpMethod {
         case "POST":
             starts += 1
@@ -380,6 +384,14 @@ private actor BearerRecordingIO: AnnexIO {
     func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket { throw URLError(.cannotConnectToHost) }
 }
 
+private actor RegistrationGate {
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var open = false
+    var isWaiting: Bool { waiting != nil }
+    func hold() async { if !open { await withCheckedContinuation { waiting = $0 } } }
+    func release() { open = true; waiting?.resume(); waiting = nil }
+}
+
 enum CommitCancel: String, CaseIterable, Sendable {
     /// Invitation path: register is called from a cancelled task and abandons installation.
     case cancelledRegister
@@ -388,24 +400,35 @@ enum CommitCancel: String, CaseIterable, Sendable {
 }
 
 @Suite @MainActor struct CompanionVoiceRepairCommitCancelTests {
-    /// Forces the F1 state: the registry and the per-host credential store hold the NEW pairing and bearer while the
-    /// service still has the OLD transport installed (which reads the credential store at send time) and the call
-    /// is live. pair()'s cancellation then finishes the pairing. Nothing for the old session may carry the new
-    /// bearer; capture never reopens; the call finalizes once.
+    static let oldPin = String(repeating: "0a", count: 32)
+    static let newPin = String(repeating: "0b", count: 32)
+
+    /// Forces the state: a pairing for host H starts, the registry commits a NEW pairing (new endpoint, new pin, new
+    /// identity, credential store now "new-bearer"), and the pairing is cancelled before the service installs it.
+    /// No route — voice, a chat read, a stale archive reader, a stale in-flight registration — may then send the new
+    /// bearer to the OLD endpoint/pin/identity. The call finalizes once and capture never reopens. A re-sync then
+    /// installs the committed pairing and new explicit calls work over it; an unrelated host is untouched.
     @Test(arguments: CommitCancel.allCases)
-    func cancelAfterCommitNeverSendsTheNewBearerForTheOldSession(path: CommitCancel) async throws {
-        let identity = try await repairIdentities.get()[0]
-        let host = try RepairHarness.host()
-        let io = BearerRecordingIO()
+    func committedRepairThatIsNotInstalledFailsClosedOnEveryRoute(path: CommitCancel) async throws {
+        let identities = try await repairIdentities.get()
+        let oldHost = try RepairHarness.host("127.0.0.1", pin: Self.oldPin)
+        let newHost = try RepairHarness.host("100.81.200.13", pin: Self.newPin)
+        let oldIO = RouteRecordingIO(), newIO = RouteRecordingIO(), otherIO = RouteRecordingIO()
         let credentials = MemoryAnnexCredentialStore()
-        await credentials.save(try AnnexCredential(bearerToken: "old-bearer"), for: host.hostID)
-        let registry = AnnexTransportRegistry(credentials: credentials, pairings: nil, pairingIO: { _, _ in io })
-        let old = try await registry.restore(host: host, alias: "Studio Mac", clientIdentity: identity)
+        await credentials.save(try AnnexCredential(bearerToken: "old-bearer"), for: oldHost.hostID)
+        await credentials.save(try AnnexCredential(bearerToken: "other-bearer"), for: RepairHarness.otherHostID)
+        let otherID = RepairHarness.otherHostID, oldPin = Self.oldPin
+        let registry = AnnexTransportRegistry(credentials: credentials, pairings: nil, pairingIO: { host, _ in
+            host.hostID == otherID ? otherIO : host.certificatePin.sha256 == oldPin ? oldIO : newIO
+        })
+        let old = try await registry.restore(host: oldHost, alias: "Studio Mac", clientIdentity: identities[0])
+        let other = try await registry.restore(host: RepairHarness.host("10.0.0.9", hostID: RepairHarness.otherHostID, pin: String(repeating: "0c", count: 32)),
+                                               alias: "Other Mac", clientIdentity: identities[1])
 
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("build/harness-icons/\(UUID().uuidString)")
         let service = CompanionLiveService(iconStore: CompanionIconStore(directory: root))
-        defer { service.remove(hostID: host.hostID) }
+        defer { service.remove(hostID: oldHost.hostID); service.remove(hostID: RepairHarness.otherHostID) }
         let broker = CompanionLiveVoiceBroker(binding: { [weak service] in service?.voiceBinding(hostID: $0) }) { [weak service] binding, route, body in
             guard let service else { throw AnnexTransportError.disconnected }
             return try await service.voice(binding: binding, route: route, body: body)
@@ -419,52 +442,87 @@ enum CommitCancel: String, CaseIterable, Sendable {
         controller.onFinalized = { _ in box.finalized += 1 }
         service.onVoicePairingReplaced = { [weak controller] in controller?.pairingReplaced($0) }
         await service.register(old)
-        await controller.start(hostID: host.hostID, hostName: "Studio Mac", targetName: "Navi")
+        await service.register(other)
+        let target = CompanionTarget(hostID: oldHost.hostID, projectID: "project", agentID: "agent")
+        let otherTarget = CompanionTarget(hostID: RepairHarness.otherHostID, projectID: "project", agentID: "agent")
+
+        // Live call and a chat read on the old pairing; an archive reader is held across the re-pair.
+        await controller.start(hostID: oldHost.hostID, hostName: "Studio Mac", targetName: "Navi")
         #expect(controller.phase == .live)
-        controller.handle(.transcript(speaker: .voice, text: "Before", itemID: nil, isFinal: true, sessionID: "s1"), hostID: host.hostID)
-        #expect(await io.sent == [.init(method: "POST", path: "/api/v1/mobile/voice/session", authorization: "Bearer old-bearer")])
+        controller.handle(.transcript(speaker: .voice, text: "Before", itemID: nil, isFinal: true, sessionID: "s1"), hostID: oldHost.hostID)
+        _ = try? await service.history(for: target)
+        let staleArchive = try service.archive(for: target, sessionID: "older")
+        // A registration of the OLD pairing still in flight when the pairing starts (e.g. a sync pass).
+        let gate = RegistrationGate()
+        let staleRegister = Task { @MainActor in await service.register(old, beforeIconWork: { await gate.hold() }) }
+        for _ in 0..<200 where !(await gate.isWaiting) { await Task.yield() }
+        #expect(await gate.isWaiting)
+        let before = await oldIO.sent
+        #expect(before.allSatisfy { $0.authorization == "Bearer old-bearer" })
+        #expect(before.contains { $0.method == "POST" } && before.contains { $0.method == "GET" })
 
-        // AppRoot pair(): hold, then the registry commits the new pairing (new credential stored, new registration).
-        service.holdVoice(hostID: host.hostID)
-        await credentials.save(try AnnexCredential(bearerToken: "new-bearer"), for: host.hostID)
-        let committed = try await registry.restore(host: host, alias: "Studio Mac", clientIdentity: identity)
-        #expect(committed.pairingIncarnation != old.pairingIncarnation)
-        #expect(service.hasRegistration(old) && !service.hasRegistration(committed), "F1 state: service still holds the old transport")
-        #expect(controller.phase == .live, "Precondition: nothing has ended the call yet")
-
+        // pair(): begin, the registry commits the NEW pairing, then cancellation before install.
+        service.beginPairing(hostID: oldHost.hostID)
+        await credentials.save(try AnnexCredential(bearerToken: "new-bearer"), for: oldHost.hostID)
+        let committed = try await registry.restore(host: newHost, alias: "Studio Mac", clientIdentity: identities[1])
+        #expect(!committed.continuesPairing(of: old))
         switch path {
         case .cancelledRegister:
-            let registering = Task { @MainActor in await service.register(committed) }
+            let registering = Task { @MainActor in await service.register(committed, duringPairing: true) }
             registering.cancel()
             await registering.value
-            #expect(service.hasRegistration(old) && !service.hasRegistration(committed), "The cancelled registration is abandoned")
-            // Register's own ordering ends the call, before pair() finishes.
-            #expect(controller.phase == .ended(.stoppedOnPhone))
-        case .noRegister:
-            break
+        case .noRegister: break
         }
-        service.finishVoicePairing(hostID: host.hostID, committed: committed)
+        #expect(service.finishPairing(hostID: oldHost.hostID, committed: committed), "Not installed: re-sync required")
+        await gate.release()
+        await staleRegister.value
+        #expect(!service.hasRegistration(old) && !service.hasRegistration(committed), "No stale registration resurrected")
+        #expect(service.voiceBinding(hostID: oldHost.hostID) == nil)
 
-        #expect(controller.phase == .ended(.stoppedOnPhone))
-        #expect(controller.lines.isEmpty)
-        #expect(box.finalized == 1)
-        #expect(!audio.active && !pathMonitor.running)
-        #expect(box.peers.count == 1 && box.peers.allSatisfy { $0.closed && !$0.microphoneEnabled })
-
-        // Everything that could still act for the old session: the person's End, late peer/path callbacks, the
-        // broker's hang-up/re-offer/resume and a direct service send with the session's binding.
+        // Every route for H: voice (End, late callbacks, hang-up/re-offer/resume, a new start), a chat read, the
+        // stale archive reader, a command.
         controller.end()
         box.peers.first?.drop(); pathMonitor.change()
-        await broker.hangUp(hostID: host.hostID, sessionID: "s1")
-        _ = try? await broker.reoffer(hostID: host.hostID, sessionID: "s1", offerSDP: "v=0 late")
-        _ = try? await broker.start(hostID: host.hostID, .init(offerSDP: "v=0 late", clientSessionID: "late", disclosureVersion: 1, resumeOf: "s1"))
+        await broker.hangUp(hostID: oldHost.hostID, sessionID: "s1")
+        _ = try? await broker.reoffer(hostID: oldHost.hostID, sessionID: "s1", offerSDP: "v=0 late")
+        _ = try? await broker.start(hostID: oldHost.hostID, .init(offerSDP: "v=0 late", clientSessionID: "late", disclosureVersion: 1, resumeOf: "s1"))
+        await #expect(throws: CompanionVoiceFailure.notPaired) {
+            _ = try await broker.start(hostID: oldHost.hostID, .init(offerSDP: "v=0 new", clientSessionID: "new", disclosureVersion: 1, resumeOf: nil))
+        }
+        await #expect(throws: (any Error).self) { _ = try await service.history(for: target) }
+        await #expect(throws: (any Error).self) { _ = try await staleArchive.load(before: nil) }
         for _ in 0..<40 { await Task.yield() }
 
-        let sent = await io.sent
-        #expect(!sent.contains { $0.authorization == "Bearer new-bearer" }, "Zero requests carry the new bearer for the old session")
-        #expect(sent.count == 1, "Nothing after the commit for the old session: \(sent)")
+        let oldSent = await oldIO.sent
+        #expect(!oldSent.contains { $0.authorization == "Bearer new-bearer" }, "The new bearer never reaches the old endpoint/pin: \(oldSent)")
+        #expect(oldSent == before, "Nothing at all on the old route after the pairing started")
+        #expect(await newIO.sent.isEmpty, "Nothing for the old session over the new pairing")
         #expect(box.finalized == 1)
-        #expect(box.peers.count == 1 && !audio.active, "Capture never reopens")
-        #expect(controller.phase == .idle, "End on an ended call only closes it")
+        #expect(box.peers.count == 1 && !audio.active && !pathMonitor.running, "Capture never reopens")
+
+        // Unrelated host intact throughout.
+        _ = try? await service.history(for: otherTarget)
+        #expect(service.hasRegistration(other))
+        let otherSent = await otherIO.sent
+        #expect(otherSent.allSatisfy { $0.authorization == "Bearer other-bearer" })
+        #expect(otherSent.contains { $0.path == "/api/v1/mobile/agents/agent/chat" })
+
+        // The re-sync installs the registry's committed pairing; new explicit work uses it.
+        let current = try #require(await registry.all().first { $0.host.hostID == oldHost.hostID })
+        #expect(current.transportID == committed.transportID)
+        await service.register(current)
+        #expect(service.hasRegistration(current))
+        controller.dismiss()
+        await controller.start(hostID: oldHost.hostID, hostName: "Studio Mac", targetName: "Navi")
+        #expect(controller.phase == .live)
+        _ = try? await service.history(for: target)
+        let newSent = await newIO.sent
+        #expect(newSent.allSatisfy { $0.authorization == "Bearer new-bearer" })
+        #expect(newSent.contains { $0.method == "POST" && $0.path == "/api/v1/mobile/voice/session" })
+        #expect(newSent.contains { $0.path == "/api/v1/mobile/agents/agent/chat" })
+        #expect(await oldIO.sent == before)
+        #expect(box.finalized == 1)
+        controller.end()
+        #expect(box.finalized == 2)
     }
 }

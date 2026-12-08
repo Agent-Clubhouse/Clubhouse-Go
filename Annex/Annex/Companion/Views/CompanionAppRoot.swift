@@ -262,7 +262,8 @@ import ClubhouseTransport
             let registrations = await registry.all()
             let current = Set(registrations.map { $0.host.hostID })
             let removed = service.registeredHostIDs.subtracting(current)
-            let changed = registrations.filter { !service.hasRegistration($0) }
+            // A host being paired is installed by its pairing (or by the re-sync when that pairing ends).
+            let changed = registrations.filter { !service.hasRegistration($0) && !service.isPairing(hostID: $0.host.hostID) }
             guard !removed.isEmpty || !changed.isEmpty else { return }
             for id in removed {
                 voice.hostRemoved(id)
@@ -314,13 +315,18 @@ import ClubhouseTransport
         try await pair(host: host, pin: pin, names: CompanionPairingNames(deviceName: preferences.pairingAlias, desktopName: name), remember: remember)
     }
     private func pair(host: TrustedAnnexHost, pin: String, names: CompanionPairingNames, routes: [AnnexEndpoint] = [], remember: Bool, confirmation: AnnexPairingConfirmation? = nil, invitationID: UUID? = nil) async throws {
-        // The registry stores the new credential before this registration reaches the service; refuse voice
-        // requests for this host until the pairing settles so none can carry it for the current session.
-        // On every exit (including cancellation or a throw after the registry committed), voice's binding is
-        // retired unless the committed registration is the one the service installed.
-        service.holdVoice(hostID: host.hostID)
+        // The registry may store the new credential before this registration reaches the service, and an
+        // installed transport reads its credential at send time. So the host's installed transport is retired
+        // for the whole pairing, and on every exit (including cancellation or a throw after the registry
+        // committed) the service is re-synchronised from the registry unless the committed registration is the
+        // one installed. That re-sync runs outside this (possibly cancelled) task.
+        service.beginPairing(hostID: host.hostID)
         var committed: AnnexTransportRegistry.Registration?
-        defer { service.finishVoicePairing(hostID: host.hostID, committed: committed) }
+        defer {
+            if service.finishPairing(hostID: host.hostID, committed: committed) {
+                Task { [weak self] in await self?.syncNetworkRegistrations() }
+            }
+        }
         var registration = try await registry.pair(host: host, pin: pin, alias: names.alias, label: names.desktopLabel, routes: routes,
                                                    persistence: remember ? .persistent : .sessionOnly, confirmation: confirmation)
         if confirmation == nil { committed = registration }
@@ -344,7 +350,7 @@ import ClubhouseTransport
         // Start with this verified host only; cached identities remain untrusted.
         if restoredHostIDs == nil { restoredHostIDs = [] }
         restoredHostIDs?.insert(host.hostID)
-        await service.register(registration)
+        await service.register(registration, duringPairing: true)
     }
     /// Uses only the currently presented, app-owned invitation decision.
     func pair(invitationID: UUID, remember: Bool) async throws {

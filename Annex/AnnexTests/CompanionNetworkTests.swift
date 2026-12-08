@@ -790,18 +790,22 @@ private actor HeldPairingStore: AnnexPairingStore {
         let pairing = Task { @MainActor in try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true) }
         let held = await eventually { await store.isHeld }
         XCTAssertTrue(held, "The second pairing must reach the registry commit")
-        XCTAssertEqual(voice.phase, .live, "Precondition: the call is live while the commit is in progress")
+        // The pairing's start retired the installed transport and ended the call (fail closed).
+        XCTAssertEqual(voice.phase, .ended(.stoppedOnPhone))
+        XCTAssertNil(runtime.service.voiceBinding(hostID: memberA.fingerprint))
         pairing.cancel()
         await store.release()
         do { try await pairing.value; XCTFail("pair() must observe the cancellation after the commit") }
         catch { XCTAssertTrue(error is CancellationError, "\(error)") }
 
-        // The forced F1 state: the registry holds the new pairing, the service never installed it.
+        // The registry committed the new pairing; pair() was cancelled before installing it. The service had no
+        // transport for the host from the pairing's start, and the re-sync then installs the committed pairing.
         let registered = await registry.all()
         let committed = try XCTUnwrap(registered.first { $0.host.hostID == memberA.fingerprint })
-        XCTAssertFalse(runtime.service.hasRegistration(committed), "The service still has the old transport")
         let pairRequests = await io.pairRequests
         XCTAssertEqual(pairRequests, 2)
+        let installed = await eventually { runtime.service.hasRegistration(committed) }
+        XCTAssertTrue(installed, "The re-sync installs the committed pairing")
 
         // The call ended once, transcript cleared, capture released.
         XCTAssertEqual(voice.phase, .ended(.stoppedOnPhone))
@@ -825,5 +829,15 @@ private actor HeldPairingStore: AnnexPairingStore {
         XCTAssertEqual(records, 1)
         XCTAssertEqual(peers.count, 1, "Capture never reopens")
         XCTAssertFalse(audio.active)
+
+        // A new call the person starts uses the installed new pairing.
+        voice.dismiss()
+        await voice.start(hostID: memberA.fingerprint, hostName: "Studio", targetName: "Dispatcher")
+        XCTAssertEqual(voice.phase, .live)
+        let after = await io.voiceRequests
+        XCTAssertEqual(after.count, started.count + 1)
+        XCTAssertEqual(after.last?.method, "POST")
+        XCTAssertEqual(after.last?.authorization, "Bearer fixture-2")
+        XCTAssertEqual(records, 1)
     }
 }
