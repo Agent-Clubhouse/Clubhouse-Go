@@ -48,7 +48,7 @@ import XCTest
     /// pan slowly by the remaining distance: a flick carries the list well past a short landscape
     /// viewport and bounces either side of it (#1041).
     /// In a chat, pans start inside the transcript: a banner above it or the footer over it doesn't
-    /// scroll it. The strip can be short, so the finger carries on past it. Pans keep to the right of
+    /// scroll it. The strip can be short, so the finger carries on past it. Pans keep to the left of
     /// the Latest button, which can fill the strip, and a target is reached when enough of it shows (#1066).
     private func reach(_ target: XCUIElement, in app: XCUIApplication, fullTarget: Bool = false, towardEnd: Bool = true) -> Bool {
         var clear = CGRect.zero
@@ -81,9 +81,10 @@ import XCTest
             let distance = bounded ? min(max(abs(remaining) + 10, 24), travel) : travel
             let from = down ? clear.minY + 8 : clear.maxY - 8
             let origin = app.coordinate(withNormalizedOffset: .zero)
-            let x = transcript.exists ? clear.maxX - 40 : clear.midX
+            let x = transcript.exists ? clear.minX + 188 : clear.midX
             let start = origin.withOffset(CGVector(dx: x, dy: from))
             let end = origin.withOffset(CGVector(dx: x, dy: down ? from + distance : from - distance))
+            if transcript.exists { print("REACH_PAN target=\(target.exists ? target.frame : .zero) clear=\(clear) from=(\(x), \(from)) distance=\(distance) down=\(down)") }
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: bounded ? .slow : .default, thenHoldForDuration: bounded ? 0.3 : 0.1)
         }
         return reached()
