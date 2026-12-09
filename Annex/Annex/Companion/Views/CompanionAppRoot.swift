@@ -168,7 +168,9 @@ import ClubhouseTransport
                 return try await service.voice(binding: binding, route: route, body: body)
             },
             makePeer: { CompanionWebRTCVoicePeer() }, audio: CompanionSystemVoiceAudio(),
-            pathMonitor: CompanionSystemVoicePath(), disclosure: CompanionVoiceDefaultsDisclosure())
+            pathMonitor: CompanionSystemVoicePath(), disclosure: CompanionVoiceDefaultsDisclosure(),
+            // #1040: the system call UI for outgoing calls; off (or a refused start) keeps the in-app-only path.
+            systemCall: CompanionVoiceCallKitSwitch.isEnabled ? CompanionCallKitVoiceCall.shared : nil)
     }
 
     private static func makeLiveVoiceAvailability(service: CompanionLiveService) -> CompanionVoiceAvailability {

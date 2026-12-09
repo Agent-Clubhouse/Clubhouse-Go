@@ -156,6 +156,8 @@ import WebRTC
     private let selfOverrideExpiry: Duration
     private(set) var speakerOn = false
     private var isActive = false
+    /// The system call UI (CallKit) owns session activation for this call (#1040).
+    private(set) var systemManaged = false
     private var nextSelfOverrideID: UInt64 = 0
     private var pendingSelfOverrides: [PendingSelfOverride] = []
     private var lastReportedRoute: CompanionVoiceRoute?
@@ -185,6 +187,8 @@ import WebRTC
     }
 
     func activate() throws {
+        // Defensive (#1040): while the system call UI owns the session, never setActive; reconfigure only.
+        if systemManaged { try backend.configureSystemSession(); return }
         var activationOverrideID: UInt64?
         if isActive, speakerOn || backend.currentOutputPort == .builtInSpeaker {
             // Already observing (e.g. interruption resume or media-services reset): activateSession
@@ -205,11 +209,53 @@ import WebRTC
     }
 
     func deactivate() {
+        let wasActive = isActive
         isActive = false
         speakerOn = false
         pendingSelfOverrides.removeAll()
         lastReportedRoute = nil
-        backend.deactivateSession()
+        if systemManaged {
+            // The system deactivates the session itself once its End completes; only WebRTC audio is released here.
+            systemManaged = false
+            backend.releaseSystemSession(audioWasActive: wasActive)
+        } else {
+            backend.deactivateSession()
+        }
+    }
+
+    // MARK: System call UI (#1040)
+
+    func prepareForSystemCall() throws {
+        try backend.configureSystemSession()
+        systemManaged = true
+    }
+
+    func systemAudioActivated() throws {
+        guard systemManaged else { return }
+        // Activation re-applies the speaker override; record it so its asynchronous echo never clears `speakerOn`
+        // (a hold/resume must restore the speaker the person chose, #1045).
+        var activationOverrideID: UInt64?
+        if speakerOn || backend.currentOutputPort == .builtInSpeaker {
+            activationOverrideID = recordPendingSelfOverride(speaker: speakerOn)
+        }
+        do {
+            try backend.systemSessionDidActivate(speakerOverride: speakerOn)
+        } catch {
+            if let id = activationOverrideID { pendingSelfOverrides.removeAll { $0.id == id } }
+            throw error
+        }
+        isActive = true
+        backend.startObserving()
+        publishRoute(deviceRemoved: false)
+    }
+
+    func systemAudioDeactivated() {
+        guard systemManaged, isActive else { return }
+        // Hold or another call: keep `speakerOn` so the next activation restores it.
+        isActive = false
+        pendingSelfOverrides.removeAll()
+        lastReportedRoute = nil
+        backend.systemSessionDidDeactivate()
     }
 
     func setSpeaker(_ on: Bool) {

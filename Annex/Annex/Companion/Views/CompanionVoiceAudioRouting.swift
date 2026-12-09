@@ -92,6 +92,14 @@ nonisolated enum CompanionVoiceInterruptionEvent: Equatable, Sendable {
     func applySpeakerOverride(_ on: Bool) throws
     func startObserving()
     func stopObserving()
+    /// System call UI (#1040): manual audio and the voice-chat category, without activating the session.
+    func configureSystemSession() throws
+    /// The system activated the session: tell WebRTC, enable its audio, then apply the speaker override.
+    func systemSessionDidActivate(speakerOverride: Bool) throws
+    /// The system deactivated the session (hold or another call): disable WebRTC audio.
+    func systemSessionDidDeactivate()
+    /// The call ended while the system owns the session: release WebRTC audio, never deactivate the session itself.
+    func releaseSystemSession(audioWasActive: Bool)
 }
 
 /// Low-level AVAudioSession + RTCAudioSession driver seam so `CompanionLiveVoiceAudioBackend`
@@ -240,6 +248,46 @@ nonisolated enum CompanionVoiceInterruptionEvent: Equatable, Sendable {
         driver.lockForConfiguration()
         defer { driver.unlockForConfiguration() }
         try driver.overrideOutputAudioPort(on ? .speaker : .none)
+    }
+
+    // MARK: System call UI (#1040). CallKit activates and deactivates AVAudioSession; WebRTC is told via
+    // audioSessionDidActivate/Deactivate. Same invariants as activateSession: useManualAudio before isAudioEnabled,
+    // HFP without A2DP, and the speaker override only after WebRTC audio is enabled.
+
+    func configureSystemSession() throws {
+        driver.setUseManualAudio(true)
+        driver.lockForConfiguration()
+        defer { driver.unlockForConfiguration() }
+        try driver.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+    }
+
+    func systemSessionDidActivate(speakerOverride: Bool) throws {
+        driver.setUseManualAudio(true)
+        driver.lockForConfiguration()
+        defer { driver.unlockForConfiguration() }
+        driver.audioSessionDidActivate()
+        driver.setAudioEnabled(true)
+        try driver.overrideOutputAudioPort(speakerOverride ? .speaker : .none)
+    }
+
+    func systemSessionDidDeactivate() {
+        stopObserving()
+        driver.lockForConfiguration()
+        defer { driver.unlockForConfiguration() }
+        driver.setAudioEnabled(false)
+        driver.audioSessionDidDeactivate()
+    }
+
+    func releaseSystemSession(audioWasActive: Bool) {
+        stopObserving()
+        driver.lockForConfiguration()
+        defer { driver.unlockForConfiguration() }
+        driver.setAudioEnabled(false)
+        // Balanced with systemSessionDidActivate; a held call was already deactivated.
+        if audioWasActive {
+            try? driver.overrideOutputAudioPort(.none)
+            driver.audioSessionDidDeactivate()
+        }
     }
 
     func startObserving() {

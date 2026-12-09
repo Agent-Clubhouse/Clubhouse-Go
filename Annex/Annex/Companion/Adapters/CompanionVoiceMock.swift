@@ -111,11 +111,28 @@ import ClubhouseTransport
     }
     func activate() throws {
         if activationFails { throw CompanionVoiceFailure.audioUnavailable }
+        activations += 1
         active = true
     }
-    func deactivate() { active = false }
+    func deactivate() { active = false; systemPrepared = false; deactivations += 1 }
     func setSpeaker(_ on: Bool) { route = on ? .speaker : .receiver }
     func send(_ event: CompanionVoiceAudioEvent) { onEvent?(event) }
+    // System call UI path (#1040).
+    private(set) var systemPrepared = false
+    private(set) var systemActivations = 0
+    private(set) var systemDeactivations = 0
+    private(set) var activations = 0
+    private(set) var deactivations = 0
+    func prepareForSystemCall() throws {
+        if activationFails { throw CompanionVoiceFailure.audioUnavailable }
+        systemPrepared = true
+    }
+    func systemAudioActivated() throws {
+        if activationFails { throw CompanionVoiceFailure.audioUnavailable }
+        systemActivations += 1
+        active = true
+    }
+    func systemAudioDeactivated() { systemDeactivations += 1; active = false }
 }
 
 @MainActor final class CompanionMockVoicePath: CompanionVoicePathMonitoring {

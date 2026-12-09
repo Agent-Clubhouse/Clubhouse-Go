@@ -243,6 +243,43 @@ protocol CompanionVoiceAudio: AnyObject {
     @MainActor func activate() throws
     @MainActor func deactivate()
     @MainActor func setSpeaker(_ on: Bool)
+    /// System call UI path (#1040): the system owns session activation. Configure the category only; WebRTC audio
+    /// stays off until `systemAudioActivated`.
+    @MainActor func prepareForSystemCall() throws
+    /// The system activated the session: enable WebRTC audio and re-apply the speaker choice.
+    @MainActor func systemAudioActivated() throws
+    /// The system deactivated the session (hold, or another call took it): disable WebRTC audio and keep the
+    /// speaker choice for the next activation. `deactivate()` still ends the call's audio.
+    @MainActor func systemAudioDeactivated()
+}
+
+/// What the system call UI (CallKit on iOS) asks of the call, or reports about its audio session (#1040).
+nonisolated enum CompanionVoiceSystemCallAction: Equatable, Sendable {
+    /// Inside the system's start action: configure the audio session. The system activates it afterwards.
+    case prepareAudio
+    case audioActivated
+    case audioDeactivated
+    case setMuted(Bool)
+    case setHeld(Bool)
+    /// The system's End (lock screen, call UI, car, or End & Accept for another call).
+    case end
+}
+
+/// The system call UI for outgoing calls (#1040). Optional: without one, or when it refuses a start, the call runs
+/// on the in-app-only path exactly as before. It shows a generic name only; nothing about the computer or agent.
+protocol CompanionVoiceSystemCall: AnyObject {
+    /// Each action returns whether the call handled it; the adapter fulfils or fails the system's action with it.
+    @MainActor var onAction: (@MainActor (CompanionVoiceSystemCallAction) -> Bool)? { get set }
+    /// Starts one outgoing system call; `prepareAudio` arrives before it returns true. False when unavailable or
+    /// refused: the caller falls back to the in-app path.
+    @MainActor func startCall() async -> Bool
+    @MainActor func reportConnected()
+    /// The microphone the person (or route-loss safety) turned off, so the system's Mute shows the same.
+    @MainActor func reportMuted(_ muted: Bool)
+    /// The in-app Resume after the system held the call. The system answers with `setHeld(false)` when it agrees.
+    @MainActor func requestResume()
+    /// The call ended in the app (any reason). A local hang-up asks the system to end; other ends are reported.
+    @MainActor func callEnded(_ outcome: CompanionVoicePhase)
 }
 
 protocol CompanionVoicePathMonitoring: AnyObject {
@@ -306,8 +343,13 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private(set) var expiresAt: Date?
     private(set) var isStandby = false
     private(set) var isMuted = false
-    /// Another call or Siri took the audio session; the mic is off until it ends or the person resumes.
+    /// Another call or Siri took the audio session, or the system call UI held the call; the mic is off until it
+    /// ends or the person resumes.
     private(set) var isInterrupted = false
+    /// The system call UI (CallKit) holds this call. The call stays up; only the system's resume releases it.
+    private(set) var isOnHold = false
+    /// This call runs through the system call UI. False on the in-app-only fallback.
+    private(set) var usesSystemCall = false
     private(set) var route: CompanionVoiceRoute = .receiver
     /// In memory only; cleared on every end. Consecutive turns join and pure backchannel is left out.
     private var transcript = CompanionVoiceTranscript(maximumUtterances: CompanionVoiceController.maximumLines)
@@ -341,6 +383,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private let disclosure: any CompanionVoiceDisclosureStore
     private let clock: AnnexClock
     private let makeID: @MainActor () -> String
+    private let systemCall: (any CompanionVoiceSystemCall)?
+    private var systemAudioPrepared = false
+    /// The system call UI has the session active for this call (between didActivate and didDeactivate).
+    private var systemAudioActive = false
     private var peer: (any CompanionVoicePeer)?
     private var attempt = 0
     private var mutedByPerson = false
@@ -376,12 +422,14 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
          disclosure: any CompanionVoiceDisclosureStore, clock: AnnexClock = .live,
          makeID: @escaping @MainActor () -> String = { UUID().uuidString.lowercased() },
          summarySource: (any CompanionVoiceSummarySource)? = nil,
-         settings: CompanionVoiceSettingsModel? = nil) {
+         settings: CompanionVoiceSettingsModel? = nil,
+         systemCall: (any CompanionVoiceSystemCall)? = nil) {
         // Defaults are built here, not as default arguments: those are evaluated nonisolated in the app target.
         self.afterCall = CompanionVoiceAfterCall(source: summarySource ?? CompanionUnavailableVoiceSummarySource(), clock: clock)
         self.settings = settings ?? CompanionVoiceSettingsModel(source: CompanionUnavailableVoiceCatalogSource())
         self.broker = broker; self.makePeer = makePeer; self.audio = audio; self.pathMonitor = pathMonitor
         self.disclosure = disclosure; self.clock = clock; self.makeID = makeID
+        self.systemCall = systemCall
         self.drainDetector = CompanionVoicePlaybackDrainDetector(
             clock: clock,
             readLevel: { [weak self] in
@@ -398,6 +446,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             }
         )
         audio.onEvent = { [weak self] event in self?.handle(audio: event) }
+        systemCall?.onAction = { [weak self] action in self?.handle(system: action) ?? false }
         pathMonitor.onChange = { [weak self] in self?.networkChanged() }
     }
 
@@ -426,7 +475,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         await connect()
     }
 
-    /// Cancel on the disclosure, Close after an end, or End during a call.
+    /// Cancel on the disclosure, Close after an end, or End during a call. The ONE hang-up path: the in-app End
+    /// and the system call UI's End (lock screen, car, End & Accept) both come here.
     func end() {
         switch phase {
         case .idle: return
@@ -467,6 +517,19 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// The person tapped Resume after an interruption that didn't resume by itself.
     func resumeAfterInterruption() {
         guard isInterrupted, phase.holdsMicrophone else { return }
+        if isOnHold, usesSystemCall, let systemCall {
+            // The system held the call: only its resume may take the audio back (it may still be on another call).
+            systemCall.requestResume()
+            return
+        }
+        if usesSystemCall {
+            // CallKit owns session activation: never setActive here. If the session stayed active (Siri, an alarm,
+            // a declined call), just bring the mic back; otherwise the system's didActivate does it.
+            guard systemAudioActive else { return }
+            isInterrupted = false
+            applyMicrophone()
+            return
+        }
         do { try audio.activate() } catch { return }
         isInterrupted = false
         applyMicrophone()
@@ -581,7 +644,22 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         // Consent gate: capture and SDP transport start only after the disclosure was accepted (start/acceptDisclosure)
         // and only in the foreground. A permission answer that arrives in the background ends the call instead.
         guard disclosure.acceptedVersion >= Self.disclosureVersion, !inBackground else { finish(.ended(.stoppedOnPhone)); return }
-        do { try audio.activate() } catch { finish(.failed(.audioUnavailable)); return }
+        if let systemCall {
+            // The system's start action configures the session (`prepareAudio`); activation arrives later.
+            usesSystemCall = true
+            let started = await systemCall.startCall()
+            guard current == attempt, phase == .connecting else { return }
+            usesSystemCall = started
+            if !started, systemAudioPrepared {
+                // The system configured the session for a call it then refused: hand it back before the fallback.
+                systemAudioPrepared = false
+                audio.deactivate()
+            }
+        }
+        if !usesSystemCall {
+            // In-app-only path: no system call UI, or it refused or failed the start.
+            do { try audio.activate() } catch { finish(.failed(.audioUnavailable)); return }
+        }
         route = audio.route
         let peer = newPeer()
         do {
@@ -616,6 +694,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         if failure == .disclosureRequired {
             // The computer wants a newer disclosure than this phone accepted: show it again, then start fresh.
             releaseMedia()
+            endSystemCall(.failed(failure))
             transcript.clear(); attention = []
             disclosure.acceptedVersion = 0
             sessionID = nil
@@ -641,6 +720,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         case .connected:
             connectDeadline?.cancel(); connectDeadline = nil
             if phase == .connecting || phase == .reconnecting { phase = .live; outage = nil }
+            if usesSystemCall { systemCall?.reportConnected() }
         case .disconnected, .failed:
             if phase == .live { Task { await reconnect() } }
         case .connecting, .closed: break
@@ -866,7 +946,12 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
                 applyMicrophone()
             }
         case .reset:
-            do { try audio.activate() } catch { finish(.failed(.audioUnavailable)); return }
+            if usesSystemCall {
+                // CallKit owns activation: reconfigure the category only, never setActive.
+                do { try audio.prepareForSystemCall() } catch { finish(.failed(.audioUnavailable)); return }
+            } else {
+                do { try audio.activate() } catch { finish(.failed(.audioUnavailable)); return }
+            }
             route = audio.route
         }
     }
@@ -874,6 +959,74 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private func applyMicrophone() {
         isMuted = mutedByPerson || mutedForRouteLoss || isInterrupted
         peer?.setMicrophoneEnabled(!isMuted && phase != .idle)
+        // Hold shows as hold, not mute; the person's mute and the route-loss safety mute show as mute.
+        if usesSystemCall, phase.holdsMicrophone { systemCall?.reportMuted(mutedByPerson || mutedForRouteLoss) }
+    }
+
+    // MARK: System call UI (#1040)
+
+    private func handle(system action: CompanionVoiceSystemCallAction) -> Bool {
+        switch action {
+        case .prepareAudio:
+            guard usesSystemCall, phase == .connecting else { return false }
+            do { try audio.prepareForSystemCall() } catch { return false }
+            systemAudioPrepared = true
+            return true
+        case .audioActivated:
+            guard usesSystemCall, phase.holdsMicrophone else { return false }
+            do { try audio.systemAudioActivated() } catch { finish(.failed(.audioUnavailable)); return false }
+            systemAudioActive = true
+            route = audio.route
+            if !isOnHold, isInterrupted {
+                // A non-hold deactivation (for example, a declined incoming call) is over: the mic comes back.
+                isInterrupted = false
+                applyMicrophone()
+            }
+            return true
+        case .audioDeactivated:
+            // After the call ended its audio is already released; nothing to do either way.
+            guard usesSystemCall, phase.holdsMicrophone else { return true }
+            systemAudioActive = false
+            audio.systemAudioDeactivated()
+            if !isOnHold {
+                // The system took the audio without holding the call: paused (mic off) until it gives it back.
+                isInterrupted = true
+                drainDetector?.notePaused()
+                applyMicrophone()
+            }
+            return true
+        case .setMuted(let muted):
+            guard usesSystemCall, phase.holdsMicrophone else { return false }
+            // Already showing this (for example, the system confirming the app's own route-loss mute): no change.
+            guard muted != (mutedByPerson || mutedForRouteLoss) else { return true }
+            // Same semantics as the in-app Mute button: a deliberate choice also clears a route-loss mute.
+            mutedByPerson = muted
+            mutedForRouteLoss = false
+            applyMicrophone()
+            return true
+        case .setHeld(let held):
+            guard usesSystemCall, phase.holdsMicrophone else { return false }
+            // Hold pauses the call (mic off; the system deactivates the audio); it never ends it.
+            isOnHold = held
+            isInterrupted = held
+            if held { drainDetector?.notePaused() }
+            applyMicrophone()
+            return true
+        case .end:
+            guard phase.holdsMicrophone else { return true }
+            end()
+            return true
+        }
+    }
+
+    /// Tells the system call UI this call is over. Every end goes through here exactly once per system call.
+    private func endSystemCall(_ outcome: CompanionVoicePhase) {
+        guard usesSystemCall else { return }
+        usesSystemCall = false
+        systemAudioPrepared = false
+        systemAudioActive = false
+        isOnHold = false
+        systemCall?.callEnded(outcome)
     }
 
     // MARK: Transcript
@@ -901,6 +1054,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         // The computer keeps the summary and transcript; the phone keeps none of it after the call.
         transcript.clear(); attention = []
         phase = final
+        endSystemCall(final)
         onReleased?()
         finalize(final)
     }
@@ -922,6 +1076,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         peer?.close(); peer = nil
         audio.deactivate()
         isInterrupted = false
+        isOnHold = false
         isMuted = false
     }
 }
