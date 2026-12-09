@@ -13,15 +13,24 @@ nonisolated enum CompanionVoiceWire {
     static let providerUnsupportedMessage = "This computer's voice provider can't take calls from other devices."
     // One result per host's current connection; a replacement connection opts in again.
     @MainActor private static var legacyConnections: [String: CompanionVoicePairingBinding] = [:]
+    @MainActor private static var connectionGenerations: [String: UUID] = [:]
+    private static let initialConnectionGeneration = UUID()
+    @MainActor static func connectionChanged(hostID: String) {
+        legacyConnections[hostID] = nil
+        connectionGenerations[hostID] = UUID()
+    }
     @MainActor static func negotiated(binding: CompanionVoicePairingBinding, request: CompanionVoiceStartRequest? = nil,
         send: (AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse) async throws -> AnnexHTTPResponse {
+        let generation = connectionGenerations[binding.hostID] ?? initialConnectionGeneration
         let optedIn = legacyConnections[binding.hostID] != binding
         let route: AnnexVoiceRoute = request == nil ? (optedIn ? .catalogWithProviderReason : .catalog) : .start
         let response = try await send(route, request.map { startBody($0, providerReason: optedIn) })
         let code = (try? JSONDecoder().decode(AnnexJSON.self, from: response.data))
         let badRequest = code?["code"]?.string == "bad_request" || code?["error"]?.string == "bad_request" || code?["error"]?["code"]?.string == "bad_request"
         if optedIn && ((request == nil && response.status == 404) || (request != nil && response.status == 400 && badRequest)) {
-            legacyConnections[binding.hostID] = binding
+            if (connectionGenerations[binding.hostID] ?? initialConnectionGeneration) == generation {
+                legacyConnections[binding.hostID] = binding
+            }
             return try await send(request == nil ? .catalog : .start, request.map { startBody($0, providerReason: false) })
         }
         return response

@@ -1753,6 +1753,7 @@ import ClubhouseTransport
     private func receive(_ event: AnnexTransportEvent, hostID: String) async {
         switch event {
         case .connection(let state):
+            if state == .connecting { CompanionVoiceWire.connectionChanged(hostID: hostID) }
             if state != .connected {
                 streamDiagnostics.disconnect(hostID: hostID)
                 clearFullReviews(hostID: hostID)

@@ -23,6 +23,10 @@ import Testing
             #expect(body["capabilities"] == nil)
             return reply(400)
         }
+        CompanionVoiceWire.connectionChanged(hostID: b.hostID)
+        _ = try await CompanionVoiceWire.negotiated(binding: b) { route, _ in
+            #expect(route == .catalogWithProviderReason); return reply(200)
+        }
         let replacement = CompanionVoicePairingBinding(hostID: b.hostID, incarnation: UUID(), epoch: UUID())
         _ = try await CompanionVoiceWire.negotiated(binding: replacement) { route, _ in
             #expect(route == .catalogWithProviderReason); return reply(200)
