@@ -47,13 +47,21 @@ import XCTest
     /// Searching pans flick to cover distance. Once a target that must be fully visible exists,
     /// pan slowly by the remaining distance: a flick carries the list well past a short landscape
     /// viewport and bounces either side of it (#1041).
+    /// In a chat, pans start inside the transcript: a banner above it or the footer over it doesn't
+    /// scroll it. The strip can be short, so the finger carries on past it (#1066).
     private func reach(_ target: XCUIElement, in app: XCUIApplication, fullTarget: Bool = false, towardEnd: Bool = true) -> Bool {
         var clear = CGRect.zero
+        let transcript = app.scrollViews["companion-transcript"]
         func reached() -> Bool {
-            let top = app.navigationBars.firstMatch.frame.maxY + 8
+            var top = app.navigationBars.firstMatch.frame.maxY + 8
             var bottom = item(app, "voice-return-pill").frame.minY - 8
             let composer = item(app, "companion-composer-region")
             if composer.exists { bottom = min(bottom, composer.frame.minY - 8) }
+            if transcript.exists {
+                top = max(top, transcript.frame.minY)
+                let footer = item(app, "companion-grant-footer-scroll")
+                if footer.exists { bottom = min(bottom, footer.frame.minY) }
+            }
             clear = CGRect(x: app.frame.minX + 12, y: top, width: app.frame.width - 24, height: max(0, bottom - top))
             return target.exists && target.isHittable && (!fullTarget || clear.contains(target.frame))
         }
@@ -65,7 +73,8 @@ import XCTest
             let bounded = fullTarget && target.exists
             let down = bounded ? remaining < 0 : (target.exists ? target.frame.minY < clear.minY : !towardEnd)
             // The extra 10 points cover the pan recognizer's slop.
-            let distance = bounded ? min(max(abs(remaining) + 10, 24), clear.height - 16) : clear.height - 16
+            let travel = transcript.exists ? max(120, clear.height - 16) : clear.height - 16
+            let distance = bounded ? min(max(abs(remaining) + 10, 24), travel) : travel
             let from = down ? clear.minY + 8 : clear.maxY - 8
             let origin = app.coordinate(withNormalizedOffset: .zero)
             let start = origin.withOffset(CGVector(dx: clear.midX, dy: from))
