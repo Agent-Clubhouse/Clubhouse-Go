@@ -1,5 +1,5 @@
 {
- "_source": "Median per-class XCTest seconds on the hosted iPhone lane, main runs 48273377096 48255090838 48171223939 48027076311 48011068200 47982440752 (2026-12-08/09), before the #975 condition-wait change; Swift Testing run 134-143 s in the same runs. Refresh from hosted logs with scripts/ci/hosted_shards.py measure. The four classes whose predicate waits #975 replaced (CompanionUnicodeFocusTests, CompanionWakeFocusTests, CompanionDispatcherSettingsDraftTests, CompanionComposerApprovalReviewTests) use run 48358395654 instead. CompanionUnicodeFocusTests is an estimate: its passing cases there (7.6 s) plus a 250 ms render settle after each of its ~70 executed condition waits.",
+ "_source": "Median per-class XCTest seconds on the hosted iPhone lane, main runs 48273377096 48255090838 48171223939 48027076311 48011068200 47982440752 (2026-12-08/09), before the #975 condition-wait change; Swift Testing run 134-143 s in the same runs. Refresh from hosted logs with scripts/ci/hosted_shards.py measure. The four classes whose predicate waits #975 replaced (CompanionUnicodeFocusTests, CompanionWakeFocusTests, CompanionDispatcherSettingsDraftTests, CompanionComposerApprovalReviewTests) use run 48358395654 instead. CompanionUnicodeFocusTests is an estimate: its passing cases there (7.6 s) plus about 5 s for the one that failed on that run (fixed since).",
  "swift_testing_seconds": 140.0,
  "xctest_seconds": {
   "CompanionAgentDefaultCacheTests": 0.2,
@@ -58,7 +58,7 @@
   "CompanionSceneOwnershipTests": 20.6,
   "CompanionSessionModelTests": 36.7,
   "CompanionThemeContrastVisualTests": 3.7,
-  "CompanionUnicodeFocusTests": 25.0,
+  "CompanionUnicodeFocusTests": 12.6,
   "CompanionVideoPreviewLifecycleTests": 10.4,
   "CompanionWakeFocusTests": 13.7,
   "QA361AccessRegressionTests": 0.7
