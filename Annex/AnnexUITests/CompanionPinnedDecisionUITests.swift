@@ -332,6 +332,48 @@ import Vision
         awaitApproval(app)
     }
 
+    /// At accessibility XL in landscape the transcript is a short strip. The latest rows must show
+    /// in it, and a drag that starts inside it must scroll (#1066).
+    func testAccessibilityLandscapeKeepsTheLatestRowsInTheTranscriptStrip() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launchApp(["--companion-preview", "--companion-preview-pinned-decisions",
+                             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"], attempts: 1)
+        let river = element(app, "agent-preview-studio-river")
+        XCTAssertTrue(scrollUntilExists(river, in: app) && scrollTo(river, in: app))
+        waitAndTap(river, until: element(app, "companion-composer"), attempts: 1)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > app.frame.height }, timeout: 5))
+        let transcript = app.scrollViews["companion-transcript"]
+        let footer = element(app, "companion-grant-footer-scroll")
+        XCTAssertTrue(footer.waitForExistence(timeout: 10))
+        func strip() -> CGRect {
+            CGRect(x: transcript.frame.minX, y: transcript.frame.minY,
+                   width: transcript.frame.width, height: footer.frame.minY - transcript.frame.minY)
+        }
+        func shownText() -> [String] {
+            let visible = strip()
+            var found: [String] = []
+            func walk(_ node: XCUIElementSnapshot) {
+                if node.elementType == .staticText, node.frame.intersection(visible).height >= 1 {
+                    found.append("\(node.label) \(node.frame.intersection(visible).height)")
+                }
+                node.children.forEach(walk)
+            }
+            if let snapshot = try? transcript.snapshot() { walk(snapshot) }
+            return found
+        }
+        let shown = waitFor(transcript, NSPredicate { _, _ in !shownText().isEmpty }, timeout: 10)
+        capture(app, "AX XL landscape: latest rows in the transcript strip")
+        print("TRANSCRIPT_STRIP frame=\(strip()) shown=\(shownText())")
+        XCTAssertTrue(shown, "The latest rows show in the strip \(strip())")
+        XCTAssertFalse(app.pausedChatNavigation.exists, "The chat opened at the latest")
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let from = origin.withOffset(CGVector(dx: strip().midX, dy: strip().minY + 4))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 150)),
+                   withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(app.pausedChatNavigation.waitForExistence(timeout: 5), "A drag inside the strip scrolls the transcript")
+    }
+
     func testLandscapeAndAX5KeepReviewContextAndDecisionsReachable() throws {
         let app = openRiver(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         awaitApproval(app)
