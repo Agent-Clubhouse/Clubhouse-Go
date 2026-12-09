@@ -169,7 +169,9 @@ import XCTest
         let working = try check("working", messageStill: true)
         XCTAssertNotNil(working.frames["companion-chat-activity"], "Working shows the activity line")
         // Measure the grace from just before the tap that ends the turn. Timing from after the tap's idle wait and the
-        // value check started 1.4-1.7 s late, more than the tolerance below, so a promptly observed release failed (#1051).
+        // value check started 1.4-1.7 s late, so a promptly observed release failed (#1051). From before the tap, a correct
+        // app measures at least the full grace: the turn can't end before the tap and the release is only ever observed
+        // after it happens (about once a second). So the bound below allows only 0.5 s, and any slowness adds margin.
         let tapAt = advance(to: 2)
         let doneAt = Date()
         let done = try check("done", messageStill: true)
@@ -181,8 +183,9 @@ import XCTest
         let releasedAt = Date()
         print(String(format: "GRACE_TIMING fromTap=%.2f fromValueCheck=%.2f tapToValue=%.2f grace=%.0f",
                      releasedAt.timeIntervalSince(tapAt), releasedAt.timeIntervalSince(doneAt), doneAt.timeIntervalSince(tapAt), grace))
-        XCTAssertGreaterThanOrEqual(releasedAt.timeIntervalSince(tapAt), grace - 1, String(format:
-            "Not before the grace ends (from before the tap %.2f s; from after its value check %.2f s; tap to value %.2f s)",
+        XCTAssertGreaterThanOrEqual(releasedAt.timeIntervalSince(tapAt), grace - 0.5, String(format:
+            "Not before the grace ends: released %.2f s after the turn-ending tap, at least the grace less 0.5 s expected "
+            + "(%.2f s after its value check; tap to value %.2f s)",
             releasedAt.timeIntervalSince(tapAt), releasedAt.timeIntervalSince(doneAt), doneAt.timeIntervalSince(tapAt)))
         _ = try check("grace expired", messageStill: false)
         app.terminate()
