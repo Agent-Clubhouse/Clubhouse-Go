@@ -461,6 +461,7 @@ import XCTest
         audio.send(.interruptionEnded(shouldResume: true))
         XCTAssertFalse(h.controller.isInterrupted)
         XCTAssertTrue(h.peer.microphoneEnabled)
+        XCTAssertEqual(audio.activations, 0, "CallKit owns activation; the app never activates the session itself")
         await settle()
         XCTAssertTrue(h.system.requests("held").isEmpty)
         XCTAssertTrue(h.system.requests("mute").isEmpty)
@@ -491,5 +492,179 @@ import XCTest
         await settle()
         XCTAssertEqual(h.controller.phase, .ended(.hangup))
         XCTAssertEqual(h.broker.hangUps.count, 1)
+    }
+
+    // MARK: Review fixes (#1040): CallKit owns setActive; non-hold deactivation; #1045 echo across hold
+
+    /// Live backend over the recording driver, plus a way to post the AVAudioSession notifications it observes.
+    private func makeLiveAudio() -> (CompanionSystemVoiceAudio, RecordingDriver) {
+        let driver = RecordingDriver()
+        return (CompanionSystemVoiceAudio(backend: CompanionLiveVoiceAudioBackend(driver: driver)), driver)
+    }
+
+    private func postInterruption(_ type: AVAudioSession.InterruptionType, shouldResume: Bool = false) async {
+        var info: [AnyHashable: Any] = [AVAudioSessionInterruptionTypeKey: type.rawValue]
+        if type == .ended { info[AVAudioSessionInterruptionOptionKey] = shouldResume ? AVAudioSession.InterruptionOptions.shouldResume.rawValue : 0 }
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: info)
+        await settle()
+    }
+
+    func testNonHoldInterruptionOnTheCallKitPathNeverActivatesTheSession() async {
+        let (audio, driver) = makeLiveAudio()
+        let h = makeHarness(audio: audio)
+        await startLive(h)
+        defer { h.controller.shutdown() }
+        driver.reset()
+
+        // Siri or an alarm that resumes by itself.
+        await postInterruption(.began)
+        XCTAssertTrue(h.controller.isInterrupted)
+        XCTAssertFalse(h.peer.microphoneEnabled)
+        await postInterruption(.ended, shouldResume: true)
+        XCTAssertFalse(h.controller.isInterrupted)
+        XCTAssertTrue(h.peer.microphoneEnabled)
+
+        // One that doesn't: the in-app Resume (not held) brings the mic back without setActive either.
+        await postInterruption(.began)
+        await postInterruption(.ended, shouldResume: false)
+        XCTAssertTrue(h.controller.isInterrupted)
+        h.controller.resumeAfterInterruption()
+        XCTAssertFalse(h.controller.isInterrupted)
+        XCTAssertTrue(h.peer.microphoneEnabled)
+
+        XCTAssertFalse(driver.calls.contains(.sessionActive(true)), "CallKit owns setActive")
+        XCTAssertEqual(h.controller.phase, .live)
+    }
+
+    func testMediaResetOnTheCallKitPathReconfiguresWithoutActivating() async {
+        let (audio, driver) = makeLiveAudio()
+        let h = makeHarness(audio: audio)
+        await startLive(h)
+        defer { h.controller.shutdown() }
+        driver.reset()
+        NotificationCenter.default.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+        await settle()
+        XCTAssertTrue(driver.calls.contains(.category), "the category is set again")
+        XCTAssertFalse(driver.calls.contains(.sessionActive(true)))
+        XCTAssertEqual(h.controller.phase, .live)
+    }
+
+    /// Negative control: on the in-app-only fallback the app does activate the session itself, as before CallKit.
+    func testFallbackPathStillActivatesTheSessionOnResumeAndReset() async {
+        let (audio, driver) = makeLiveAudio()
+        let system = FakeSystem()
+        system.refused = ["start"]
+        let h = makeHarness(audio: audio, system: system)
+        await startLive(h)
+        defer { h.controller.shutdown() }
+        XCTAssertFalse(h.controller.usesSystemCall)
+        driver.reset()
+        await postInterruption(.began)
+        await postInterruption(.ended, shouldResume: true)
+        XCTAssertEqual(driver.calls.filter { $0 == .sessionActive(true) }.count, 1)
+        NotificationCenter.default.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+        await settle()
+        XCTAssertEqual(driver.calls.filter { $0 == .sessionActive(true) }.count, 2)
+    }
+
+    func testDeclinedIncomingCallReturnsToLiveAndUnmuted() async {
+        let audio = CompanionMockVoiceAudio()
+        let h = makeHarness(audio: audio)
+        await startLive(h)
+        defer { h.controller.shutdown() }
+
+        // The phone rings: interruption, the system takes the audio without holding this call, then gives it back.
+        audio.send(.interruptionBegan)
+        h.callKit.audioSessionDeactivated()
+        XCTAssertTrue(h.controller.isInterrupted)
+        XCTAssertFalse(h.controller.isOnHold)
+        XCTAssertFalse(h.peer.microphoneEnabled)
+        h.callKit.audioSessionActivated()   // no interruptionEnded arrives
+        XCTAssertFalse(h.controller.isInterrupted)
+        XCTAssertFalse(h.controller.isMuted)
+        XCTAssertTrue(h.peer.microphoneEnabled)
+        XCTAssertEqual(h.controller.phase, .live)
+        XCTAssertEqual(audio.activations, 0)
+    }
+
+    func testDeactivationAloneAlsoPausesThenRecovers() async {
+        let h = makeHarness()
+        await startLive(h)
+        defer { h.controller.shutdown() }
+        h.callKit.audioSessionDeactivated()
+        XCTAssertTrue(h.controller.isInterrupted)
+        XCTAssertFalse(h.peer.microphoneEnabled)
+        // While the system holds the audio, an in-app Resume waits for didActivate instead of forcing it.
+        h.controller.resumeAfterInterruption()
+        XCTAssertTrue(h.controller.isInterrupted)
+        h.callKit.audioSessionActivated()
+        XCTAssertFalse(h.controller.isInterrupted)
+        XCTAssertTrue(h.peer.microphoneEnabled)
+    }
+
+    /// A person's mute survives a non-hold deactivation and reactivation (negative control for the unmute).
+    func testReactivationKeepsThePersonsMute() async {
+        let h = makeHarness()
+        await startLive(h)
+        defer { h.controller.shutdown() }
+        h.controller.toggleMute()
+        h.callKit.audioSessionDeactivated()
+        h.callKit.audioSessionActivated()
+        XCTAssertTrue(h.controller.isMuted)
+        XCTAssertFalse(h.peer.microphoneEnabled)
+    }
+
+    /// Backend whose `.override` echoes are queued until the test delivers them (like NotificationCenter on main).
+    @MainActor private final class EchoBackend: CompanionVoiceAudioSessionBackend {
+        nonisolated deinit {}
+        var onInterruption: (@MainActor (CompanionVoiceInterruptionEvent) -> Void)?
+        var onRouteChange: (@MainActor (CompanionVoiceRouteChangeReason) -> Void)?
+        var onMediaServicesReset: (@MainActor () -> Void)?
+        var onWebRTCReconfigure: (@MainActor () -> Void)?
+        var currentOutputPort: CompanionVoiceAudioPortKind = .builtInReceiver
+        private(set) var setActiveCalls = 0
+        private var queued: [@MainActor () -> Void] = []
+        var queuedCount: Int { queued.count }
+        func requestMicrophone() async -> Bool { true }
+        func activateSession(speakerOverride: Bool) throws { setActiveCalls += 1 }
+        func deactivateSession() {}
+        func applySpeakerOverride(_ on: Bool) throws { currentOutputPort = on ? .builtInSpeaker : .builtInReceiver; queueEcho() }
+        func startObserving() {}
+        func stopObserving() {}
+        func configureSystemSession() throws {}
+        func systemSessionDidActivate(speakerOverride: Bool) throws {
+            currentOutputPort = speakerOverride ? .builtInSpeaker : .builtInReceiver
+            if speakerOverride { queueEcho() }
+        }
+        func systemSessionDidDeactivate() {}
+        func releaseSystemSession(audioWasActive: Bool) {}
+        private func queueEcho() { queued.append { [weak self] in self?.onRouteChange?(.override) } }
+        func deliverEchoes() { let echoes = queued; queued = []; echoes.forEach { $0() } }
+        func userPicks(_ port: CompanionVoiceAudioPortKind) { currentOutputPort = port; onRouteChange?(.override) }
+    }
+
+    func testSpeakerOverrideEchoAcrossHoldAndResumeKeepsTheSpeaker() async {
+        let backend = EchoBackend()
+        let audio = CompanionSystemVoiceAudio(backend: backend)
+        let h = makeHarness(audio: audio)
+        await startLive(h)
+        defer { h.controller.shutdown() }
+        h.controller.setSpeaker(true)
+        backend.deliverEchoes()
+        XCTAssertTrue(audio.speakerOn)
+
+        h.system.systemPerforms(CXSetHeldCallAction(call: callID, onHold: true))
+        h.system.systemPerforms(CXSetHeldCallAction(call: callID, onHold: false))
+        XCTAssertEqual(backend.queuedCount, 1, "resume re-applies the speaker; its echo is still in flight")
+        // VoiceProcessingIO resets the output to the receiver before the queued echo runs.
+        backend.currentOutputPort = .builtInReceiver
+        backend.deliverEchoes()
+        XCTAssertTrue(audio.speakerOn, "our own echo never clears the person's speaker choice (#1045 token)")
+        XCTAssertEqual(backend.setActiveCalls, 0)
+
+        // Negative control: a real pick of iPhone in the route picker (no token left) does turn the speaker off.
+        backend.userPicks(.builtInReceiver)
+        XCTAssertFalse(audio.speakerOn)
+        XCTAssertEqual(h.controller.route, .receiver)
     }
 }

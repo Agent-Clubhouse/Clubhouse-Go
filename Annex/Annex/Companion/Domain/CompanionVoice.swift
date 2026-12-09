@@ -377,6 +377,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private let makeID: @MainActor () -> String
     private let systemCall: (any CompanionVoiceSystemCall)?
     private var systemAudioPrepared = false
+    /// The system call UI has the session active for this call (between didActivate and didDeactivate).
+    private var systemAudioActive = false
     private var peer: (any CompanionVoicePeer)?
     private var attempt = 0
     private var mutedByPerson = false
@@ -482,6 +484,14 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         if isOnHold, usesSystemCall, let systemCall {
             // The system held the call: only its resume may take the audio back (it may still be on another call).
             systemCall.requestResume()
+            return
+        }
+        if usesSystemCall {
+            // CallKit owns session activation: never setActive here. If the session stayed active (Siri, an alarm,
+            // a declined call), just bring the mic back; otherwise the system's didActivate does it.
+            guard systemAudioActive else { return }
+            isInterrupted = false
+            applyMicrophone()
             return
         }
         do { try audio.activate() } catch { return }
@@ -876,7 +886,12 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
                 applyMicrophone()
             }
         case .reset:
-            do { try audio.activate() } catch { finish(.failed(.audioUnavailable)); return }
+            if usesSystemCall {
+                // CallKit owns activation: reconfigure the category only, never setActive.
+                do { try audio.prepareForSystemCall() } catch { finish(.failed(.audioUnavailable)); return }
+            } else {
+                do { try audio.activate() } catch { finish(.failed(.audioUnavailable)); return }
+            }
             route = audio.route
         }
     }
@@ -900,11 +915,24 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         case .audioActivated:
             guard usesSystemCall, phase.holdsMicrophone else { return false }
             do { try audio.systemAudioActivated() } catch { finish(.failed(.audioUnavailable)); return false }
+            systemAudioActive = true
             route = audio.route
+            if !isOnHold, isInterrupted {
+                // A non-hold deactivation (for example, a declined incoming call) is over: the mic comes back.
+                isInterrupted = false
+                applyMicrophone()
+            }
             return true
         case .audioDeactivated:
             // After the call ended its audio is already released; nothing to do either way.
-            if usesSystemCall, phase.holdsMicrophone { audio.systemAudioDeactivated() }
+            guard usesSystemCall, phase.holdsMicrophone else { return true }
+            systemAudioActive = false
+            audio.systemAudioDeactivated()
+            if !isOnHold {
+                // The system took the audio without holding the call: paused (mic off) until it gives it back.
+                isInterrupted = true
+                applyMicrophone()
+            }
             return true
         case .setMuted(let muted):
             guard usesSystemCall, phase.holdsMicrophone else { return false }
@@ -934,6 +962,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         guard usesSystemCall else { return }
         usesSystemCall = false
         systemAudioPrepared = false
+        systemAudioActive = false
         isOnHold = false
         systemCall?.callEnded(outcome)
     }

@@ -79,7 +79,7 @@ import Foundation
     private(set) var callID: UUID?
     /// Calls the app already ended; their End action (if the system still sends one) is only acknowledged.
     private var endingIDs: Set<UUID> = []
-    private var pendingStart: (id: UUID, continuation: CheckedContinuation<Bool, Never>)?
+    private var pendingStart: (id: UUID, continuation: CheckedContinuation<Bool, Never>, timeout: Task<Void, Never>?)?
     /// What the system's Mute shows for the live call, to avoid echoing its own action back as a transaction.
     private var systemMuted = false
     private var connectedReported = false
@@ -99,7 +99,7 @@ import Foundation
     func startCall() async -> Bool {
         provider.prepare()
         let id = makeUUID()
-        if let pending = pendingStart { pendingStart = nil; pending.continuation.resume(returning: false) }
+        if let pending = pendingStart { pendingStart = nil; pending.timeout?.cancel(); pending.continuation.resume(returning: false) }
         callID = id
         systemMuted = false
         connectedReported = false
@@ -108,13 +108,13 @@ import Foundation
         let transaction = CXTransaction(action: action)
         let requester = requester, timeout = startTimeout
         let started = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            pendingStart = (id, continuation)
+            let deadline = Task { [weak self] in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                self?.resolveStart(id, started: false)
+            }
+            pendingStart = (id, continuation, deadline)
             Task { [weak self] in
                 do { try await requester.request(transaction) } catch { self?.resolveStart(id, started: false) }
-            }
-            Task { [weak self] in
-                try? await Task.sleep(for: timeout)
-                self?.resolveStart(id, started: false)
             }
         }
         guard started, callID == id else {
@@ -228,6 +228,7 @@ import Foundation
     private func resolveStart(_ id: UUID, started: Bool) {
         guard let pending = pendingStart, pending.id == id else { return }
         pendingStart = nil
+        pending.timeout?.cancel()
         pending.continuation.resume(returning: started)
     }
 

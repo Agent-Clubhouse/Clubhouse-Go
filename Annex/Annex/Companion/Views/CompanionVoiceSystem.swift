@@ -187,6 +187,8 @@ import WebRTC
     }
 
     func activate() throws {
+        // Defensive (#1040): while the system call UI owns the session, never setActive; reconfigure only.
+        if systemManaged { try backend.configureSystemSession(); return }
         var activationOverrideID: UInt64?
         if isActive, speakerOn || backend.currentOutputPort == .builtInSpeaker {
             // Already observing (e.g. interruption resume or media-services reset): activateSession
