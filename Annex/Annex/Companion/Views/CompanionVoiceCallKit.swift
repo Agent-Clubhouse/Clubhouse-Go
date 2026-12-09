@@ -147,6 +147,7 @@ import Foundation
         receipt?.fellBack(.cancelled)
         receipt = CompanionSystemCallReceipt()
         receipt?.reached(.requested)
+        let attempt = receipt?.summary.attempt
         callID = id
         systemMuted = false
         connectedReported = false
@@ -175,8 +176,9 @@ import Foundation
         }
         guard started, callID == id else {
             if callID == id { callID = nil }
-            // Already recorded (rejected, timed out, refused in the start action); otherwise superseded or ended.
-            receipt?.fellBack(.cancelled)
+            // Already recorded (rejected, timed out, refused in the start action); otherwise ended. A start that a
+            // newer one superseded leaves the newer receipt alone: its own was finalized when it was replaced.
+            if receipt?.summary.attempt == attempt { receipt?.fellBack(.cancelled) }
             return false
         }
         provider.reportCall(id, updated: Self.makeCallUpdate())

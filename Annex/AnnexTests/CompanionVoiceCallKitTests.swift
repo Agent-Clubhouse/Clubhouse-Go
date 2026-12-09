@@ -871,6 +871,29 @@ import XCTest
         h.controller.shutdown()
     }
 
+    /// Pending start A ends, start B begins, then A's start resumes: B's receipt must stay B's.
+    func testASupersededStartLeavesTheNewerReceiptAlone() async {
+        let system = FakeSystem()
+        system.performsRequests = false
+        var ids = [UUID(), UUID()]
+        let callKit = CompanionCallKitVoiceCall(provider: system, requester: system, makeUUID: { ids.removeFirst() },
+                                                startTimeout: .milliseconds(400), callList: system)
+        system.callKit = callKit
+        let a = Task { await callKit.startCall() }
+        await settle()
+        let attemptA = try! XCTUnwrap(callKit.receipt?.summary.attempt)
+        callKit.callEnded(.ended(.hangup))
+        // B starts in the same main-actor turn, so A's resumed start runs after B's receipt exists.
+        let startedB = await callKit.startCall()
+        let startedA = await a.value
+        XCTAssertFalse(startedA)
+        XCTAssertFalse(startedB)
+        let b = try! XCTUnwrap(callKit.receipt?.summary)
+        XCTAssertEqual(b.attempt, attemptA + 1)
+        XCTAssertEqual(b.fallback, .timeout, "B ends on its own timeout, not A's resumed start: \(b.fields)")
+        XCTAssertEqual(CompanionSystemCallReceiptLog.entries.first { $0.attempt == attemptA }?.fallback, .cancelled)
+    }
+
     func testFallbackReceiptsNameTheReason() async {
         // Rejected: CXErrorDomainRequestTransaction / unentitled (1), recorded as a label and the code only.
         let rejected = FakeSystem()
