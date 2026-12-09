@@ -176,13 +176,19 @@ struct CompanionConversationComposer: View {
                        voiceStart.availability.showsCallButton(hostID: target.hostID, enabledLocally: true) {
                         // Voice prototype (#1024): only on the Dispatcher, only with the setting on, and only
                         // while its computer says it can take the call (#1061).
-                        VStack {
+                        if let subtitle = voiceStart.availability.callSubtitle(hostID: target.hostID) {
+                            VStack {
+                                CompanionVoiceMicButton(target: target, name: agent.displayName, action: voiceStart)
+                                    .frame(height: actionRowHeight)
+                                Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .disabled(true)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel(Text(verbatim: "Talk to \(agent.displayName). \(subtitle)"))
+                            .accessibilityIdentifier("voice-mic")
+                        } else {
                             CompanionVoiceMicButton(target: target, name: agent.displayName, action: voiceStart)
                                 .frame(height: actionRowHeight)
-                                .disabled(voiceStart.availability.callSubtitle(hostID: target.hostID) != nil)
-                            if let subtitle = voiceStart.availability.callSubtitle(hostID: target.hostID) {
-                                Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                            }
                         }
                     }
                     HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 0 : 6) {

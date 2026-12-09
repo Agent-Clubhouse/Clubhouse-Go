@@ -64,4 +64,46 @@ import Testing
         }
         #expect(CompanionVoiceWire.failure(from: reply(409, #"{"code":"provider_unsupported_for_paired_calls","message":""}"#)).message == CompanionVoiceWire.providerUnsupportedMessage)
     }
+    @Test func only409UsesHostTextAndOtherStatusesKeepTheirMapping() {
+        for code in ["future_code", "provider_unsupported_for_paired_calls"] {
+            let body = "{\"code\":\"\(code)\",\"message\":\"Host text\"}"
+            #expect(CompanionVoiceWire.failure(from: reply(401, body)) == .notPaired)
+            #expect(CompanionVoiceWire.failure(from: reply(404, body)) == .updateDesktop)
+            #expect(CompanionVoiceWire.failure(from: reply(429, body)) == .rateLimited(retryAfterSeconds: 60))
+            #expect(CompanionVoiceWire.failure(from: reply(500, body)) == .unknown(code: code))
+        }
+    }
+    @Test func hostDisplayTextIsTrimmedFlattenedAndBounded() throws {
+        func failure(_ text: String) throws -> CompanionVoiceFailure {
+            let data = try JSONEncoder().encode(AnnexJSON.object([
+                "code": .string("provider_unsupported_for_paired_calls"), "message": .string(text)
+            ]))
+            return CompanionVoiceWire.failure(from: .init(status: 409, data: data))
+        }
+        #expect(try failure("  Host\r\n\twords\u{0000}\u{001B} here  ").message == "Host words here")
+        #expect(try failure(String(repeating: "x", count: 201)).message == String(repeating: "x", count: 199) + "…")
+        #expect(try failure(" \n\t ").message == CompanionVoiceWire.providerUnsupportedMessage)
+        #expect(try failure("**literal** <host>").message == "**literal** <host>")
+    }
+    @Test func actionableCatalogRefusalsPrecedeProviderPresentation() {
+        for (reason, version, expected) in [
+            ("voice_off", 2, CompanionVoiceHiddenReason.voiceOff),
+            ("dispatcher_off", 2, .dispatcherOff),
+            ("provider_unsupported_for_paired_calls", 1, .disclosureVersion)
+        ] {
+            let response = reply(200, "{\"availability\":{\"voice\":{\"enabled\":false,\"disclosureVersion\":\(version),\"reasons\":[\"provider_unsupported_for_paired_calls\",\"\(reason)\"]}}}")
+            let verdict = CompanionVoiceWire.availability(from: response, disclosureVersion: 2)
+            guard case .hidden(let reasons) = verdict else { Issue.record("Expected actionable refusal, got \(verdict)"); continue }
+            #expect(reasons.contains(expected))
+        }
+    }
+    @Test func uncoded400StartIsNeverRetried() async throws {
+        var calls = 0
+        _ = try await CompanionVoiceWire.negotiated(binding: binding(), request: .init(offerSDP: "o", clientSessionID: "c", disclosureVersion: 2, resumeOf: nil)) { _, _ in
+            calls += 1
+            return reply(400)
+        }
+        #expect(calls == 1)
+    }
+
 }

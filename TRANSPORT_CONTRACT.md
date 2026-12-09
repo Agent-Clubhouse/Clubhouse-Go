@@ -80,5 +80,10 @@ errors, including 409, are never retried by this negotiation.
 The explicit catalog reason `provider_unsupported_for_paired_calls` keeps Call
 visible and disabled with “This computer's voice provider can't take calls from
 other devices.” The session's 409 with that code displays the host message
-verbatim, falling back to the same copy when empty. Unknown refusal codes display
-the host message without inferring a cause. Other known refusals keep their wording.
+as plain text, trimming and collapsing whitespace/control characters and limiting it
+to 200 characters including an ellipsis, with the same copy as fallback when empty.
+Unknown 409 refusal codes display that bounded host text without inferring a cause;
+other HTTP statuses and known refusal codes retain their existing mappings.
+Disclosure mismatch and explicit voice-off/Dispatcher-off catalog reasons take
+precedence over the disabled provider presentation. An uncoded start 400 is never
+retried: the legacy fallback requires the agreed `bad_request` code.

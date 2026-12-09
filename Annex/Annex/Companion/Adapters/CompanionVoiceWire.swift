@@ -96,6 +96,11 @@ nonisolated enum CompanionVoiceWire {
         if version != .integer(Int64(disclosureVersion)), version != .number(Double(disclosureVersion)) {
             hidden.append(.disclosureVersion)
         }
+        // The desktop reports a set of advisory reasons, without a UI precedence contract.
+        // Resolve actionable disclosure/settings refusals before the provider-only presentation.
+        if hidden.contains(.disclosureVersion) || hidden.contains(.voiceOff) || hidden.contains(.dispatcherOff) {
+            return .hidden(hidden)
+        }
         if hidden.contains(.providerUnsupported) { return .providerUnsupported }
         return hidden.isEmpty ? .callable : .hidden(hidden)
     }
@@ -105,18 +110,29 @@ nonisolated enum CompanionVoiceWire {
         let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data)
         let raw = body?["error"]?.string ?? body?["error"]?["code"]?.string ?? body?["code"]?.string
         let code = raw.flatMap { $0.count <= 80 && $0.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") }) ? $0 : nil }
-        let message = body?["message"]?.string ?? body?["error"]?["message"]?.string
-        if code == "provider_unsupported_for_paired_calls" {
-            return .hostRefusal(code: code, message: message.flatMap { $0.isEmpty ? nil : $0 } ?? providerUnsupportedMessage)
+        let message = displayMessage(body?["message"]?.string ?? body?["error"]?["message"]?.string)
+        if response.status == 409, code == "provider_unsupported_for_paired_calls" {
+            return .hostRefusal(code: code, message: message ?? providerUnsupportedMessage)
         }
         if let known = code.flatMap({ failure(code: $0, retryAfter: response.retryAfter) }) { return known }
-        if code != nil, let message, !message.isEmpty { return .hostRefusal(code: code, message: message) }
+        if response.status == 409, code != nil, let message { return .hostRefusal(code: code, message: message) }
         switch response.status {
         case 404, 405, 501: return .updateDesktop
         case 429: return .rateLimited(retryAfterSeconds: retrySeconds(response.retryAfter))
         case 401: return .notPaired
         default: return .unknown(code: code ?? (response.status >= 500 ? "server_\(response.status)" : "http_\(response.status)"))
         }
+    }
+
+    /// Host wording is plain display text, never markup. Bound the text before it enters UI state.
+    private static func displayMessage(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let flattened = raw.unicodeScalars.map {
+            CharacterSet.controlCharacters.contains($0) ? " " : String($0)
+        }.joined()
+        let text = flattened.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !text.isEmpty else { return nil }
+        return text.count > 200 ? String(text.prefix(199)) + "…" : text
     }
 
     static func failure(code: String, retryAfter: Int?) -> CompanionVoiceFailure? {
