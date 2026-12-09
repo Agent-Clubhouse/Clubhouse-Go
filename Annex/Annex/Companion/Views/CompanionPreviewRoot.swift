@@ -70,6 +70,7 @@ struct CompanionPreviewRoot: View {
     /// `--voice-mock`: the voice prototype against the DEBUG fake broker, with an approval for River mid-call.
     @State private var voice: CompanionVoiceController? = CompanionVoiceMockScenario.isRequested
         ? CompanionVoiceMockScenario.makeController(emitAttentionFor: CompanionPreviewService.target.agentID) : nil
+    @State private var voiceAvailability = CompanionVoiceMockScenario.makeAvailability()
     @State private var voiceTarget: CompanionTarget?
     @State private var voiceMinimized = false
     var body: some View {
@@ -91,7 +92,8 @@ struct CompanionPreviewRoot: View {
             // appearance from a UI test doesn't reliably reach the app on every runtime.
             if let voice {
                 normalPreview
-                    .modifier(CompanionVoiceHost(voice: voice, store: store, enabled: true, target: $voiceTarget, minimized: $voiceMinimized))
+                    .modifier(CompanionVoiceHost(voice: voice, store: store, enabled: true, target: $voiceTarget, minimized: $voiceMinimized,
+                                                 availability: voiceAvailability))
                     .preferredColorScheme(Self.forcedColorScheme)
             } else {
                 normalPreview.preferredColorScheme(Self.forcedColorScheme)

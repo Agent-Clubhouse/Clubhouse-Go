@@ -172,8 +172,10 @@ struct CompanionConversationComposer: View {
                     }
                     chatControls.frame(height: actionRowHeight)
                     Spacer(minLength: 0)
-                    if let voiceStart, store.isDispatcher(target) {
-                        // Voice prototype (#1024): only on the Dispatcher, only with the setting on.
+                    if let voiceStart, store.isDispatcher(target),
+                       voiceStart.availability.showsCall(hostID: target.hostID, enabledLocally: true) {
+                        // Voice prototype (#1024): only on the Dispatcher, only with the setting on, and only
+                        // while its computer says it can take the call (#1061).
                         CompanionVoiceMicButton(target: target, name: agent.displayName, action: voiceStart)
                             .frame(height: actionRowHeight)
                     }
@@ -246,6 +248,10 @@ struct CompanionConversationComposer: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("companion-composer-region")
         .companionLayoutProbe("companion-composer-region")
+        // Opening a Dispatcher chat, and its connection coming or going, asks whether it can take a call (#1061).
+        .modifier(CompanionVoiceProbeModifier(availability: voiceStart?.availability,
+                                              hostID: store.isDispatcher(target) ? target.hostID : nil,
+                                              watched: connection == .connected))
         .confirmationDialog(pendingLevel.map { "Switch to \($0.label)?" } ?? "", isPresented: Binding(get: { pendingLevel != nil }, set: { if !$0 { pendingLevel = nil } }),
                             titleVisibility: .visible, presenting: pendingLevel) { level in
             Button("Switch to \(level.label)") { Task { await store.setLevel(level, target: target) } }

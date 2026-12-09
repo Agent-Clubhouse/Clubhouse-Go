@@ -50,10 +50,12 @@ import SwiftUI
         let preferences: CompanionPreferences
         let frames: Frames
         @Bindable var flags: Flags
+        @State private var availability = CompanionVoiceMockScenario.makeAvailability()
         var body: some View {
             CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {})
                 .modifier(CompanionVoiceHost(voice: voice, store: store, enabled: true,
-                                             target: $flags.target, minimized: $flags.minimized))
+                                             target: $flags.target, minimized: $flags.minimized,
+                                             availability: availability))
                 .environment(\.companionLayoutProbe, CompanionLayoutProbe { frames.values[$0] = $1; frames.seen.insert($0) })
                 .environment(\.companionVoiceReturnForcesStackedPlacement, flags.forcesStacked)
                 .dynamicTypeSize(flags.size)
@@ -66,6 +68,7 @@ import SwiftUI
         let agent: CompanionAgent
         let frames: Frames
         @Bindable var flags: Flags
+        @State private var availability = CompanionVoiceMockScenario.makeAvailability()
         var body: some View {
             NavigationStack {
                 CompanionConversationView(store: store, agent: agent, isVisible: true, hasExternalLeadingControls: true)
@@ -76,7 +79,8 @@ import SwiftUI
                     }
             }
             .modifier(CompanionVoiceHost(voice: voice, store: store, enabled: true,
-                                         target: $flags.target, minimized: $flags.minimized))
+                                         target: $flags.target, minimized: $flags.minimized,
+                                             availability: availability))
             .environment(\.companionLayoutProbe, CompanionLayoutProbe { frames.values[$0] = $1; frames.seen.insert($0) })
             .environment(\.companionVoiceReturnForcesStackedPlacement, flags.forcesStacked)
             .dynamicTypeSize(flags.size)

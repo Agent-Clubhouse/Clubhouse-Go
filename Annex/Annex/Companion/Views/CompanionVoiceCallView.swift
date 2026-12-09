@@ -6,11 +6,44 @@ import SwiftUI
 
 enum CompanionVoiceSetting {
     static let key = "companion.voice.prototype"
+    /// For code outside a view; views watch `key` through `@AppStorage`.
+    static var isEnabled: Bool {
+        #if DEBUG
+        if CompanionVoiceMockScenario.isRequested { return true }
+        #endif
+        return UserDefaults.standard.bool(forKey: key)
+    }
 }
 
 /// Starts a voice call with this Dispatcher. Present only when the setting is on.
 struct CompanionVoiceStartAction {
+    /// Whether a computer can take a call now; a button shows only when it says so (#1061).
+    let availability: CompanionVoiceAvailability
     let start: @MainActor (CompanionTarget) -> Void
+}
+
+/// Asks the computer whether it can take a call when a screen that offers Call opens, and again when
+/// `watched` (the connection or call under it) or the pairing changes. A nil `availability` (voice off on this
+/// phone) or `hostID` (not a Dispatcher) asks nothing.
+struct CompanionVoiceProbeModifier<Watched: Equatable>: ViewModifier {
+    let availability: CompanionVoiceAvailability?
+    let hostID: String?
+    let watched: Watched
+
+    private struct Key: Equatable {
+        let hostID: String?
+        let watched: Watched
+        let pairing: Int
+    }
+
+    func body(content: Content) -> some View {
+        let asked = availability == nil ? nil : hostID
+        content.task(id: Key(hostID: asked, watched: watched,
+                             pairing: asked.flatMap { availability?.pairingRevision(hostID: $0) } ?? 0)) {
+            guard let asked else { return }
+            availability?.screenOpened(hostID: asked, enabledLocally: true)
+        }
+    }
 }
 
 extension EnvironmentValues {
@@ -174,6 +207,9 @@ struct CompanionVoiceCallView: View {
     /// Opens an agent's chat (full review) while the call continues.
     var openChat: (CompanionTarget) -> Void
     var minimize: () -> Void
+    /// Gates Retry, which starts a new call. Without it there is no Retry.
+    var availability: CompanionVoiceAvailability? = nil
+    var enabled = true
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var dispatcher: CompanionAgent? { target.flatMap { store.agent(for: $0) } }
@@ -202,6 +238,8 @@ struct CompanionVoiceCallView: View {
             }
         }
         .interactiveDismissDisabled()
+        .modifier(CompanionVoiceProbeModifier(availability: enabled ? availability : nil, hostID: voice.hostID,
+                                              watched: [voice.phase.isFinished, store.hosts.first { $0.id == voice.hostID }?.connection == .connected]))
     }
 
     private var status: String {
@@ -349,7 +387,8 @@ struct CompanionVoiceCallView: View {
     }
 
     private func finished(_ message: String, failure: CompanionVoiceFailure?, canRetry: Bool = false) -> some View {
-        let retryable = canRetry || CompanionVoiceFailure.offersRetry(failure, canStart: voice.canStart)
+        let retryable = (canRetry || CompanionVoiceFailure.offersRetry(failure, canStart: voice.canStart))
+            && voice.hostID.map { availability?.showsCall(hostID: $0, enabledLocally: enabled) } == true
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Label {
@@ -850,8 +889,11 @@ struct CompanionVoiceHost: ViewModifier {
     let enabled: Bool
     @Binding var target: CompanionTarget?
     @Binding var minimized: Bool
-    /// Runs on the mic tap, before the call starts (notification permission in the live app).
+    let availability: CompanionVoiceAvailability
+    /// Runs on the mic tap. Must not put anything on screen: the tap starts the call (#1061).
     var willStart: () -> Void = {}
+    /// Runs once the call is connected (the live app asks for notification permission here, not before).
+    var didGoLive: () -> Void = {}
 
     private var name: String {
         target.flatMap { store.agent(for: $0)?.displayName } ?? voice.targetName
@@ -859,7 +901,7 @@ struct CompanionVoiceHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .environment(\.companionVoiceStart, enabled ? CompanionVoiceStartAction { requested in
+            .environment(\.companionVoiceStart, enabled ? CompanionVoiceStartAction(availability: availability) { requested in
                 guard !voice.phase.holdsMicrophone else { minimized = false; return }
                 target = requested; minimized = false
                 willStart()
@@ -871,12 +913,14 @@ struct CompanionVoiceHost: ViewModifier {
             .fullScreenCover(isPresented: Binding(get: { voice.isPresented && !minimized }, set: { if !$0 { minimized = true } })) {
                 CompanionVoiceCallView(voice: voice, store: store, target: target,
                                        openChat: { chat in minimized = true; store.selection = chat },
-                                       minimize: { minimized = true })
+                                       minimize: { minimized = true },
+                                       availability: availability, enabled: enabled)
             }
             .environment(\.companionVoiceReturn, voice.phase.holdsMicrophone && minimized
                 ? CompanionVoiceReturnAffordance(voice: voice, name: name, show: { minimized = false }) : nil)
             .environment(\.companionVoiceController, voice)
             .onChange(of: enabled) { _, on in if !on { voice.settingDisabled() } }
+            .onChange(of: voice.phase) { _, phase in if phase == .live { didGoLive() } }
             .onChange(of: voice.phase.isFinished) { _, finished in
                 // Show how the call ended even if it was running behind the app.
                 if finished { minimized = false }

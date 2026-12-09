@@ -36,6 +36,8 @@ import ClubhouseTransport
     let preferences: CompanionPreferences
     /// Voice prototype (#1024). Idle unless the person starts a call from the Dispatcher composer.
     let voice: CompanionVoiceController
+    /// Which computers can take a call now (#1061).
+    let voiceAvailability: CompanionVoiceAvailability
     var voiceTarget: CompanionTarget?
     var voiceMinimized = false
     /// The scene is in the background but a live call keeps the paired connection up for its events.
@@ -91,7 +93,7 @@ import ClubhouseTransport
     private var deferredNetworkReapplyRequested = false
     private let isProtectedDataAvailable: @MainActor () -> Bool
 
-    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, terminationNotifications: NotificationCenter = .default, isProtectedDataAvailable: (@MainActor () -> Bool)? = nil) {
+    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, voiceAvailability: CompanionVoiceAvailability? = nil, terminationNotifications: NotificationCenter = .default, isProtectedDataAvailable: (@MainActor () -> Bool)? = nil) {
         self.terminationNotifications = terminationNotifications
         self.isProtectedDataAvailable = isProtectedDataAvailable ?? { UIApplication.shared.isProtectedDataAvailable }
         let telemetryExporter = AnnexOTLPExporter()
@@ -125,11 +127,19 @@ import ClubhouseTransport
         } else {
             self.voice = Self.makeLiveVoice(service: service)
         }
+        let availability = voiceAvailability ?? (CompanionVoiceMockScenario.isRequested
+            ? CompanionVoiceMockScenario.makeAvailability() : Self.makeLiveVoiceAvailability(service: service))
         #else
         self.voice = Self.makeLiveVoice(service: service)
+        let availability = Self.makeLiveVoiceAvailability(service: service)
         #endif
+        self.voiceAvailability = availability
         self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
-            if active { await service.resume() }
+            if active {
+                await service.resume()
+                // Only now can a computer be asked again (#1061). Cancelled: the app left before this finished.
+                if !Task.isCancelled { availability.foregrounded(enabledLocally: CompanionVoiceSetting.isEnabled) }
+            }
             else { await service.suspend() }
         }
         #if DEBUG
@@ -161,7 +171,14 @@ import ClubhouseTransport
             pathMonitor: CompanionSystemVoicePath(), disclosure: CompanionVoiceDefaultsDisclosure())
     }
 
-    /// Mic tap: notification permission is only useful during a call, so it's asked for here, not at launch.
+    private static func makeLiveVoiceAvailability(service: CompanionLiveService) -> CompanionVoiceAvailability {
+        CompanionVoiceAvailability(binding: { [weak service] hostID in service?.voiceBinding(hostID: hostID) },
+                                   fetch: { [weak service] binding in
+            guard let service else { throw AnnexTransportError.disconnected }
+            return try await service.voice(binding: binding, route: .catalog, body: nil)
+        })
+    }
+
     func voiceWillStart() {
         #if DEBUG
         if CompanionVoiceMockScenario.isRequested { return }
@@ -169,11 +186,23 @@ import ClubhouseTransport
         CompanionVoiceNotifications.prepare()
     }
 
+    /// Notification permission is only useful during a call, so it's asked for here, not at launch; and only once
+    /// the call is live, so nothing comes between the mic tap and the call (#1061).
+    func voiceDidGoLive() {
+        #if DEBUG
+        if CompanionVoiceMockScenario.isRequested { return }
+        #endif
+        CompanionVoiceNotifications.requestPermission()
+    }
+
     private func wireVoice() {
         service.onVoiceEvent = { [weak self] hostID, event in self?.voice.handle(event, hostID: hostID) }
         // Every registration path (pairing, restore, membership sync, relocation) goes through service.register,
         // which calls this before installing a transport that does not continue the current pairing.
-        service.onVoicePairingReplaced = { [weak self] hostID in self?.voice.pairingReplaced(hostID) }
+        service.onVoicePairingReplaced = { [weak self] hostID in
+            self?.voice.pairingReplaced(hostID)
+            self?.voiceAvailability.pairingChanged(hostID: hostID)
+        }
         voice.onAttention = { [weak self] item in
             guard let self, self.isInBackground else { return }
             let host = self.store.hosts.first { $0.id == item.hostID }
@@ -185,7 +214,7 @@ import ClubhouseTransport
             // The call kept the connection up in the background; now let the normal suspension run.
             guard let self, self.backgroundDeferredForVoice else { return }
             self.backgroundDeferredForVoice = false
-            self.lifecycle.update(.background)
+            self.suspendConnections()
         }
         CompanionVoiceNotifications.onOpen = { [weak self] in
             // A tapped approval notification opens straight to the call screen and its card.
@@ -248,11 +277,17 @@ import ClubhouseTransport
         isInBackground = true
         voice.sceneBackgrounded()
         if voice.keepsConnectionInBackground { backgroundDeferredForVoice = true }
-        else { lifecycle.update(.background) }
+        else { suspendConnections() }
+    }
+    private func suspendConnections() {
+        voiceAvailability.suspended()
+        lifecycle.update(.background)
     }
     func enterForeground() {
         isInBackground = false
         voice.sceneForegrounded()
+        // A call kept the connections up, so there is no resume to wait for.
+        if backgroundDeferredForVoice { voiceAvailability.foregrounded(enabledLocally: CompanionVoiceSetting.isEnabled) }
         backgroundDeferredForVoice = false
         lifecycle.update(.active)
         scheduleDeferredNetworkReapply()
@@ -339,6 +374,7 @@ import ClubhouseTransport
             for id in removed {
                 voice.hostRemoved(id)
                 service.remove(hostID: id)
+                voiceAvailability.removed(hostID: id)
                 restoredHostIDs?.remove(id)
                 sessionHosts.remove(id)
                 if store.selection?.hostID == id { store.selection = nil }
@@ -394,6 +430,8 @@ import ClubhouseTransport
         service.beginPairing(hostID: host.hostID)
         var committed: AnnexTransportRegistry.Registration?
         defer {
+            // The new pairing answers only once the hold is released.
+            defer { voiceAvailability.pairingChanged(hostID: host.hostID) }
             if service.finishPairing(hostID: host.hostID, committed: committed) {
                 Task { [weak self] in await self?.syncNetworkRegistrations() }
             }
@@ -494,6 +532,7 @@ import ClubhouseTransport
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
         service.remove(hostID: hostID)
+        voiceAvailability.removed(hostID: hostID)
         if store.selection?.hostID == hostID { store.selection = nil }
     }
     func endSession(hostID: String) async throws {
@@ -502,6 +541,7 @@ import ClubhouseTransport
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
         service.remove(hostID: hostID)
+        voiceAvailability.removed(hostID: hostID)
         if store.selection?.hostID == hostID { store.selection = nil }
     }
 }
@@ -556,7 +596,8 @@ struct CompanionAppRoot: View {
                 .modifier(CompanionVoiceHost(voice: runtime.voice, store: runtime.store, enabled: voiceEnabled || Self.voiceMockEnabled,
                                              target: Binding(get: { runtime.voiceTarget }, set: { runtime.voiceTarget = $0 }),
                                              minimized: Binding(get: { runtime.voiceMinimized }, set: { runtime.voiceMinimized = $0 }),
-                                             willStart: runtime.voiceWillStart))
+                                             availability: runtime.voiceAvailability,
+                                             willStart: runtime.voiceWillStart, didGoLive: runtime.voiceDidGoLive))
                 .companionFeedbackEntryPoints(runtime.feedbackPresenter)
             if showsWelcome && !welcomeDone && runtime.store.hosts.isEmpty && !runtime.isRestoring {
                 CompanionWelcomeView(onPair: { welcomeDone = true; showPairing = true }, onDemo: { showDemo = true })

@@ -246,6 +246,17 @@ import ClubhouseTransport
         mockPath = path
         return controller
     }
+    /// Every computer can take a call, answered without any network.
+    static func makeAvailability() -> CompanionVoiceAvailability {
+        let incarnation = UUID(), epoch = UUID()
+        return CompanionVoiceAvailability(
+            binding: { .init(hostID: $0, incarnation: incarnation, epoch: epoch) },
+            fetch: { _ in
+                AnnexHTTPResponse(status: 200, data: Data(
+                    #"{"availability":{"voice":{"enabled":true,"disclosureVersion":\#(CompanionVoiceController.disclosureVersion),"reasons":[]}},"providers":[]}"#.utf8))
+            })
+    }
+
     /// The UI test's "Switch network" control reaches the fake path monitor through this.
     static var mockPath: CompanionMockVoicePath?
 }
