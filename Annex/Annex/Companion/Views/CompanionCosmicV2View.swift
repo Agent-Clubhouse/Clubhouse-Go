@@ -218,7 +218,12 @@ nonisolated final class CompanionCosmicV2Scene {
         guard let layout = CompanionCosmicV2Layout.layout(width: width, height: height) else { return nil }
         self.layout = layout
         self.seed = seed
-        self.dust = CompanionCosmicV3Orbit.dust(for: layout, seed: seed)
+        // Particle counts are a per-platform performance choice in the spec: the phone keeps its 900-mote budget
+        // for tier M (the call-screen hero); S (pill) and L use the spec counts. Ring luminance is normalised by
+        // density, so the look holds. The golden parity test checks the spec counts.
+        self.dust = CompanionCosmicV3Orbit.dust(
+            for: layout, seed: seed, particles: layout.tier == .m ? CompanionCosmicV2Orbit.phoneMoteCount : nil
+        )
         self.poses = CompanionCosmicV3Orbit.allocatePoses(count: dust.count)
     }
 
