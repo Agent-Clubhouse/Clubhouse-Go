@@ -4,7 +4,8 @@ import Foundation
 
 // System call UI for OUTGOING voice calls (#1040): lock screen, Dynamic Island, car and Control Center show the call
 // with Mute, Hold and End, kept in sync with the in-app call. No incoming calls, PushKit or VoIP push.
-// No capability, entitlement or background mode is needed for outgoing CallKit; UIBackgroundModes stays `audio`.
+// No entitlement, capability or PushKit. UIBackgroundModes is `audio` plus `voip`: without `voip` the system refuses the
+// start transaction with CXErrorCodeRequestTransactionError.unentitled (#1073). `audio` stays for the call's media.
 //
 // Privacy: the system UI shows only a generic name and a generic handle. No computer, agent, person or device
 // detail ever reaches CallKit, and calls never appear in Recents.
