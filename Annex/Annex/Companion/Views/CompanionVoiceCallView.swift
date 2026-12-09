@@ -306,7 +306,7 @@ struct CompanionVoiceCallView: View {
                     Label("Transcript", systemImage: "text.bubble").frame(minWidth: 44, minHeight: 44)
                 }
                 .accessibilityIdentifier("voice-full-transcript")
-                .accessibilityHint("Shows everything said in this call so far. The call continues.")
+                .accessibilityHint("Shows the call's recent conversation. The call continues.")
             }
         }
         .sheet(isPresented: $showsFullTranscript) {
@@ -531,7 +531,8 @@ struct CompanionVoiceCallTranscriptArea: View {
     let lines: [CompanionVoiceLine]
     let approvalReplyID: Int?
     var openChat: (CompanionTarget) -> Void
-    @State private var position = ScrollPosition(idType: Int.self)
+    /// Scroll targets are the approval cards' String IDs (lines are tagged "line-<n>"), so `scrollTo(id:)` matches.
+    @State private var position = ScrollPosition(idType: String.self)
     @State private var following = true
     @State private var personScrolling = false
 
@@ -548,6 +549,8 @@ struct CompanionVoiceCallTranscriptArea: View {
                 transcript
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
+            // The cards are direct children here, so `scrollTo(id:)` can find and reveal a late approval.
+            .scrollTargetLayout()
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -586,7 +589,7 @@ struct CompanionVoiceCallTranscriptArea: View {
                 CompanionVoiceTranscriptLine(line: line, name: name)
                     // The pinned preview is the single accessible copy while approval is pending.
                     .accessibilityHidden(line.id == approvalReplyID)
-                    .id(line.id)
+                    .id("line-\(line.id)")
             }
         }
         .accessibilityIdentifier("voice-transcript")
@@ -605,7 +608,7 @@ struct CompanionVoiceTranscriptLine: View {
     }
 }
 
-/// Everything said in this call so far, from the phone's in-memory call transcript. The call carries on underneath;
+/// The call's recent conversation (the phone's in-memory call transcript keeps the latest 200 lines). The call carries on underneath;
 /// nothing is stored, and the sheet closes when the call ends (its transcript is cleared then).
 struct CompanionVoiceLiveTranscriptSheet: View {
     @Bindable var voice: CompanionVoiceController
@@ -687,6 +690,7 @@ struct CompanionVoiceApprovalCard: View {
         .background(Color.orange.opacity(0.14), in: .rect(cornerRadius: 14))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("voice-approval-card")
+        .companionLayoutProbe("voice-approval-card")
         .task(id: target) {
             // The card needs that agent's current request, not the transcript tail the phone happens to hold.
             if let target { await store.loadOnOpen(target) }

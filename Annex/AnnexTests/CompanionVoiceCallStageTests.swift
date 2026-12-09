@@ -178,6 +178,49 @@ import SwiftUI
         }
     }
 
+    private static func scrollViews(in view: UIView) -> [UIScrollView] {
+        let own: [UIScrollView] = (view as? UIScrollView).map { [$0] } ?? []
+        return own + view.subviews.flatMap { scrollViews(in: $0) }
+    }
+
+    /// A late approval after a long history, with the person's place held mid-transcript, scrolls into view so its
+    /// actions can be reached (#1065 with #1043). `scrollTo(id:)` needs the cards as scroll targets of a String ID.
+    func testALateApprovalScrollsIntoViewAfterALongHistory() async throws {
+        let voice = await makeVoice()
+        for turn in 0..<30 {
+            voice.handle(.transcript(speaker: turn % 2 == 0 ? .voice : .person,
+                                     text: "Turn \(turn): " + String(repeating: "a long line that wraps across the phone ", count: 3),
+                                     itemID: "t\(turn)", isFinal: true, sessionID: voice.sessionID), hostID: "fixture")
+        }
+        let store = CompanionStore(service: CompanionPreviewService())
+        let recorder = Recorder()
+        let (window, _, close) = try CompanionMediaRouteHarness.host(
+            Fixture(voice: voice, store: store, recorder: recorder, renderState: nil, landscape: false, textSize: .large),
+            size: CGSize(width: 402, height: 874))
+        defer { close(); voice.shutdown(); store.shutdown() }
+        let ready = await CompanionMediaRouteHarness.waitUntil { recorder.last("voice-transcript-area") != nil }
+        XCTAssertTrue(ready)
+        try? await Task.sleep(for: .milliseconds(300))
+        window.layoutIfNeeded()
+        let scroll = try XCTUnwrap(Self.scrollViews(in: window).max { $0.contentSize.height < $1.contentSize.height })
+        XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height * 3, "a long history")
+        // The person's place, mid-transcript: the top of the content (where a new card goes) is far above the viewport.
+        scroll.setContentOffset(CGPoint(x: 0, y: (scroll.contentSize.height - scroll.bounds.height) / 2), animated: false)
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertGreaterThan(scroll.contentOffset.y, 200)
+
+        voice.handle(.attention(agentID: "agent-late", sessionID: voice.sessionID), hostID: "fixture")
+        let revealed = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            // The stage compacts for the approval, so the transcript area is re-read after it changes.
+            guard let card = recorder.last("voice-approval-card"), let area = recorder.last("voice-transcript-area") else { return false }
+            return card.minY >= area.minY - 1 && card.minY < area.maxY - 44
+        }
+        let card = recorder.last("voice-approval-card"), area = recorder.last("voice-transcript-area") ?? .null
+        CompanionMediaRouteHarness.attach("area=\(area) card=\(String(describing: card)) offset=\(scroll.contentOffset.y) content=\(scroll.contentSize.height)",
+                                          name: "Late approval reveal", to: self)
+        XCTAssertTrue(revealed, "The late approval card scrolls into the transcript's viewport (card \(String(describing: card)), area \(area))")
+    }
+
     /// The stage's size is a pure function of the screen, never of the transcript.
     func testStageSizeComesOnlyFromTheScreen() {
         let portrait = CompanionVoiceCallStage.size(in: CGSize(width: 402, height: 800), landscape: false, accessibilityText: false, approvalPending: false)
