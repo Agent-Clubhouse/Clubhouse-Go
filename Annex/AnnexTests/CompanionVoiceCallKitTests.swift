@@ -9,7 +9,7 @@ import XCTest
 @MainActor final class CompanionVoiceCallKitTests: XCTestCase {
     /// Stands in for both CXProvider and CXCallController. Requested transactions are recorded and, like the system,
     /// performed on the adapter; the system's own actions (lock screen, car, another call) use `systemPerforms`.
-    @MainActor private final class FakeSystem: CompanionCallKitProviding, CompanionCallKitRequesting {
+    @MainActor private final class FakeSystem: CompanionCallKitProviding, CompanionCallKitRequesting, CompanionSystemCallListing {
         nonisolated deinit {}
         weak var callKit: CompanionCallKitVoiceCall?
         /// Action kinds whose transaction the system refuses: "start", "end", "mute", "held".
@@ -28,8 +28,24 @@ import XCTest
         /// The error a refused transaction throws (default: CXErrorCodeRequestTransactionError.unentitled).
         var refusal: Error = NSError(domain: CXErrorDomainRequestTransaction, code: 1)
         func lists(_ id: UUID) -> Bool { listed.contains { $0.id == id && $0.outgoing && $0.ends == 0 } }
+        // CXCallObserver stand-in.
+        var onChange: (@MainActor () -> Void)?
+        func listsOutgoingCall(_ id: UUID) -> Bool { lists(id) }
+        /// Holds back the call list's change for a started call until `deliverListing()` (a late observer callback).
+        var delaysListing = false
+        /// Never lists a started call (the #1073 device symptom).
+        var neverLists = false
+        private var heldListing: UUID?
+        /// Whether the call list was already subscribed when the start transaction was requested.
+        private(set) var subscribedAtStartRequest: Bool?
+        func deliverListing() {
+            guard let id = heldListing else { return }
+            heldListing = nil
+            listed.append((id, true, 0))
+            onChange?()
+        }
         private func endListed(_ id: UUID) {
-            if let index = listed.firstIndex(where: { $0.id == id }) { listed[index].ends += 1 }
+            if let index = listed.firstIndex(where: { $0.id == id }) { listed[index].ends += 1; onChange?() }
         }
 
         func setDelegate(_ delegate: any CXProviderDelegate) {}
@@ -42,6 +58,7 @@ import XCTest
         func request(_ transaction: CXTransaction) async throws {
             let actions = transaction.actions.compactMap { $0 as? CXCallAction }
             requested.append(contentsOf: actions)
+            if actions.contains(where: { $0 is CXStartCallAction }) { subscribedAtStartRequest = onChange != nil }
             if actions.contains(where: { refused.contains(Self.kind($0)) }) {
                 throw refusal
             }
@@ -55,7 +72,9 @@ import XCTest
             performed.append((Self.kind(action), fulfilled))
             guard fulfilled else { return false }
             // What the system does with the audio session after each fulfilled action.
-            if let start = action as? CXStartCallAction { listed.append((start.callUUID, true, 0)) }
+            if let start = action as? CXStartCallAction, !neverLists {
+                if delaysListing { heldListing = start.callUUID } else { listed.append((start.callUUID, true, 0)); onChange?() }
+            }
             if let end = action as? CXEndCallAction { endListed(end.callUUID) }
             switch action {
             case is CXStartCallAction where activatesAudioOnStart: callKit.audioSessionActivated()
@@ -124,11 +143,11 @@ import XCTest
     private let callID = UUID(uuidString: "00000000-0000-0000-0000-000000001040")!
 
     private func makeHarness(audio: (any CompanionVoiceAudio)? = nil, system: FakeSystem? = nil,
-                             startTimeout: Duration = .seconds(5)) -> Harness {
+                             startTimeout: Duration = .seconds(5), registrationTimeout: Duration? = nil) -> Harness {
         let audio = audio ?? CompanionMockVoiceAudio(), system = system ?? FakeSystem()
         let id = callID
         let callKit = CompanionCallKitVoiceCall(provider: system, requester: system, makeUUID: { id }, startTimeout: startTimeout,
-                                                isRegistered: { [weak system] in system?.lists($0) ?? false })
+                                                callList: system, registrationTimeout: registrationTimeout)
         system.callKit = callKit
         let broker = CompanionMockVoiceBroker(), peer = CompanionMockVoicePeer()
         let controller = CompanionVoiceController(
@@ -792,18 +811,64 @@ import XCTest
         XCTAssertNil(h.callKit.receipt?.summary.fallback, "a connected call's receipt keeps its success")
     }
 
-    func testAStartTheSystemDoesNotListIsRecordedAsNotRegistered() async {
+    /// The call list is subscribed before the start is requested, so a change delivered mid-start is never lost.
+    func testTheCallListIsSubscribedBeforeTheStartRequest() async {
+        let h = makeHarness()
+        await startLive(h)
+        defer { h.controller.shutdown() }
+        XCTAssertEqual(h.system.subscribedAtStartRequest, true)
+    }
+
+    /// The system's list changes AFTER the call connects (late observer delivery): the receipt waits, then records
+    /// the registration from the callback instead of calling it missing.
+    func testALateCallListChangeStillRecordsTheRegistration() async {
         let system = FakeSystem()
-        let id = callID
-        let callKit = CompanionCallKitVoiceCall(provider: system, requester: system, makeUUID: { id }, isRegistered: { _ in false })
-        system.callKit = callKit
-        let controller = CompanionVoiceController(
-            broker: CompanionMockVoiceBroker(), makePeer: { CompanionMockVoicePeer() }, audio: CompanionMockVoiceAudio(),
-            pathMonitor: CompanionMockVoicePath(),
-            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion), systemCall: callKit)
-        await controller.start(hostID: "h", hostName: "Mac", targetName: "Dispatcher")
-        defer { controller.shutdown() }
-        XCTAssertEqual(callKit.receipt?.summary.fallback, .notRegistered)
+        system.delaysListing = true
+        let h = makeHarness(system: system, registrationTimeout: .seconds(2))
+        await startLive(h)
+        defer { h.controller.shutdown() }
+        XCTAssertTrue(h.callKit.awaitsRegistration)
+        XCTAssertEqual(h.callKit.receipt?.summary.isFinished, false)
+        XCTAssertFalse(h.callKit.receipt?.summary.stages.contains(.registered) ?? true)
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(h.callKit.receipt?.summary.isFinished, false, "still waiting inside the bound")
+        system.deliverListing()
+        XCTAssertFalse(h.callKit.awaitsRegistration)
+        let receipt = try! XCTUnwrap(h.callKit.receipt?.summary)
+        XCTAssertNil(receipt.fallback, "\(receipt.fields)")
+        XCTAssertEqual(receipt.stages.suffix(2), [.connected, .registered])
+        XCTAssertTrue(receipt.isFinished)
+        XCTAssertEqual(CompanionSystemCallReceiptLog.last, receipt, "mirrored into the local receipt log")
+    }
+
+    /// No change within the bound: not registered. A change after the deadline can't flip the finished receipt.
+    func testAStartTheSystemNeverListsIsRecordedAsNotRegisteredAfterTheBound() async {
+        let system = FakeSystem()
+        system.delaysListing = true
+        let h = makeHarness(system: system, registrationTimeout: .milliseconds(150))
+        await startLive(h)
+        defer { h.controller.shutdown() }
+        XCTAssertNil(h.callKit.receipt?.summary.fallback, "not decided before the bound")
+        let decided = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(2)) { h.callKit.receipt?.summary.isFinished == true }
+        XCTAssertTrue(decided)
+        XCTAssertEqual(h.callKit.receipt?.summary.fallback, .notRegistered)
+        system.deliverListing()
+        XCTAssertEqual(h.callKit.receipt?.summary.fallback, .notRegistered, "a late change after the bound is ignored")
+        XCTAssertTrue(h.callKit.receipt?.summary.readout.contains("connected, not in the system call list") ?? false)
+    }
+
+    /// Ending while the receipt waits resolves it from the list as it stands, once, with no stray deadline after.
+    func testEndingWhileWaitingForTheListSettlesTheReceiptOnce() async {
+        let system = FakeSystem()
+        system.neverLists = true
+        let h = makeHarness(system: system, registrationTimeout: .seconds(2))
+        await startLive(h)
+        XCTAssertTrue(h.callKit.awaitsRegistration)
+        h.controller.end()
+        await settle()
+        XCTAssertFalse(h.callKit.awaitsRegistration)
+        XCTAssertEqual(h.callKit.receipt?.summary.fallback, .notRegistered)
+        h.controller.shutdown()
     }
 
     func testFallbackReceiptsNameTheReason() async {
@@ -853,9 +918,14 @@ import XCTest
             throw XCTSkip("Simulator CallKit fell back: \(receipt.fields.joined(separator: " "))")
         }
         let id = try XCTUnwrap(callKit.callID)
-        XCTAssertTrue(CompanionCallKitVoiceCall.systemListsOutgoingCall(id))
+        let list = CompanionLiveSystemCallList()
+        let listed = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) { list.listsOutgoingCall(id) }
+        XCTAssertTrue(listed, "the system lists the outgoing call")
+        let registered = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(3)) { callKit.receipt?.summary.isFinished == true }
+        XCTAssertTrue(registered)
+        XCTAssertEqual(callKit.receipt?.summary.stages.last, .registered, "\(callKit.receipt?.summary.fields ?? [])")
         controller.end()
-        let ended = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { !CompanionCallKitVoiceCall.systemListsOutgoingCall(id) }
+        let ended = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { !list.listsOutgoingCall(id) }
         XCTAssertTrue(ended, "the system call ends")
         controller.shutdown()
     }

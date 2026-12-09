@@ -1,28 +1,13 @@
 import Foundation
-#if canImport(ClubhouseTransport)
-import ClubhouseTransport
-#endif
 
-/// A nonsecret receipt for one voice call's start through the system call UI (#1073, #1040), written to the
-/// existing local diagnostics log (`AnnexTelemetry`) under its storage and consent rules. It records only fixed
-/// stage and fallback labels, the attempt ordinal, elapsed times and a rejecting error's mapped domain label and
-/// numeric code. Never call UUIDs, handles, host, agent, person, session, network or SDP data, and never an
-/// error's domain string, localized text or userInfo.
+/// A nonsecret receipt for one voice call's start through the system call UI (#1073, #1040). It lives only in
+/// this process's memory (`CompanionSystemCallReceiptLog`, the last few attempts, read-only on the Diagnostics
+/// screen) and is never written to `AnnexTelemetry`, the reviewed diagnostic export, the tracing collector or
+/// developer feedback. It records only fixed stage and fallback labels, the attempt ordinal, elapsed times and a
+/// rejecting error's mapped domain label and numeric code. Never call UUIDs, handles, host, agent, person,
+/// session, network or SDP data, and never an error's domain string, localized text or userInfo.
 nonisolated enum CompanionSystemCallStage: String, CaseIterable, Sendable {
     case requested, accepted, startAction, audioPrepared, fulfilled, didActivate, connected, registered
-
-    var event: AnnexDiagnosticEvent {
-        switch self {
-        case .requested: .callKitRequested
-        case .accepted: .callKitAccepted
-        case .startAction: .callKitStartAction
-        case .audioPrepared: .callKitAudioPrepared
-        case .fulfilled: .callKitFulfilled
-        case .didActivate: .callKitDidActivate
-        case .connected: .callKitConnected
-        case .registered: .callKitRegistered
-        }
-    }
 }
 
 /// Why a start fell back to the in-app-only path, or why the system call ended before it connected.
@@ -41,18 +26,6 @@ nonisolated enum CompanionSystemCallFallback: String, CaseIterable, Sendable {
     case reset
     /// The start reported success, but the system's call list shows no outgoing call.
     case notRegistered
-
-    var event: AnnexDiagnosticEvent {
-        switch self {
-        case .requestRejected: .callKitFallbackRequestRejected
-        case .timeout: .callKitFallbackTimeout
-        case .prepareGuardRejected: .callKitFallbackPrepareGuardRejected
-        case .prepareCategoryFailed: .callKitFallbackPrepareCategoryFailed
-        case .cancelled: .callKitFallbackCancelled
-        case .reset: .callKitFallbackReset
-        case .notRegistered: .callKitFallbackNotRegistered
-        }
-    }
 }
 
 /// A rejecting error, reduced to an allowlisted domain label and its numeric code. Any other domain is `unknown`.
@@ -68,13 +41,13 @@ nonisolated struct CompanionSystemCallError: Equatable, Sendable {
         case osStatus
         case unknown
 
-        var event: AnnexDiagnosticEvent {
+        var readout: String {
             switch self {
-            case .requestTransaction: .callKitErrorRequestTransaction
-            case .callKit: .callKitErrorCallKit
-            case .audioSession: .callKitErrorAudioSession
-            case .osStatus: .callKitErrorOSStatus
-            case .unknown: .callKitErrorUnknown
+            case .requestTransaction: "CallKit request"
+            case .callKit: "CallKit"
+            case .audioSession: "audio session"
+            case .osStatus: "OSStatus"
+            case .unknown: "unknown"
             }
         }
     }
@@ -91,13 +64,6 @@ nonisolated struct CompanionSystemCallError: Equatable, Sendable {
     /// `CXErrorCodeRequestTransactionError` values (CXError.h).
     enum TransactionCode: Int {
         case unentitled = 1, unknownCallProvider = 2, invalidAction = 6
-        var event: AnnexDiagnosticEvent {
-            switch self {
-            case .unentitled: .callKitUnentitled
-            case .unknownCallProvider: .callKitUnknownCallProvider
-            case .invalidAction: .callKitInvalidAction
-            }
-        }
     }
 
     let label: Label
@@ -114,13 +80,11 @@ nonisolated struct CompanionSystemCallError: Equatable, Sendable {
     var transactionCode: TransactionCode? { label == .requestTransaction ? TransactionCode(rawValue: code) : nil }
 }
 
-/// The receipt for one start attempt. Stages and the outcome go to one diagnostics span that ends when the call
-/// connects, falls back or ends, so it stays in the local log after the call for export.
+/// The receipt for one start attempt. Every change is mirrored into the local in-memory log, so it stays readable
+/// after the call (until the app quits).
 @MainActor struct CompanionSystemCallReceipt {
     /// Start attempts in this process: 1 for the first call after launch.
     private static var attempts = 0
-    /// The most recent receipt's fixed summary, kept after the call (in memory only) for hosted tests and debugging.
-    private(set) static var last: Summary?
 
     struct Summary: Equatable, Sendable {
         var attempt: Int
@@ -128,6 +92,7 @@ nonisolated struct CompanionSystemCallError: Equatable, Sendable {
         var fallback: CompanionSystemCallFallback?
         var error: CompanionSystemCallError?
         var elapsedMs: Double = 0
+        var isFinished = false
 
         /// Every string this summary can produce: only enum labels and numbers.
         var fields: [String] {
@@ -136,25 +101,46 @@ nonisolated struct CompanionSystemCallError: Equatable, Sendable {
             if let error { fields.append("error=\(error.label.rawValue)"); fields.append("code=\(error.code)") }
             return fields
         }
+
+        /// One fixed line a person can read out or screenshot, e.g. "Start 2: refused · CallKit request · code 1
+        /// (unentitled) · 84 ms". Built only from fixed words, enum labels and numbers.
+        var readout: String {
+            var parts: [String]
+            switch fallback {
+            case nil:
+                if isFinished { parts = ["system call · registered"] }
+                else { parts = ["in progress", "reached \(stages.last?.rawValue ?? "nothing")"] }
+            case .requestRejected?: parts = ["refused"]
+            case .timeout?: parts = ["timed out", "reached \(stages.last?.rawValue ?? "nothing")"]
+            case .prepareGuardRejected?: parts = ["refused in start action"]
+            case .prepareCategoryFailed?: parts = ["audio setup failed"]
+            case .cancelled?: parts = ["ended before connecting", "reached \(stages.last?.rawValue ?? "nothing")"]
+            case .reset?: parts = ["system reset"]
+            case .notRegistered?: parts = ["connected, not in the system call list"]
+            }
+            if let error {
+                parts.append(error.label.readout)
+                parts.append("code \(error.code)" + (error.transactionCode.map { " (\($0))" } ?? ""))
+            }
+            if isFinished { parts.append("\(Int(elapsedMs.rounded())) ms") }
+            return "Start \(attempt): " + parts.joined(separator: " · ")
+        }
     }
 
-    private let span: AnnexDiagnosticSpan
+    private let started = ContinuousClock.now
     private(set) var summary: Summary
-    private(set) var isFinished = false
+    var isFinished: Bool { summary.isFinished }
 
-    init(telemetry: AnnexTelemetry = .shared) {
+    init() {
         Self.attempts += 1
-        span = telemetry.begin(.voiceSystemCallStart, parent: nil)
-        span.number(.attempt, Double(Self.attempts))
         summary = Summary(attempt: Self.attempts)
-        Self.last = summary
+        CompanionSystemCallReceiptLog.record(summary)
     }
 
     mutating func reached(_ stage: CompanionSystemCallStage) {
         guard !isFinished, !summary.stages.contains(stage) else { return }
         summary.stages.append(stage)
-        span.event(stage.event)
-        Self.last = summary
+        CompanionSystemCallReceiptLog.record(summary)
     }
 
     /// The call connected through the system call UI: the receipt is complete.
@@ -163,30 +149,39 @@ nonisolated struct CompanionSystemCallError: Equatable, Sendable {
         finish()
     }
 
-    mutating func fellBack(_ reason: CompanionSystemCallFallback, error: Error? = nil) {
-        fellBack(reason, error: error.map(CompanionSystemCallError.init))
+    mutating func fellBack(_ reason: CompanionSystemCallFallback, error: Error) {
+        fellBack(reason, mapped: CompanionSystemCallError(error))
     }
 
-    mutating func fellBack(_ reason: CompanionSystemCallFallback, error: CompanionSystemCallError?) {
+    mutating func fellBack(_ reason: CompanionSystemCallFallback, mapped error: CompanionSystemCallError? = nil) {
         guard !isFinished else { return }
         summary.fallback = reason
-        span.event(reason.event)
-        if let error {
-            summary.error = error
-            span.event(error.label.event)
-            if let named = error.transactionCode { span.event(named.event) }
-            span.number(.errorCode, Double(abs(error.code)))
-            if error.code < 0 { span.number(.errorCodeNegative, 1) }
-        }
-        span.fail(reason == .timeout ? .timeout : reason == .cancelled ? .cancelled : .rejected)
+        summary.error = error
         finish()
     }
 
     private mutating func finish() {
-        isFinished = true
-        summary.elapsedMs = span.elapsedMs
-        span.number(.durationMs, summary.elapsedMs)
-        span.end()
-        Self.last = summary
+        summary.isFinished = true
+        let elapsed = ContinuousClock.now - started
+        summary.elapsedMs = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+        CompanionSystemCallReceiptLog.record(summary)
+    }
+}
+
+/// The local, process-only list of recent start receipts, newest last. Nothing reads it but the Diagnostics screen
+/// and tests: no exporter, collector, feedback or crash path.
+@MainActor enum CompanionSystemCallReceiptLog {
+    static let capacity = 8
+    private(set) static var entries: [CompanionSystemCallReceipt.Summary] = []
+
+    static var last: CompanionSystemCallReceipt.Summary? { entries.last }
+
+    static func record(_ summary: CompanionSystemCallReceipt.Summary) {
+        if let index = entries.lastIndex(where: { $0.attempt == summary.attempt }) {
+            entries[index] = summary
+        } else {
+            entries.append(summary)
+            if entries.count > capacity { entries.removeFirst(entries.count - capacity) }
+        }
     }
 }
