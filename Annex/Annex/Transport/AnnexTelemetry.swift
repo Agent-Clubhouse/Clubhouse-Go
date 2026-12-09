@@ -16,6 +16,9 @@ nonisolated public enum AnnexDiagnosticOperation: String, Codable, CaseIterable,
     case composerEditTurnDelay, typingConversationBody, scrollGeometry, readingPreference, readingFrameReduce, chatDisplayLinkCallbackGap, chatViewport
     /// The chat header overflowed its bar (#554): widths and insets as numbers, what overflowed as events.
     case headerOverflow
+    /// One voice call's start through the system call UI (#1073): stages and the fallback reason as fixed events,
+    /// the attempt ordinal, elapsed time and a numeric error code. No IDs, handles, names, error text or content.
+    case voiceSystemCallStart
 }
 /// Only these fixed kinds can produce UI/model performance summaries.
 nonisolated public enum AnnexPerformanceOperation: String, CaseIterable, Sendable {
@@ -29,6 +32,16 @@ nonisolated public enum AnnexDiagnosticEvent: String, Codable, Sendable {
     case authenticated, rejected, queued, delivered, cancelled, background, overflow, connected, unsupported
     case headerSumExceedsBar, headerLeadingOutsideBar, headerPrincipalOutsideBar, headerTrailingOutsideBar
     case headerWhileWorking, headerKeyboardVisible, headerAfterResize
+    // Voice system call start (#1073): stages reached.
+    case callKitRequested, callKitAccepted, callKitStartAction, callKitAudioPrepared, callKitFulfilled
+    case callKitDidActivate, callKitConnected, callKitRegistered
+    // Why the call fell back to the in-app-only path (or ended before it connected).
+    case callKitFallbackRequestRejected, callKitFallbackTimeout, callKitFallbackPrepareGuardRejected
+    case callKitFallbackPrepareCategoryFailed, callKitFallbackCancelled, callKitFallbackReset, callKitFallbackNotRegistered
+    // The rejecting error's domain, mapped to a fixed label (never the domain string itself).
+    case callKitErrorRequestTransaction, callKitErrorCallKit, callKitErrorAudioSession, callKitErrorOSStatus, callKitErrorUnknown
+    // CXErrorCodeRequestTransactionError values worth naming (CXError.h).
+    case callKitUnentitled, callKitUnknownCallProvider, callKitInvalidAction
     #if DEBUG
     case scenePhaseObserved, transitionQueued, transitionWaiting, transitionStarted, transitionCompleted
     case disconnectStarted, disconnectCompleted, socketCancelStarted, socketCancelCompleted, socketTaskCompleted
@@ -47,6 +60,9 @@ nonisolated public enum AnnexDiagnosticNumber: String, Codable, Sendable {
     case snapshotBytes, webSocketMessageLimitBytes, transportFrameLimitBytes
     case headerBarWidth, headerLeadingOrigin, headerTrailingInset, headerLeadingReservation, headerPrincipalWidth
     case headerTrailingReservation, headerOverflow, headerSampleAgeMs, headerStateBarWidth
+    /// A rejecting error's numeric code (#1073); its domain is an event label, never a string. Numbers are stored
+    /// non-negative, so a negative code (an OSStatus, say) is its magnitude with `errorCodeNegative` = 1.
+    case errorCode, errorCodeNegative
     #if DEBUG
     case webSocketCloseCode, webSocketTaskState
     #endif
