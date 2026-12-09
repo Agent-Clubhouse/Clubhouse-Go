@@ -183,10 +183,7 @@ import os
             let sheet = try XCTUnwrap(controller.presentedViewController)
             let input = try XCTUnwrap(findInput(in: sheet.view))
             print("WAKE_COMPONENT speed=\(speed) event=appeared elapsed=\(started.duration(to: .now)) inWindow=\(input.window === window) firstResponder=\(input.isFirstResponder) presenting=\(sheet.isBeingPresented) transitionDuration=\(sheet.transitionCoordinator?.transitionDuration ?? 0)")
-            await fulfillment(of: [
-                expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input),
-                expectation(for: NSPredicate { _, _ in !sheet.isBeingPresented }, evaluatedWith: sheet)
-            ], timeout: 15)
+            await waitForConditions(timeout: 15, [{ input.isFirstResponder }, { !sheet.isBeingPresented }])
             let elapsed = started.duration(to: .now)
             print("WAKE_COMPONENT speed=\(speed) event=presented elapsed=\(elapsed) inWindow=\(input.window === window) firstResponder=\(input.isFirstResponder)")
             XCTAssertTrue(input.window === window)
@@ -195,9 +192,7 @@ import os
                 XCTAssertGreaterThan(elapsed, .seconds(2), "The slow scenario must actually slow presentation")
             }
             presentation.showing = false
-            await fulfillment(of: [
-                expectation(for: NSPredicate { _, _ in controller.presentedViewController == nil }, evaluatedWith: controller)
-            ], timeout: 15)
+            await waitForCondition(timeout: 15) { controller.presentedViewController == nil }
         }
     }
 }

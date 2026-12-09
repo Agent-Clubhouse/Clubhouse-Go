@@ -98,6 +98,26 @@ class ExecutionVerificationTests(unittest.TestCase):
         self.assertEqual(self.check("-only-testing:ClubhouseGoUITests/BraceUITests", both),
                          ["ClubhouseGoUITests/BraceUITests/testOpen was skipped without a documented skip guard"])
 
+    def test_a_class_owns_its_body_and_extensions_but_not_its_files_fixture_classes(self):
+        write(self.root, "Annex/AnnexTests/ComposerTests.swift", """
+            final class ComposerTests: XCTestCase {
+                func testSend() {}
+            }
+            extension ComposerTests {
+                func testReturn() {}
+            }
+            final class ComposerSpy: CompanionService {
+                func record() {}
+            }
+            final class SiblingTests: XCTestCase {
+                func testSibling() {}
+            }
+            """)
+        self.assertEqual(verify.declared(self.root, "ClubhouseGoTests", "ComposerTests"),
+                         {"testSend": False, "testReturn": False})
+        self.assertEqual(verify.declared(self.root, "ClubhouseGoTests", "ComposerSpy"), {})
+        self.assertEqual(verify.declared(self.root, "ClubhouseGoTests", "SiblingTests"), {"testSibling": False})
+
 
 class SelectionWorkflowTests(unittest.TestCase):
     def setUp(self):

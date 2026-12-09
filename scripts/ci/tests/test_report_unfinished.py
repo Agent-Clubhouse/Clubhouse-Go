@@ -55,6 +55,51 @@ class UnfinishedStepTests(unittest.TestCase):
         log = LOG + "Test Case '-[ClubhouseGoUITests.TerminalUITests testTwo]' failed (3.0 seconds).\n"
         self.assertIsNone(unfinished.progress(log)[2])
 
+    def test_fixture_classes_in_a_test_file_plan_no_test_methods(self):
+        source = self.root / "Annex/AnnexTests/ComposerTests.swift"
+        source.parent.mkdir(parents=True)
+        source.write_text(textwrap.dedent("""
+            @MainActor final class ComposerTests: XCTestCase {
+                func testSend() {}
+            }
+            extension ComposerTests {
+                func testReturn() {}
+            }
+            @MainActor final class ComposerServiceSpy: CompanionService {
+                func send() {}
+            }
+            """))
+        (source.parent / "ReleaseOnlyTests.swift").write_text("#if !DEBUG\nfinal class ReleaseOnlyTests: XCTestCase { func testRelease() {} }\n#endif\n")
+        _, _, never = unfinished.report("-only-testing:ClubhouseGoTests", "", self.root)
+        self.assertEqual(never, ["ClubhouseGoTests/ComposerTests/testReturn", "ClubhouseGoTests/ComposerTests/testSend"])
+
+    def test_a_finished_case_whose_started_line_was_garbled_did_start(self):
+        log = ("Test Case '-[ClubhouseGoUITests.TerminalUITests testOne]' sta2026-12-09 app output\n"
+               "Test Case '-[ClubhouseGoUITests.TerminalUITests testOne]' passed (2.000 seconds).\n")
+        _, _, never = unfinished.report("-only-testing:ClubhouseGoUITests/TerminalUITests/testOne", log, self.root)
+        self.assertEqual(never, [])
+
+    def test_a_swift_testing_run_cut_short_names_its_test_in_flight(self):
+        log = LOG.replace("testTwo]' started.", "testTwo]' passed (1.0 seconds).") + textwrap.dedent("""
+            ◇ Test run started.
+            ◇ Suite PasteTests started.
+            ◇ Test pastes() started.
+            ✔ Test pastes() passed after 0.018 seconds.
+            ✔ Suite PasteTests passed after 0.020 seconds.
+            ◇ Suite PrivacyTests started.
+            ◇ Test case passing 1 argument hidden → .tab to bounded(hidden:) started.
+            ◇ Test snapshotIsBounded() started.
+            """)
+        lines, open_case, _ = unfinished.report("-only-testing:ClubhouseGoUITests/TerminalUITests/testOne", log, self.root)
+        self.assertEqual(open_case, "Swift Testing PrivacyTests/snapshotIsBounded()")
+        self.assertIn("::error::The test step ended while Swift Testing PrivacyTests/snapshotIsBounded() was running", lines)
+        self.assertIn("Swift Testing run cut short: started 2, finished 1", lines)
+
+    def test_a_finished_swift_testing_run_has_nothing_in_flight(self):
+        log = "◇ Test run started.\n◇ Suite S started.\n◇ Test t() started.\n✘ Test t() recorded an issue at S.swift:1:1\n" \
+              "✘ Test t() failed after 1.0 seconds with 1 issue.\n✘ Test run with 1 test in 1 suite failed after 1.0 seconds.\n"
+        self.assertEqual(unfinished.swift_progress(log), (True, True, 1, 1, None))
+
 
 if __name__ == "__main__":
     unittest.main()

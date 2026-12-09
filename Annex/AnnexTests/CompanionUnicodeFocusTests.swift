@@ -130,28 +130,28 @@ import SwiftUI
             store.shutdown()
         }
         await fulfillment(of: [appeared], timeout: 5)
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in
+        await waitForCondition(timeout: 5) {
             self.findInput(window).map { $0.text.utf8.elementsEqual(changed.utf8) } == true
-        }, evaluatedWith: window)], timeout: 5)
+        }
         let input = try XCTUnwrap(findInput(window))
         request.value += 1
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+        await waitForCondition(timeout: 5) { input.isFirstResponder }
         XCTAssertEqual(input.selectedRange, NSRange(location: changed.utf16.count, length: 0),
                        "A retired bookmark must not select inside the replacement draft: \(Array(changed.utf8))")
         if let userCaret {
             input.selectedRange = NSRange(location: userCaret, length: 0)
             input.delegate?.textViewDidChangeSelection?(input)
             request.dismissals += 1
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in !input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+            await waitForCondition(timeout: 5) { !input.isFirstResponder }
             request.value += 1
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+            await waitForCondition(timeout: 5) { input.isFirstResponder }
             XCTAssertEqual(input.selectedRange, NSRange(location: userCaret, length: 0))
         }
         input.insertText("q")
         let expected = userCaret == 0 ? "q" + changed : changed + "q"
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in
+        await waitForCondition(timeout: 5) {
             (store.drafts[target] ?? "").utf8.elementsEqual(expected.utf8)
-        }, evaluatedWith: store)], timeout: 5)
+        }
         XCTAssertEqual(Array(input.text.utf8), Array(expected.utf8))
         XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array(expected.utf8))
         await store.sendDraft(to: target)
@@ -184,39 +184,39 @@ import SwiftUI
             previousWindow?.makeKey()
             store.shutdown()
         }
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in
+        await waitForCondition(timeout: 5) {
             request.appearances == 1 && self.findInput(window) != nil
-        }, evaluatedWith: window)], timeout: 5)
+        }
         let original = try XCTUnwrap(findInput(window))
         request.mounted = false
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in
+        await waitForCondition(timeout: 5) {
             request.disappearances == 1 && original.window == nil
-        }, evaluatedWith: original)], timeout: 5)
+        }
         memory.selection = bookmark
         memory.selectionDraft = savedDraft
         request.mounted = true
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in
+        await waitForCondition(timeout: 5) {
             request.appearances == 2 && self.findInput(window) != nil
-        }, evaluatedWith: window)], timeout: 5)
+        }
         controller.view.layoutIfNeeded()
         let input = try XCTUnwrap(findInput(window))
         XCTAssertFalse(input === original, "Restoration must exercise a new native field")
         XCTAssertEqual(Array(input.text.utf8), Array(draft.utf8))
         XCTAssertEqual(input.selectedRange, expectedSelection, "Restore after native creation, before focus")
         request.value += 1
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+        await waitForCondition(timeout: 5) { input.isFirstResponder }
         XCTAssertEqual(input.selectedRange, expectedSelection)
         if let userCaret {
             input.selectedRange = NSRange(location: userCaret, length: 0)
             input.delegate?.textViewDidChangeSelection?(input)
             request.dismissals += 1
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in !input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+            await waitForCondition(timeout: 5) { !input.isFirstResponder }
             request.value += 1
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+            await waitForCondition(timeout: 5) { input.isFirstResponder }
             XCTAssertEqual(input.selectedRange, NSRange(location: userCaret, length: 0))
         }
         input.insertText("q")
-        await fulfillment(of: [expectation(for: NSPredicate { _, _ in store.drafts[target] != draft }, evaluatedWith: store)], timeout: 5)
+        await waitForCondition(timeout: 5) { store.drafts[target] != draft }
         XCTAssertEqual(Array(input.text.utf8), Array(expectedEdit.utf8))
         XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array(expectedEdit.utf8))
         await store.sendDraft(to: target)
@@ -255,42 +255,38 @@ import SwiftUI
             let input = try XCTUnwrap(findInput(window))
             XCTAssertEqual(Array(input.text.utf8), Array(draft.utf8))
             request.value += 1
-            let focused = expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input)
-            await fulfillment(of: [focused], timeout: 5)
+            await waitForCondition(timeout: 5) { input.isFirstResponder }
             XCTAssertEqual(input.selectedRange, NSRange(location: draft.utf16.count, length: 0))
             input.insertText("q")
-            let edited = expectation(for: NSPredicate { _, _ in store.drafts[target] == draft + "q" }, evaluatedWith: store)
-            await fulfillment(of: [edited], timeout: 5)
+            await waitForCondition(timeout: 5) { store.drafts[target] == draft + "q" }
             XCTAssertEqual(Array(input.text.utf8), Array((draft + "q").utf8))
             XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array((draft + "q").utf8))
             await store.sendDraft(to: target)
             XCTAssertEqual(service.requests.count, 1)
             XCTAssertEqual(Array(try XCTUnwrap(service.requests.first).text.utf8), Array((draft + "q").utf8))
-            let cleared = expectation(for: NSPredicate { _, _ in input.text.isEmpty }, evaluatedWith: input)
-            await fulfillment(of: [cleared], timeout: 5)
+            await waitForCondition(timeout: 5) { input.text.isEmpty }
             XCTAssertTrue(input.isFirstResponder, "Send retains the existing editing focus")
             input.insertText(draft)
-            let nextDraft = expectation(for: NSPredicate { _, _ in store.drafts[target] == draft }, evaluatedWith: store)
-            await fulfillment(of: [nextDraft], timeout: 5)
+            await waitForCondition(timeout: 5) { store.drafts[target] == draft }
             XCTAssertEqual(Array(input.text.utf8), Array(draft.utf8))
             XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array(draft.utf8))
             await store.sendDraft(to: target)
             XCTAssertEqual(service.requests.count, 2)
             XCTAssertEqual(Array(try XCTUnwrap(service.requests.last).text.utf8), Array(draft.utf8))
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in input.text.isEmpty }, evaluatedWith: input)], timeout: 5)
+            await waitForCondition(timeout: 5) { input.text.isEmpty }
             let selectionDraft = "a" + draft + "b"
             input.insertText(selectionDraft)
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in store.drafts[target] == selectionDraft }, evaluatedWith: store)], timeout: 5)
+            await waitForCondition(timeout: 5) { store.drafts[target] == selectionDraft }
             input.selectedRange = NSRange(location: 1, length: draft.utf16.count)
             input.delegate?.textViewDidChangeSelection?(input)
             request.dismissals += 1
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in !input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+            await waitForCondition(timeout: 5) { !input.isFirstResponder }
             request.value += 1
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in input.isFirstResponder }, evaluatedWith: input)], timeout: 5)
+            await waitForCondition(timeout: 5) { input.isFirstResponder }
             XCTAssertEqual(input.selectedRange, NSRange(location: 1, length: draft.utf16.count),
                 "A user-placed grapheme selection survives programmatic refocus")
             input.insertText("q")
-            await fulfillment(of: [expectation(for: NSPredicate { _, _ in store.drafts[target] == "aqb" }, evaluatedWith: store)], timeout: 5)
+            await waitForCondition(timeout: 5) { store.drafts[target] == "aqb" }
             XCTAssertEqual(Array(input.text.utf8), Array("aqb".utf8))
             XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array("aqb".utf8))
         }
