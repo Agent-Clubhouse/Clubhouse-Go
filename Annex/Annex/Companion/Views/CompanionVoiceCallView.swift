@@ -228,7 +228,8 @@ struct CompanionVoiceCallView: View {
                 default: call
                 }
             }
-            .navigationTitle(name)
+            // The live call shows the name in its own header, like a phone call; other phases keep the title.
+            .navigationTitle(voice.phase.holdsMicrophone ? "" : name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if voice.phase.holdsMicrophone {
@@ -270,9 +271,11 @@ struct CompanionVoiceCallView: View {
             let layout = landscape ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
                                    : AnyLayout(VStackLayout(alignment: .center, spacing: 0))
             layout {
+                // Native call layout (#1047): the name and status on top, then the Cosmic hero where a caller's
+                // photo would be (the Dispatcher's picture or initials live inside it).
                 VStack(spacing: 8) {
-                    CompanionVoiceCallStage(voice: voice, agent: dispatcher, name: name, size: stage)
                     identity
+                    CompanionVoiceCallStage(voice: voice, agent: dispatcher, name: name, size: stage)
                 }
                 .padding(.top, 4)
                 .frame(width: landscape ? stage.width : nil)
@@ -319,7 +322,7 @@ struct CompanionVoiceCallView: View {
     private var identity: some View {
         VStack(spacing: 0) {
             VStack(spacing: 2) {
-                Text(name).font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                Text(name).font(.title2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6)
                 Text([voice.hostName.isEmpty ? nil : "On \(voice.hostName)", status].compactMap { $0 }.joined(separator: " · "))
                     .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
                     .accessibilityIdentifier("voice-call-status")
@@ -327,6 +330,7 @@ struct CompanionVoiceCallView: View {
             .multilineTextAlignment(.center)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.updatesFrequently)
+            .companionLayoutProbe("voice-identity")
             #if DEBUG
             if CompanionVoiceMockScenario.isRequested, let session = voice.sessionID {
                 // Mock-only marker so UI tests can prove hide/return keeps the same session.
@@ -818,9 +822,12 @@ struct CompanionVoiceTranscriptSheet: View {
 /// Call-control styling in one place. Sizes, colours and icons are placeholders until design supplies them
 /// (the desktop uses about 64 px round controls); restyle here, not at call sites. No brand assets.
 enum CompanionVoiceControlStyle {
-    static let diameter: CGFloat = 64
+    static let diameter: CGFloat = 72
+    /// Large text scales the circles up to this; compact layouts (landscape, accessibility sizes) use `compactDiameter`.
+    static let maximumDiameter: CGFloat = 96
+    static let compactDiameter: CGFloat = 56
     static let iconSize: CGFloat = 24
-    static let spacing: CGFloat = 28
+    static let spacing: CGFloat = 32
     static let neutralFill = Color.secondary.opacity(0.18)
     static let neutralForeground = Color.primary
     /// A toggled-on control (Muted, Speaker): inverted so the state is visible without colour alone.
@@ -860,11 +867,12 @@ struct CompanionVoiceRoundControl: View {
     var body: some View {
         Button(action: action) {
             CompanionVoiceRoundFace(title: title, systemImage: systemImage, fill: fill, foreground: foreground,
-                                    diameter: compact ? 48 : diameter, iconSize: compact ? 24 : iconSize, compact: compact)
+                                    diameter: compact ? CompanionVoiceControlStyle.compactDiameter : min(diameter, CompanionVoiceControlStyle.maximumDiameter), iconSize: compact ? 24 : iconSize, compact: compact)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
         .accessibilityIdentifier(id)
+        .companionLayoutProbe(id)
     }
 }
 
@@ -948,7 +956,7 @@ struct CompanionVoiceRouteControl: View {
                 systemImage: faceIcon,
                 fill: active ? style.activeFill : style.neutralFill,
                 foreground: active ? style.activeForeground : style.neutralForeground,
-                diameter: compact ? 48 : diameter,
+                diameter: compact ? CompanionVoiceControlStyle.compactDiameter : min(diameter, CompanionVoiceControlStyle.maximumDiameter),
                 iconSize: compact ? 24 : iconSize,
                 compact: compact
             )
@@ -959,6 +967,7 @@ struct CompanionVoiceRouteControl: View {
         .accessibilityHint(speakerAccessibilityHint)
         .accessibilityAddTraits(isSpeaker ? [.isToggle, .isSelected] : .isToggle)
         .accessibilityIdentifier("voice-route")
+        .companionLayoutProbe("voice-route")
         #if DEBUG
         .onChange(of: route, initial: true) { _, _ in
             toggleProbe?(toggle)
@@ -1104,6 +1113,7 @@ struct CompanionVoiceHost: ViewModifier {
     var willStart: () -> Void = {}
     /// Runs once the call is connected (the live app asks for notification permission here, not before).
     var didGoLive: () -> Void = {}
+    @State private var coverShown = false
 
     private var name: String {
         target.flatMap { store.agent(for: $0)?.displayName } ?? voice.targetName
@@ -1120,7 +1130,7 @@ struct CompanionVoiceHost: ViewModifier {
                 let hostName = host?.name ?? ""
                 Task { await voice.start(hostID: requested.hostID, hostName: hostName, targetName: agentName) }
             } : nil)
-            .fullScreenCover(isPresented: Binding(get: { voice.isPresented && !minimized }, set: { if !$0 { minimized = true } })) {
+            .fullScreenCover(isPresented: Binding(get: { coverShown }, set: { if !$0 { minimized = true } })) {
                 CompanionVoiceCallView(voice: voice, store: store, target: target,
                                        openChat: { chat in minimized = true; store.selection = chat },
                                        minimize: { minimized = true },
@@ -1135,10 +1145,24 @@ struct CompanionVoiceHost: ViewModifier {
                 // Show how the call ended even if it was running behind the app.
                 if finished { minimized = false }
             }
-            .onChange(of: voice.isPresented) { _, presented in
+            .onChange(of: voice.isPresented, initial: true) { _, presented in
                 // The person's End returns straight to idle (#1070): nothing to return to, so no capsule is
                 // left minimized for the next call.
                 if !presented { minimized = false }
+                // A call starting or ending swaps the screen at once, like a phone call: no slide-in on connect
+                // and no slide-out after End (#1047).
+                syncCover(animated: false)
             }
+            .onChange(of: minimized) { _, _ in syncCover(animated: true) }
+    }
+
+    /// Hide and Return keep the system's cover animation; starting and ending a call don't.
+    private func syncCover(animated: Bool) {
+        let show = voice.isPresented && !minimized
+        guard show != coverShown else { return }
+        if animated { coverShown = show; return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { coverShown = show }
     }
 }

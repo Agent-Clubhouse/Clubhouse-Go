@@ -120,6 +120,60 @@ import SwiftUI
         try await assertPinned(landscape: true, textSize: .accessibility3)
     }
 
+    /// #1047 native layout: name and status over a big hero, a couple of transcript rows, then large Mute,
+    /// Speaker/route and End in the bottom safe area. Every layout keeps the controls on screen and at least 44 pt.
+    func testNativeLayoutKeepsLargeControlsReachableInEveryLayout() async throws {
+        let cases: [(name: String, size: CGSize, landscape: Bool, text: DynamicTypeSize)] = [
+            ("portrait", CGSize(width: 402, height: 874), false, .large),
+            ("landscape", CGSize(width: 874, height: 402), true, .large),
+            ("ax-xl", CGSize(width: 402, height: 874), false, .accessibility3),
+            ("ax-xl-landscape", CGSize(width: 874, height: 402), true, .accessibility3),
+            ("compact", CGSize(width: 375, height: 667), false, .large),
+            ("compact-ax-xl", CGSize(width: 375, height: 667), false, .accessibility3),
+        ]
+        for c in cases {
+            let voice = await makeVoice()
+            for turn in 0..<6 {
+                voice.handle(.transcript(speaker: turn % 2 == 0 ? .voice : .person, text: "Turn \(turn) with enough words to wrap a line or two.",
+                                         itemID: "t\(turn)", isFinal: true, sessionID: voice.sessionID), hostID: "fixture")
+            }
+            let store = CompanionStore(service: CompanionPreviewService())
+            let recorder = Recorder()
+            let (window, _, close) = try CompanionMediaRouteHarness.host(
+                Fixture(voice: voice, store: store, recorder: recorder, renderState: nil, landscape: c.landscape, textSize: c.text), size: c.size)
+            let ids = ["voice-stage", "voice-identity", "voice-transcript-area", "voice-mute", "voice-route", "voice-end"]
+            let ready = await CompanionMediaRouteHarness.waitUntil { ids.allSatisfy { recorder.last($0) != nil } }
+            try? await Task.sleep(for: .milliseconds(300))
+            window.layoutIfNeeded()
+            let bounds = CGRect(origin: .zero, size: c.size)
+            let frames = Dictionary(uniqueKeysWithValues: ids.map { ($0, recorder.last($0) ?? .null) })
+            CompanionMediaRouteHarness.attach("\(c.name): \(frames.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))",
+                                              name: "Native layout \(c.name)", to: self)
+            XCTAssertTrue(ready, c.name)
+            let stage = frames["voice-stage"]!, identity = frames["voice-identity"]!, area = frames["voice-transcript-area"]!
+            if !c.landscape {
+                XCTAssertLessThanOrEqual(identity.maxY, stage.minY + 0.5, "\(c.name): name and status sit above the hero")
+                XCTAssertGreaterThanOrEqual(stage.height, 120, "\(c.name): a big hero")
+                XCTAssertGreaterThanOrEqual(area.minY, stage.maxY - 0.5, "\(c.name): the transcript sits below the hero")
+            } else {
+                XCTAssertLessThanOrEqual(stage.maxX, area.minX + 0.5, "\(c.name): the transcript sits beside the hero")
+            }
+            XCTAssertGreaterThan(area.height, 40, "\(c.name): room for transcript rows")
+            for id in ["voice-mute", "voice-route", "voice-end"] {
+                let frame = frames[id]!
+                XCTAssertGreaterThanOrEqual(frame.width, 44, "\(c.name) \(id)")
+                XCTAssertGreaterThanOrEqual(frame.height, 44, "\(c.name) \(id)")
+                XCTAssertTrue(bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(c.name) \(id) \(frame) is on screen")
+                XCTAssertFalse(frame.intersects(stage), "\(c.name) \(id) clears the hero")
+                XCTAssertGreaterThanOrEqual(frame.minY, area.maxY - 0.5, "\(c.name) \(id) sits under the transcript")
+                if !c.landscape && !c.text.isAccessibilitySize {
+                    XCTAssertGreaterThanOrEqual(frame.width, CompanionVoiceControlStyle.diameter - 0.5, "\(c.name) \(id): large, familiar controls")
+                }
+            }
+            close(); voice.shutdown(); store.shutdown()
+        }
+    }
+
     /// The stage's size is a pure function of the screen, never of the transcript.
     func testStageSizeComesOnlyFromTheScreen() {
         let portrait = CompanionVoiceCallStage.size(in: CGSize(width: 402, height: 780), landscape: false, accessibilityText: false, approvalPending: false)
