@@ -45,8 +45,9 @@ import UniformTypeIdentifiers
     func testG1InlineTileRenderAdvancesFrames() async throws {
         let (window, _, close) = try CompanionMediaRouteHarness.host(CompanionImageThumbnail(data: gif).frame(width: 200, height: 200))
         teardown.append(close)
-        _ = await CompanionMediaRouteHarness.waitUntil { CompanionMediaRouteHarness.dominantFixtureColor(in: window) != nil }
-        assertAnimates(await CompanionMediaRouteHarness.observedColors(in: window), route: "G1 inline tile")
+        // Sample the frames the tile actually installs from its animation start, like G2 and G4; whole-window
+        // snapshots against the wall clock missed frames on slow hosted runners.
+        assertAnimates(try await CompanionMediaRouteHarness.displayedAnimationColors(in: window), route: "G1 inline tile")
     }
 
     // MARK: G2 preview sheet (image, localImage, file, link, folder/ZIP entry all decode here)
