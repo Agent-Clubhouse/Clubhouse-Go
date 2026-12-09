@@ -14,6 +14,8 @@ import WebKit
     private(set) var finishedURL: URL?
     private(set) var finishCount = 0
     private(set) var commitCount = 0
+    /// When the first native commit reached the coordinator, which arms its response watchdog there.
+    private(set) var committedAt: ContinuousClock.Instant?
     private(set) var actionCount = 0
     private(set) var sourceFrame: WKFrameInfo?
     private(set) var maximumReadinessGap = Duration.zero
@@ -90,6 +92,7 @@ import WebKit
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         commitCount += 1; admittedURL = coordinator.document.url; committedURL = webView.url
         progress(); note("native commit")
+        if committedAt == nil { committedAt = ContinuousClock.now }
         coordinator.webView(webView, didCommit: navigation)
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
