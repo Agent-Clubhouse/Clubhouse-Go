@@ -44,11 +44,15 @@ import SwiftUI
         }
     }
 
-    /// A typed edit reaches the store at once, but SwiftUI's field commits it through a render; a person's Send tap is
-    /// a later event, after that render. Sending in the same turn as `insertText` leaves the field holding the sent
-    /// text (#975: it stayed "🙂q" once 10 ms condition polling removed the old ~1 s predicate gap). 250 ms is several
-    /// frames even on a loaded hosted simulator, a quarter of the gap that always held.
-    private func renderTypedEdit() async throws {
+    /// Waits for a composer state, then lets it render before the test's next action. A person's next keystroke,
+    /// focus change or Send is a later event, after SwiftUI has committed the previous one through a render; acting in
+    /// the same turn is not something a person can do. Two such races surfaced once 10 ms condition polling replaced
+    /// the ~1 s predicate gap that had always hidden them (#975): a Send in the same turn as `insertText` left the
+    /// field holding the sent text, and a dismissal right after a focus request was dropped before SwiftUI's focus
+    /// state caught up. 250 ms is several frames even on a loaded hosted simulator, a quarter of the old gap.
+    private func waitForRenderedState(file: StaticString = #filePath, line: UInt = #line,
+                                      _ condition: @MainActor () -> Bool) async throws {
+        await waitForCondition(timeout: 5, file: file, line: line, condition)
         try await Task.sleep(for: .milliseconds(250))
     }
 
@@ -138,26 +142,26 @@ import SwiftUI
             store.shutdown()
         }
         await fulfillment(of: [appeared], timeout: 5)
-        await waitForCondition(timeout: 5) {
+        try await waitForRenderedState {
             self.findInput(window).map { $0.text.utf8.elementsEqual(changed.utf8) } == true
         }
         let input = try XCTUnwrap(findInput(window))
         request.value += 1
-        await waitForCondition(timeout: 5) { input.isFirstResponder }
+        try await waitForRenderedState { input.isFirstResponder }
         XCTAssertEqual(input.selectedRange, NSRange(location: changed.utf16.count, length: 0),
                        "A retired bookmark must not select inside the replacement draft: \(Array(changed.utf8))")
         if let userCaret {
             input.selectedRange = NSRange(location: userCaret, length: 0)
             input.delegate?.textViewDidChangeSelection?(input)
             request.dismissals += 1
-            await waitForCondition(timeout: 5) { !input.isFirstResponder }
+            try await waitForRenderedState { !input.isFirstResponder }
             request.value += 1
-            await waitForCondition(timeout: 5) { input.isFirstResponder }
+            try await waitForRenderedState { input.isFirstResponder }
             XCTAssertEqual(input.selectedRange, NSRange(location: userCaret, length: 0))
         }
         input.insertText("q")
         let expected = userCaret == 0 ? "q" + changed : changed + "q"
-        await waitForCondition(timeout: 5) {
+        try await waitForRenderedState {
             (store.drafts[target] ?? "").utf8.elementsEqual(expected.utf8)
         }
         XCTAssertEqual(Array(input.text.utf8), Array(expected.utf8))
@@ -192,18 +196,18 @@ import SwiftUI
             previousWindow?.makeKey()
             store.shutdown()
         }
-        await waitForCondition(timeout: 5) {
+        try await waitForRenderedState {
             request.appearances == 1 && self.findInput(window) != nil
         }
         let original = try XCTUnwrap(findInput(window))
         request.mounted = false
-        await waitForCondition(timeout: 5) {
+        try await waitForRenderedState {
             request.disappearances == 1 && original.window == nil
         }
         memory.selection = bookmark
         memory.selectionDraft = savedDraft
         request.mounted = true
-        await waitForCondition(timeout: 5) {
+        try await waitForRenderedState {
             request.appearances == 2 && self.findInput(window) != nil
         }
         controller.view.layoutIfNeeded()
@@ -212,19 +216,19 @@ import SwiftUI
         XCTAssertEqual(Array(input.text.utf8), Array(draft.utf8))
         XCTAssertEqual(input.selectedRange, expectedSelection, "Restore after native creation, before focus")
         request.value += 1
-        await waitForCondition(timeout: 5) { input.isFirstResponder }
+        try await waitForRenderedState { input.isFirstResponder }
         XCTAssertEqual(input.selectedRange, expectedSelection)
         if let userCaret {
             input.selectedRange = NSRange(location: userCaret, length: 0)
             input.delegate?.textViewDidChangeSelection?(input)
             request.dismissals += 1
-            await waitForCondition(timeout: 5) { !input.isFirstResponder }
+            try await waitForRenderedState { !input.isFirstResponder }
             request.value += 1
-            await waitForCondition(timeout: 5) { input.isFirstResponder }
+            try await waitForRenderedState { input.isFirstResponder }
             XCTAssertEqual(input.selectedRange, NSRange(location: userCaret, length: 0))
         }
         input.insertText("q")
-        await waitForCondition(timeout: 5) { store.drafts[target] != draft }
+        try await waitForRenderedState { store.drafts[target] != draft }
         XCTAssertEqual(Array(input.text.utf8), Array(expectedEdit.utf8))
         XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array(expectedEdit.utf8))
         await store.sendDraft(to: target)
@@ -263,40 +267,38 @@ import SwiftUI
             let input = try XCTUnwrap(findInput(window))
             XCTAssertEqual(Array(input.text.utf8), Array(draft.utf8))
             request.value += 1
-            await waitForCondition(timeout: 5) { input.isFirstResponder }
+            try await waitForRenderedState { input.isFirstResponder }
             XCTAssertEqual(input.selectedRange, NSRange(location: draft.utf16.count, length: 0))
             input.insertText("q")
-            await waitForCondition(timeout: 5) { store.drafts[target] == draft + "q" }
+            try await waitForRenderedState { store.drafts[target] == draft + "q" }
             XCTAssertEqual(Array(input.text.utf8), Array((draft + "q").utf8))
             XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array((draft + "q").utf8))
-            try await renderTypedEdit()
             await store.sendDraft(to: target)
             XCTAssertEqual(service.requests.count, 1)
             XCTAssertEqual(Array(try XCTUnwrap(service.requests.first).text.utf8), Array((draft + "q").utf8))
-            await waitForCondition(timeout: 5) { input.text.isEmpty }
+            try await waitForRenderedState { input.text.isEmpty }
             XCTAssertTrue(input.isFirstResponder, "Send retains the existing editing focus")
             input.insertText(draft)
-            await waitForCondition(timeout: 5) { store.drafts[target] == draft }
+            try await waitForRenderedState { store.drafts[target] == draft }
             XCTAssertEqual(Array(input.text.utf8), Array(draft.utf8))
             XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array(draft.utf8))
-            try await renderTypedEdit()
             await store.sendDraft(to: target)
             XCTAssertEqual(service.requests.count, 2)
             XCTAssertEqual(Array(try XCTUnwrap(service.requests.last).text.utf8), Array(draft.utf8))
-            await waitForCondition(timeout: 5) { input.text.isEmpty }
+            try await waitForRenderedState { input.text.isEmpty }
             let selectionDraft = "a" + draft + "b"
             input.insertText(selectionDraft)
-            await waitForCondition(timeout: 5) { store.drafts[target] == selectionDraft }
+            try await waitForRenderedState { store.drafts[target] == selectionDraft }
             input.selectedRange = NSRange(location: 1, length: draft.utf16.count)
             input.delegate?.textViewDidChangeSelection?(input)
             request.dismissals += 1
-            await waitForCondition(timeout: 5) { !input.isFirstResponder }
+            try await waitForRenderedState { !input.isFirstResponder }
             request.value += 1
-            await waitForCondition(timeout: 5) { input.isFirstResponder }
+            try await waitForRenderedState { input.isFirstResponder }
             XCTAssertEqual(input.selectedRange, NSRange(location: 1, length: draft.utf16.count),
                 "A user-placed grapheme selection survives programmatic refocus")
             input.insertText("q")
-            await waitForCondition(timeout: 5) { store.drafts[target] == "aqb" }
+            try await waitForRenderedState { store.drafts[target] == "aqb" }
             XCTAssertEqual(Array(input.text.utf8), Array("aqb".utf8))
             XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array("aqb".utf8))
         }
