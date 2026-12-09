@@ -44,21 +44,31 @@ import XCTest
     }
     /// Pan only the visible content between navigation and the capsule/composer. A whole-app
     /// swipe can start on the capsule or native tab bar in landscape and never reach the list.
+    /// Each pan is slow and no longer than the remaining distance: a flick carries the list well
+    /// past a short landscape viewport and bounces either side of the target (#1041).
     private func reach(_ target: XCUIElement, in app: XCUIApplication, fullTarget: Bool = false, towardEnd: Bool = true) -> Bool {
-        for _ in 0..<6 {
+        var clear = CGRect.zero
+        func reached() -> Bool {
             let top = app.navigationBars.firstMatch.frame.maxY + 8
             var bottom = item(app, "voice-return-pill").frame.minY - 8
             let composer = item(app, "companion-composer-region")
             if composer.exists { bottom = min(bottom, composer.frame.minY - 8) }
-            let clear = CGRect(x: app.frame.minX + 12, y: top, width: app.frame.width - 24, height: max(0, bottom - top))
-            if target.exists && target.isHittable && (!fullTarget || clear.contains(target.frame)) { return true }
-            guard clear.height > 24 else { XCTFail("No content gesture region clear of the capsule/composer: \(clear)"); return false }
-            let down = target.exists ? target.frame.minY < top : !towardEnd
-            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: clear.midX, dy: down ? clear.minY + 8 : clear.maxY - 8))
-            let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: clear.midX, dy: down ? clear.maxY - 8 : clear.minY + 8))
-            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.1)
+            clear = CGRect(x: app.frame.minX + 12, y: top, width: app.frame.width - 24, height: max(0, bottom - top))
+            return target.exists && target.isHittable && (!fullTarget || clear.contains(target.frame))
         }
-        return target.exists && target.isHittable
+        for _ in 0..<12 {
+            if reached() { return true }
+            guard clear.height > 24 else { XCTFail("No content gesture region clear of the capsule/composer: \(clear)"); return false }
+            let remaining = target.exists ? target.frame.midY - clear.midY : (towardEnd ? clear.height : -clear.height)
+            // The extra 10 points cover the pan recognizer's slop.
+            let distance = min(max(abs(remaining) + 10, 24), clear.height - 16)
+            let from = remaining > 0 ? clear.maxY - 8 : clear.minY + 8
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: clear.midX, dy: from))
+            let end = origin.withOffset(CGVector(dx: clear.midX, dy: remaining > 0 ? from - distance : from + distance))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        return reached()
     }
     private func exercise(largeLandscape: Bool) {
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -113,12 +123,18 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Needs you"].waitForExistence(timeout: 10))
         let allow = app.buttons["attention-allow-agent:preview-studio:clubhouse:river"]
         XCTAssertTrue(app.staticTexts["Run xcodebuild"].waitForExistence(timeout: 10))
-        XCTAssertTrue(reach(allow, in: app, fullTarget: true))
-        clear(app, allow, "approval Allow"); allow.tap()
+        let footer = app.staticTexts["Its requests show up when it reconnects."]
+        XCTAssertTrue(reach(footer, in: app, fullTarget: true), "The end of the list scrolls clear of the capsule")
+        XCTAssertTrue(reach(allow, in: app, fullTarget: true, towardEnd: false))
+        clear(app, allow, "approval Allow")
+        print("RETURN_BAR_DECISION landscape=\(largeLandscape) allow=\(allow.frame) pill=\(item(app, "voice-return-pill").frame)")
+        allow.tap()
         XCTAssertTrue(app.staticTexts["Run xcodebuild"].waitForNonExistence(timeout: 10), "Allow resolves the first fake-host request")
         let deny = app.buttons["attention-deny-agent:preview-studio:clubhouse:river"]
         XCTAssertTrue(app.staticTexts["Edit Docs/Companion.md"].waitForExistence(timeout: 10))
-        XCTAssertTrue(reach(deny, in: app, fullTarget: true)); clear(app, deny, "approval Deny"); deny.tap()
+        XCTAssertTrue(reach(deny, in: app, fullTarget: true)); clear(app, deny, "approval Deny")
+        print("RETURN_BAR_DECISION landscape=\(largeLandscape) deny=\(deny.frame) pill=\(item(app, "voice-return-pill").frame)")
+        deny.tap()
         XCTAssertTrue(app.staticTexts["Edit Docs/Companion.md"].waitForNonExistence(timeout: 10), "Deny resolves the second request")
         expandCollapsedTabBarIfNeeded(in: app)
         app.tabBars.buttons["Home"].tap()
