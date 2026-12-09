@@ -283,6 +283,12 @@ protocol CompanionVoiceSystemCall: AnyObject {
     @MainActor func requestResume()
     /// The call ended in the app (any reason). A local hang-up asks the system to end; other ends are reported.
     @MainActor func callEnded(_ outcome: CompanionVoicePhase)
+    /// The call refused the system's start action (`prepareAudio`); the start receipt records why (#1073).
+    @MainActor func startRefused(_ reason: CompanionSystemCallFallback, error: Error?)
+}
+
+extension CompanionVoiceSystemCall {
+    @MainActor func startRefused(_ reason: CompanionSystemCallFallback, error: Error?) {}
 }
 
 protocol CompanionVoicePathMonitoring: AnyObject {
@@ -975,8 +981,14 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private func handle(system action: CompanionVoiceSystemCallAction) -> Bool {
         switch action {
         case .prepareAudio:
-            guard usesSystemCall, phase == .connecting else { return false }
-            do { try audio.prepareForSystemCall() } catch { return false }
+            guard usesSystemCall, phase == .connecting else {
+                systemCall?.startRefused(.prepareGuardRejected, error: nil)
+                return false
+            }
+            do { try audio.prepareForSystemCall() } catch {
+                systemCall?.startRefused(.prepareCategoryFailed, error: error)
+                return false
+            }
             systemAudioPrepared = true
             return true
         case .audioActivated:

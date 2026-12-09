@@ -231,7 +231,16 @@ nonisolated enum CompanionVoiceInterruptionEvent: Equatable, Sendable {
         driver.audioSessionDidActivate()
         driver.setAudioEnabled(true)
         // Apply port override AFTER enabling WebRTC audio so VoiceProcessingIO startup does not reset it.
-        try driver.overrideOutputAudioPort(speakerOverride ? .speaker : .none)
+        do {
+            try driver.overrideOutputAudioPort(speakerOverride ? .speaker : .none)
+        } catch {
+            // The caller records no activation when this throws, so undo it here (#1073): WebRTC's
+            // activation stays balanced and the session this call activated is released.
+            driver.setAudioEnabled(false)
+            driver.audioSessionDidDeactivate()
+            try? driver.setSessionActive(false, notifyOthers: true)
+            throw error
+        }
     }
 
     func deactivateSession() {
@@ -267,7 +276,14 @@ nonisolated enum CompanionVoiceInterruptionEvent: Equatable, Sendable {
         defer { driver.unlockForConfiguration() }
         driver.audioSessionDidActivate()
         driver.setAudioEnabled(true)
-        try driver.overrideOutputAudioPort(speakerOverride ? .speaker : .none)
+        do {
+            try driver.overrideOutputAudioPort(speakerOverride ? .speaker : .none)
+        } catch {
+            // Undo WebRTC's side only (#1073); the system owns the session and deactivates it itself.
+            driver.setAudioEnabled(false)
+            driver.audioSessionDidDeactivate()
+            throw error
+        }
     }
 
     func systemSessionDidDeactivate() {

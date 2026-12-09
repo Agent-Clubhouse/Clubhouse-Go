@@ -4,7 +4,8 @@ import Foundation
 
 // System call UI for OUTGOING voice calls (#1040): lock screen, Dynamic Island, car and Control Center show the call
 // with Mute, Hold and End, kept in sync with the in-app call. No incoming calls, PushKit or VoIP push.
-// No capability, entitlement or background mode is needed for outgoing CallKit; UIBackgroundModes stays `audio`.
+// No entitlement, capability or PushKit. UIBackgroundModes is `audio` plus `voip`: without `voip` the system refuses the
+// start transaction with CXErrorCodeRequestTransactionError.unentitled (#1073). `audio` stays for the call's media.
 //
 // Privacy: the system UI shows only a generic name and a generic handle. No computer, agent, person or device
 // detail ever reaches CallKit, and calls never appear in Recents.
@@ -29,6 +30,36 @@ import Foundation
 /// Seam over `CXCallController`: app-initiated actions go to the system as transactions.
 @MainActor protocol CompanionCallKitRequesting: AnyObject {
     func request(_ transaction: CXTransaction) async throws
+}
+
+/// Seam over `CXCallObserver`: the system's own list of calls, and a callback whenever it changes.
+@MainActor protocol CompanionSystemCallListing: AnyObject {
+    /// Called on the main actor after every change to the system's call list.
+    var onChange: (@MainActor () -> Void)? { get set }
+    func listsOutgoingCall(_ id: UUID) -> Bool
+}
+
+/// The live system call list. Made and subscribed when the call UI is made, before any start is requested, so a
+/// change the system delivers while the start is in flight is never missed.
+@MainActor final class CompanionLiveSystemCallList: NSObject, CompanionSystemCallListing, CXCallObserverDelegate {
+    // ARC-only teardown; the shared call UI keeps one for the app. See docs/isolated-deinit.md.
+    nonisolated deinit {}
+
+    var onChange: (@MainActor () -> Void)?
+    private let observer = CXCallObserver()
+
+    override init() {
+        super.init()
+        observer.setDelegate(self, queue: .main)
+    }
+
+    func listsOutgoingCall(_ id: UUID) -> Bool {
+        observer.calls.contains { $0.uuid == id && $0.isOutgoing && !$0.hasEnded }
+    }
+
+    nonisolated func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+        MainActor.assumeIsolated { onChange?() }
+    }
 }
 
 /// The system call UI for one outgoing call at a time, backed by ONE app-wide `CXProvider` (Apple requires one).
@@ -83,15 +114,28 @@ import Foundation
     /// What the system's Mute shows for the live call, to avoid echoing its own action back as a transaction.
     private var systemMuted = false
     private var connectedReported = false
+    /// The nonsecret start receipt for the current call (#1073), kept in the local in-memory receipt log.
+    private(set) var receipt: CompanionSystemCallReceipt?
+    /// The system's own call list (`CXCallObserver`), subscribed from init, before any start request.
+    private let callList: any CompanionSystemCallListing
+    /// How long a connected call may wait for the system's call list to show it before it counts as not registered.
+    static let registrationTimeout: Duration = .seconds(2)
+    private let registrationTimeout: Duration
+    /// A connected call the system's list doesn't show yet: resolved by the list's next change or the deadline.
+    private var registrationWait: (id: UUID, deadline: Task<Void, Never>)?
 
     init(provider: any CompanionCallKitProviding, requester: any CompanionCallKitRequesting,
-         makeUUID: @escaping @MainActor () -> UUID = { UUID() }, startTimeout: Duration? = nil) {
+         makeUUID: @escaping @MainActor () -> UUID = { UUID() }, startTimeout: Duration? = nil,
+         callList: (any CompanionSystemCallListing)? = nil, registrationTimeout: Duration? = nil) {
         self.provider = provider
         self.requester = requester
         self.makeUUID = makeUUID
         self.startTimeout = startTimeout ?? Self.startTimeout
+        self.callList = callList ?? CompanionLiveSystemCallList()
+        self.registrationTimeout = registrationTimeout ?? Self.registrationTimeout
         delegate.owner = self
         provider.setDelegate(delegate)
+        self.callList.onChange = { [weak self] in self?.systemCallListChanged() }
     }
 
     // MARK: App → system
@@ -100,6 +144,11 @@ import Foundation
         provider.prepare()
         let id = makeUUID()
         if let pending = pendingStart { pendingStart = nil; pending.timeout?.cancel(); pending.continuation.resume(returning: false) }
+        cancelRegistrationWait()
+        receipt?.fellBack(.cancelled)
+        receipt = CompanionSystemCallReceipt()
+        receipt?.reached(.requested)
+        let attempt = receipt?.summary.attempt
         callID = id
         systemMuted = false
         connectedReported = false
@@ -110,15 +159,27 @@ import Foundation
         let started = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             let deadline = Task { [weak self] in
                 do { try await Task.sleep(for: timeout) } catch { return }
-                self?.resolveStart(id, started: false)
+                guard let self, self.pendingStart?.id == id else { return }
+                self.receipt?.fellBack(.timeout)
+                self.resolveStart(id, started: false)
             }
             pendingStart = (id, continuation, deadline)
             Task { [weak self] in
-                do { try await requester.request(transaction) } catch { self?.resolveStart(id, started: false) }
+                do {
+                    try await requester.request(transaction)
+                    if self?.callID == id { self?.receipt?.reached(.accepted) }
+                } catch {
+                    guard let self, self.pendingStart?.id == id else { return }
+                    self.receipt?.fellBack(.requestRejected, error: error)
+                    self.resolveStart(id, started: false)
+                }
             }
         }
         guard started, callID == id else {
             if callID == id { callID = nil }
+            // Already recorded (rejected, timed out, refused in the start action); otherwise ended. A start that a
+            // newer one superseded leaves the newer receipt alone: its own was finalized when it was replaced.
+            if receipt?.summary.attempt == attempt { receipt?.fellBack(.cancelled) }
             return false
         }
         provider.reportCall(id, updated: Self.makeCallUpdate())
@@ -130,6 +191,49 @@ import Foundation
         guard let callID, !connectedReported else { return }
         connectedReported = true
         provider.reportOutgoingCall(callID, connectedAt: nil)
+        receipt?.reached(.connected)
+        // The device evidence for #1073 was a live call with no system call: check the system's own list. Its
+        // change can arrive after the connect, so wait (bounded) for the next change before calling it missing.
+        if callList.listsOutgoingCall(callID) { registered(); return }
+        let id = callID, timeout = registrationTimeout
+        cancelRegistrationWait()
+        registrationWait = (id, Task { [weak self] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            guard let self, self.registrationWait?.id == id else { return }
+            self.registrationWait = nil
+            // One last look: the list may have changed without a callback reaching us yet.
+            if self.callList.listsOutgoingCall(id) { self.registered() } else { self.receipt?.fellBack(.notRegistered) }
+        })
+    }
+
+    /// Whether a connected call is still waiting for the system's call list (tests).
+    var awaitsRegistration: Bool { registrationWait != nil }
+
+    private func registered() {
+        receipt?.reached(.registered)
+        receipt?.succeeded()
+    }
+
+    private func systemCallListChanged() {
+        guard let wait = registrationWait, callList.listsOutgoingCall(wait.id) else { return }
+        cancelRegistrationWait()
+        registered()
+    }
+
+    /// The call ends while it waits for the system's list: resolve from the list as it stands now.
+    private func settleRegistrationWait() {
+        guard let wait = registrationWait else { return }
+        cancelRegistrationWait()
+        if callList.listsOutgoingCall(wait.id) { registered() } else { receipt?.fellBack(.notRegistered) }
+    }
+
+    private func cancelRegistrationWait() {
+        registrationWait?.deadline.cancel()
+        registrationWait = nil
+    }
+
+    func startRefused(_ reason: CompanionSystemCallFallback, error: Error?) {
+        if let error { receipt?.fellBack(reason, error: error) } else { receipt?.fellBack(reason) }
     }
 
     func reportMuted(_ muted: Bool) {
@@ -155,6 +259,9 @@ import Foundation
     }
 
     func callEnded(_ outcome: CompanionVoicePhase) {
+        settleRegistrationWait()
+        // Ended before it connected: the receipt keeps how far the start got.
+        receipt?.fellBack(.cancelled)
         guard let id = callID else { return }
         callID = nil
         resolveStart(id, started: false)
@@ -190,7 +297,9 @@ import Foundation
         switch action {
         case let start as CXStartCallAction:
             guard let pending = pendingStart, pending.id == start.callUUID else { return false }
+            receipt?.reached(.startAction)
             let prepared = onAction?(.prepareAudio) ?? false
+            if prepared { receipt?.reached(.audioPrepared); receipt?.reached(.fulfilled) }
             resolveStart(start.callUUID, started: prepared)
             return prepared
         case let mute as CXSetMutedCallAction:
@@ -204,6 +313,8 @@ import Foundation
             if endingIDs.remove(end.callUUID) != nil { return true }
             guard end.callUUID == callID else { return true }
             // The system's End (lock screen, car, End & Accept): the app's one hang-up path.
+            settleRegistrationWait()
+            receipt?.fellBack(.cancelled)
             callID = nil
             resolveStart(end.callUUID, started: false)
             _ = onAction?(.end)
@@ -213,12 +324,17 @@ import Foundation
         }
     }
 
-    func audioSessionActivated() { _ = onAction?(.audioActivated) }
+    func audioSessionActivated() {
+        if callID != nil { receipt?.reached(.didActivate) }
+        _ = onAction?(.audioActivated)
+    }
     func audioSessionDeactivated() { _ = onAction?(.audioDeactivated) }
 
     /// The system dropped every call (for example, its call service restarted): the call ends like a system End.
     func providerDidReset() {
         endingIDs.removeAll()
+        settleRegistrationWait()
+        receipt?.fellBack(.reset)
         guard let id = callID else { return }
         callID = nil
         resolveStart(id, started: false)
