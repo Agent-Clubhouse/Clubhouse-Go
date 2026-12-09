@@ -155,12 +155,14 @@ nonisolated struct CompanionVoiceAttention: Identifiable, Equatable, Sendable {
 nonisolated enum CompanionVoiceEvent: Equatable, Sendable {
     case transcript(speaker: CompanionVoiceSpeaker, text: String, itemID: String?, isFinal: Bool, sessionID: String?)
     case mode(standby: Bool, sessionID: String?)
+    case ending(sessionID: String)
     case ended(CompanionVoiceEndReason, sessionID: String?)
     case attention(agentID: String, sessionID: String?)
 
     var sessionID: String? {
         switch self {
         case .transcript(_, _, _, _, let id), .mode(_, let id), .ended(_, let id), .attention(_, let id): id
+        case .ending(let id): id
         }
     }
 }
@@ -213,7 +215,13 @@ protocol CompanionVoiceBroker: AnyObject {
     @MainActor func reoffer(hostID: String, sessionID: String, offerSDP: String) async throws -> String
     @MainActor func hangUp(hostID: String, sessionID: String) async
     /// One `voice.heartbeat` (seq ≥ 1) for a session this phone holds. Best effort; the host never answers.
-    @MainActor func heartbeat(hostID: String, sessionID: String, seq: Int) async
+    @MainActor func heartbeat(hostID: String, sessionID: String, seq: Int, playbackDrained: Bool) async
+}
+
+extension CompanionVoiceBroker {
+    @MainActor func heartbeat(hostID: String, sessionID: String, seq: Int) async {
+        await heartbeat(hostID: hostID, sessionID: sessionID, seq: seq, playbackDrained: false)
+    }
 }
 
 /// One WebRTC peer connection (mic track out, remote audio in, data channel unused on the phone).
@@ -338,8 +346,20 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private var mutedByPerson = false
     private var mutedForRouteLoss = false
     private var connectDeadline: Task<Void, Never>?
-    /// The heartbeat loop for the current session; replaced when a resume or fresh start changes the session.
+    /// The heartbeat loop and shared sequence counter for the current session; replaced when a resume or fresh start changes the session.
     private var heartbeat: Task<Void, Never>?
+    private var heartbeatSeq = 0
+    /// Watches for goodbye audio playback to finish after `voice.ending`, sending one immediate extra heartbeat with `playbackDrained: true`.
+    private var drainDetector: CompanionVoicePlaybackDrainDetector?
+    /// Whether playback is currently suspended on this phone (non-live or interrupted/on hold).
+    private var isPlaybackPaused: Bool { phase != .live || isInterrupted }
+    #if DEBUG
+    /// Negative-control seam forwarded to the drain detector. Never set in production.
+    var bypassPlaybackDrainAudioHeardGateForTesting: Bool {
+        get { drainDetector?.bypassAudioHeardGateForTesting ?? false }
+        set { drainDetector?.bypassAudioHeardGateForTesting = newValue }
+    }
+    #endif
     /// Resumes in the current chain, and every session id that chain has replaced (their `replaced` ends are silent).
     private var chainResumes = 0
     private var replacedSessions: Set<String> = []
@@ -362,6 +382,21 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         self.settings = settings ?? CompanionVoiceSettingsModel(source: CompanionUnavailableVoiceCatalogSource())
         self.broker = broker; self.makePeer = makePeer; self.audio = audio; self.pathMonitor = pathMonitor
         self.disclosure = disclosure; self.clock = clock; self.makeID = makeID
+        self.drainDetector = CompanionVoicePlaybackDrainDetector(
+            clock: clock,
+            readLevel: { [weak self] in
+                guard let self else { return 0 }
+                return await self.remoteAudioLevel()
+            },
+            isPaused: { [weak self] in
+                guard let self else { return true }
+                return self.isPlaybackPaused
+            },
+            onDrain: { [weak self] drainedSessionID in
+                guard let self, let hostID = self.hostID, !self.isPlaybackPaused else { return }
+                await self.sendHeartbeat(hostID: hostID, sessionID: drainedSessionID, playbackDrained: true)
+            }
+        )
         audio.onEvent = { [weak self] event in self?.handle(audio: event) }
         pathMonitor.onChange = { [weak self] in self?.networkChanged() }
     }
@@ -409,6 +444,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         // Cancelling a re-shown disclosure ends a call that had already reached the computer.
         if phase == .disclosure, !callSessionIDs.isEmpty { finalize(.ended(.stoppedOnPhone)) }
         phase = .idle
+        drainDetector?.reset()
         transcript.clear(); attention = []
         // Closing the after-call screen forgets what was read for it.
         afterCall.clear()
@@ -499,10 +535,16 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         if case .ended(.replaced, let id) = event, id == nil || replacedSessions.contains(id!) || phase == .reconnecting { return }
         if let id = event.sessionID, let sessionID, id != sessionID { return }
         switch event {
-        case let .transcript(speaker, text, itemID, isFinal, _):
+        case let .transcript(speaker, text, itemID, isFinal, eventSessionID):
             appendTranscript(speaker: speaker, text: text, itemID: itemID, isFinal: isFinal)
+            if speaker == .voice {
+                drainDetector?.noteTranscriptDelta(sessionID: eventSessionID ?? sessionID)
+            }
         case let .mode(standby, _):
             isStandby = standby
+        case let .ending(id):
+            guard let currentSessionID = sessionID, id == currentSessionID else { return }
+            drainDetector?.arm(sessionID: currentSessionID)
         case let .ended(reason, _):
             finish(.ended(reason))
         case let .attention(agentID, _):
@@ -518,6 +560,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         self.hostID = hostID; self.hostName = hostName; self.targetName = targetName
         sessionID = nil; expiresAt = nil; isStandby = false; isMuted = false; isInterrupted = false
         mutedByPerson = false; mutedForRouteLoss = false
+        drainDetector?.reset()
         transcript.clear(); attention = []
         chainResumes = 0; replacedSessions = []; outage = nil; reofferUnsupported = false
         callSessionIDs = []; finalized = false
@@ -605,27 +648,42 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     }
 
     /// `voice.heartbeat` for one session: the first right after the start answers, then every `heartbeatInterval`
-    /// while this phone still holds that session. `seq` starts at 1 for each session (a resume is a new session).
+    /// while this phone still holds that session. `seq` starts at 1 for each session (a resume is a new session)
+    /// and is shared with the single `playbackDrained: true` beat after `voice.ending`.
     /// Never retried: a beat that fails is dropped and the next one follows. Stops when the session changes or
     /// ends, media is released, or `seq` would leave the host's range.
     private func startHeartbeat(hostID: String, sessionID: String) {
         heartbeat?.cancel()
-        let broker = broker, clock = clock
+        heartbeatSeq = 0
+        drainDetector?.reset()
+        let clock = clock
         heartbeat = Task { [weak self] in
-            var seq = 0
-            while seq < Self.heartbeatSeqLimit {
-                do {
-                    guard !Task.isCancelled, let self, self.hostID == hostID, self.sessionID == sessionID, self.phase.holdsMicrophone else { return }
+            while !Task.isCancelled {
+                let sent: Bool
+                if let self {
+                    sent = await self.sendHeartbeat(hostID: hostID, sessionID: sessionID)
+                } else {
+                    sent = false
                 }
-                seq += 1
-                await broker.heartbeat(hostID: hostID, sessionID: sessionID, seq: seq)
+                guard sent, !Task.isCancelled else { return }
                 do { try await clock.sleep(Self.heartbeatInterval) } catch { return }
             }
         }
     }
 
+    @discardableResult
+    private func sendHeartbeat(hostID: String, sessionID: String, playbackDrained: Bool = false) async -> Bool {
+        guard self.hostID == hostID, self.sessionID == sessionID, phase.holdsMicrophone else { return false }
+        guard heartbeatSeq < Self.heartbeatSeqLimit else { return false }
+        heartbeatSeq += 1
+        let seq = heartbeatSeq
+        await broker.heartbeat(hostID: hostID, sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
+        return true
+    }
+
     private func stopHeartbeat() {
         heartbeat?.cancel(); heartbeat = nil
+        heartbeatSeq = 0
     }
 
     private func armConnectDeadline(_ owner: Int) {
@@ -723,6 +781,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         let current = attempt
         let previous = fresh ? nil : sessionID
         if fresh { outage?.freshUsed = true } else { outage?.resumeTried = true }
+        drainDetector?.reset()
         let peer = newPeer()
         do {
             let offer = try await peer.makeOffer(iceRestart: false)
@@ -793,6 +852,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         switch event {
         case .interruptionBegan:
             isInterrupted = true
+            drainDetector?.notePaused()
             applyMicrophone()
         case .interruptionEnded(let shouldResume):
             if shouldResume { resumeAfterInterruption() }
@@ -855,6 +915,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     private func releaseMedia() {
         connectDeadline?.cancel(); connectDeadline = nil
+        drainDetector?.reset()
         stopHeartbeat()
         pathMonitor.stop()
         peer?.onStateChange = nil

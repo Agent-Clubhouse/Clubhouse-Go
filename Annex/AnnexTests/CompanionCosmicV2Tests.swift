@@ -397,7 +397,7 @@ final class CompanionCosmicV2Tests: XCTestCase {
         }
         func reoffer(hostID: String, sessionID: String, offerSDP: String) async throws -> String { "" }
         func hangUp(hostID: String, sessionID: String) async {}
-        func heartbeat(hostID: String, sessionID: String, seq: Int) async {}
+        func heartbeat(hostID: String, sessionID: String, seq: Int, playbackDrained: Bool) async {}
         func cancel() { pending?.resume(throwing: CancellationError()); pending = nil }
     }
 

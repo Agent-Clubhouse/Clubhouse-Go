@@ -49,9 +49,9 @@ private let repairIdentities = RepairIdentities()
         store = CompanionStore(service: service)
         store.start()
         broker = CompanionLiveVoiceBroker(binding: { [weak service] in service?.voiceBinding(hostID: $0) },
-                                          heartbeat: { [weak service] binding, sessionID, seq in
+                                          heartbeat: { [weak service] binding, sessionID, seq, playbackDrained in
             guard let service else { throw AnnexTransportError.disconnected }
-            try await service.voiceHeartbeat(binding: binding, sessionID: sessionID, seq: seq)
+            try await service.voiceHeartbeat(binding: binding, sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
         }) { [weak service] binding, route, body in
             guard let service else { throw AnnexTransportError.disconnected }
             return try await service.voice(binding: binding, route: route, body: body)
@@ -709,5 +709,30 @@ enum StaleSnapshot: String, CaseIterable, Sendable {
         defer { h.stop() }
         await h.broker.heartbeat(hostID: RepairHarness.hostID, sessionID: "vb_" + String(repeating: "0", count: 32), seq: 1)
         #expect(await h.original.voiceHeartbeats.isEmpty)
+    }
+
+    /// #1062: the post-goodbye `playbackDrained: true` beat rides the session's own pairing with the next `seq`.
+    @Test func playbackDrainedHeartbeatRidesSessionsOwnPairing() async throws {
+        let h = try await RepairHarness()
+        defer { h.stop() }
+        await h.start()
+        #expect(h.controller.phase == .live)
+        let session = try #require(h.controller.sessionID)
+        #expect(await until { await h.original.voiceHeartbeats.count >= 1 })
+
+        h.peer.level = 0.4
+        h.controller.handle(.ending(sessionID: session), hostID: RepairHarness.hostID)
+        await settle()
+        h.peer.level = 0
+        for _ in 0..<12 {
+            h.clock.advance(by: .milliseconds(50))
+            await settle()
+        }
+        #expect(await until { await h.original.voiceHeartbeats.contains(where: { $0.playbackDrained }) })
+        let beats = await h.original.voiceHeartbeats
+        #expect(beats.count == 2)
+        #expect(beats[0].sessionID == session && beats[0].seq == 1 && !beats[0].playbackDrained)
+        #expect(beats[1].sessionID == session && beats[1].seq == 2 && beats[1].playbackDrained)
+        h.controller.end()
     }
 }

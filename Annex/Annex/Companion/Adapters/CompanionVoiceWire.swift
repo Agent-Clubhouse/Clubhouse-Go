@@ -161,6 +161,9 @@ nonisolated enum CompanionVoiceWire {
             case "standby", "idle", "paused": return .mode(standby: true, sessionID: session)
             default: return nil
             }
+        case "ending":
+            guard let session, !session.isEmpty else { return nil }
+            return .ending(sessionID: session)
         case "ended", "end":
             let reason = first(payload, ["reason", "code"])?.string ?? "hangup"
             return .ended(endReason(reason), sessionID: session)
@@ -231,7 +234,7 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
     nonisolated deinit {}
     private let binding: @MainActor (String) -> CompanionVoicePairingBinding?
     private let send: @MainActor (CompanionVoicePairingBinding, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse
-    private let sendHeartbeat: (@MainActor (CompanionVoicePairingBinding, String, Int) async throws -> Void)?
+    private let sendHeartbeat: (@MainActor (CompanionVoicePairingBinding, String, Int, Bool) async throws -> Void)?
     private struct SessionKey: Hashable { let hostID: String; let sessionID: String }
     /// The pairing each known session started on, newest last. Only that pairing may PUT, resume or DELETE it.
     private var sessions: [(key: SessionKey, binding: CompanionVoicePairingBinding)] = []
@@ -239,9 +242,9 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
 
     /// `binding(hostID)` is the pairing a new session would start on now. `send(binding, route, body)` goes
     /// through that pairing's own `AnnexTransport` and refuses at send time if the pairing was replaced.
-    /// `heartbeat(binding, sessionID, seq)` sends one `voice.heartbeat` on that pairing's event socket.
+    /// `heartbeat(binding, sessionID, seq, playbackDrained)` sends one `voice.heartbeat` on that pairing's event socket.
     init(binding: @escaping @MainActor (String) -> CompanionVoicePairingBinding?,
-         heartbeat: (@MainActor (CompanionVoicePairingBinding, String, Int) async throws -> Void)? = nil,
+         heartbeat: (@MainActor (CompanionVoicePairingBinding, String, Int, Bool) async throws -> Void)? = nil,
          send: @escaping @MainActor (CompanionVoicePairingBinding, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse) {
         self.binding = binding; self.send = send; self.sendHeartbeat = heartbeat
     }
@@ -274,9 +277,9 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
     }
 
     /// Best effort and never retried, only for a session this broker started and only over its own pairing.
-    func heartbeat(hostID: String, sessionID: String, seq: Int) async {
+    func heartbeat(hostID: String, sessionID: String, seq: Int, playbackDrained: Bool) async {
         guard let pairing = bound(hostID, sessionID), let sendHeartbeat else { return }
-        try? await sendHeartbeat(pairing, sessionID, seq)
+        try? await sendHeartbeat(pairing, sessionID, seq, playbackDrained)
     }
 
     /// Best effort, and only over the pairing the session started on. After a re-pair that pairing's

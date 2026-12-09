@@ -626,8 +626,10 @@ public actor AnnexTransport: AnnexTransporting {
     /// Voice heartbeats go on the connected event socket, like terminal frames. Nothing is queued or retried: a
     /// beat that can't go now is dropped and the next one follows (the host counts any higher `seq`). Old hosts
     /// ignore unknown messages.
-    public func sendVoiceHeartbeat(sessionID: String, seq: Int) async throws {
-        guard let frame = AnnexVoiceHeartbeat.frame(sessionID: sessionID, seq: seq) else { throw AnnexTransportError.commandNotSent }
+    public func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool = false) async throws {
+        guard let frame = AnnexVoiceHeartbeat.frame(sessionID: sessionID, seq: seq, playbackDrained: playbackDrained) else {
+            throw AnnexTransportError.commandNotSent
+        }
         guard state == .connected, let socket else { throw AnnexTransportError.disconnected }
         try await socket.send(frame)
     }
