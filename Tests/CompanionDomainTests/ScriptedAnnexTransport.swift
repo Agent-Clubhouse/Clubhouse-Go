@@ -161,9 +161,11 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         case .hangUp: return .init(status: 204, data: Data())
         }
     }
-    /// `voice.heartbeat` frames this transport was asked to send (session id, seq).
-    private(set) var voiceHeartbeats: [(sessionID: String, seq: Int)] = []
-    func sendVoiceHeartbeat(sessionID: String, seq: Int) async throws { voiceHeartbeats.append((sessionID, seq)) }
+    /// `voice.heartbeat` frames this transport was asked to send (session id, seq, playbackDrained).
+    private(set) var voiceHeartbeats: [(sessionID: String, seq: Int, playbackDrained: Bool)] = []
+    func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws {
+        voiceHeartbeats.append((sessionID, seq, playbackDrained))
+    }
     /// Ends the event stream, as when the socket closes underneath the subscription.
     func finishEvents(throwing error: Error? = nil) {
         if let error { continuation?.finish(throwing: error) } else { continuation?.finish() }

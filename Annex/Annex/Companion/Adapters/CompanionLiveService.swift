@@ -177,11 +177,11 @@ import ClubhouseTransport
     }
     /// One heartbeat for a voice session, on the event socket of the pairing the session started on, only while
     /// that pairing is still current (same check as `voice(binding:…)`).
-    func voiceHeartbeat(binding: CompanionVoicePairingBinding, sessionID: String, seq: Int) async throws {
+    func voiceHeartbeat(binding: CompanionVoicePairingBinding, sessionID: String, seq: Int, playbackDrained: Bool = false) async throws {
         guard voiceBinding(hostID: binding.hostID) == binding, let transport = transports[binding.hostID] else {
             throw AnnexTransportError.credentialMissing
         }
-        try await transport.sendVoiceHeartbeat(sessionID: sessionID, seq: seq)
+        try await transport.sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
     }
     /// Whether registering this would replace the installed pairing for its host. The same registration (same
     /// transport identity) or a route-only relocation of the installed pairing is not a replacement.
@@ -3447,5 +3447,7 @@ nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked 
     func desktopClientInfo() async -> AnnexPeerClientInfo? { await base.desktopClientInfo() }
     func supportsShellReattach() async -> Bool? { await base.supportsShellReattach() }
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { try await current().voice(route, body: body) }
-    func sendVoiceHeartbeat(sessionID: String, seq: Int) async throws { try await current().sendVoiceHeartbeat(sessionID: sessionID, seq: seq) }
+    func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws {
+        try await current().sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
+    }
 }

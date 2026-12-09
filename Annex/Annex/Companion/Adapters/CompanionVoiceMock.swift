@@ -44,9 +44,16 @@ import ClubhouseTransport
 
     func hangUp(hostID: String, sessionID: String) async { hangUps.append(sessionID) }
 
-    struct Heartbeat: Equatable { let hostID: String; let sessionID: String; let seq: Int }
+    struct Heartbeat: Equatable {
+        let hostID: String
+        let sessionID: String
+        let seq: Int
+        var playbackDrained: Bool = false
+    }
     private(set) var heartbeats: [Heartbeat] = []
-    func heartbeat(hostID: String, sessionID: String, seq: Int) async { heartbeats.append(.init(hostID: hostID, sessionID: sessionID, seq: seq)) }
+    func heartbeat(hostID: String, sessionID: String, seq: Int, playbackDrained: Bool) async {
+        heartbeats.append(.init(hostID: hostID, sessionID: sessionID, seq: seq, playbackDrained: playbackDrained))
+    }
 }
 
 /// A peer that "connects" as soon as it has an answer, unless told otherwise.

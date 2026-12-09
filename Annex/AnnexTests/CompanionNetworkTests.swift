@@ -975,9 +975,9 @@ private struct TaggedRuntimeSocket: AnnexWebSocket {
         // The live voice graph exactly as CompanionRuntime.makeLiveVoice builds it, bound to the runtime's service.
         final class ServiceRef { weak var service: CompanionLiveService? }
         let ref = ServiceRef()
-        let broker = CompanionLiveVoiceBroker(binding: { ref.service?.voiceBinding(hostID: $0) }, heartbeat: { binding, sessionID, seq in
+        let broker = CompanionLiveVoiceBroker(binding: { ref.service?.voiceBinding(hostID: $0) }, heartbeat: { binding, sessionID, seq, playbackDrained in
             guard let service = ref.service else { throw AnnexTransportError.disconnected }
-            try await service.voiceHeartbeat(binding: binding, sessionID: sessionID, seq: seq)
+            try await service.voiceHeartbeat(binding: binding, sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
         }) { binding, route, body in
             guard let service = ref.service else { throw AnnexTransportError.disconnected }
             return try await service.voice(binding: binding, route: route, body: body)
