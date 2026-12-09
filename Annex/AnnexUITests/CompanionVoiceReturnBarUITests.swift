@@ -48,7 +48,8 @@ import XCTest
     /// pan slowly by the remaining distance: a flick carries the list well past a short landscape
     /// viewport and bounces either side of it (#1041).
     /// In a chat, pans start inside the transcript: a banner above it or the footer over it doesn't
-    /// scroll it. The strip can be short, so the finger carries on past it (#1066).
+    /// scroll it. The strip can be short, so the finger carries on past it. Pans keep to the right of
+    /// the Latest button, which can fill the strip, and a target is reached when enough of it shows (#1066).
     private func reach(_ target: XCUIElement, in app: XCUIApplication, fullTarget: Bool = false, towardEnd: Bool = true) -> Bool {
         var clear = CGRect.zero
         let transcript = app.scrollViews["companion-transcript"]
@@ -63,6 +64,9 @@ import XCTest
                 if footer.exists { bottom = min(bottom, footer.frame.minY) }
             }
             clear = CGRect(x: app.frame.minX + 12, y: top, width: app.frame.width - 24, height: max(0, bottom - top))
+            if transcript.exists && !fullTarget {
+                return target.exists && target.frame.intersection(clear).height >= min(target.frame.height, 24)
+            }
             return target.exists && target.isHittable && (!fullTarget || clear.contains(target.frame))
         }
         for _ in 0..<12 {
@@ -70,15 +74,16 @@ import XCTest
             guard clear.height > 24 else { XCTFail("No content gesture region clear of the capsule/composer: \(clear)"); return false }
             // Remaining content travel: positive pans toward the end of the list.
             let remaining = target.exists ? target.frame.midY - clear.midY : (towardEnd ? clear.height : -clear.height)
-            let bounded = fullTarget && target.exists
+            let bounded = target.exists && (fullTarget || transcript.exists)
             let down = bounded ? remaining < 0 : (target.exists ? target.frame.minY < clear.minY : !towardEnd)
             // The extra 10 points cover the pan recognizer's slop.
             let travel = transcript.exists ? max(120, clear.height - 16) : clear.height - 16
             let distance = bounded ? min(max(abs(remaining) + 10, 24), travel) : travel
             let from = down ? clear.minY + 8 : clear.maxY - 8
             let origin = app.coordinate(withNormalizedOffset: .zero)
-            let start = origin.withOffset(CGVector(dx: clear.midX, dy: from))
-            let end = origin.withOffset(CGVector(dx: clear.midX, dy: down ? from + distance : from - distance))
+            let x = transcript.exists ? clear.maxX - 40 : clear.midX
+            let start = origin.withOffset(CGVector(dx: x, dy: from))
+            let end = origin.withOffset(CGVector(dx: x, dy: down ? from + distance : from - distance))
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: bounded ? .slow : .default, thenHoldForDuration: bounded ? 0.3 : 0.1)
         }
         return reached()
