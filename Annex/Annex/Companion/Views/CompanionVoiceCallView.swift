@@ -289,10 +289,11 @@ struct CompanionVoiceCallView: View {
                 Text("Talk to \(name). What you say and \(name)'s replies appear here during the call.")
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
+            let approvalReplyID = approvalReply?.id
             ForEach(voice.lines) { line in
                 transcriptLine(line)
                     // The pinned preview is the single accessible copy while approval is pending.
-                    .accessibilityHidden(line.id == approvalReply?.id)
+                    .accessibilityHidden(line.id == approvalReplyID)
                 .id(line.id)
             }
         }
