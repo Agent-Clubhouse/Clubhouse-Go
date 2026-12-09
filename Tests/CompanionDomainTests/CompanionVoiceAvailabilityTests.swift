@@ -214,6 +214,62 @@ private func error(_ status: Int, _ body: String) -> AnnexHTTPResponse { .init(s
         #expect(!p.shows("host-b"))
     }
 
+    @Test func nothingIsAskedWhileSuspendedAndTheCachedYesStays() async {
+        let p = Probe()
+        await p.open()
+        p.availability.suspended()
+        p.answer = .failure(URLError(.notConnectedToInternet))
+        p.clock.advance(by: .seconds(60))
+        // A screen reacting to the connection dropping, even long after the answer was fresh.
+        #expect(p.availability.screenOpened(hostID: "host-a", enabledLocally: true) == nil)
+        #expect(p.availability.refresh(hostID: "host-a", enabledLocally: true) == nil)
+        #expect(p.sent.count == 1)
+        #expect(p.shows())
+        p.answer = .success(catalog())
+        for task in p.availability.foregrounded(enabledLocally: true) { await task.value }
+        #expect(p.sent.count == 2)
+        #expect(p.shows())
+        #expect(p.logs.isEmpty)
+    }
+
+    @Test func aRequestInFlightAtSuspensionIsDroppedNotRecordedAsAFailure() async {
+        let p = Probe()
+        await p.open()
+        p.holds = true
+        let inFlight = p.availability.screenOpened(hostID: "host-a", enabledLocally: true)
+        await p.waitForHeld(1)
+        p.availability.suspended()
+        p.held.removeFirst().resume(throwing: AnnexTransportError.disconnected)
+        await inFlight?.value
+        #expect(p.shows())
+        #expect(p.logs.isEmpty)
+    }
+
+    @Test func foregroundingWithVoiceOffStillLiftsTheSuspension() async {
+        let p = Probe()
+        p.availability.suspended()
+        #expect(p.availability.foregrounded(enabledLocally: false).isEmpty)
+        await p.open()
+        #expect(p.shows())
+    }
+
+    @Test func aRemovedComputerIsForgottenAndNeverAskedAgain() async {
+        let p = Probe()
+        p.pair("host-b")
+        await p.open()
+        await p.open("host-b")
+        let revision = p.availability.pairingRevision(hostID: "host-a")
+        p.availability.removed(hostID: "host-a")
+        #expect(!p.shows())
+        #expect(p.availability.pairingRevision(hostID: "host-a") == revision + 1)
+        // A screen still mounted for it asks once more and finds no pairing: that must not remember it again.
+        let binding = p.bindings.removeValue(forKey: "host-a")
+        await p.open()
+        p.bindings["host-a"] = binding
+        for task in p.availability.foregrounded(enabledLocally: true) { await task.value }
+        #expect(p.sent.map(\.hostID) == ["host-a", "host-b", "host-b"])
+    }
+
     @Test func aPairingChangeForgetsTheAnswerAndSignalsScreens() async {
         let p = Probe()
         await p.open()

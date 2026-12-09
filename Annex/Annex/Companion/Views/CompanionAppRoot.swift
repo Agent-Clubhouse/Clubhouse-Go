@@ -93,7 +93,7 @@ import ClubhouseTransport
     private var deferredNetworkReapplyRequested = false
     private let isProtectedDataAvailable: @MainActor () -> Bool
 
-    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, terminationNotifications: NotificationCenter = .default, isProtectedDataAvailable: (@MainActor () -> Bool)? = nil) {
+    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, voiceAvailability: CompanionVoiceAvailability? = nil, terminationNotifications: NotificationCenter = .default, isProtectedDataAvailable: (@MainActor () -> Bool)? = nil) {
         self.terminationNotifications = terminationNotifications
         self.isProtectedDataAvailable = isProtectedDataAvailable ?? { UIApplication.shared.isProtectedDataAvailable }
         let telemetryExporter = AnnexOTLPExporter()
@@ -127,14 +127,19 @@ import ClubhouseTransport
         } else {
             self.voice = Self.makeLiveVoice(service: service)
         }
-        self.voiceAvailability = CompanionVoiceMockScenario.isRequested
-            ? CompanionVoiceMockScenario.makeAvailability() : Self.makeLiveVoiceAvailability(service: service)
+        let availability = voiceAvailability ?? (CompanionVoiceMockScenario.isRequested
+            ? CompanionVoiceMockScenario.makeAvailability() : Self.makeLiveVoiceAvailability(service: service))
         #else
         self.voice = Self.makeLiveVoice(service: service)
-        self.voiceAvailability = Self.makeLiveVoiceAvailability(service: service)
+        let availability = Self.makeLiveVoiceAvailability(service: service)
         #endif
+        self.voiceAvailability = availability
         self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
-            if active { await service.resume() }
+            if active {
+                await service.resume()
+                // Only now can a computer be asked again (#1061). Cancelled: the app left before this finished.
+                if !Task.isCancelled { availability.foregrounded(enabledLocally: CompanionVoiceSetting.isEnabled) }
+            }
             else { await service.suspend() }
         }
         #if DEBUG
@@ -209,7 +214,7 @@ import ClubhouseTransport
             // The call kept the connection up in the background; now let the normal suspension run.
             guard let self, self.backgroundDeferredForVoice else { return }
             self.backgroundDeferredForVoice = false
-            self.lifecycle.update(.background)
+            self.suspendConnections()
         }
         CompanionVoiceNotifications.onOpen = { [weak self] in
             // A tapped approval notification opens straight to the call screen and its card.
@@ -272,11 +277,17 @@ import ClubhouseTransport
         isInBackground = true
         voice.sceneBackgrounded()
         if voice.keepsConnectionInBackground { backgroundDeferredForVoice = true }
-        else { lifecycle.update(.background) }
+        else { suspendConnections() }
+    }
+    private func suspendConnections() {
+        voiceAvailability.suspended()
+        lifecycle.update(.background)
     }
     func enterForeground() {
         isInBackground = false
         voice.sceneForegrounded()
+        // A call kept the connections up, so there is no resume to wait for.
+        if backgroundDeferredForVoice { voiceAvailability.foregrounded(enabledLocally: CompanionVoiceSetting.isEnabled) }
         backgroundDeferredForVoice = false
         lifecycle.update(.active)
         scheduleDeferredNetworkReapply()
@@ -363,6 +374,7 @@ import ClubhouseTransport
             for id in removed {
                 voice.hostRemoved(id)
                 service.remove(hostID: id)
+                voiceAvailability.removed(hostID: id)
                 restoredHostIDs?.remove(id)
                 sessionHosts.remove(id)
                 if store.selection?.hostID == id { store.selection = nil }
@@ -520,6 +532,7 @@ import ClubhouseTransport
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
         service.remove(hostID: hostID)
+        voiceAvailability.removed(hostID: hostID)
         if store.selection?.hostID == hostID { store.selection = nil }
     }
     func endSession(hostID: String) async throws {
@@ -528,6 +541,7 @@ import ClubhouseTransport
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
         service.remove(hostID: hostID)
+        voiceAvailability.removed(hostID: hostID)
         if store.selection?.hostID == hostID { store.selection = nil }
     }
 }

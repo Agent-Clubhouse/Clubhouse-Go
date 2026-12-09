@@ -6,6 +6,13 @@ import SwiftUI
 
 enum CompanionVoiceSetting {
     static let key = "companion.voice.prototype"
+    /// For code outside a view; views watch `key` through `@AppStorage`.
+    static var isEnabled: Bool {
+        #if DEBUG
+        if CompanionVoiceMockScenario.isRequested { return true }
+        #endif
+        return UserDefaults.standard.bool(forKey: key)
+    }
 }
 
 /// Starts a voice call with this Dispatcher. Present only when the setting is on.
@@ -887,7 +894,6 @@ struct CompanionVoiceHost: ViewModifier {
     var willStart: () -> Void = {}
     /// Runs once the call is connected (the live app asks for notification permission here, not before).
     var didGoLive: () -> Void = {}
-    @Environment(\.scenePhase) private var scenePhase
 
     private var name: String {
         target.flatMap { store.agent(for: $0)?.displayName } ?? voice.targetName
@@ -914,9 +920,6 @@ struct CompanionVoiceHost: ViewModifier {
                 ? CompanionVoiceReturnAffordance(voice: voice, name: name, show: { minimized = false }) : nil)
             .environment(\.companionVoiceController, voice)
             .onChange(of: enabled) { _, on in if !on { voice.settingDisabled() } }
-            .onChange(of: scenePhase == .background) { _, background in
-                if !background { availability.foregrounded(enabledLocally: enabled) }
-            }
             .onChange(of: voice.phase) { _, phase in if phase == .live { didGoLive() } }
             .onChange(of: voice.phase.isFinished) { _, finished in
                 // Show how the call ended even if it was running behind the app.

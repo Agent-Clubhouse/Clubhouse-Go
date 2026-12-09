@@ -75,6 +75,7 @@ nonisolated enum CompanionVoiceProbeVerdict: Equatable, Sendable {
     @ObservationIgnored private var pending: [String: Pending] = [:]
     @ObservationIgnored private var asked: Set<String> = []
     @ObservationIgnored private var requests = 0
+    @ObservationIgnored private var isSuspended = false
 
     private let binding: @MainActor (String) -> CompanionVoicePairingBinding?
     private let fetch: @MainActor (CompanionVoicePairingBinding) async throws -> AnnexHTTPResponse
@@ -104,10 +105,24 @@ nonisolated enum CompanionVoiceProbeVerdict: Equatable, Sendable {
         refresh(hostID: hostID, enabledLocally: enabledLocally, force: true)
     }
 
-    /// Back in the foreground: ask again for every computer a screen has asked about.
+    /// The app's connections are going down. Until `foregrounded` nothing is asked, so cached answers stay, and a
+    /// request already in flight is dropped rather than recorded as a failure.
+    func suspended() {
+        isSuspended = true
+        pending = [:]
+    }
+
+    /// Back in the foreground with the connections resumed: ask again for every computer a screen has asked about.
     @discardableResult
     func foregrounded(enabledLocally: Bool) -> [Task<Void, Never>] {
-        asked.sorted().compactMap { refresh(hostID: $0, enabledLocally: enabledLocally, force: true) }
+        isSuspended = false
+        return asked.sorted().compactMap { refresh(hostID: $0, enabledLocally: enabledLocally, force: true) }
+    }
+
+    /// Forgotten or its session pairing ended: nothing about this computer is kept or asked again.
+    func removed(hostID: String) {
+        asked.remove(hostID)
+        pairingChanged(hostID: hostID)
     }
 
     /// Paired, re-paired or removed: forget the answer and anything in flight.
@@ -122,13 +137,14 @@ nonisolated enum CompanionVoiceProbeVerdict: Equatable, Sendable {
     @discardableResult
     func refresh(hostID: String, enabledLocally: Bool, force: Bool = false) -> Task<Void, Never>? {
         guard enabledLocally else { return nil }
-        asked.insert(hostID)
         guard let current = binding(hostID) else {
             // Not registered yet, or a pairing is in progress: nothing to ask, and nothing to keep.
             if answers[hostID] != nil { answers[hostID] = nil }
             pending[hostID] = nil
             return nil
         }
+        asked.insert(hostID)
+        guard !isSuspended else { return nil }
         let age = answers[hostID].flatMap { $0.binding == current ? clock.monotonicNow() - $0.at : nil }
         if let age, age < Self.lifetime {
             if !force { return nil }

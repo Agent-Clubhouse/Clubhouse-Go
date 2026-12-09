@@ -1605,7 +1605,7 @@
     "Annex/Annex/Companion/Views/CompanionAppRoot.swift": {
       "constructor:CompanionLifecycle": [
         {
-          "expression": "CompanionLifecycle ( backgroundTasks : CompanionUIKitBackgroundTasks ( ) ) { active in if active { await service . resume ( ) } else { await service . suspend ( ) } }",
+          "expression": "CompanionLifecycle ( backgroundTasks : CompanionUIKitBackgroundTasks ( ) ) { active in if active { await service . resume ( ) if ! Task . isCancelled { availability . foregrounded ( enabledLocally : CompanionVoiceSetting . isEnabled ) } } else { await service . suspend ( ) } }",
           "producers": {
             "service": "CompanionLiveService ( appearanceCache : self . preferences . appearanceCache )"
           }
