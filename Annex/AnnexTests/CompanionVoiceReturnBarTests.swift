@@ -100,11 +100,11 @@ import SwiftUI
         XCTAssertEqual(broker.hangUps.count, 0, "No End/finalize while minimized")
         CompanionMediaRouteHarness.attach("session=\(session) starts=\(broker.starts.count) hangUps=\(broker.hangUps.count) muted=\(voice.isMuted) microphone=\(peer.microphoneEnabled) tabFrame=\(originalTabFrame)", name: "P0 same-call mounted proof", to: self)
         voice.end()
-        XCTAssertEqual(voice.phase, .ended(.hangup), "First End preserves the readable outcome")
-        voice.end() // On the ended screen this is Close; it must not finalize or DELETE twice.
+        XCTAssertEqual(voice.phase, .idle, "One End returns straight to the previous view (#1070)")
+        voice.end() // A second End (double tap) must not finalize or DELETE twice.
         let ended = await CompanionMediaRouteHarness.waitUntil { broker.hangUps == [session] && finalized.count == 1 }
         XCTAssertTrue(ended)
-        XCTAssertEqual(voice.phase, .idle, "Close after the outcome returns to idle")
+        XCTAssertNil(controller.presentedViewController, "No post-call screen is presented")
         XCTAssertTrue(peer.closed)
         voice.dismiss()
         voice.shutdown()

@@ -82,19 +82,16 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         element(app, "voice-mute").tap()
         XCTAssertEqual(element(app, "voice-mute").value as? String, "Not muted")
 
-        // End clears the live transcript; the after-call card reads the computer's summary (DEBUG fixture only).
+        // One End tears the call down and goes straight back to the chat (#1070): no "Call ended" screen, no
+        // Close, no forced after-call card. The live transcript is gone; the computer keeps it for the chat.
         element(app, "voice-end").tap()
-        XCTAssertTrue(waitFor(element(app, "voice-finished-message"), NSPredicate(format: "label CONTAINS 'Call ended'"), timeout: 5))
+        XCTAssertTrue(element(app, "voice-mic").waitForExistence(timeout: 5), "Back in the Dispatcher chat after one End")
+        XCTAssertTrue(element(app, "voice-mic").isHittable)
+        XCTAssertFalse(element(app, "voice-finished-message").exists, "No post-call screen")
+        XCTAssertFalse(element(app, "voice-close").exists, "No second tap needed")
+        XCTAssertFalse(element(app, "voice-end").exists)
+        XCTAssertFalse(element(app, "voice-return-pill").exists, "The ended call leaves no return capsule")
         XCTAssertFalse(app.staticTexts["The build agent is on step 3 of 5. Tests are next."].exists, "No live transcript after the call")
-        XCTAssertTrue(element(app, "voice-summary-card").waitForExistence(timeout: 5))
-        XCTAssertTrue(waitFor(element(app, "voice-summary-text"), NSPredicate(format: "label CONTAINS 'River asked'"), timeout: 15))
-        element(app, "voice-view-transcript").tap()
-        XCTAssertTrue(app.staticTexts["What is the build doing?"].waitForExistence(timeout: 5))
-        element(app, "voice-transcript-more").tap()
-        XCTAssertTrue(app.staticTexts["River wants to run the tests; I've put the approval on your screen."].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
-        element(app, "voice-close").tap()
-        XCTAssertTrue(element(app, "voice-mic").waitForExistence(timeout: 5))
     }
 
     func testHideKeepsTheCallAndTheReturnBarBringsItBack() {
@@ -107,7 +104,16 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         requireTarget(back)
         back.tap()
         XCTAssertTrue(waitFor(element(app, "voice-call-status"), NSPredicate(format: "label CONTAINS 'Live'"), timeout: 5))
-        element(app, "voice-end").tap()
+        // Hide again, then End from the capsule: the call ends once and nothing is presented over the app (#1070).
+        element(app, "voice-minimize").tap()
+        let end = element(app, "voice-return-end")
+        XCTAssertTrue(end.waitForExistence(timeout: 5))
+        requireTarget(end)
+        end.tap()
+        XCTAssertTrue(element(app, "voice-return-pill").waitForNonExistence(timeout: 5))
+        XCTAssertFalse(element(app, "voice-finished-message").exists, "No post-call screen after a minimized End")
+        XCTAssertFalse(element(app, "voice-call-status").exists)
+        XCTAssertTrue(element(app, "voice-mic").isHittable, "Still on the previous view")
     }
 
     /// Leaving the call screen never ends the call: Hide, move around the app, then return to the SAME session.

@@ -137,8 +137,9 @@ import XCTest
         item(app, "voice-minimize").tap()
         XCTAssertTrue(item(app, "voice-return-end").waitForExistence(timeout: 5))
         item(app, "voice-return-end").tap()
-        XCTAssertTrue(item(app, "voice-finished-message").waitForExistence(timeout: 10), "End shows the readable outcome")
         XCTAssertTrue(item(app, "voice-return-pill").waitForNonExistence(timeout: 5), "Ended call leaves no active pill")
+        XCTAssertFalse(item(app, "voice-finished-message").exists, "One End returns to the previous view with no post-call screen (#1070)")
+        XCTAssertFalse(item(app, "voice-call-status").exists)
     }
     func testMinimizedCallDoesNotBlockNavigationSheetsOrNeedsYou() { exercise(largeLandscape: false) }
     func testLargeLandscapeMinimizedCallDoesNotBlockNavigation() { exercise(largeLandscape: true) }

@@ -134,7 +134,7 @@ import Testing
         // User taps End before the 400 ms quiet window completes.
         h.controller.end()
         await h.settle()
-        #expect(h.controller.phase == .ended(.hangup))
+        #expect(h.controller.phase == .idle, "The person's End returns straight to idle (#1070)")
         #expect(h.broker.hangUps == ["mock-session-1"])
         #expect(h.clock.sleeperCount == 0, "End cancels both heartbeat and drain detector sleepers immediately")
 

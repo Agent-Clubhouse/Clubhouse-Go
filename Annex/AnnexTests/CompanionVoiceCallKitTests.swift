@@ -313,7 +313,7 @@ import XCTest
 
         XCTAssertTrue(h.system.systemPerforms(CXEndCallAction(call: callID)))
         await settle()
-        XCTAssertEqual(h.controller.phase, .ended(.hangup))
+        XCTAssertEqual(h.controller.phase, .idle, "End returns straight to the previous view (#1070)")
         XCTAssertEqual(h.broker.hangUps, [session])
         XCTAssertEqual(finalized.count, 1)
         XCTAssertTrue(h.system.requests("end").isEmpty, "the system already ended its call")
@@ -330,14 +330,78 @@ import XCTest
 
         h.controller.end()
         await settle()
-        XCTAssertEqual(h.controller.phase, .ended(.hangup))
+        XCTAssertEqual(h.controller.phase, .idle, "End returns straight to the previous view (#1070)")
         XCTAssertEqual(h.broker.hangUps, [session])
         XCTAssertEqual(h.system.requests("end").map(\.callUUID), [callID])
-        // The system performs the End it was asked for; the call screen stays (no dismiss, no second hang-up).
+        // The system performs the End it was asked for: no second hang-up or finalization.
         XCTAssertEqual(h.system.performed.last?.kind, "end")
         XCTAssertEqual(h.system.performed.last?.fulfilled, true)
-        XCTAssertEqual(h.controller.phase, .ended(.hangup))
+        XCTAssertEqual(h.controller.phase, .idle, "End returns straight to the previous view (#1070)")
         XCTAssertEqual(h.broker.hangUps, [session])
+    }
+
+    /// #1070: whichever control ends the call first, the call tears down exactly once; the other End is a no-op.
+    func testCrossControlEndTearsDownExactlyOnce() async {
+        for systemFirst in [true, false] {
+            var finalized: [CompanionVoiceCallRecord] = []
+            var released = 0
+            let h = makeHarness()
+            h.controller.onFinalized = { finalized.append($0) }
+            h.controller.onReleased = { released += 1 }
+            await startLive(h)
+            let session = try! XCTUnwrap(h.controller.sessionID)
+            if systemFirst {
+                XCTAssertTrue(h.system.systemPerforms(CXEndCallAction(call: callID)))
+                h.controller.end() // the in-app End, tapped before the screen went away
+            } else {
+                h.system.performsRequests = false // the system's End for this call arrives late, on its own
+                h.controller.end()
+                await settle()
+                XCTAssertTrue(h.system.systemPerforms(CXEndCallAction(call: callID)), "late system End is acknowledged")
+            }
+            await settle()
+            XCTAssertEqual(h.controller.phase, .idle, "systemFirst=\(systemFirst)")
+            XCTAssertFalse(h.controller.isPresented)
+            XCTAssertEqual(h.broker.hangUps, [session], "systemFirst=\(systemFirst): one hang-up")
+            XCTAssertEqual(finalized.count, 1, "systemFirst=\(systemFirst): one finalization")
+            XCTAssertEqual(released, 1, "systemFirst=\(systemFirst): one release")
+            XCTAssertEqual(h.system.requests("end").count, systemFirst ? 0 : 1)
+            XCTAssertNil(h.callKit.callID)
+            h.controller.shutdown()
+        }
+    }
+
+    /// The system call UI's Mute and Hold drive the same state the in-app controls show, and the in-app Mute is
+    /// mirrored back; End from either then still tears down once.
+    func testSystemMuteAndHoldDriveTheInAppStateThenEndOnce() async {
+        var finalized: [CompanionVoiceCallRecord] = []
+        let h = makeHarness()
+        h.controller.onFinalized = { finalized.append($0) }
+        await startLive(h)
+        XCTAssertTrue(h.system.systemPerforms(CXSetMutedCallAction(call: callID, muted: true)))
+        XCTAssertTrue(h.controller.isMuted)
+        XCTAssertFalse(h.peer.microphoneEnabled)
+        h.controller.toggleMute()
+        await settle()
+        XCTAssertFalse(h.controller.isMuted)
+        XCTAssertTrue(h.peer.microphoneEnabled)
+        XCTAssertEqual((h.system.requests("mute").last as? CXSetMutedCallAction)?.isMuted, false, "in-app Unmute shows on the lock screen")
+        XCTAssertTrue(h.system.systemPerforms(CXSetHeldCallAction(call: callID, onHold: true)))
+        XCTAssertTrue(h.controller.isOnHold)
+        XCTAssertTrue(h.controller.isMuted, "held: the mic is off")
+        XCTAssertEqual(h.controller.phase, .live)
+        XCTAssertTrue(h.system.systemPerforms(CXSetHeldCallAction(call: callID, onHold: false)))
+        XCTAssertFalse(h.controller.isOnHold)
+        XCTAssertFalse(h.controller.isMuted)
+        XCTAssertTrue(h.peer.microphoneEnabled)
+        h.controller.end()
+        h.controller.end()
+        await settle()
+        XCTAssertEqual(h.controller.phase, .idle)
+        XCTAssertEqual(h.broker.hangUps.count, 1)
+        XCTAssertEqual(finalized.count, 1)
+        XCTAssertEqual(h.system.requests("end").count, 1)
+        h.controller.shutdown()
     }
 
     func testRemoteEndAndFailureAreReportedNotRequested() async {
@@ -359,7 +423,7 @@ import XCTest
         await startLive(h)
         h.controller.end()
         await settle()
-        XCTAssertEqual(h.controller.phase, .ended(.hangup))
+        XCTAssertEqual(h.controller.phase, .idle, "End returns straight to the previous view (#1070)")
         XCTAssertEqual(h.system.ended.map(\.id), [callID])
         h.controller.shutdown()
     }
@@ -447,7 +511,7 @@ import XCTest
         // The person then picks End on the held call (or "End & Accept"): the same hang-up path.
         XCTAssertTrue(h.system.systemPerforms(CXEndCallAction(call: callID)))
         await settle()
-        XCTAssertEqual(h.controller.phase, .ended(.hangup))
+        XCTAssertEqual(h.controller.phase, .idle, "End returns straight to the previous view (#1070)")
         XCTAssertEqual(h.broker.hangUps, [session])
     }
 
@@ -490,7 +554,7 @@ import XCTest
         defer { h.controller.shutdown() }
         h.callKit.providerDidReset()
         await settle()
-        XCTAssertEqual(h.controller.phase, .ended(.hangup))
+        XCTAssertEqual(h.controller.phase, .idle, "End returns straight to the previous view (#1070)")
         XCTAssertEqual(h.broker.hangUps.count, 1)
     }
 

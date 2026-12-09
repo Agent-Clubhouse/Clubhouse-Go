@@ -954,5 +954,10 @@ struct CompanionVoiceHost: ViewModifier {
                 // Show how the call ended even if it was running behind the app.
                 if finished { minimized = false }
             }
+            .onChange(of: voice.isPresented) { _, presented in
+                // The person's End returns straight to idle (#1070): nothing to return to, so no capsule is
+                // left minimized for the next call.
+                if !presented { minimized = false }
+            }
     }
 }
