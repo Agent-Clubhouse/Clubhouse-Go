@@ -1,11 +1,12 @@
 import XCTest
 import SwiftUI
 @testable import ClubhouseGo
+import ClubhouseTransport
 
 /// #1061 on the mounted Dispatcher composer: the mic follows the computer's answer, and its action starts the
 /// call with nothing in between but the one-time disclosure.
 @MainActor final class CompanionVoiceCallGateTests: XCTestCase {
-    final class Computer {
+    @MainActor final class Computer {
         nonisolated deinit {}
         let incarnation = UUID(), epoch = UUID()
         var response = Computer.answer(enabled: true)
@@ -18,7 +19,7 @@ import SwiftUI
                   fetch: { [self] _ in requests += 1; return response }, log: { _ in })
         }
     }
-    final class Seen {
+    @MainActor final class Seen {
         nonisolated deinit {}
         var frames: Set<String> = []
         var start: CompanionVoiceStartAction?
