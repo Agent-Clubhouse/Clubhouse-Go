@@ -44,21 +44,50 @@ import XCTest
     }
     /// Pan only the visible content between navigation and the capsule/composer. A whole-app
     /// swipe can start on the capsule or native tab bar in landscape and never reach the list.
+    /// Searching pans flick to cover distance. Once a target that must be fully visible exists,
+    /// pan slowly by the remaining distance: a flick carries the list well past a short landscape
+    /// viewport and bounces either side of it (#1041).
+    /// In a chat, pans start inside the transcript: a banner above it or the footer over it doesn't
+    /// scroll it. The strip can be short, so the finger carries on past it. Pans keep to the left of
+    /// the Latest button, which can fill the strip, and a target is reached when enough of it shows (#1066).
     private func reach(_ target: XCUIElement, in app: XCUIApplication, fullTarget: Bool = false, towardEnd: Bool = true) -> Bool {
-        for _ in 0..<6 {
-            let top = app.navigationBars.firstMatch.frame.maxY + 8
+        var clear = CGRect.zero
+        let transcript = app.scrollViews["companion-transcript"]
+        func reached() -> Bool {
+            var top = app.navigationBars.firstMatch.frame.maxY + 8
             var bottom = item(app, "voice-return-pill").frame.minY - 8
             let composer = item(app, "companion-composer-region")
             if composer.exists { bottom = min(bottom, composer.frame.minY - 8) }
-            let clear = CGRect(x: app.frame.minX + 12, y: top, width: app.frame.width - 24, height: max(0, bottom - top))
-            if target.exists && target.isHittable && (!fullTarget || clear.contains(target.frame)) { return true }
-            guard clear.height > 24 else { XCTFail("No content gesture region clear of the capsule/composer: \(clear)"); return false }
-            let down = target.exists ? target.frame.minY < top : !towardEnd
-            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: clear.midX, dy: down ? clear.minY + 8 : clear.maxY - 8))
-            let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: clear.midX, dy: down ? clear.maxY - 8 : clear.minY + 8))
-            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.1)
+            if transcript.exists {
+                top = max(top, transcript.frame.minY)
+                let footer = item(app, "companion-grant-footer-scroll")
+                if footer.exists { bottom = min(bottom, footer.frame.minY) }
+            }
+            clear = CGRect(x: app.frame.minX + 12, y: top, width: app.frame.width - 24, height: max(0, bottom - top))
+            if transcript.exists && !fullTarget {
+                return target.exists && target.frame.intersection(clear).height >= min(target.frame.height, 24)
+            }
+            return target.exists && target.isHittable && (!fullTarget || clear.contains(target.frame))
         }
-        return target.exists && target.isHittable
+        for _ in 0..<12 {
+            if reached() { return true }
+            guard clear.height > 24 else { XCTFail("No content gesture region clear of the capsule/composer: \(clear)"); return false }
+            // Remaining content travel: positive pans toward the end of the list.
+            let remaining = target.exists ? target.frame.midY - clear.midY : (towardEnd ? clear.height : -clear.height)
+            let bounded = target.exists && (fullTarget || transcript.exists)
+            let down = bounded ? remaining < 0 : (target.exists ? target.frame.minY < clear.minY : !towardEnd)
+            // The extra 10 points cover the pan recognizer's slop.
+            let travel = transcript.exists ? max(120, clear.height - 16) : clear.height - 16
+            let distance = bounded ? min(max(abs(remaining) + 10, 24), travel) : travel
+            let from = down ? clear.minY + 8 : clear.maxY - 8
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let x = transcript.exists ? clear.minX + 188 : clear.midX
+            let start = origin.withOffset(CGVector(dx: x, dy: from))
+            let end = origin.withOffset(CGVector(dx: x, dy: down ? from + distance : from - distance))
+            if transcript.exists { print("REACH_PAN target=\(target.exists ? target.frame : .zero) clear=\(clear) from=(\(x), \(from)) distance=\(distance) down=\(down)") }
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: bounded ? .slow : .default, thenHoldForDuration: bounded ? 0.3 : 0.1)
+        }
+        return reached()
     }
     private func exercise(largeLandscape: Bool) {
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -113,12 +142,18 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Needs you"].waitForExistence(timeout: 10))
         let allow = app.buttons["attention-allow-agent:preview-studio:clubhouse:river"]
         XCTAssertTrue(app.staticTexts["Run xcodebuild"].waitForExistence(timeout: 10))
-        XCTAssertTrue(reach(allow, in: app, fullTarget: true))
-        clear(app, allow, "approval Allow"); allow.tap()
+        let footer = app.staticTexts["Its requests show up when it reconnects."]
+        XCTAssertTrue(reach(footer, in: app, fullTarget: true), "The end of the list scrolls clear of the capsule")
+        XCTAssertTrue(reach(allow, in: app, fullTarget: true, towardEnd: false))
+        clear(app, allow, "approval Allow")
+        print("RETURN_BAR_DECISION landscape=\(largeLandscape) allow=\(allow.frame) pill=\(item(app, "voice-return-pill").frame)")
+        allow.tap()
         XCTAssertTrue(app.staticTexts["Run xcodebuild"].waitForNonExistence(timeout: 10), "Allow resolves the first fake-host request")
         let deny = app.buttons["attention-deny-agent:preview-studio:clubhouse:river"]
         XCTAssertTrue(app.staticTexts["Edit Docs/Companion.md"].waitForExistence(timeout: 10))
-        XCTAssertTrue(reach(deny, in: app, fullTarget: true)); clear(app, deny, "approval Deny"); deny.tap()
+        XCTAssertTrue(reach(deny, in: app, fullTarget: true)); clear(app, deny, "approval Deny")
+        print("RETURN_BAR_DECISION landscape=\(largeLandscape) deny=\(deny.frame) pill=\(item(app, "voice-return-pill").frame)")
+        deny.tap()
         XCTAssertTrue(app.staticTexts["Edit Docs/Companion.md"].waitForNonExistence(timeout: 10), "Deny resolves the second request")
         expandCollapsedTabBarIfNeeded(in: app)
         app.tabBars.buttons["Home"].tap()
@@ -137,8 +172,9 @@ import XCTest
         item(app, "voice-minimize").tap()
         XCTAssertTrue(item(app, "voice-return-end").waitForExistence(timeout: 5))
         item(app, "voice-return-end").tap()
-        XCTAssertTrue(item(app, "voice-finished-message").waitForExistence(timeout: 10), "End shows the readable outcome")
         XCTAssertTrue(item(app, "voice-return-pill").waitForNonExistence(timeout: 5), "Ended call leaves no active pill")
+        XCTAssertFalse(item(app, "voice-finished-message").exists, "One End returns to the previous view with no post-call screen (#1070)")
+        XCTAssertFalse(item(app, "voice-call-status").exists)
     }
     func testMinimizedCallDoesNotBlockNavigationSheetsOrNeedsYou() { exercise(largeLandscape: false) }
     func testLargeLandscapeMinimizedCallDoesNotBlockNavigation() { exercise(largeLandscape: true) }

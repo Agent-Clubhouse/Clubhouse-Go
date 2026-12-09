@@ -478,8 +478,11 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         await connect()
     }
 
-    /// Cancel on the disclosure, Close after an end, or End during a call. The ONE hang-up path: the in-app End
-    /// and the system call UI's End (lock screen, car, End & Accept) both come here.
+    /// Cancel on the disclosure, Close after an end, or End during a call. The ONE hang-up path: the in-app End,
+    /// the minimized capsule's End and the system call UI's End (lock screen, car, End & Accept) all come here.
+    /// The person's own End tears the call down once and returns straight to idle, so the call screen goes away
+    /// at once (#1070): no "Call ended" screen that needs a second tap. Ends the person didn't ask for (the
+    /// computer, a failure, a lost connection) still show their outcome.
     func end() {
         switch phase {
         case .idle: return
@@ -488,6 +491,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         case .connecting, .live, .reconnecting:
             if let hostID, let sessionID { let broker = broker; Task { await broker.hangUp(hostID: hostID, sessionID: sessionID) } }
             finish(.ended(.hangup))
+            dismiss()
         }
     }
 

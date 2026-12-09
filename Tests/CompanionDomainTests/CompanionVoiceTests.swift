@@ -120,7 +120,7 @@ import Testing
         let peer = h.peer
         h.controller.end()
         await settle()
-        #expect(h.controller.phase == .ended(.hangup))
+        #expect(h.controller.phase == .idle, "The person's End returns straight to idle (#1070)")
         #expect(h.broker.hangUps == ["mock-session-1"])
         #expect(peer.closed)
         #expect(!peer.microphoneEnabled)
@@ -129,6 +129,64 @@ import Testing
         #expect(!h.controller.keepsConnectionInBackground)
         h.controller.dismiss()
         #expect(h.controller.phase == .idle)
+    }
+
+    /// #1070: the person's End, in every phase that holds the mic, tears the call down exactly once and returns
+    /// straight to idle, so the call screen dismisses with no "Call ended" screen and no second tap.
+    enum HangUpPhase: String, CaseIterable { case connecting, live, reconnecting, minimized }
+
+    @Test(arguments: HangUpPhase.allCases)
+    func oneEndTearsDownOnceAndDismisses(_ when: HangUpPhase) async {
+        let h = VoiceHarness()
+        var records: [CompanionVoiceCallRecord] = []
+        var releases = 0
+        h.controller.onFinalized = { records.append($0) }
+        h.controller.onReleased = { releases += 1 }
+        var phases: [CompanionVoicePhase] = []
+        var startTask: Task<Void, Never>?
+        switch when {
+        case .connecting:
+            h.broker.holdStart = true
+            startTask = Task { await h.start() }
+            while h.broker.heldCount == 0 { await Task.yield() }
+            #expect(h.controller.phase == .connecting)
+        case .live, .minimized:
+            // Minimized (Hide) never touches the controller; End comes from the return capsule's End.
+            await h.live()
+        case .reconnecting:
+            await h.live()
+            h.peers.all.forEach { $0.connectsOnAnswer = false }
+            h.path.change()
+            await settle()
+            #expect(h.controller.phase == .reconnecting)
+        }
+        h.controller.end()
+        phases.append(h.controller.phase)
+        if when == .connecting { h.broker.release(); await startTask?.value }
+        await settle()
+        #expect(phases == [.idle], "\(when): no finished phase is left on screen")
+        #expect(h.controller.phase == .idle)
+        #expect(!h.controller.isPresented, "\(when): the call screen goes away at once")
+        #expect(records.count == 1, "\(when): finalized exactly once")
+        #expect(records.first?.outcome == .ended(.hangup))
+        #expect(releases == 1, "\(when): released exactly once")
+        #expect(h.broker.hangUps == ["mock-session-1"], "\(when): the computer hears one hang-up")
+        #expect(!h.audio.active)
+        #expect(!h.path.running)
+        #expect(h.controller.lines.isEmpty && h.controller.attention.isEmpty)
+        // A second End (double tap, or the capsule and the call screen racing) does nothing more.
+        h.controller.end()
+        await settle()
+        #expect(records.count == 1 && releases == 1 && h.broker.hangUps.count == 1)
+    }
+
+    /// Ends the person didn't ask for keep their readable outcome on the call screen.
+    @Test func unrequestedEndsStillShowTheirOutcome() async {
+        let h = VoiceHarness()
+        await h.live()
+        h.controller.handle(.ended(.revoked, sessionID: "mock-session-1"), hostID: "host-a")
+        #expect(h.controller.phase == .ended(.revoked))
+        #expect(h.controller.isPresented)
     }
 
     @Test(arguments: [
@@ -503,7 +561,7 @@ import Testing
         h.broker.release()
         await task.value
         await settle()
-        #expect(h.controller.phase == .ended(.hangup))
+        #expect(h.controller.phase == .idle, "The person's End returns straight to idle (#1070)")
         #expect(h.broker.hangUps == ["mock-session-1"])
         #expect(!h.audio.active)
     }
@@ -652,10 +710,11 @@ import Testing
         case .terminated: h.controller.terminate()
         }
         await settle()
-        #expect(h.controller.phase.isFinished, "\(path)")
+        // The person's own End returns straight to idle (#1070); every other end keeps its outcome on screen.
+        #expect(path == .hangUp ? h.controller.phase == .idle : h.controller.phase.isFinished, "\(path)")
         #expect(records.count == 1, "\(path)")
         #expect(records.first?.hostID == "host-a")
-        #expect(records.first?.outcome == h.controller.phase)
+        #expect(records.first?.outcome == (path == .hangUp ? .ended(.hangup) : h.controller.phase))
         #expect(records.first?.sessionIDs == (path == .startFailed ? [] : ["mock-session-1"]))
         let starts = h.broker.starts.count
         let hangUps = h.broker.hangUps.count
@@ -1044,14 +1103,30 @@ import Testing
             pathMonitor: CompanionMockVoicePath(), disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion),
             clock: clock.clock, summarySource: source)
         await controller.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
-        controller.end()
-        // A late desktop end for the same call doesn't finalize again or start another read.
+        // The computer ends the call: the outcome screen stays and its card reads the summary.
+        controller.handle(.ended(.hangup, sessionID: "mock-session-1"), hostID: "host-a")
+        // A late duplicate end for the same call doesn't finalize again or start another read.
         controller.handle(.ended(.hangup, sessionID: "mock-session-1"), hostID: "host-a")
         await until { controller.afterCall.card?.summary == .written("ok") }
         #expect(controller.afterCall.card?.sessionID == "mock-session-1")
         #expect(source.summaryReads == ["mock-session-1"])
         // Close (End on a finished call) forgets the card.
         controller.end()
+        #expect(controller.afterCall.card == nil)
+    }
+
+    /// #1070: the person's own End forces no after-call screen; the summary stays in chat on the computer.
+    @Test func thePersonsEndLeavesNoCard() async {
+        let source = CompanionMockVoiceSummarySource()
+        source.summaryResults = [.status(.written("ok"))]
+        let controller = CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(), makePeer: { CompanionMockVoicePeer() }, audio: CompanionMockVoiceAudio(),
+            pathMonitor: CompanionMockVoicePath(), disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion),
+            clock: clock.clock, summarySource: source)
+        await controller.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
+        controller.end()
+        for _ in 0..<10 { await Task.yield() }
+        #expect(controller.phase == .idle)
         #expect(controller.afterCall.card == nil)
     }
 }

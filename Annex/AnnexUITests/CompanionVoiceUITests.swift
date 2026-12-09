@@ -82,19 +82,16 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         element(app, "voice-mute").tap()
         XCTAssertEqual(element(app, "voice-mute").value as? String, "Not muted")
 
-        // End clears the live transcript; the after-call card reads the computer's summary (DEBUG fixture only).
+        // One End tears the call down and goes straight back to the chat (#1070): no "Call ended" screen, no
+        // Close, no forced after-call card. The live transcript is gone; the computer keeps it for the chat.
         element(app, "voice-end").tap()
-        XCTAssertTrue(waitFor(element(app, "voice-finished-message"), NSPredicate(format: "label CONTAINS 'Call ended'"), timeout: 5))
+        XCTAssertTrue(element(app, "voice-mic").waitForExistence(timeout: 5), "Back in the Dispatcher chat after one End")
+        XCTAssertTrue(element(app, "voice-mic").isHittable)
+        XCTAssertFalse(element(app, "voice-finished-message").exists, "No post-call screen")
+        XCTAssertFalse(element(app, "voice-close").exists, "No second tap needed")
+        XCTAssertFalse(element(app, "voice-end").exists)
+        XCTAssertFalse(element(app, "voice-return-pill").exists, "The ended call leaves no return capsule")
         XCTAssertFalse(app.staticTexts["The build agent is on step 3 of 5. Tests are next."].exists, "No live transcript after the call")
-        XCTAssertTrue(element(app, "voice-summary-card").waitForExistence(timeout: 5))
-        XCTAssertTrue(waitFor(element(app, "voice-summary-text"), NSPredicate(format: "label CONTAINS 'River asked'"), timeout: 15))
-        element(app, "voice-view-transcript").tap()
-        XCTAssertTrue(app.staticTexts["What is the build doing?"].waitForExistence(timeout: 5))
-        element(app, "voice-transcript-more").tap()
-        XCTAssertTrue(app.staticTexts["River wants to run the tests; I've put the approval on your screen."].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
-        element(app, "voice-close").tap()
-        XCTAssertTrue(element(app, "voice-mic").waitForExistence(timeout: 5))
     }
 
     func testHideKeepsTheCallAndTheReturnBarBringsItBack() {
@@ -107,7 +104,16 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         requireTarget(back)
         back.tap()
         XCTAssertTrue(waitFor(element(app, "voice-call-status"), NSPredicate(format: "label CONTAINS 'Live'"), timeout: 5))
-        element(app, "voice-end").tap()
+        // Hide again, then End from the capsule: the call ends once and nothing is presented over the app (#1070).
+        element(app, "voice-minimize").tap()
+        let end = element(app, "voice-return-end")
+        XCTAssertTrue(end.waitForExistence(timeout: 5))
+        requireTarget(end)
+        end.tap()
+        XCTAssertTrue(element(app, "voice-return-pill").waitForNonExistence(timeout: 5))
+        XCTAssertFalse(element(app, "voice-finished-message").exists, "No post-call screen after a minimized End")
+        XCTAssertFalse(element(app, "voice-call-status").exists)
+        XCTAssertTrue(element(app, "voice-mic").isHittable, "Still on the previous view")
     }
 
     /// Leaving the call screen never ends the call: Hide, move around the app, then return to the SAME session.
@@ -136,6 +142,85 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         XCTAssertTrue(waitFor(status, NSPredicate(format: "label CONTAINS 'Live'"), timeout: 5))
         XCTAssertEqual(element(app, "voice-debug-session").label, before, "Same session after returning")
         XCTAssertFalse(element(app, "voice-finished-message").exists)
+        element(app, "voice-end").tap()
+    }
+
+    // MARK: Pinned stage (#1043) and following new text (#1059)
+
+    private func text(_ app: XCUIApplication, containing value: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", value)).firstMatch
+    }
+
+    /// Streams many long replies and samples the stage's frame throughout: it must stay within 1 pt.
+    private func assertStagePinnedWhileStreaming(_ extra: [String], landscape: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        let app = launch(["--voice-mock-accepted", "--voice-mock-stream"] + extra)
+        if landscape { XCUIDevice.shared.orientation = .landscapeRight }
+        defer { XCUIDevice.shared.orientation = .portrait }
+        element(app, "voice-mic").tap()
+        let stage = element(app, "voice-avatar")
+        XCTAssertTrue(stage.waitForExistence(timeout: 10), file: file, line: line)
+        // First content follows with no gesture.
+        let first = text(app, containing: "Line 1:")
+        XCTAssertTrue(first.waitForExistence(timeout: 10), file: file, line: line)
+        let start = stage.frame
+        var worst: CGFloat = 0, samples = 0
+        let done = text(app, containing: "Stream done.")
+        let deadline = Date().addingTimeInterval(60)
+        while !done.exists, Date() < deadline {
+            let frame = stage.frame
+            worst = max(worst, abs(frame.minX - start.minX), abs(frame.minY - start.minY),
+                        abs(frame.width - start.width), abs(frame.height - start.height))
+            samples += 1
+        }
+        let attachment = XCTAttachment(string: "stage=\(start) samples=\(samples) worst=\(worst)")
+        attachment.lifetime = .keepAlways; add(attachment)
+        XCTAssertTrue(done.exists, "The stream finished", file: file, line: line)
+        XCTAssertGreaterThan(samples, 5, file: file, line: line)
+        XCTAssertLessThanOrEqual(worst, 1, "The stage stays within 1 pt while text streams", file: file, line: line)
+        XCTAssertTrue(waitFor(done, NSPredicate(format: "isHittable == true"), timeout: 5), "The latest text is followed into view", file: file, line: line)
+        for id in ["voice-mute", "voice-route", "voice-end"] {
+            requireTarget(element(app, id), file: file, line: line)
+            XCTAssertTrue(element(app, id).isHittable, id, file: file, line: line)
+        }
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Pinned stage after streaming"; shot.lifetime = .keepAlways; add(shot)
+        element(app, "voice-end").tap()
+    }
+
+    func testStreamingKeepsTheStagePinnedPortrait() { assertStagePinnedWhileStreaming([], landscape: false) }
+    func testStreamingKeepsTheStagePinnedLandscape() { assertStagePinnedWhileStreaming([], landscape: true) }
+    func testStreamingKeepsTheStagePinnedAtAccessibilitySizes() {
+        assertStagePinnedWhileStreaming(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"], landscape: false)
+    }
+
+    /// Scrolling up pauses following and keeps the reading position; back at the bottom, following resumes.
+    /// The full transcript stays one tap away and the call carries on.
+    func testScrollingUpPausesFollowingAndTheBottomResumesIt() {
+        let app = launch(["--voice-mock-accepted", "--voice-mock-stream"])
+        element(app, "voice-mic").tap()
+        XCTAssertTrue(text(app, containing: "Line 3:").waitForExistence(timeout: 15))
+        // The scroll view itself: "voice-transcript" also tags each line, and the first line scrolls offscreen.
+        let transcript = app.scrollViews.containing(.any, identifier: "voice-transcript").firstMatch
+        XCTAssertTrue(transcript.waitForExistence(timeout: 5))
+        let stage = element(app, "voice-avatar").frame
+        transcript.swipeDown(velocity: .fast)
+        transcript.swipeDown(velocity: .fast)
+        let anchor = text(app, containing: "Line 1:")
+        XCTAssertTrue(waitFor(anchor, NSPredicate(format: "isHittable == true"), timeout: 5), "Scrolled back to the first line")
+        let held = anchor.frame
+        // More text arrives while the person reads: their place holds.
+        XCTAssertTrue(text(app, containing: "Line 6:").waitForExistence(timeout: 15))
+        XCTAssertLessThanOrEqual(abs(anchor.frame.minY - held.minY), 1, "Reading position holds while following is paused")
+        XCTAssertLessThanOrEqual(abs(element(app, "voice-avatar").frame.minY - stage.minY), 1)
+        // Full transcript, one tap away; the call carries on.
+        element(app, "voice-full-transcript").tap()
+        XCTAssertTrue(element(app, "voice-full-transcript-sheet").waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(waitFor(element(app, "voice-call-status"), NSPredicate(format: "label CONTAINS 'Live'"), timeout: 5))
+        // Back to the bottom: following resumes and the stream's last line comes into view by itself.
+        for _ in 0..<6 { transcript.swipeUp(velocity: .fast) }
+        let done = text(app, containing: "Stream done.")
+        XCTAssertTrue(done.waitForExistence(timeout: 60))
+        XCTAssertTrue(waitFor(done, NSPredicate(format: "isHittable == true"), timeout: 5), "Following resumed at the bottom")
         element(app, "voice-end").tap()
     }
 
