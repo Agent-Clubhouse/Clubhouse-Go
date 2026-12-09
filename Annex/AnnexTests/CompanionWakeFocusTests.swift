@@ -183,7 +183,7 @@ import os
             let sheet = try XCTUnwrap(controller.presentedViewController)
             let input = try XCTUnwrap(findInput(in: sheet.view))
             print("WAKE_COMPONENT speed=\(speed) event=appeared elapsed=\(started.duration(to: .now)) inWindow=\(input.window === window) firstResponder=\(input.isFirstResponder) presenting=\(sheet.isBeingPresented) transitionDuration=\(sheet.transitionCoordinator?.transitionDuration ?? 0)")
-            await waitForConditions(timeout: 15, [{ input.isFirstResponder }, { !sheet.isBeingPresented }])
+            await waitForConditions(timeout: 15, all: [{ input.isFirstResponder }, { !sheet.isBeingPresented }])
             let elapsed = started.duration(to: .now)
             print("WAKE_COMPONENT speed=\(speed) event=presented elapsed=\(elapsed) inWindow=\(input.window === window) firstResponder=\(input.isFirstResponder)")
             XCTAssertTrue(input.window === window)
