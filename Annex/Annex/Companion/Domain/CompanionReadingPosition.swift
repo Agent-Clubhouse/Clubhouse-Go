@@ -218,3 +218,19 @@ struct CompanionReadingRestoration {
         return .scroll(offset)
     }
 }
+
+/// The blank run after the last row keeps it clear of the floating controls. It grows with the text
+/// size, so in a short viewport it could be taller than the viewport, which put the latest message
+/// above the visible strip and made the chat look empty (#1066).
+enum CompanionTranscriptEnd {
+    static let viewportShare = 0.25
+
+    /// The most the end run may take, or nil when all of `fullHeight` fits. Only accessibility text
+    /// sizes are limited; the other sizes keep their spacing.
+    static func heightLimit(fullHeight: Double, viewport: Double, isAccessibilitySize: Bool) -> Double? {
+        guard isAccessibilitySize else { return nil }
+        // Whole points, and never zero: the end row is the "latest" scroll target.
+        let limit = max(1, (viewport * viewportShare).rounded(.down))
+        return limit < fullHeight ? limit : nil
+    }
+}

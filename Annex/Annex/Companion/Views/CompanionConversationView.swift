@@ -771,6 +771,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     @State private var readingScrollPosition = ScrollPosition(edge: .bottom)
     @State private var openingWindowStartID: String?
     @ScaledMetric(relativeTo: .body) private var navigationClearance: CGFloat = 40
+    @State private var endHeightLimit: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if DEBUG
@@ -853,6 +854,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         let _ = traceOpening(.body, firstEntryID: entries.first?.id)
         #endif
         let horizontalPadding: CGFloat = dynamicTypeSize.isAccessibilitySize ? 14 : 22
+        let isAccessibilitySize = dynamicTypeSize.isAccessibilitySize
+        let fullEndHeight = Double(CompanionTranscriptEndSpacer.markerHeight + navigationClearance)
         return ScrollViewReader { proxy in
             ScrollView {
                 // A plain stack of the newest entries, not a lazy one: it re-estimated row heights as you scrolled, adding
@@ -887,7 +890,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                             }
                         }
                     }
-                    CompanionTranscriptEndSpacer(horizontalPadding: horizontalPadding, navigationClearance: navigationClearance) {
+                    CompanionTranscriptEndSpacer(horizontalPadding: horizontalPadding, navigationClearance: navigationClearance,
+                                                 heightLimit: endHeightLimit) {
                         !stops.isEmpty || showsLatestControl
                     }
                     .id("latest")
@@ -926,6 +930,15 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             // keyboard and the composer resizing don't stop following.
             .onScrollPhaseChange { old, phase, context in
                 readingScrollPhaseChanged(from: old, to: phase, metrics: Self.metrics(context.geometry))
+            }
+            // The viewport doesn't depend on the content, so limiting the end run can't feed back into this.
+            .onScrollGeometryChange(for: CGFloat?.self) { geometry in
+                guard geometry.containerSize.height > 0 else { return nil }
+                let viewport = geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom
+                return CompanionTranscriptEnd.heightLimit(fullHeight: fullEndHeight, viewport: Double(viewport),
+                                                          isAccessibilitySize: isAccessibilitySize).map { CGFloat($0) }
+            } action: { _, limit in
+                endHeightLimit = limit
             }
             .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { old, new in
                 AnnexTelemetry.shared.measurePerformance(.scrollGeometry, messageCount: conversation.items.count) {
@@ -1399,14 +1412,19 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
 }
 
 private struct CompanionTranscriptEndSpacer: View {
+    private static let markerLine: CGFloat = 1
+    private static let markerSpacing: CGFloat = 22
+    static var markerHeight: CGFloat { markerLine + markerSpacing }
+
     let horizontalPadding: CGFloat
     let navigationClearance: CGFloat
+    let heightLimit: CGFloat?
     let showsControls: @MainActor () -> Bool
 
     var body: some View {
         CompanionTranscriptEndLayout(horizontalPadding: horizontalPadding, navigationClearance: navigationClearance,
-                                     showsControls: showsControls()) {
-            Color.clear.frame(height: 1).padding(.top, 22)
+                                     showsControls: showsControls(), heightLimit: heightLimit) {
+            Color.clear.frame(height: Self.markerLine).padding(.top, Self.markerSpacing)
         }
     }
 }
@@ -1417,12 +1435,13 @@ private struct CompanionTranscriptEndLayout: Layout {
     let horizontalPadding: CGFloat
     let navigationClearance: CGFloat
     let showsControls: Bool
+    let heightLimit: CGFloat?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let marker = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
         let compact = proposal.width.map { $0 > 0 && $0 + horizontalPadding * 2 < 390 } ?? false
         let clearance = compact ? (showsControls ? max(0, navigationClearance - 8) : 0) : navigationClearance
-        return CGSize(width: marker.width, height: marker.height + clearance)
+        return CGSize(width: marker.width, height: min(marker.height + clearance, heightLimit ?? .infinity))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
