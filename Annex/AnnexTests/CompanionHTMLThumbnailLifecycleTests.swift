@@ -172,14 +172,16 @@ import WebKit
         let reference = CompanionContentReference.file("transient.html")
         var reads = 0
         var renders = 0
+        // Every in-request retry fails too; only the next appearance may read again.
+        let attempts = 1 + CompanionHTMLThumbnailRequestPipeline.transientRenderRetries
         func request() async -> Data? {
             await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: false,
-                scope: "fixture", state: binding, isCurrent: { true }, read: {
+                scope: "fixture", state: binding, renderRetryDelay: .milliseconds(10), isCurrent: { true }, read: {
                     reads += 1
                     return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
                 }, render: { _, _, _ in
                     renders += 1
-                    return renders == 1 ? nil : Data([7])
+                    return renders <= attempts ? nil : Data([7])
                 })
         }
         let revision = state.revision
@@ -189,8 +191,8 @@ import WebKit
         XCTAssertEqual(state.revision, revision)
         let nextAppearance = await request()
         XCTAssertEqual(nextAppearance, Data([7]), "Next appearance must retry a transient timeout instead of reusing permanent failure")
-        XCTAssertEqual(reads, 2)
-        XCTAssertEqual(renders, 2)
+        XCTAssertEqual(reads, 2, "In-request retries reuse the source; only the next appearance reads again")
+        XCTAssertEqual(renders, attempts + 1)
     }
     func testVisibleCardRecoversFromATransientFailureWithoutScrolling() async throws {
         // A timed-out or refused render records nothing. On a slow device the later serialized
@@ -204,26 +206,71 @@ import WebKit
         let recovered = await eventually(within: 5) { model.published[model.b.id] != nil }
         XCTAssertTrue(recovered, "A visible card must retry a transient render failure without scrolling")
         XCTAssertEqual(model.renders, 2)
+        XCTAssertEqual(model.reads, 1, "The retry renders the source already read")
         XCTAssertEqual(model.state.ready, [model.b.id + ":false"])
     }
-    func testTransientRetriesAreBoundedAndEndWithTheirTask() async throws {
-        var loads = 0
-        let exhausted = await CompanionHTMLThumbnailRequestPipeline.loadRetryingTransientFailures(delay: .milliseconds(10)) {
-            loads += 1; return nil
-        }
+    func testVisibleCardReadFailureCostsOneHostReadPerAppearance() async throws {
+        let model = ThumbnailRequestHarness(holdRender: false, activated: true)
+        model.failingReads = true
+        model.onHeld = { Task { @MainActor in model.release() } }
+        let window = try mount(model, references: [model.b])
+        defer { model.release(); window.isHidden = true; window.rootViewController = nil }
+        let attempted = await eventually { model.reads > 0 }
+        XCTAssertTrue(attempted)
+        // Longer than every render retry pause together: a read failure must not be retried at all.
+        let pipeline = CompanionHTMLThumbnailRequestPipeline.self
+        try await Task.sleep(for: pipeline.transientRenderRetryDelay * pipeline.transientRenderRetries + .seconds(1))
+        XCTAssertEqual(model.reads, 1, "A visible card whose host read fails must not read again until its next appearance")
+        XCTAssertEqual(model.renders, 0)
+        XCTAssertNil(model.published[model.b.id])
+    }
+    func testTransientRenderFailureRetriesTheRenderWithoutAnotherRead() async {
+        let box = PipelineStateBox()
+        var reads = 0, renders = 0
+        let result = await box.load(revision: box.state.revision, retryDelay: .milliseconds(10), read: {
+            reads += 1; return box.card
+        }, render: { renders += 1; return renders == 1 ? nil : Data([7]) })
+        XCTAssertEqual(result, Data([7]))
+        XCTAssertEqual(reads, 1, "A render retry must reuse the source it already read")
+        XCTAssertEqual(renders, 2)
+        XCTAssertEqual(box.state.ready, [box.key])
+    }
+    func testReadFailureIsReadOnceWithoutRetries() async {
+        let box = PipelineStateBox()
+        var reads = 0, renders = 0
+        let result = await box.load(revision: box.state.revision, retryDelay: .milliseconds(10), read: {
+            reads += 1; return nil
+        }, render: { renders += 1; return Data([7]) })
+        XCTAssertNil(result)
+        XCTAssertEqual(reads, 1, "A failed host read (404, not shared, refused) must not be retried")
+        XCTAssertEqual(renders, 0)
+        XCTAssertTrue(box.state.ready.isEmpty, "A failed read stays transient for the next appearance")
+    }
+    func testRenderRetriesAreBoundedAndEndWithTheirTask() async throws {
+        let box = PipelineStateBox()
+        var reads = 0, renders = 0
+        let exhausted = await box.load(revision: box.state.revision, retryDelay: .milliseconds(10), read: {
+            reads += 1; return box.card
+        }, render: { renders += 1; return nil })
         XCTAssertNil(exhausted)
-        XCTAssertEqual(loads, 1 + CompanionHTMLThumbnailRequestPipeline.transientRetries, "Retries must stay bounded")
-        loads = 0
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(renders, 1 + CompanionHTMLThumbnailRequestPipeline.transientRenderRetries, "Retries must stay bounded")
+        XCTAssertTrue(box.state.ready.isEmpty, "A transient failure must not publish readiness and restart its own task")
+        XCTAssertNotNil(box.state.begin(box.key), "The exhausted request must release its lease")
+        let cancelledBox = PipelineStateBox()
+        renders = 0
         let started = ContinuousClock.now
         let task = Task { @MainActor in
-            await CompanionHTMLThumbnailRequestPipeline.loadRetryingTransientFailures(delay: .seconds(30)) { loads += 1; return nil }
+            await cancelledBox.load(revision: cancelledBox.state.revision, retryDelay: .seconds(30), read: { cancelledBox.card },
+                                    render: { renders += 1; return nil })
         }
         try await Task.sleep(for: .milliseconds(100))
         task.cancel()
         let cancelled = await task.value
         XCTAssertNil(cancelled)
-        XCTAssertEqual(loads, 1, "Scrolling away (task cancellation) must end the retries")
+        XCTAssertEqual(renders, 1, "Scrolling away (task cancellation) must end the retries")
         XCTAssertLessThan(started.duration(to: .now), .seconds(5))
+        XCTAssertNotNil(cancelledBox.state.begin(cancelledBox.key), "A cancelled retry must release its lease")
     }
     func testQueuedCardGetsItsOwnRenderBudgetAfterAdmission() async throws {
         let held = expectation(description: "First renderer held")
@@ -319,11 +366,12 @@ import WebKit
     var key: String { reference.id + ":false" }
     var card: CompanionContent { CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>") }
     init() { state.activate("fixture") }
-    func load(revision: Int, read: @escaping @MainActor () async -> CompanionContent?,
+    func load(revision: Int, retryDelay: Duration = CompanionHTMLThumbnailRequestPipeline.transientRenderRetryDelay,
+              read: @escaping @MainActor () async -> CompanionContent?,
               render: @escaping @MainActor () async -> Data? = { Data([7]) }) async -> Data? {
         await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: false, scope: "fixture",
             state: Binding(get: { self.state }, set: { self.state = $0 }), revision: revision,
-            isCurrent: { true }, read: read, render: { _, _, _ in await render() })
+            renderRetryDelay: retryDelay, isCurrent: { true }, read: read, render: { _, _, _ in await render() })
     }
 }
 
@@ -350,6 +398,9 @@ import WebKit
     /// Renders that time out before one succeeds; a timeout publishes nothing.
     var failingRenders = 0
     private(set) var renders = 0
+    private(set) var reads = 0
+    /// Host reads that fail (404, not shared, refused) and return no content.
+    var failingReads = false
     private var held: CheckedContinuation<Void, Never>?
     private var didHold = false
     init(holdRender: Bool, activated: Bool) {
@@ -370,6 +421,8 @@ import WebKit
             let result = await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
                 scope: "fixture", state: self.binding, revision: revision, isCurrent: { true }, read: {
                     await self.hold(reference, duringRender: false)
+                    self.reads += 1
+                    if self.failingReads { return nil }
                     return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
                 }, render: { _, _, _ in
                     await self.hold(reference, duringRender: true)

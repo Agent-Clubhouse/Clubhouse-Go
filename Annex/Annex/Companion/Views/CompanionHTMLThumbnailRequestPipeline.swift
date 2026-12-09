@@ -2,9 +2,18 @@ import SwiftUI
 
 /// Shared by the chat presenter and hosted lifecycle proofs; reads retain no source after completion.
 @MainActor enum CompanionHTMLThumbnailRequestPipeline {
+    /// A render that times out or is refused admission records nothing, and the visible card's task then ends, so the
+    /// card stayed plain until it scrolled away and back. Renders are serialized, so on a slow device it is the later
+    /// visible cards that run out of budget (#1051). Retry the render a few times, a pause apart, with the source this
+    /// request already read. A read failure or a refusal is not retried. Cancelling the task (scrolling away) ends the
+    /// retries during a pause, and the lease stays with this request throughout, so nothing else re-reads the source.
+    static let transientRenderRetries = 2
+    static let transientRenderRetryDelay: Duration = .seconds(1)
     static func load(reference: CompanionContentReference, dark: Bool, scope: AnyHashable?,
                      state: Binding<CompanionHTMLThumbnailState>,
                      revision: Int? = nil,
+                     renderRetries: Int = transientRenderRetries,
+                     renderRetryDelay: Duration = transientRenderRetryDelay,
                      isCurrent: @MainActor () -> Bool,
                      read: @MainActor () async -> CompanionContent?,
                      didRead: @MainActor (CompanionContent) -> Void = { _ in },
@@ -50,6 +59,14 @@ import SwiftUI
                 result.status = .rejected
             } else if let source = content.text {
                 result.snapshot = await render(reference.id, source, dark)
+                // Only the render is retried, with the source already read: read failures and refusals cost one read.
+                var retries = 0
+                while result.snapshot == nil, retries < renderRetries {
+                    do { try await Task.sleep(for: renderRetryDelay) } catch { return nil }
+                    guard isCurrent(), state.wrappedValue.owns(operation) else { return nil }
+                    retries += 1
+                    result.snapshot = await render(reference.id, source, dark)
+                }
                 result.status = result.snapshot == nil ? .failed : .rendered
             }
         }
@@ -60,27 +77,6 @@ import SwiftUI
         guard result.status != .failed else { return nil }
         state.wrappedValue.finish(operation, result: result)
         return result.snapshot
-    }
-}
-
-extension CompanionHTMLThumbnailRequestPipeline {
-    /// A timeout or admission refusal records nothing, so a card that stays visible would otherwise stay plain
-    /// until it scrolls away and back. Renders are serialized, so on a slow device the later visible cards are the
-    /// ones that run out of budget (#1051). Retry a few times after a pause, for as long as the requesting task
-    /// lives: scrolling away cancels it, and a recorded outcome (rendered, over cap, rejected) changes the chip's
-    /// task identity, which replaces it. Nothing is published between attempts, so there is no restart loop.
-    static let transientRetries = 2
-    static let transientRetryDelay: Duration = .seconds(1)
-    static func loadRetryingTransientFailures(retries: Int = transientRetries, delay: Duration = transientRetryDelay,
-                                              _ load: @MainActor () async -> Data?) async -> Data? {
-        var bytes = await load()
-        var attempt = 0
-        while bytes == nil, attempt < retries, !Task.isCancelled {
-            do { try await Task.sleep(for: delay) } catch { return nil }
-            attempt += 1
-            bytes = await load()
-        }
-        return bytes
     }
 }
 
