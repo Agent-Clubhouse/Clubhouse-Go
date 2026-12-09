@@ -197,8 +197,10 @@ final class CompanionVoiceUITests: ReliableUITestCase {
     func testScrollingUpPausesFollowingAndTheBottomResumesIt() {
         let app = launch(["--voice-mock-accepted", "--voice-mock-stream"])
         element(app, "voice-mic").tap()
-        let transcript = element(app, "voice-transcript")
         XCTAssertTrue(text(app, containing: "Line 3:").waitForExistence(timeout: 15))
+        // The scroll view itself: "voice-transcript" also tags each line, and the first line scrolls offscreen.
+        let transcript = app.scrollViews.containing(.any, identifier: "voice-transcript").firstMatch
+        XCTAssertTrue(transcript.waitForExistence(timeout: 5))
         let stage = element(app, "voice-avatar").frame
         transcript.swipeDown(velocity: .fast)
         transcript.swipeDown(velocity: .fast)
