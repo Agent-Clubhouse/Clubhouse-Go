@@ -39,6 +39,8 @@ import SwiftUI
                 .modifier(CompanionVoiceHost(voice: voice, store: store, enabled: true, target: $target,
                                              minimized: $minimized, availability: availability))
                 .environment(\.companionVoiceStageRenderState, renderState)
+                // A hosted test window is never scene-active on its own; the renderer runs only when it is.
+                .environment(\.scenePhase, .active)
         }
     }
 

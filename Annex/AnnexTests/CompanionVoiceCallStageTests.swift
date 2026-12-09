@@ -30,6 +30,8 @@ import SwiftUI
                 .environment(\.companionVoiceStageProbe, CompanionVoiceStageProbe(mounted: { recorder.mounts.append($0) },
                                                                                   unmounted: { recorder.unmounts.append($0) }))
                 .environment(\.companionVoiceStageRenderState, renderState)
+                // A hosted test window is never scene-active on its own; the renderer runs only when it is.
+                .environment(\.scenePhase, .active)
         }
     }
 
@@ -84,12 +86,14 @@ import SwiftUI
         XCTAssertTrue(mounted, "The stage mounts once and its renderer runs (visible, in its viewport, scene active)", file: file, line: line)
         let seed = render.seed, palette = render.paletteGeneration
         let stage = try XCTUnwrap(recorder.last("voice-stage"))
+        // Frames from before the screen had its size (the geometry's first, zero-size pass) aren't the stage moving.
+        let baseline = recorder.all("voice-stage").count - 1
         XCTAssertGreaterThan(stage.height, 100, file: file, line: line)
         var clocks: [Double] = [render.clock.realClock]
         await stream(voice, turns: 8) { clocks.append(render.clock.realClock) }
         window.layoutIfNeeded()
 
-        let frames = recorder.all("voice-stage")
+        let frames = Array(recorder.all("voice-stage").dropFirst(baseline))
         let worst = frames.map { max(abs($0.minX - stage.minX), abs($0.minY - stage.minY), abs($0.width - stage.width), abs($0.height - stage.height)) }.max() ?? 0
         CompanionMediaRouteHarness.attach("landscape=\(landscape) text=\(textSize) stage=\(stage) frames=\(frames.count) worst=\(worst) lines=\(voice.lines.count) mounts=\(recorder.mounts.count) unmounts=\(recorder.unmounts.count) seed=\(seed) palette=\(palette)->\(render.paletteGeneration) clock=\(clocks.first ?? 0)->\(clocks.last ?? 0)",
                                           name: "Pinned stage under streaming", to: self)
@@ -176,8 +180,10 @@ import SwiftUI
 
     /// The stage's size is a pure function of the screen, never of the transcript.
     func testStageSizeComesOnlyFromTheScreen() {
-        let portrait = CompanionVoiceCallStage.size(in: CGSize(width: 402, height: 780), landscape: false, accessibilityText: false, approvalPending: false)
-        XCTAssertEqual(portrait.height, CompanionVoiceCallStage.maximumSide)
+        let portrait = CompanionVoiceCallStage.size(in: CGSize(width: 402, height: 800), landscape: false, accessibilityText: false, approvalPending: false)
+        XCTAssertEqual(portrait.height, CompanionVoiceCallStage.maximumSide, "38% of 800 caps at the maximum")
+        let shorter = CompanionVoiceCallStage.size(in: CGSize(width: 402, height: 780), landscape: false, accessibilityText: false, approvalPending: false)
+        XCTAssertEqual(shorter.height, 296)
         let small = CompanionVoiceCallStage.size(in: CGSize(width: 375, height: 560), landscape: false, accessibilityText: false, approvalPending: false)
         XCTAssertEqual(small.height, 213)
         let landscape = CompanionVoiceCallStage.size(in: CGSize(width: 800, height: 340), landscape: true, accessibilityText: false, approvalPending: false)
