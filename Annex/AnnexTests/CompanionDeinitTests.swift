@@ -140,22 +140,26 @@ private enum DeinitTestLocal { @TaskLocal static var marker = 0 }
         var runtime: CompanionRuntime? = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false,
             voice: voice, terminationNotifications: notifications)
         await runtime?.start()
-        await runtime?.start() // guarded: exactly one observer
-        XCTAssertEqual(notifications.installed, 1)
+        await runtime?.start() // guarded: one termination and one protected-data observer
+        XCTAssertEqual(notifications.installed, 2)
         await voice.start(hostID: "host-a", hostName: "Mac", targetName: "Dispatcher")
         XCTAssertEqual(voice.phase, .live)
         let latePeer = peer.onStateChange, latePath = path.onChange, lateAudio = audio.onEvent
         weak var released = runtime
+        // An unlock delivered just before release leaves a re-apply pending; it must not keep the runtime alive.
+        notifications.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        XCTAssertEqual(notifications.delivered, 1)
         runtime = nil
-        for _ in 0..<500 where notifications.removed == 0 { await Task.yield() }
+        for _ in 0..<500 where notifications.removed < 2 { await Task.yield() }
         XCTAssertNil(released)
-        XCTAssertEqual(notifications.removed, 1)
+        XCTAssertEqual(notifications.removed, 2)
         XCTAssertTrue(notifications.removedOnMain)
         XCTAssertEqual(records.count, 1)
         notifications.post(name: UIApplication.willTerminateNotification, object: nil)
+        notifications.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
         latePeer?(.connected); latePeer?(.failed); latePath?(); lateAudio?(.reset)
         for _ in 0..<20 { await Task.yield() }
-        XCTAssertEqual(notifications.delivered, 0, "removed token must not deliver the late notification")
+        XCTAssertEqual(notifications.delivered, 1, "removed tokens must not deliver the late notifications")
         XCTAssertEqual(records.count, 1)
         XCTAssertEqual(broker.starts.count, 1)
         XCTAssertTrue(peer.closed && !peer.microphoneEnabled)
