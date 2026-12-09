@@ -159,6 +159,7 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         case .start: return .init(status: 200, data: Data(#"{"sessionId":"\#(voiceTag)-\#(number)","answerSdp":"v=0 \#(voiceTag)-answer-\#(number)"}"#.utf8))
         case .reoffer: return .init(status: 200, data: Data(#"{"answerSdp":"v=0 \#(voiceTag)-reanswer-\#(number)"}"#.utf8))
         case .hangUp: return .init(status: 204, data: Data())
+        case .catalog: return .init(status: 404, data: Data())
         }
     }
     /// `voice.heartbeat` frames this transport was asked to send (session id, seq).
