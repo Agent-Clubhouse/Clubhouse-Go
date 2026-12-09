@@ -137,7 +137,42 @@ final class CompanionCosmicOrbitalCaptureTests: XCTestCase {
         }
         samples.sort()
         evalSamples.sort()
+        // Main-thread stalls: a scene (dust population) is rebuilt whenever the stage size changes, so time one
+        // build, then replay an animated stage resize (as at call start / hang-up) through the live render-state path.
+        var builds: [Double] = []
+        for _ in 0..<9 {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            _ = CompanionCosmicV2Scene(width: 393, height: 220)
+            builds.append((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+        }
+        builds.sort()
+        let rs = CompanionCosmicV2RenderState(
+            input: CompanionVoiceIndicatorInput(state: .listen, muted: false, level: 0.1, reducedMotion: false, fallbackColor: f.agentColor),
+            backdrop: backdrop
+        )
+        rs.setActivity(mounted: true, inViewport: true, sceneActive: true)
+        rs.usePalette(pictureKey: nil) { nil }
+        var resizeFrames: [Double] = []
+        var now = 1000.0
+        for h in stride(from: 60.0, through: 220.0, by: 160.0 / 18.0) { // ~0.3 s grow at 60 fps
+            now += 1.0 / 60.0
+            let t0 = CFAbsoluteTimeGetCurrent()
+            if let sc = rs.advanceAndEvaluate(size: CGSize(width: 393, height: h), nowSeconds: now), let sp = rs.sprites {
+                let disc = rs.avatarDisc(for: sc.layout, palette: sp.palette, initials: "NV")
+                let c = rs.clock
+                let canvas = Canvas(rendersAsynchronously: false) { ctx, _ in
+                    CompanionCosmicV2Renderer.draw(in: &ctx, scene: sc, clock: c, sprites: sp, avatarDisc: disc, initials: "NV")
+                }.frame(width: 393, height: h)
+                let r = ImageRenderer(content: canvas)
+                r.scale = 3
+                _ = r.cgImage
+            }
+            resizeFrames.append((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+        }
+        let resizeSorted = resizeFrames.sorted()
         let line = "COSMIC_ORBITAL_PERF phone_393x220_motes=\(scene.dust.count) listen+speak median=\(String(format: "%.2f", samples[samples.count / 2]))ms p95=\(String(format: "%.2f", samples[Int(Double(samples.count) * 0.95)]))ms evalMedian=\(String(format: "%.3f", evalSamples[evalSamples.count / 2]))ms"
+            + "\nCOSMIC_ORBITAL_SCENE_BUILD 393x220 median=\(String(format: "%.2f", builds[builds.count / 2]))ms max=\(String(format: "%.2f", builds.last!))ms"
+            + "\nCOSMIC_ORBITAL_ANIMATED_RESIZE frames=\(resizeFrames.count) median=\(String(format: "%.2f", resizeSorted[resizeSorted.count / 2]))ms max=\(String(format: "%.2f", resizeSorted.last!))ms total=\(String(format: "%.1f", resizeFrames.reduce(0, +)))ms"
         print(line)
         if let dir = ProcessInfo.processInfo.environment["GO_1044_CAPTURE_DIR"], !dir.isEmpty {
             try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
