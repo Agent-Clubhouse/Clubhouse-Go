@@ -202,9 +202,10 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         let transcript = app.scrollViews.containing(.any, identifier: "voice-transcript").firstMatch
         XCTAssertTrue(transcript.waitForExistence(timeout: 5))
         let stage = element(app, "voice-avatar").frame
-        transcript.swipeDown(velocity: .fast)
-        transcript.swipeDown(velocity: .fast)
+        // The stream keeps adding long replies, so how far back Line 1 sits depends on when the swipes start: swipe
+        // until it is on screen (bounded) instead of a fixed count that a busy simulator can outrun.
         let anchor = text(app, containing: "Line 1:")
+        for _ in 0..<8 where !(anchor.exists && anchor.isHittable) { transcript.swipeDown(velocity: .fast) }
         XCTAssertTrue(waitFor(anchor, NSPredicate(format: "isHittable == true"), timeout: 5), "Scrolled back to the first line")
         let held = anchor.frame
         // More text arrives while the person reads: their place holds.
