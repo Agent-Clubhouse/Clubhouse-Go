@@ -238,6 +238,52 @@ import ClubhouseTransport
         await owner.stop().value
     }
 
+    /// #1069: the live quiet checks must keep time while the cooperative pool is saturated. Before the main-queue
+    /// pause, each 100 ms check resumed through that pool at `.background` QoS, so the first check could not resume
+    /// until the spinners ended at the 3.5 s window and preparation landed after it.
+    func testLiveIdleWarmupKeepsItsQuietChecksOnTimeUnderABusyCooperativePool() async throws {
+        let root = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        let owner = CompanionDispatcherPresentationOwner()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        let recorder = DispatcherInitialLayoutRecorder()
+        let prepared = DispatcherPreparedInstant()
+        recorder.didLayout = { [weak recorder] in
+            recorder?.didLayout = nil
+            prepared.at = CACurrentMediaTime()
+        }
+        let content = AnyView(DispatcherInitialLayoutMarker(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea())
+        let assertionWindow = 3.5
+        // One non-yielding spinner per core occupies every cooperative thread for at most the assertion window.
+        // Nothing after this point throws, so the spinners are always joined below; the defer also cancels them.
+        let spinUntil = CACurrentMediaTime() + assertionWindow
+        let spinners = (0..<ProcessInfo.processInfo.activeProcessorCount).map { _ in
+            Task.detached(priority: .userInitiated) {
+                while CACurrentMediaTime() < spinUntil, !Task.isCancelled {}
+            }
+        }
+        defer {
+            spinners.forEach { $0.cancel() }
+            recorder.didLayout = nil; window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible()
+        }
+        XCTAssertTrue(window.isKeyWindow, "Idle preparation requires a real key window")
+        let updated = CACurrentMediaTime()
+        owner.update(content: AnyView(Color.clear), presented: false, reduceMotion: false,
+                     warmupContent: content, warmupKey: "cached-busy-pool")
+        // Any wait here would resume through the same saturated pool, so join the spinners at the window's end; the
+        // preparation timestamp is taken on the main thread as it happens.
+        for spinner in spinners { await spinner.value }
+        let elapsed = prepared.at.map { $0 - updated }
+        print("DISPATCHER_WARMUP_BUSY_POOL spinners=\(spinners.count) preparedAfterMS=\(elapsed.map { String(Int($0 * 1_000)) } ?? "none")")
+        XCTAssertLessThan(try XCTUnwrap(elapsed, "Idle preparation did not complete under a busy cooperative pool"), assertionWindow)
+        XCTAssertTrue(owner.hosting?.view.isHidden == true)
+        await owner.stop().value
+    }
+
     func testWarmedConversationStartsItsPerformanceLeaseWhenOpened() async throws {
         let service = DispatcherWarmupService()
         let store = CompanionStore(service: service)
@@ -554,4 +600,9 @@ import ClubhouseTransport
     }
 
     private var elapsedMS: Int { Int((CACurrentMediaTime() - start) * 1_000) }
+}
+
+/// When the idle warm-up first laid out its hidden content.
+@MainActor private final class DispatcherPreparedInstant {
+    var at: CFTimeInterval?
 }

@@ -97,6 +97,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         if !presented, active, canDismiss, !hasOpened, let warmupContent, let warmupKey,
            self.warmupKey != warmupKey, warmedKey != warmupKey, warmup == nil {
             self.warmupContent = warmupContent; self.warmupKey = warmupKey
+            let clockIsInjected = clockIsInjected
             warmup = Task(priority: .background) { @MainActor [weak self, clock] in
                 // Let launch/catalog work and the first interaction settle. Never retain the owner across sleep.
                 #if DEBUG
@@ -117,7 +118,13 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
                             #endif
                             self?.warmup = nil; return
                         }
-                        try await clock.sleep(.milliseconds(100))
+                        // The live clock's `@concurrent` sleep resumes through a delayed enqueue on the global pool at
+                        // this task's `.background` QoS. That tier's timer leeway and scheduling stretched one 100 ms
+                        // quiet check to ~2.5 s on hosted runners (#1069), so idle preparation could miss its moment.
+                        // A main-queue timer keeps each check on time; the task itself stays `.background` and
+                        // only ever runs while the root is quiet. Injected test clocks keep their own sleep.
+                        if clockIsInjected { try await clock.sleep(.milliseconds(100)) }
+                        else { try await CompanionMainQueuePause.sleep(milliseconds: 100) }
                     }
                 } catch {
                     #if DEBUG
@@ -700,6 +707,41 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
     }
 }
 #endif
+
+/// A cancellable pause whose timer fires on the main queue and resumes a MainActor caller directly, without the
+/// global-pool hop `Task.sleep` takes at the caller's priority. For low-priority MainActor work that must keep time.
+nonisolated enum CompanionMainQueuePause {
+    private nonisolated enum State: Sendable { case pending, waiting(CheckedContinuation<Void, Error>), cancelled, finished }
+
+    @MainActor static func sleep(milliseconds: Int) async throws {
+        let state = OSAllocatedUnfairLock<State>(initialState: .pending)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let cancelled = state.withLock { current -> Bool in
+                    if case .cancelled = current { return true }
+                    current = .waiting(continuation); return false
+                }
+                if cancelled { continuation.resume(throwing: CancellationError()); return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(milliseconds)) {
+                    let waiting = state.withLock { current -> CheckedContinuation<Void, Error>? in
+                        guard case .waiting(let continuation) = current else { return nil }
+                        current = .finished; return continuation
+                    }
+                    waiting?.resume()
+                }
+            }
+        } onCancel: {
+            let waiting = state.withLock { current -> CheckedContinuation<Void, Error>? in
+                switch current {
+                case .pending: current = .cancelled; return nil
+                case .waiting(let continuation): current = .finished; return continuation
+                case .cancelled, .finished: return nil
+                }
+            }
+            waiting?.resume(throwing: CancellationError())
+        }
+    }
+}
 
 #if DEBUG
 /// Opt-in readiness diagnostics only: booleans and fixed stage numbers, no identity or content.
