@@ -212,6 +212,7 @@ struct CompanionVoiceCallView: View {
     var enabled = true
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var showsFullTranscript = false
 
     private var dispatcher: CompanionAgent? { target.flatMap { store.agent(for: $0) } }
     private var name: String { dispatcher?.displayName ?? voice.targetName }
@@ -254,63 +255,59 @@ struct CompanionVoiceCallView: View {
 
     private var constrainedCallLayout: Bool { verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize }
 
+    /// The call screen (#1043): a fixed-size Cosmic stage the screen owns, its name and status, then a bounded
+    /// transcript area and the controls. The stage's size comes only from the screen's own size, orientation,
+    /// text-size class and whether an approval is up (#1065), never from the transcript, so streaming text can't
+    /// move, resize or remount it.
     private var call: some View {
         let lines = voice.lines
         let reply = voice.attention.isEmpty ? nil : lines.last { $0.speaker == .voice }
-        return VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 12) {
-                        CompanionVoiceIndicatorView(voice: voice, agent: dispatcher, name: name)
-                            .frame(height: voice.attention.isEmpty ? nil : constrainedCallLayout ? 48 : 80)
-                            .padding(.top, 4)
-                        VStack(spacing: 2) {
-                            Text(name).font(.title3.weight(.semibold))
-                            Text([voice.hostName.isEmpty ? nil : "On \(voice.hostName)", status].compactMap { $0 }.joined(separator: " · "))
-                                .font(.subheadline).foregroundStyle(.secondary)
-                                .accessibilityIdentifier("voice-call-status")
-                        }
-                        .multilineTextAlignment(.center)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(.updatesFrequently)
-                        #if DEBUG
-                        if CompanionVoiceMockScenario.isRequested, let session = voice.sessionID {
-                            // Mock-only marker so UI tests can prove hide/return keeps the same session.
-                            Text(session).font(.caption2).foregroundStyle(.clear).frame(height: 1)
-                                .accessibilityIdentifier("voice-debug-session")
-                        }
-                        #endif
-                        ForEach(voice.attention) { item in
-                            CompanionVoiceApprovalCard(voice: voice, store: store, item: item, openChat: openChat)
-                                .id(item.id)
-                        }
-                        transcript(lines: lines, approvalReplyID: reply?.id)
+        return GeometryReader { geo in
+            let landscape = verticalSizeClass == .compact
+            let stage = CompanionVoiceCallStage.size(in: geo.size, landscape: landscape,
+                                                    accessibilityText: dynamicTypeSize.isAccessibilitySize,
+                                                    approvalPending: !voice.attention.isEmpty)
+            let layout = landscape ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+                                   : AnyLayout(VStackLayout(alignment: .center, spacing: 0))
+            layout {
+                VStack(spacing: 8) {
+                    CompanionVoiceCallStage(voice: voice, agent: dispatcher, name: name, size: stage)
+                    identity
+                }
+                .padding(.top, 4)
+                .frame(width: landscape ? stage.width : nil)
+                VStack(spacing: 0) {
+                    CompanionVoiceCallTranscriptArea(voice: voice, store: store, name: name, lines: lines,
+                                                     approvalReplyID: reply?.id, openChat: openChat)
+                    // Approval insertion changes the scroll content's height while auto-follow is paused.
+                    // Reserve a reply preview outside that viewport: neither card layout nor scroll timing
+                    // can move it below the fold. The full line remains in the capped history.
+                    if let reply {
+                        Text(reply.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .lineLimit(constrainedCallLayout ? 1 : 3, reservesSpace: true)
+                            .truncationMode(.head)
+                            .accessibilityLabel(reply.text)
+                            .padding(.horizontal, 16).padding(.vertical, 8)
                     }
-                    .padding(.horizontal, 16).padding(.bottom, 12)
+                    Divider()
+                    controls.padding(.horizontal, 16).padding(.vertical, 12)
                 }
-                .onChange(of: lines.last?.text) { _, _ in
-                    guard voice.attention.isEmpty, let last = lines.last else { return }
-                    proxy.scrollTo(last.id, anchor: .bottom)
-                }
-                .onChange(of: voice.attention.count) { old, new in
-                    // A new approval scrolls into view by the avatar; the call carries on.
-                    if new > old, let item = voice.attention.last { proxy.scrollTo(item.id, anchor: .center) }
-                    if new == 0, let last = lines.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            // Approval insertion changes the scroll content's height while auto-follow is paused.
-            // Reserve a reply preview outside that viewport: neither card layout nor scroll timing
-            // can move it below the fold. The full line remains in the capped history.
-            if let reply {
-                Text(reply.text)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .lineLimit(constrainedCallLayout ? 1 : 3)
-                    .truncationMode(.head)
-                    .accessibilityLabel(reply.text)
-                    .padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showsFullTranscript = true } label: {
+                    Label("Transcript", systemImage: "text.bubble").frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityIdentifier("voice-full-transcript")
+                .accessibilityHint("Shows everything said in this call so far. The call continues.")
             }
-            Divider()
-            controls.padding(.horizontal, 16).padding(.vertical, 12)
+        }
+        .sheet(isPresented: $showsFullTranscript) {
+            CompanionVoiceLiveTranscriptSheet(voice: voice, name: name)
         }
         .onChange(of: voice.phase) { _, phase in
             if phase == .reconnecting { AccessibilityNotification.Announcement("Reconnecting").post() }
@@ -318,28 +315,27 @@ struct CompanionVoiceCallView: View {
         }
     }
 
-    private func transcriptLine(_ line: CompanionVoiceLine) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(line.speaker == .person ? "You" : name).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            Text(line.text).frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func transcript(lines: [CompanionVoiceLine], approvalReplyID: Int?) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if lines.isEmpty {
-                Text("Talk to \(name). What you say and \(name)'s replies appear here during the call.")
-                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+    /// Name and status in fixed single lines, so a status change never moves what sits below.
+    private var identity: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 2) {
+                Text(name).font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                Text([voice.hostName.isEmpty ? nil : "On \(voice.hostName)", status].compactMap { $0 }.joined(separator: " · "))
+                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                    .accessibilityIdentifier("voice-call-status")
             }
-            ForEach(lines) { line in
-                transcriptLine(line)
-                    // The pinned preview is the single accessible copy while approval is pending.
-                    .accessibilityHidden(line.id == approvalReplyID)
-                .id(line.id)
+            .multilineTextAlignment(.center)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.updatesFrequently)
+            #if DEBUG
+            if CompanionVoiceMockScenario.isRequested, let session = voice.sessionID {
+                // Mock-only marker so UI tests can prove hide/return keeps the same session.
+                Text(session).font(.caption2).foregroundStyle(.clear).frame(height: 1)
+                    .accessibilityIdentifier("voice-debug-session")
             }
+            #endif
         }
-        .accessibilityIdentifier("voice-transcript")
+        .padding(.horizontal, 16)
     }
 
     @ViewBuilder private var controls: some View {
@@ -441,6 +437,191 @@ struct CompanionVoiceCallView: View {
             .padding(20)
         }
         .onAppear { AccessibilityNotification.Announcement(message).post() }
+    }
+}
+
+#if DEBUG
+/// Hosted tests observe the call stage's mounts: each mount reports a token that lives as long as that mount's state.
+struct CompanionVoiceStageProbe {
+    let mounted: @MainActor (UUID) -> Void
+    let unmounted: @MainActor (UUID) -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var companionVoiceStageProbe: CompanionVoiceStageProbe? = nil
+    /// Hosted tests inject the renderer's state to watch its clock, seed and palette. Never set by the app.
+    @Entry var companionVoiceStageRenderState: CompanionCosmicV2RenderState? = nil
+}
+#endif
+
+/// The call screen's Cosmic stage (#1043): a fixed frame the call screen owns. Nothing in the transcript feeds its
+/// size, so streaming never resizes it, remounts it or restarts its animation clock, seed or palette.
+struct CompanionVoiceCallStage: View {
+    @Bindable var voice: CompanionVoiceController
+    let agent: CompanionAgent?
+    let name: String
+    let size: CGSize
+    #if DEBUG
+    @Environment(\.companionVoiceStageProbe) private var probe
+    @Environment(\.companionVoiceStageRenderState) private var injectedRenderState
+    @State private var mountToken = UUID()
+    #endif
+
+    /// The Cosmic renderer draws at most 300 pt tall.
+    static let maximumSide: CGFloat = 300
+
+    /// The stage's size from the screen's own geometry and traits only. `approvalPending` keeps #1065's compact
+    /// stage, so the latest reply and the card's actions stay on screen.
+    static func size(in container: CGSize, landscape: Bool, accessibilityText: Bool, approvalPending: Bool) -> CGSize {
+        if approvalPending {
+            let side: CGFloat = landscape || accessibilityText ? 48 : 80
+            return CGSize(width: landscape ? side * 2.5 : max(0, container.width - 32), height: side)
+        }
+        if landscape {
+            // Beside the transcript and controls: square, leaving room for the name and status under it.
+            let side = max(48, min(maximumSide, container.height - 64, container.width * 0.4)).rounded()
+            return CGSize(width: side, height: side)
+        }
+        let share: CGFloat = accessibilityText ? 0.3 : 0.38
+        let height = max(120, min(maximumSide, (container.height * share).rounded()))
+        return CGSize(width: max(0, container.width - 32), height: height)
+    }
+
+    var body: some View {
+        // A non-scrolling scroll container gives the renderer its viewport visibility (it pauses offscreen)
+        // without the stage ever sitting inside the transcript's scroll.
+        ScrollView(.vertical) {
+            stage.frame(width: size.width, height: size.height)
+        }
+        .scrollDisabled(true)
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: size.width, height: size.height)
+        .companionLayoutProbe("voice-stage")
+        #if DEBUG
+        .onAppear { probe?.mounted(mountToken) }
+        .onDisappear { probe?.unmounted(mountToken) }
+        #endif
+    }
+
+    @ViewBuilder private var stage: some View {
+        #if DEBUG
+        if let injectedRenderState {
+            CompanionCosmicV2View(voice: voice, agent: agent, name: name, renderState: injectedRenderState)
+        } else {
+            CompanionVoiceIndicatorView(voice: voice, agent: agent, name: name)
+        }
+        #else
+        CompanionVoiceIndicatorView(voice: voice, agent: agent, name: name)
+        #endif
+    }
+}
+
+/// The bounded area under the stage: approval cards, then the live transcript. It follows new text from the first
+/// line with no gesture (#1059), pauses when the person scrolls up and keeps their place, and resumes once they
+/// are back at the bottom. While a card is up, following pauses so the card stays in view (#1065).
+struct CompanionVoiceCallTranscriptArea: View {
+    @Bindable var voice: CompanionVoiceController
+    @Bindable var store: CompanionStore
+    let name: String
+    let lines: [CompanionVoiceLine]
+    let approvalReplyID: Int?
+    var openChat: (CompanionTarget) -> Void
+    @State private var position = ScrollPosition(idType: Int.self)
+    @State private var following = true
+    @State private var personScrolling = false
+
+    /// Within this distance of the end counts as "at the bottom".
+    static let bottomSlack: CGFloat = 24
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                ForEach(voice.attention) { item in
+                    CompanionVoiceApprovalCard(voice: voice, store: store, item: item, openChat: openChat)
+                        .id(item.id)
+                }
+                transcript
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+        }
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .onScrollPhaseChange { _, phase in
+            personScrolling = phase == .interacting || phase == .tracking || phase == .decelerating
+        }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.containerSize.height
+                >= geometry.contentSize.height + geometry.contentInsets.bottom - Self.bottomSlack
+        } action: { _, atBottom in
+            // Only the person's own scrolling pauses following; content growth never does.
+            if atBottom { following = true } else if personScrolling { following = false }
+        }
+        .onChange(of: lines.last?.text) { _, _ in follow() }
+        .onChange(of: lines.count) { _, _ in follow() }
+        .onChange(of: voice.attention.count) { old, new in
+            // A new approval scrolls into view; the call carries on.
+            if new > old, let item = voice.attention.last { position.scrollTo(id: item.id, anchor: .top) }
+            if new == 0 { following = true; follow() }
+        }
+        .companionLayoutProbe("voice-transcript-area")
+    }
+
+    private func follow() {
+        guard following, voice.attention.isEmpty, !lines.isEmpty else { return }
+        position.scrollTo(edge: .bottom)
+    }
+
+    private var transcript: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if lines.isEmpty {
+                Text("Talk to \(name). What you say and \(name)'s replies appear here during the call.")
+                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ForEach(lines) { line in
+                CompanionVoiceTranscriptLine(line: line, name: name)
+                    // The pinned preview is the single accessible copy while approval is pending.
+                    .accessibilityHidden(line.id == approvalReplyID)
+                    .id(line.id)
+            }
+        }
+        .accessibilityIdentifier("voice-transcript")
+    }
+}
+
+struct CompanionVoiceTranscriptLine: View {
+    let line: CompanionVoiceLine
+    let name: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(line.speaker == .person ? "You" : name).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(line.text).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Everything said in this call so far, from the phone's in-memory call transcript. The call carries on underneath;
+/// nothing is stored, and the sheet closes when the call ends (its transcript is cleared then).
+struct CompanionVoiceLiveTranscriptSheet: View {
+    @Bindable var voice: CompanionVoiceController
+    let name: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if voice.lines.isEmpty {
+                    Text("Nothing said yet.").foregroundStyle(.secondary)
+                }
+                ForEach(voice.lines) { CompanionVoiceTranscriptLine(line: $0, name: name) }
+            }
+            .accessibilityIdentifier("voice-full-transcript-sheet")
+            .navigationTitle("Transcript")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .onChange(of: voice.phase.holdsMicrophone) { _, holds in if !holds { dismiss() } }
     }
 }
 

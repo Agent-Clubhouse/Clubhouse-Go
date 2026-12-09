@@ -231,7 +231,8 @@ import ClubhouseTransport
 
 /// Simulator and UI-test flow: a mock call that talks back, raises one approval and can switch networks.
 /// Launch arguments: `--voice-mock` (enables the setting and the fake broker), `--voice-mock-error=<code>`
-/// (first start fails with that broker code), `--voice-mock-accepted` (skip the disclosure).
+/// (first start fails with that broker code), `--voice-mock-accepted` (skip the disclosure), `--voice-mock-stream`
+/// (no approval; instead the Dispatcher streams many long replies token by token, for the pinned-stage tests).
 @MainActor enum CompanionVoiceMockScenario {
     static var isRequested: Bool { ProcessInfo.processInfo.arguments.contains("--voice-mock") }
 
@@ -261,7 +262,9 @@ import ClubhouseTransport
                     try? await Task.sleep(for: .milliseconds(150))
                     controller?.handle(event, hostID: hostID)
                 }
-                if let agentID {
+                if arguments.contains("--voice-mock-stream") {
+                    await streamReplies(controller: controller, hostID: hostID, session: session)
+                } else if let agentID {
                     try? await Task.sleep(for: .milliseconds(150))
                     controller?.handle(.attention(agentID: agentID, sessionID: session), hostID: hostID)
                 }
@@ -270,6 +273,31 @@ import ClubhouseTransport
         mockPath = path
         return controller
     }
+    /// Lines the streaming scenario says, each streamed a word at a time. The last line is always "Stream done."
+    static let streamLineCount = 16
+    static func streamLine(_ index: Int) -> String {
+        index == streamLineCount - 1 ? "Stream done."
+            : "Line \(index + 1): the build agent finished another long step and is now checking every test target, "
+            + "the release notes and the archive, so this reply wraps across several lines on a phone."
+    }
+
+    private static func streamReplies(controller: CompanionVoiceController?, hostID: String, session: String) async {
+        for index in 0..<streamLineCount {
+            let words = streamLine(index).split(separator: " ", omittingEmptySubsequences: false)
+            for (n, word) in words.enumerated() {
+                try? await Task.sleep(for: .milliseconds(25))
+                guard let controller, controller.phase.holdsMicrophone else { return }
+                let last = n == words.count - 1
+                controller.handle(.transcript(speaker: .voice, text: String(word) + (last ? "" : " "), itemID: "s\(index)",
+                                              isFinal: last, sessionID: session), hostID: hostID)
+            }
+            if index < streamLineCount - 1 {
+                controller?.handle(.transcript(speaker: .person, text: "Then tell me about part \(index + 2) of the build",
+                                               itemID: "p\(index)", isFinal: true, sessionID: session), hostID: hostID)
+            }
+        }
+    }
+
     /// Every computer can take a call, answered without any network.
     static func makeAvailability() -> CompanionVoiceAvailability {
         let incarnation = UUID(), epoch = UUID()
