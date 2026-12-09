@@ -99,6 +99,7 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
     static func offersRetry(_ failure: CompanionVoiceFailure?, canStart: Bool) -> Bool {
         switch failure {
         case .network?, .unknown?, .startFailed?, .sessionGone?, .resumeRefused?, .renegotiateUnsupported?, .audioUnavailable?: true
+        case .hostRefusal(let code, _)?: code != "provider_unsupported_for_paired_calls"
         case .rateLimited?: canStart
         default: false
         }

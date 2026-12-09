@@ -60,6 +60,7 @@ import Testing
             let failure = CompanionVoiceWire.failure(from: reply(409, "{\"code\":\"\(code)\",\"message\":\"\(message)\"}"))
             #expect(failure.message == message)
             #expect(failure.stopsAutomaticRecovery)
+            #expect(CompanionVoiceFailure.offersRetry(failure, canStart: true) == (code != "provider_unsupported_for_paired_calls"))
         }
         #expect(CompanionVoiceWire.failure(from: reply(409, #"{"code":"provider_unsupported_for_paired_calls","message":""}"#)).message == CompanionVoiceWire.providerUnsupportedMessage)
     }
