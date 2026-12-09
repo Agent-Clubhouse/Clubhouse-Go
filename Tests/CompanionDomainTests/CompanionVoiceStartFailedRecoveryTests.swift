@@ -176,7 +176,7 @@ enum StartRefusalBody: String, CaseIterable, Sendable {
 enum CompanionVoiceFailureSentinel {
     static let all: [CompanionVoiceFailure] = [.voiceOff, .keyMissing, .disclosureRequired, .busy, .rateLimited(retryAfterSeconds: 5),
         .notPaired, .sessionGone, .renegotiateUnsupported, .resumeRefused, .updateDesktop, .dispatcherOff, .notAllowed,
-        .requestRejected, .startFailed, .microphoneDenied, .audioUnavailable, .network, .unknown(code: nil)]
+        .requestRejected, .startFailed, .microphoneDenied, .audioUnavailable, .network, .unknown(code: nil), .hostRefusal(code: "provider_unsupported_for_paired_calls", message: "Host refusal.")]
 
     /// Index per case; `all` must cover every index.
     static func index(_ failure: CompanionVoiceFailure) -> Int {
@@ -184,17 +184,17 @@ enum CompanionVoiceFailureSentinel {
         case .voiceOff: 0; case .keyMissing: 1; case .disclosureRequired: 2; case .busy: 3; case .rateLimited: 4
         case .notPaired: 5; case .sessionGone: 6; case .renegotiateUnsupported: 7; case .resumeRefused: 8; case .updateDesktop: 9
         case .dispatcherOff: 10; case .notAllowed: 11; case .requestRejected: 12; case .startFailed: 13; case .microphoneDenied: 14
-        case .audioUnavailable: 15; case .network: 16; case .unknown: 17
+        case .audioUnavailable: 15; case .network: 16; case .unknown: 17; case .hostRefusal: 18
         }
     }
-    static let caseCount = 18
+    static let caseCount = 19
 
     /// The intended policy, written independently of production: only these may lead to the one automatic fresh start.
     static func mayStartAutomatically(_ failure: CompanionVoiceFailure) -> Bool {
         switch failure {
         case .sessionGone, .renegotiateUnsupported, .resumeRefused, .network, .audioUnavailable, .rateLimited: true
         case .voiceOff, .keyMissing, .disclosureRequired, .busy, .notPaired, .updateDesktop, .dispatcherOff, .notAllowed,
-             .requestRejected, .startFailed, .microphoneDenied, .unknown: false
+             .requestRejected, .startFailed, .microphoneDenied, .unknown, .hostRefusal: false
         }
     }
 }
