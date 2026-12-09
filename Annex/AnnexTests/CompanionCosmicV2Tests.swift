@@ -498,8 +498,8 @@ final class CompanionCosmicV2Tests: XCTestCase {
         let desktopCanvas = measureDrawMs(scene: desktopScene, sprites: sprites, disc: desktopDisc, input: speak, frames: 30, useSwiftUICanvas: true)
 
         let perfSummary = [
-            "phone_\(CompanionCosmicV2Orbit.phoneMoteCount)_cg median=\(String(format: "%.2f", phoneCG.median))ms p95=\(String(format: "%.2f", phoneCG.p95))ms evalMedian=\(String(format: "%.2f", phoneCG.evalMedian))ms",
-            "phone_\(CompanionCosmicV2Orbit.phoneMoteCount)_canvas median=\(String(format: "%.2f", phoneCanvas.median))ms p95=\(String(format: "%.2f", phoneCanvas.p95))ms",
+            "phone_\(phoneScene.dust.count)_cg median=\(String(format: "%.2f", phoneCG.median))ms p95=\(String(format: "%.2f", phoneCG.p95))ms evalMedian=\(String(format: "%.2f", phoneCG.evalMedian))ms",
+            "phone_\(phoneScene.dust.count)_canvas median=\(String(format: "%.2f", phoneCanvas.median))ms p95=\(String(format: "%.2f", phoneCanvas.p95))ms",
             "desktop_2800_canvas median=\(String(format: "%.2f", desktopCanvas.median))ms p95=\(String(format: "%.2f", desktopCanvas.p95))ms"
         ].joined(separator: "\n")
         print("COSMIC_V2_PERF\n\(perfSummary)")
