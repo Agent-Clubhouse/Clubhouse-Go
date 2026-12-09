@@ -101,7 +101,7 @@ struct DesktopRefusal: CustomTestStringConvertible, Sendable {
                                (500, "not json \(marker)"), (400, "{}"), (409, #"{"code":["x"],"message":"\#(marker)"}"#),
                                (409, #"{"code":"<b>\#(marker)</b>"}"#)] {
             let failure = CompanionVoiceWire.failure(from: AnnexHTTPResponse(status: status, data: Data(body.utf8), retryAfter: nil))
-            #expect(failure.message == "Voice couldn't start.", "\(status) \(body)")
+            #expect(failure.message == (status == 409 && body.contains("brand_new_code") ? marker : "Voice couldn't start."), "\(status) \(body)")
         }
         #expect(CompanionVoiceFailure.unknown(code: "brand_new_code").message == "Voice couldn't start.")
         // Negative control on the generic text: a known code keeps its own reason.

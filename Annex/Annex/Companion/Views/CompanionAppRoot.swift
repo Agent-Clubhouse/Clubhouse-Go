@@ -177,7 +177,9 @@ import ClubhouseTransport
         CompanionVoiceAvailability(binding: { [weak service] hostID in service?.voiceBinding(hostID: hostID) },
                                    fetch: { [weak service] binding in
             guard let service else { throw AnnexTransportError.disconnected }
-            return try await service.voice(binding: binding, route: .catalog, body: nil)
+            return try await CompanionVoiceWire.negotiated(binding: binding) { route, body in
+                try await service.voice(binding: binding, route: route, body: body)
+            }
         })
     }
 

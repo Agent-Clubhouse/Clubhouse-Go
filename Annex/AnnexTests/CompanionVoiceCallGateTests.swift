@@ -116,6 +116,17 @@ import AnnexTestSupport
         XCTAssertTrue(shown, "a pairing change asks again and the mic appears")
     }
 
+    func testProviderReasonKeepsMicVisibleWithDisabledCallSubtitle() async throws {
+        let computer = Computer()
+        computer.response = .init(status: 200, data: Data(#"{"availability":{"voice":{"enabled":false,"disclosureVersion":2,"reasons":["provider_unsupported_for_paired_calls"]}}}"#.utf8))
+        let mounted = try await mount(computer)
+        defer { mounted.close() }
+        let shown = await CompanionMediaRouteHarness.waitUntil { mounted.seen.frames.contains(mounted.mic) }
+        XCTAssertTrue(shown)
+        XCTAssertEqual(mounted.availability.callSubtitle(hostID: CompanionPreviewService.dispatcherTarget.hostID),
+                       "This computer's voice provider can't take calls from other devices.")
+    }
+
     /// The voice views must not probe on a scene change of their own: the connections aren't back at `.inactive`.
     func testScenePhaseChangesAloneNeverAskFromTheViews() async throws {
         let computer = Computer()

@@ -57,3 +57,14 @@ private func makeTransport(_ io: VoiceIO, token: Bool = true) async throws -> An
     let unpaired = try await makeTransport(VoiceIO([]), token: false)
     await #expect(throws: AnnexTransportError.credentialMissing) { try await unpaired.voice(.start, body: nil) }
 }
+
+@Test func catalogProviderReasonUsesQueryAndLegacyCatalogDoesNot() async throws {
+    let io = VoiceIO([.init(status: 200, data: Data()), .init(status: 404, data: Data())])
+    let transport = try await makeTransport(io)
+    _ = try await transport.voice(.catalogWithProviderReason, body: nil)
+    _ = try await transport.voice(.catalog, body: nil)
+    let requests = await io.all()
+    #expect(requests[0].url?.query == "capabilities=provider_reason")
+    #expect(requests[1].url?.query == nil)
+    #expect(requests.allSatisfy { $0.httpMethod == "GET" && $0.url?.path == "/api/v1/mobile/voice/catalog" })
+}
