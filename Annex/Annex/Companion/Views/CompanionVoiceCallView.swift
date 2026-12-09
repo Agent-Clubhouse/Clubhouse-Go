@@ -219,6 +219,7 @@ struct CompanionVoiceCallView: View {
                 ScrollView {
                     VStack(spacing: 12) {
                         CompanionVoiceIndicatorView(voice: voice, agent: dispatcher, name: name)
+                            .frame(height: voice.attention.isEmpty ? nil : 80)
                             .padding(.top, 4)
                         VStack(spacing: 2) {
                             Text(name).font(.title3.weight(.semibold))
@@ -253,6 +254,14 @@ struct CompanionVoiceCallView: View {
                     if new > old, let item = voice.attention.last { proxy.scrollTo(item.id, anchor: .center) }
                 }
             }
+            // Approval insertion changes the scroll content's height while auto-follow is paused.
+            // Reserve a reply preview outside that viewport: neither card layout nor scroll timing
+            // can move it below the fold. The full line remains in the capped history.
+            if let reply = approvalReply {
+                transcriptLine(reply)
+                    .lineLimit(3)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+            }
             Divider()
             controls.padding(.horizontal, 16).padding(.vertical, 12)
         }
@@ -262,18 +271,28 @@ struct CompanionVoiceCallView: View {
         }
     }
 
+    private var approvalReply: CompanionVoiceLine? {
+        voice.attention.isEmpty ? nil : voice.lines.last { $0.speaker == .voice }
+    }
+
+    private func transcriptLine(_ line: CompanionVoiceLine) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(line.speaker == .person ? "You" : name).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(line.text).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     private var transcript: some View {
-        LazyVStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             if voice.lines.isEmpty {
                 Text("Talk to \(name). What you say and \(name)'s replies appear here during the call.")
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
             ForEach(voice.lines) { line in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(line.speaker == .person ? "You" : name).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    Text(line.text).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .accessibilityElement(children: .combine)
+                transcriptLine(line)
+                    // The pinned preview is the single accessible copy while approval is pending.
+                    .accessibilityHidden(line.id == approvalReply?.id)
                 .id(line.id)
             }
         }

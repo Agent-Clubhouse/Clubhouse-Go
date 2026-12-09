@@ -38,7 +38,9 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         let allow = element(app, "voice-approval-allow")
         XCTAssertTrue(allow.waitForExistence(timeout: 10))
         requireTarget(allow)
-        XCTAssertTrue(element(app, "voice-approval-deny").exists)
+        let reply = app.staticTexts["The build agent is on step 3 of 5. Tests are next."]
+        XCTAssertTrue(reply.isHittable, "The latest reply stays visible while approval is pending")
+        requireTarget(element(app, "voice-approval-deny"))
         XCTAssertTrue(status.label.contains("Live"))
         allow.tap()
         XCTAssertTrue(element(app, "voice-approval-card").waitForNonExistence(timeout: 10), "The answered card goes away")
