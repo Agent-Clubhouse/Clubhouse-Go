@@ -52,6 +52,7 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
     case audioUnavailable
     case network
     case unknown(code: String?)
+    case hostRefusal(code: String?, message: String)
 
     var message: String {
         switch self {
@@ -72,7 +73,8 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
         case .microphoneDenied: "Clubhouse Go can't use the microphone. Allow it in Settings > Clubhouse Go."
         case .audioUnavailable: "The microphone is in use by another app or call."
         case .network: "Couldn't reach your computer. Check the connection and try again."
-        // Fixed text only: a code the phone doesn't know, and the computer's own message, are never shown.
+        // Missing or malformed refusal text uses the generic fallback.
+        case .hostRefusal(_, let message): message
         case .unknown: "Voice couldn't start."
         }
     }
@@ -86,7 +88,7 @@ nonisolated enum CompanionVoiceFailure: Error, Equatable, Sendable {
              .dispatcherOff, .notAllowed, .requestRejected, .startFailed: true
         // A reason this app can't classify (an unknown code, an uncoded server error, a malformed answer that may
         // already have started a session) fails closed: only the person's Retry starts again.
-        case .unknown: true
+        case .unknown, .hostRefusal: true
         case .rateLimited, .sessionGone, .renegotiateUnsupported, .resumeRefused, .audioUnavailable, .network: false
         }
     }

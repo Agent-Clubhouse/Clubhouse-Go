@@ -25,7 +25,7 @@ import Testing
             return .init(status: 200, data: Data(#"{"sessionId":"\#(id)","answerSdp":"v=0 answer","expiresAt":"2026-12-08T10:00:00.000Z"}"#.utf8))
         case .reoffer: puts += 1; return put
         case .hangUp: deletes += 1; return .init(status: 204, data: Data())
-        case .catalog: return .init(status: 404, data: Data())
+        case .catalog, .catalogWithProviderReason: return .init(status: 404, data: Data())
         }
     }
 }

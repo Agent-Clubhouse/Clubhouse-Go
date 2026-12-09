@@ -173,11 +173,17 @@ struct CompanionConversationComposer: View {
                     chatControls.frame(height: actionRowHeight)
                     Spacer(minLength: 0)
                     if let voiceStart, store.isDispatcher(target),
-                       voiceStart.availability.showsCall(hostID: target.hostID, enabledLocally: true) {
+                       voiceStart.availability.showsCallButton(hostID: target.hostID, enabledLocally: true) {
                         // Voice prototype (#1024): only on the Dispatcher, only with the setting on, and only
                         // while its computer says it can take the call (#1061).
-                        CompanionVoiceMicButton(target: target, name: agent.displayName, action: voiceStart)
-                            .frame(height: actionRowHeight)
+                        VStack {
+                            CompanionVoiceMicButton(target: target, name: agent.displayName, action: voiceStart)
+                                .frame(height: actionRowHeight)
+                                .disabled(voiceStart.availability.callSubtitle(hostID: target.hostID) != nil)
+                            if let subtitle = voiceStart.availability.callSubtitle(hostID: target.hostID) {
+                                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 0 : 6) {
                         if agent.status == .working {

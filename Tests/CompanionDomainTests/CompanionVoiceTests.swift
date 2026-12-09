@@ -763,7 +763,7 @@ import Testing
         let data = CompanionVoiceWire.startBody(.init(offerSDP: "v=0 offer", clientSessionID: "c1", disclosureVersion: 1, resumeOf: "s0"))
         let json = try JSONDecoder().decode(AnnexJSON.self, from: data)
         #expect(json == .object(["offerSdp": .string("v=0 offer"), "clientSessionId": .string("c1"),
-                                 "disclosureVersion": .integer(1), "resumeOf": .string("s0")]))
+                                 "disclosureVersion": .integer(1), "resumeOf": .string("s0"), "capabilities": .array([.string("provider_reason")])]))
         let fresh = try JSONDecoder().decode(AnnexJSON.self, from: CompanionVoiceWire.startBody(.init(offerSDP: "o", clientSessionID: "c", disclosureVersion: 1, resumeOf: nil)))
         #expect(fresh["resumeOf"] == nil)
         // The proposed voiceId is not agreed: a chosen voice never reaches the wire.

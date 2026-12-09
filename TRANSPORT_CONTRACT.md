@@ -69,3 +69,16 @@ macOS executor sandbox blocks Security.framework RSA generation; tests require a
 
 - `scripts/sync-annex-fixtures.sh` refreshes them from desktop main (`--ref <sha|branch>`, or `--from <checkout>`). Run `swift test` afterwards: a failure is a protocol change to handle.
 - `scripts/sync-annex-fixtures.sh --check` reports drift. The weekly `Annex contract drift` workflow runs it and opens an issue; it never fails a PR.
+
+## Voice provider reason opt-in
+
+The phone sends `GET /api/v1/mobile/voice/catalog?capabilities=provider_reason`
+and `POST /api/v1/mobile/voice/session` with `capabilities:["provider_reason"]`.
+An opted-in catalog 404 or session 400 `bad_request` is retried once without
+that capability; the fallback is remembered for that host connection. Other
+errors, including 409, are never retried by this negotiation.
+The explicit catalog reason `provider_unsupported_for_paired_calls` keeps Call
+visible and disabled with “This computer's voice provider can't take calls from
+other devices.” The session's 409 with that code displays the host message
+verbatim, falling back to the same copy when empty. Unknown refusal codes display
+the host message without inferring a cause. Other known refusals keep their wording.

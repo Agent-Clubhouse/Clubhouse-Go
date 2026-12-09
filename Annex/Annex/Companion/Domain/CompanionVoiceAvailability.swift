@@ -6,11 +6,12 @@ import ClubhouseTransport
 #endif
 
 // Whether to show Call for a computer's Dispatcher (#1061). The computer says so through `GET voice/catalog`;
-// the phone shows the button only for a fresh yes from the current pairing, and never shows why not.
+// the phone enables Call for a fresh yes, and shows a disabled Call for an explicit provider refusal.
 
-/// Why Call is hidden. For the local debug log only.
+/// Catalog refusal reasons. Only the explicit provider reason has a user-facing presentation.
 nonisolated enum CompanionVoiceHiddenReason: Equatable, Sendable {
     /// The computer's closed set of `availability.voice.reasons`.
+    case providerUnsupported
     case voiceOff, callsFromDevicesOff, keyMissing, dispatcherOff, notAllowed
     /// A reason this app doesn't know. Hides like the others; its text is never kept.
     case unknownReason
@@ -19,6 +20,7 @@ nonisolated enum CompanionVoiceHiddenReason: Equatable, Sendable {
 
     init(wire: String?) {
         self = switch wire {
+        case "provider_unsupported_for_paired_calls": .providerUnsupported
         case "voice_off": .voiceOff
         case "calls_from_devices_off": .callsFromDevicesOff
         case "key_missing": .keyMissing
@@ -30,6 +32,7 @@ nonisolated enum CompanionVoiceHiddenReason: Equatable, Sendable {
 
     var logValue: String {
         switch self {
+        case .providerUnsupported: "provider_unsupported_for_paired_calls"
         case .voiceOff: "voice_off"
         case .callsFromDevicesOff: "calls_from_devices_off"
         case .keyMissing: "key_missing"
@@ -49,6 +52,7 @@ nonisolated enum CompanionVoiceHiddenReason: Equatable, Sendable {
 
 nonisolated enum CompanionVoiceProbeVerdict: Equatable, Sendable {
     case callable
+    case providerUnsupported
     case hidden([CompanionVoiceHiddenReason])
 }
 
@@ -95,6 +99,15 @@ nonisolated enum CompanionVoiceProbeVerdict: Equatable, Sendable {
     func showsCall(hostID: String, enabledLocally: Bool) -> Bool {
         guard enabledLocally, let answer = answers[hostID], answer.binding == binding(hostID) else { return false }
         return answer.verdict == .callable
+    }
+
+    func showsCallButton(hostID: String, enabledLocally: Bool) -> Bool {
+        enabledLocally && (showsCall(hostID: hostID, enabledLocally: true) || callSubtitle(hostID: hostID) != nil)
+    }
+
+    func callSubtitle(hostID: String) -> String? {
+        guard let answer = answers[hostID], answer.binding == binding(hostID), answer.verdict == .providerUnsupported else { return nil }
+        return CompanionVoiceWire.providerUnsupportedMessage
     }
 
     func pairingRevision(hostID: String) -> Int { pairingRevisions[hostID, default: 0] }

@@ -10,14 +10,32 @@ nonisolated enum CompanionVoiceWire {
     /// Seconds to wait after `rate_limited` without a Retry-After header.
     static let defaultRetryAfter = 60
 
+    static let providerUnsupportedMessage = "This computer's voice provider can't take calls from other devices."
+    // One result per host's current connection; a replacement connection opts in again.
+    @MainActor private static var legacyConnections: [String: CompanionVoicePairingBinding] = [:]
+    @MainActor static func negotiated(binding: CompanionVoicePairingBinding, request: CompanionVoiceStartRequest? = nil,
+        send: (AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse) async throws -> AnnexHTTPResponse {
+        let optedIn = legacyConnections[binding.hostID] != binding
+        let route: AnnexVoiceRoute = request == nil ? (optedIn ? .catalogWithProviderReason : .catalog) : .start
+        let response = try await send(route, request.map { startBody($0, providerReason: optedIn) })
+        let code = (try? JSONDecoder().decode(AnnexJSON.self, from: response.data))
+        let badRequest = code?["code"]?.string == "bad_request" || code?["error"]?.string == "bad_request" || code?["error"]?["code"]?.string == "bad_request"
+        if optedIn && ((request == nil && response.status == 404) || (request != nil && response.status == 400 && badRequest)) {
+            legacyConnections[binding.hostID] = binding
+            return try await send(request == nil ? .catalog : .start, request.map { startBody($0, providerReason: false) })
+        }
+        return response
+    }
+
     // MARK: Requests
 
-    static func startBody(_ request: CompanionVoiceStartRequest) -> Data {
+    static func startBody(_ request: CompanionVoiceStartRequest, providerReason: Bool = true) -> Data {
         var body: [String: AnnexJSON] = [
             "offerSdp": .string(request.offerSDP),
             "clientSessionId": .string(request.clientSessionID),
             "disclosureVersion": .integer(Int64(request.disclosureVersion))
         ]
+        if providerReason { body["capabilities"] = .array([.string("provider_reason")]) }
         if let resumeOf = request.resumeOf { body["resumeOf"] = .string(resumeOf) }
         // TODO(contract): `voiceId` is proposed, not agreed. request.voiceID is deliberately not sent.
         return (try? JSONEncoder().encode(AnnexJSON.object(body))) ?? Data()
@@ -49,7 +67,7 @@ nonisolated enum CompanionVoiceWire {
     }
 
     /// `GET voice/catalog` (#1061): callable only for HTTP 200 with `availability.voice.enabled === true`, this
-    /// phone's disclosure version and no reasons. Everything else hides Call. `providers[]` and
+    /// phone's disclosure version and no reasons. An explicit provider reason shows disabled Call; other refusals hide it. `providers[]` and
     /// `availability.voice.provider` are not read. Only fixed values leave this function, never host text.
     static func availability(from response: AnnexHTTPResponse, disclosureVersion: Int) -> CompanionVoiceProbeVerdict {
         guard response.status == 200 else {
@@ -69,6 +87,7 @@ nonisolated enum CompanionVoiceWire {
         if version != .integer(Int64(disclosureVersion)), version != .number(Double(disclosureVersion)) {
             hidden.append(.disclosureVersion)
         }
+        if hidden.contains(.providerUnsupported) { return .providerUnsupported }
         return hidden.isEmpty ? .callable : .hidden(hidden)
     }
 
@@ -77,7 +96,12 @@ nonisolated enum CompanionVoiceWire {
         let body = try? JSONDecoder().decode(AnnexJSON.self, from: response.data)
         let raw = body?["error"]?.string ?? body?["error"]?["code"]?.string ?? body?["code"]?.string
         let code = raw.flatMap { $0.count <= 80 && $0.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") }) ? $0 : nil }
+        let message = body?["message"]?.string ?? body?["error"]?["message"]?.string
+        if code == "provider_unsupported_for_paired_calls" {
+            return .hostRefusal(code: code, message: message.flatMap { $0.isEmpty ? nil : $0 } ?? providerUnsupportedMessage)
+        }
         if let known = code.flatMap({ failure(code: $0, retryAfter: response.retryAfter) }) { return known }
+        if code != nil, let message, !message.isEmpty { return .hostRefusal(code: code, message: message) }
         switch response.status {
         case 404, 405, 501: return .updateDesktop
         case 429: return .rateLimited(retryAfterSeconds: retrySeconds(response.retryAfter))
@@ -259,7 +283,9 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
         guard let current = binding(hostID) else { throw CompanionVoiceFailure.notPaired }
         if let previous = request.resumeOf, bound(hostID, previous) != current { throw CompanionVoiceFailure.notPaired }
         let response: AnnexHTTPResponse
-        do { response = try await send(current, .start, CompanionVoiceWire.startBody(request)) }
+        do { response = try await CompanionVoiceWire.negotiated(binding: current, request: request) { route, body in
+            try await send(current, route, body)
+        } }
         catch { throw CompanionVoiceWire.failure(from: error) }
         let session = try CompanionVoiceWire.session(from: response)
         if let previous = request.resumeOf { forget(hostID, previous) }

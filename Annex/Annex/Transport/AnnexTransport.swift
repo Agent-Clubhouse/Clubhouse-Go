@@ -638,7 +638,7 @@ public actor AnnexTransport: AnnexTransporting {
         guard let path = route.path else { throw AnnexTransportError.invalidEndpoint }
         guard (body?.count ?? 0) <= AnnexVoiceRoute.maximumBodyBytes else { throw AnnexTransportError.commandTooLarge }
         let requestedGeneration = generation
-        var request = try await authorizedRequest(path: path)
+        var request = try await authorizedRequest(path: path, query: route == .catalogWithProviderReason ? [URLQueryItem(name: "capabilities", value: "provider_reason")] : [])
         guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
         try Task.checkCancellation()
         request.httpMethod = route.method
