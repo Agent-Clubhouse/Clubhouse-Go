@@ -426,7 +426,11 @@ final class CompanionCosmicV2Tests: XCTestCase {
         defer { window.isHidden = true; window.rootViewController = nil }
         try await waitUntil { connectingState.mounted && connectingState.input.state == .think }
         XCTAssertEqual(connectingState.input.state, .think)
-        XCTAssertEqual(connectingState.clock.weights.think, 1.0, accuracy: 1e-6)
+        // Spec v1.0.0 (#1044): connecting renders the idle swirl + arrival streams (not think's Saturn bands),
+        // which then spirals into the rings on listen. The announced state stays "thinking".
+        XCTAssertTrue(connectingState.connecting)
+        XCTAssertEqual(connectingState.clock.weights.idle, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(connectingState.clock.connectingWeight, 1.0, accuracy: 1e-6)
         XCTAssertEqual(
             CompanionVoiceIndicatorAnnouncer.label(.init(state: connectingState.input.state, muted: false, attention: false), name: "Navi"),
             "Navi is thinking"

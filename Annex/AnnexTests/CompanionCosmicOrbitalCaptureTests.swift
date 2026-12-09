@@ -169,6 +169,13 @@ final class CompanionCosmicOrbitalCaptureTests: XCTestCase {
             }
             resizeFrames.append((CFAbsoluteTimeGetCurrent() - t0) * 1000)
         }
+        // Hold the final size: the debounced scene settles to it (one rebuild, not one per animation frame).
+        var settled: CompanionCosmicV2Scene?
+        for _ in 0..<20 {
+            now += 1.0 / 60.0
+            settled = rs.advanceAndEvaluate(size: CGSize(width: 393, height: 220), nowSeconds: now)
+        }
+        XCTAssertEqual(settled?.layout.height ?? 0, 220, accuracy: 0.5, "scene settles at the final stage size")
         let resizeSorted = resizeFrames.sorted()
         let line = "COSMIC_ORBITAL_PERF phone_393x220_motes=\(scene.dust.count) listen+speak median=\(String(format: "%.2f", samples[samples.count / 2]))ms p95=\(String(format: "%.2f", samples[Int(Double(samples.count) * 0.95)]))ms evalMedian=\(String(format: "%.3f", evalSamples[evalSamples.count / 2]))ms"
             + "\nCOSMIC_ORBITAL_SCENE_BUILD 393x220 median=\(String(format: "%.2f", builds[builds.count / 2]))ms max=\(String(format: "%.2f", builds.last!))ms"

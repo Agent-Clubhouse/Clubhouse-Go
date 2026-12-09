@@ -271,6 +271,13 @@ nonisolated final class CompanionCosmicV2RenderState {
 
     private var scene: CompanionCosmicV2Scene?
     private var sceneKey: (Int, Int, UInt32)?
+    /// A size the stage is moving to, and when it was first seen (debounces rebuilds during animated resizes).
+    private var pendingKey: (Int, Int, UInt32)?
+    private var pendingSince = 0.0
+    /// Seconds a new stage size must hold before the dust population is regenerated. While the stage is still
+    /// resizing (call start, hang-up, attention row), the current scene is drawn uniformly scaled instead, so the
+    /// main thread never regenerates the population on every animation frame.
+    static let resizeSettleSeconds = 0.2
 
     var avatarImage: CGImage?
     var loadedIcon: CompanionIconReference?
@@ -413,14 +420,26 @@ nonisolated final class CompanionCosmicV2RenderState {
         return built
     }
 
-    func sceneFor(size: CGSize) -> CompanionCosmicV2Scene? {
+    func sceneFor(size: CGSize, nowSeconds: Double? = nil) -> CompanionCosmicV2Scene? {
         // Quantize to half-point increments so tiny floating-point rounding never rebuilds the dust array.
         let qw = Int((size.width * 2.0).rounded())
         let qh = Int((size.height * 2.0).rounded())
         let key = (qw, qh, seed)
         if let existing = scene, let existingKey = sceneKey, existingKey == key {
+            pendingKey = nil
             return existing
         }
+        // Debounce: keep drawing the current scene (scaled by the caller) until the new size settles.
+        if let existing = scene, let now = nowSeconds, CompanionCosmicV2Layout.layout(width: Double(qw) / 2.0, height: Double(qh) / 2.0) != nil {
+            if let p = pendingKey, p == key {
+                if now - pendingSince < Self.resizeSettleSeconds { return existing }
+            } else {
+                pendingKey = key
+                pendingSince = now
+                return existing
+            }
+        }
+        pendingKey = nil
         let built = CompanionCosmicV2Scene(width: Double(qw) / 2.0, height: Double(qh) / 2.0, seed: seed)
         scene = built
         sceneKey = key
@@ -429,7 +448,7 @@ nonisolated final class CompanionCosmicV2RenderState {
 
     @discardableResult
     func advanceAndEvaluate(size: CGSize, nowSeconds: Double) -> CompanionCosmicV2Scene? {
-        guard let activeScene = sceneFor(size: size) else { return nil }
+        guard let activeScene = sceneFor(size: size, nowSeconds: nowSeconds) else { return nil }
         if running {
             var stepInput = input
             if connecting { stepInput.state = .idle }
@@ -965,6 +984,14 @@ struct CompanionCosmicV2View: View {
                     return
                 }
                 let disc = renderState.avatarDisc(for: scene.layout, palette: sprites.palette, initials: avatarLetters)
+                // Mid-resize the scene may still be laid out for the previous size: map it uniformly onto this one.
+                let L = scene.layout
+                if abs(L.width - Double(size.width)) > 0.5 || abs(L.height - Double(size.height)) > 0.5 {
+                    let unit = min(0.47 * Double(size.width), 0.46 * Double(size.height))
+                    let k = L.unit > 0 ? unit / L.unit : 1
+                    ctx.translateBy(x: size.width / 2 - CGFloat(L.cx * k), y: size.height / 2 - CGFloat(L.cy * k))
+                    ctx.scaleBy(x: CGFloat(k), y: CGFloat(k))
+                }
                 CompanionCosmicV2Renderer.draw(
                     in: &ctx,
                     scene: scene,
