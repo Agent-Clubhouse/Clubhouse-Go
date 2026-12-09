@@ -4,7 +4,11 @@ import SwiftUI
 import UIKit
 #endif
 
-// Voice indicator, cosmic V2 (#1044; port of desktop Agent-Clubhouse/Clubhouse PR #5200, aeaa03228).
+// Voice indicator, cosmic orbital (#1044). Hosts the shared desktop/phone Cosmic orbital spec v1.0.0
+// (Agent-Clubhouse/Clubhouse 2352786a5, desktop Cosmic V3): three tilted rings (two in the pill) whose rear
+// arcs pass behind the opaque avatar and whose front arcs sweep beneath it, with size/focus/light depth cues,
+// defocus sprites and no decorative rim glow. Geometry lives in CompanionCosmicV3Orbit; V2 layout, clock and
+// palette are reused (they match the desktop). Type names keep the V2 prefix so the hosting API is unchanged.
 // Transparent 3D orbital particle volume centred on the Dispatcher's avatar. Lives strictly inside the
 // call stage (no overlays, no safe-area changes, no waveform bars, no black void/sanctuary).
 // Local-only picture reading: never starts a network request, never uploads.
@@ -30,6 +34,10 @@ nonisolated final class CompanionCosmicV2Sprites {
     let flareImage: Image
     let sparkImage: Image
 
+    /// Flat-topped defocus (bokeh) sprites, one per tint: motes far from the face plane cross-fade into these.
+    let softCG: [CompanionCosmicV2Tint: CGImage]
+    let softImages: [CompanionCosmicV2Tint: Image]
+
     init?(palette: CompanionCosmicV2Palette) {
         let side = CompanionCosmicV2Palette.spritePx
         guard let p = Self.makeSprite(palette.primary, mode: palette.mode, size: side),
@@ -50,6 +58,31 @@ nonisolated final class CompanionCosmicV2Sprites {
         self.analogousImage = Image(decorative: a, scale: 1.0)
         self.flareImage = Image(decorative: f, scale: 1.0)
         self.sparkImage = Image(decorative: sp, scale: 1.0)
+        var soft: [CompanionCosmicV2Tint: CGImage] = [:]
+        for tint in CompanionCosmicV2Tint.allCases {
+            let color: CompanionCosmicV2RGB
+            switch tint {
+            case .primary: color = palette.primary
+            case .secondary: color = palette.secondary
+            case .analogous: color = palette.analogous
+            case .flare: color = palette.flare
+            case .spark: color = palette.spark
+            }
+            guard let img = Self.makeSoftSprite(color, mode: palette.mode, size: side) else { return nil }
+            soft[tint] = img
+        }
+        self.softCG = soft
+        self.softImages = soft.mapValues { Image(decorative: $0, scale: 1.0) }
+    }
+
+    func softCGImage(for tint: CompanionCosmicV2Tint) -> CGImage {
+        softCG[tint] ?? cgImage(for: tint)
+    }
+
+    /// Desktop `makeSoftSprite`: flat-topped disc with a soft shoulder and no bright core (reads as out of focus, not glow).
+    private static func makeSoftSprite(_ color: CompanionCosmicV2RGB, mode: CompanionCosmicV2BackdropMode, size: Int) -> CGImage? {
+        let peak = mode == .dark ? 0.62 : 0.58
+        return makeGradientSprite(color, stops: [(0.0, peak), (0.5, peak * 0.86), (0.78, peak * 0.34), (1.0, 0.0)], size: size)
     }
 
     func cgImage(for tint: CompanionCosmicV2Tint) -> CGImage {
@@ -63,6 +96,13 @@ nonisolated final class CompanionCosmicV2Sprites {
     }
 
     private static func makeSprite(_ color: CompanionCosmicV2RGB, mode: CompanionCosmicV2BackdropMode, size: Int) -> CGImage? {
+        let stops: [(CGFloat, Double)] = mode == .dark
+            ? [(0.0, 1.0), (0.24, 0.78), (0.55, 0.22), (1.0, 0.0)]
+            : [(0.0, 0.95), (0.32, 0.65), (0.65, 0.16), (1.0, 0.0)]
+        return makeGradientSprite(color, stops: stops, size: size)
+    }
+
+    private static func makeGradientSprite(_ color: CompanionCosmicV2RGB, stops: [(CGFloat, Double)], size: Int) -> CGImage? {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
                 data: nil,
@@ -75,9 +115,6 @@ nonisolated final class CompanionCosmicV2Sprites {
               ) else {
             return nil
         }
-        let stops: [(CGFloat, Double)] = mode == .dark
-            ? [(0.0, 1.0), (0.24, 0.78), (0.55, 0.22), (1.0, 0.0)]
-            : [(0.0, 0.95), (0.32, 0.65), (0.65, 0.16), (1.0, 0.0)]
         let colors = stops.map {
             CGColor(srgbRed: color.red, green: color.green, blue: color.blue, alpha: $0.1)
         } as CFArray
@@ -172,24 +209,38 @@ nonisolated final class CompanionCosmicV2Scene {
 
     let layout: CompanionCosmicV2Layout
     let seed: UInt32
-    let dust: [CompanionCosmicV2Mote]
-    var poses: [CompanionCosmicV2Pose]
+    let dust: [CompanionCosmicV3Mote]
+    var poses: [CompanionCosmicV3Pose]
+    /// Visual-time morph of each mote's orbital targets + ring phase (desktop `MorphState`).
+    var morph = CompanionCosmicV3Morph()
 
     init?(width: Double, height: Double, seed: UInt32 = CompanionCosmicV2Orbit.defaultSeed) {
         guard let layout = CompanionCosmicV2Layout.layout(width: width, height: height) else { return nil }
         self.layout = layout
         self.seed = seed
-        self.dust = CompanionCosmicV2Orbit.dust(for: layout, seed: seed)
-        self.poses = CompanionCosmicV2Orbit.allocatePoses(count: dust.count)
+        // Particle counts are a per-platform performance choice in the spec: the phone keeps its 900-mote budget
+        // for tier M (the call-screen hero); S (pill) and L use the spec counts. Ring luminance is normalised by
+        // density, so the look holds. The golden parity test checks the spec counts.
+        self.dust = CompanionCosmicV3Orbit.dust(
+            for: layout, seed: seed, particles: layout.tier == .m ? CompanionCosmicV2Orbit.phoneMoteCount : nil
+        )
+        self.poses = CompanionCosmicV3Orbit.allocatePoses(count: dust.count)
+    }
+
+    /// Restart the morph (the next evaluate snaps it to the clock's weights, as desktop does on mount).
+    func resetMorph() {
+        morph = CompanionCosmicV3Morph()
     }
 
     func evaluate(clock: CompanionCosmicV2Clock) {
-        CompanionCosmicV2Orbit.evaluatePoses(
+        morph.step(clock: clock)
+        CompanionCosmicV3Orbit.evaluatePoses(
             dust: dust,
             poses: &poses,
             layout: layout,
             clock: clock,
-            corona: clock.coronaAlpha
+            corona: clock.coronaAlpha,
+            morph: morph
         )
     }
 }
@@ -214,6 +265,9 @@ nonisolated final class CompanionCosmicV2RenderState {
     var adapter = CompanionVoiceIndicatorAdapter()
     var running = false
     var mounted = false
+    /// The call is connecting: render the desktop `connecting` look (idle swirl + arrival streams) that then
+    /// spirals into the rings on hand-off to listen. The indicator state itself stays as the adapter derives it.
+    var connecting = false
 
     private let cache = CompanionVoiceLRU<String, CompanionCosmicV2Sprites>(capacity: CompanionCosmicV2Palette.cacheCapacity)
     private(set) var paletteKey: String?
@@ -222,6 +276,13 @@ nonisolated final class CompanionCosmicV2RenderState {
 
     private var scene: CompanionCosmicV2Scene?
     private var sceneKey: (Int, Int, UInt32)?
+    /// A size the stage is moving to, and when it was first seen (debounces rebuilds during animated resizes).
+    private var pendingKey: (Int, Int, UInt32)?
+    private var pendingSince = 0.0
+    /// Seconds a new stage size must hold before the dust population is regenerated. While the stage is still
+    /// resizing (call start, hang-up, attention row), the current scene is drawn uniformly scaled instead, so the
+    /// main thread never regenerates the population on every animation frame.
+    static let resizeSettleSeconds = 0.2
 
     var avatarImage: CGImage?
     var loadedIcon: CompanionIconReference?
@@ -259,7 +320,8 @@ nonisolated final class CompanionCosmicV2RenderState {
     }
 
     func resetClockState(to state: CompanionVoiceIndicatorState, reducedMotion: Bool) {
-        clock = CompanionCosmicV2Clock(state: state, reducedMotion: reducedMotion)
+        clock = CompanionCosmicV2Clock(state: connecting ? .idle : state, reducedMotion: reducedMotion, connecting: connecting)
+        scene?.resetMorph()
     }
 
     /// Look up or build the 5-sprite set for `pictureKey`. Fails soft (`sprites = nil`) if bitmap allocation fails.
@@ -363,14 +425,26 @@ nonisolated final class CompanionCosmicV2RenderState {
         return built
     }
 
-    func sceneFor(size: CGSize) -> CompanionCosmicV2Scene? {
+    func sceneFor(size: CGSize, nowSeconds: Double? = nil) -> CompanionCosmicV2Scene? {
         // Quantize to half-point increments so tiny floating-point rounding never rebuilds the dust array.
         let qw = Int((size.width * 2.0).rounded())
         let qh = Int((size.height * 2.0).rounded())
         let key = (qw, qh, seed)
         if let existing = scene, let existingKey = sceneKey, existingKey == key {
+            pendingKey = nil
             return existing
         }
+        // Debounce: keep drawing the current scene (scaled by the caller) until the new size settles.
+        if let existing = scene, let now = nowSeconds, CompanionCosmicV2Layout.layout(width: Double(qw) / 2.0, height: Double(qh) / 2.0) != nil {
+            if let p = pendingKey, p == key {
+                if now - pendingSince < Self.resizeSettleSeconds { return existing }
+            } else {
+                pendingKey = key
+                pendingSince = now
+                return existing
+            }
+        }
+        pendingKey = nil
         let built = CompanionCosmicV2Scene(width: Double(qw) / 2.0, height: Double(qh) / 2.0, seed: seed)
         scene = built
         sceneKey = key
@@ -379,9 +453,11 @@ nonisolated final class CompanionCosmicV2RenderState {
 
     @discardableResult
     func advanceAndEvaluate(size: CGSize, nowSeconds: Double) -> CompanionCosmicV2Scene? {
-        guard let activeScene = sceneFor(size: size) else { return nil }
+        guard let activeScene = sceneFor(size: size, nowSeconds: nowSeconds) else { return nil }
         if running {
-            _ = clock.step(nowSeconds: nowSeconds, input: input)
+            var stepInput = input
+            if connecting { stepInput.state = .idle }
+            _ = clock.step(nowSeconds: nowSeconds, input: stepInput, connecting: connecting)
         }
         activeScene.evaluate(clock: clock)
         return activeScene
@@ -405,21 +481,18 @@ nonisolated enum CompanionCosmicV2Renderer {
     ) {
         let L = scene.layout
         let pal = sprites.palette
-        let corona = clock.coronaAlpha
 
-        // 1) Subtle avatar rim glow under rear dust so z = 0 swaps are exact.
-        drawRimGlow(in: &ctx, layout: L, palette: pal, envSlow: clock.envSlow, corona: corona)
-
-        // 2) Rear dust bucket (z < 0).
+        // No rim glow (spec: no decorative glows/rims/halos). Depth comes from the dust itself.
+        // 1) Rear dust bucket (z < 0), with defocus.
         drawDustBucket(in: &ctx, scene: scene, sprites: sprites, front: false)
 
-        // 3) Opaque avatar disc: single cached image blit (no per-frame ctx.drawLayer).
+        // 2) Opaque avatar disc: occludes every rear mote inside the silhouette (single cached image blit).
         drawAvatarDisc(in: &ctx, layout: L, palette: pal, avatarDisc: avatarDisc, initials: initials)
 
-        // 4) Front dust bucket (z >= 0), gliding over the outer avatar rim with face-safe caps.
+        // 3) Front dust bucket (z >= 0): front arcs sweep beneath the face; crossing lanes pass over it, face-safe.
         drawDustBucket(in: &ctx, scene: scene, sprites: sprites, front: true)
 
-        // 5) Calm amber approval beacon (when waiting on the person), strictly inside containment.
+        // 4) Calm amber approval beacon (when waiting on the person), strictly inside containment.
         if clock.approvalWeight > 0.01 {
             drawApprovalBeacon(in: &ctx, layout: L, palette: pal, clock: clock)
         }
@@ -427,30 +500,6 @@ nonisolated enum CompanionCosmicV2Renderer {
 
     private static func swiftUIColor(_ rgb: CompanionCosmicV2RGB, alpha: Double = 1.0) -> Color {
         Color(.sRGB, red: rgb.red, green: rgb.green, blue: rgb.blue, opacity: alpha)
-    }
-
-    private static func drawRimGlow(
-        in ctx: inout GraphicsContext,
-        layout L: CompanionCosmicV2Layout,
-        palette pal: CompanionCosmicV2Palette,
-        envSlow: Double,
-        corona: Double
-    ) {
-        let glowR = min(L.pictureR * 1.28, min(L.rx, L.ry) * 0.96)
-        let glowAlpha = (pal.mode == .dark ? 0.09 + 0.09 * envSlow : 0.07 + 0.06 * envSlow) * corona
-        guard glowR > 0, glowAlpha > 0 else { return }
-        let center = CGPoint(x: L.cx, y: L.cy)
-        let circle = Path(ellipseIn: CGRect(x: L.cx - glowR, y: L.cy - glowR, width: glowR * 2, height: glowR * 2))
-        let gradient = Gradient(stops: [
-            Gradient.Stop(color: swiftUIColor(pal.primary, alpha: glowAlpha), location: 0.0),
-            Gradient.Stop(color: swiftUIColor(pal.primary, alpha: 0.0), location: 1.0)
-        ])
-        ctx.blendMode = .normal
-        ctx.opacity = 1.0
-        ctx.fill(
-            circle,
-            with: .radialGradient(gradient, center: center, startRadius: L.pictureR * 0.88, endRadius: glowR)
-        )
     }
 
     private static func drawDustBucket(
@@ -464,6 +513,14 @@ nonisolated enum CompanionCosmicV2Renderer {
         let sAnalogous = ctx.resolve(sprites.analogousImage)
         let sFlare = ctx.resolve(sprites.flareImage)
         let sSpark = ctx.resolve(sprites.sparkImage)
+        func soft(_ tint: CompanionCosmicV2Tint, _ fallback: GraphicsContext.ResolvedImage) -> GraphicsContext.ResolvedImage {
+            sprites.softImages[tint].map { ctx.resolve($0) } ?? fallback
+        }
+        let bPrimary = soft(.primary, sPrimary)
+        let bSecondary = soft(.secondary, sSecondary)
+        let bAnalogous = soft(.analogous, sAnalogous)
+        let bFlare = soft(.flare, sFlare)
+        let bSpark = soft(.spark, sSpark)
 
         ctx.blendMode = sprites.palette.composite == .lighter ? .plusLighter : .normal
 
@@ -475,18 +532,27 @@ nonisolated enum CompanionCosmicV2Renderer {
             if (pose.z >= 0) != front { continue }
             if pose.alpha <= 0.002 || pose.r <= 0.05 { continue }
 
-            ctx.opacity = pose.alpha
             let d = pose.r * 2.0
             let rect = CGRect(x: pose.x - pose.r, y: pose.y - pose.r, width: d, height: d)
-            let resolved: GraphicsContext.ResolvedImage
+            let crisp: GraphicsContext.ResolvedImage
+            let blurred: GraphicsContext.ResolvedImage
             switch dust[i].tint {
-            case .primary: resolved = sPrimary
-            case .secondary: resolved = sSecondary
-            case .analogous: resolved = sAnalogous
-            case .flare: resolved = sFlare
-            case .spark: resolved = sSpark
+            case .primary: crisp = sPrimary; blurred = bPrimary
+            case .secondary: crisp = sSecondary; blurred = bSecondary
+            case .analogous: crisp = sAnalogous; blurred = bAnalogous
+            case .flare: crisp = sFlare; blurred = bFlare
+            case .spark: crisp = sSpark; blurred = bSpark
             }
-            ctx.draw(resolved, in: rect)
+            // Focus cue: cross-fade crisp -> defocus sprite for blur in [0.4, 0.6]; one stamp outside the band.
+            let t = CompanionCosmicV3Orbit.softMix(pose.blur)
+            if t < 1 {
+                ctx.opacity = pose.alpha * (1 - t)
+                ctx.draw(crisp, in: rect)
+            }
+            if t > 0 {
+                ctx.opacity = pose.alpha * t
+                ctx.draw(blurred, in: rect)
+            }
         }
 
         ctx.opacity = 1.0
@@ -630,35 +696,13 @@ nonisolated enum CompanionCosmicV2Renderer {
     ) {
         let L = scene.layout
         let pal = sprites.palette
-        let corona = clock.coronaAlpha
         guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return }
 
         func cgColor(_ rgb: CompanionCosmicV2RGB, _ alpha: Double = 1.0) -> CGColor {
             CGColor(srgbRed: rgb.red, green: rgb.green, blue: rgb.blue, alpha: alpha)
         }
 
-        // 1) Rim glow
-        let glowR = min(L.pictureR * 1.28, min(L.rx, L.ry) * 0.96)
-        let glowAlpha = (pal.mode == .dark ? 0.09 + 0.09 * clock.envSlow : 0.07 + 0.06 * clock.envSlow) * corona
-        if glowR > 0, glowAlpha > 0,
-           let grad = CGGradient(
-            colorsSpace: space,
-            colors: [cgColor(pal.primary, glowAlpha), cgColor(pal.primary, 0.0)] as CFArray,
-            locations: [0.0, 1.0]
-           ) {
-            cg.saveGState()
-            cg.setBlendMode(.normal)
-            cg.drawRadialGradient(
-                grad,
-                startCenter: CGPoint(x: L.cx, y: L.cy),
-                startRadius: L.pictureR * 0.88,
-                endCenter: CGPoint(x: L.cx, y: L.cy),
-                endRadius: glowR,
-                options: [.drawsBeforeStartLocation]
-            )
-            cg.restoreGState()
-        }
-
+        // No rim glow (spec v1.0.0).
         // 2) Rear bucket (z < 0)
         drawCGDustBucket(in: cg, scene: scene, sprites: sprites, front: false)
 
@@ -712,9 +756,17 @@ nonisolated enum CompanionCosmicV2Renderer {
             let pose = poses[i]
             if (pose.z >= 0) != front { continue }
             if pose.alpha <= 0.002 || pose.r <= 0.05 { continue }
-            cg.setAlpha(pose.alpha)
             let d = pose.r * 2.0
-            cg.draw(sprites.cgImage(for: dust[i].tint), in: CGRect(x: pose.x - pose.r, y: pose.y - pose.r, width: d, height: d))
+            let rect = CGRect(x: pose.x - pose.r, y: pose.y - pose.r, width: d, height: d)
+            let t = CompanionCosmicV3Orbit.softMix(pose.blur)
+            if t < 1 {
+                cg.setAlpha(pose.alpha * (1 - t))
+                cg.draw(sprites.cgImage(for: dust[i].tint), in: rect)
+            }
+            if t > 0 {
+                cg.setAlpha(pose.alpha * t)
+                cg.draw(sprites.softCGImage(for: dust[i].tint), in: rect)
+            }
         }
         cg.restoreGState()
     }
@@ -832,6 +884,8 @@ struct CompanionCosmicV2View: View {
     }
 
     private var attention: Bool { !voice.attention.isEmpty }
+    /// Call start: the desktop `connecting` look (swirl + arrival streams) that spirals into the rings on listen.
+    private var isConnecting: Bool { voice.phase == .connecting || voice.phase == .reconnecting }
     private var running: Bool { visible && inViewport && scenePhase == .active }
 
     /// Fixed decorative stage height (independent of Dynamic Type so large text never jitters the stage).
@@ -935,6 +989,14 @@ struct CompanionCosmicV2View: View {
                     return
                 }
                 let disc = renderState.avatarDisc(for: scene.layout, palette: sprites.palette, initials: avatarLetters)
+                // Mid-resize the scene may still be laid out for the previous size: map it uniformly onto this one.
+                let L = scene.layout
+                if abs(L.width - Double(size.width)) > 0.5 || abs(L.height - Double(size.height)) > 0.5 {
+                    let unit = min(0.47 * Double(size.width), 0.46 * Double(size.height))
+                    let k = L.unit > 0 ? unit / L.unit : 1
+                    ctx.translateBy(x: size.width / 2 - CGFloat(L.cx * k), y: size.height / 2 - CGFloat(L.cy * k))
+                    ctx.scaleBy(x: CGFloat(k), y: CGFloat(k))
+                }
                 CompanionCosmicV2Renderer.draw(
                     in: &ctx,
                     scene: scene,
@@ -993,8 +1055,12 @@ struct CompanionCosmicV2View: View {
         if state != initial { state = initial }
         let initialInput = makeInput(state: initial, level: 0)
         if renderState == nil {
-            renderState = CompanionCosmicV2RenderState(input: initialInput, backdrop: resolvedBackdrop)
+            let created = CompanionCosmicV2RenderState(input: initialInput, backdrop: resolvedBackdrop)
+            created.connecting = isConnecting
+            created.resetClockState(to: initial, reducedMotion: reduceMotion)
+            renderState = created
         } else {
+            renderState?.connecting = isConnecting
             renderState?.backdrop = resolvedBackdrop
             renderState?.input = initialInput
             renderState?.resetClockState(to: initial, reducedMotion: reduceMotion)
@@ -1060,6 +1126,7 @@ struct CompanionCosmicV2View: View {
             now: Date().timeIntervalSinceReferenceDate
         )
         if next != state { state = next }
+        renderState.connecting = isConnecting
         renderState.input = makeInput(state: next, level: level)
         if let message = announcer.update(state: next, muted: voice.isMuted, attention: attention, name: name) {
             AccessibilityNotification.Announcement(message).post()

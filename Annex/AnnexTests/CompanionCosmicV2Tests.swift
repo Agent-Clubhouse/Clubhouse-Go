@@ -426,7 +426,11 @@ final class CompanionCosmicV2Tests: XCTestCase {
         defer { window.isHidden = true; window.rootViewController = nil }
         try await waitUntil { connectingState.mounted && connectingState.input.state == .think }
         XCTAssertEqual(connectingState.input.state, .think)
-        XCTAssertEqual(connectingState.clock.weights.think, 1.0, accuracy: 1e-6)
+        // Spec v1.0.0 (#1044): connecting renders the idle swirl + arrival streams (not think's Saturn bands),
+        // which then spirals into the rings on listen. The announced state stays "thinking".
+        XCTAssertTrue(connectingState.connecting)
+        XCTAssertEqual(connectingState.clock.weights.idle, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(connectingState.clock.connectingWeight, 1.0, accuracy: 1e-6)
         XCTAssertEqual(
             CompanionVoiceIndicatorAnnouncer.label(.init(state: connectingState.input.state, muted: false, attention: false), name: "Navi"),
             "Navi is thinking"
@@ -498,8 +502,8 @@ final class CompanionCosmicV2Tests: XCTestCase {
         let desktopCanvas = measureDrawMs(scene: desktopScene, sprites: sprites, disc: desktopDisc, input: speak, frames: 30, useSwiftUICanvas: true)
 
         let perfSummary = [
-            "phone_\(CompanionCosmicV2Orbit.phoneMoteCount)_cg median=\(String(format: "%.2f", phoneCG.median))ms p95=\(String(format: "%.2f", phoneCG.p95))ms evalMedian=\(String(format: "%.2f", phoneCG.evalMedian))ms",
-            "phone_\(CompanionCosmicV2Orbit.phoneMoteCount)_canvas median=\(String(format: "%.2f", phoneCanvas.median))ms p95=\(String(format: "%.2f", phoneCanvas.p95))ms",
+            "phone_\(phoneScene.dust.count)_cg median=\(String(format: "%.2f", phoneCG.median))ms p95=\(String(format: "%.2f", phoneCG.p95))ms evalMedian=\(String(format: "%.2f", phoneCG.evalMedian))ms",
+            "phone_\(phoneScene.dust.count)_canvas median=\(String(format: "%.2f", phoneCanvas.median))ms p95=\(String(format: "%.2f", phoneCanvas.p95))ms",
             "desktop_2800_canvas median=\(String(format: "%.2f", desktopCanvas.median))ms p95=\(String(format: "%.2f", desktopCanvas.p95))ms"
         ].joined(separator: "\n")
         print("COSMIC_V2_PERF\n\(perfSummary)")

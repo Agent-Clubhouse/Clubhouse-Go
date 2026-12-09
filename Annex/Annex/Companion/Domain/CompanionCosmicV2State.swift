@@ -189,6 +189,12 @@ nonisolated struct CompanionCosmicV2Clock: Equatable, Sendable {
     /// 0..1 toward muted listening (dims outer corona; speaking is never dimmed by mic mute).
     var mutedWeight: Double
     var approvalWeight: Double
+    /// 0..1 toward the connecting look (idle swirl + inward arrival streams); eases with tau 1.2 s.
+    var connectingWeight: Double
+    /// Visual seconds spent connecting (drives the 9 s arrival-stream cycle).
+    var connectingTime: Double
+    /// 0 -> 1 fade-in of the arrival streams under Reduce Motion (tau 2.4 s).
+    var connectingFade: Double
     /// 1.0 normal, 0.22 under Reduce Motion, smoothed.
     var motionAmp: Double
     var silenceSeconds: Double
@@ -199,7 +205,7 @@ nonisolated struct CompanionCosmicV2Clock: Equatable, Sendable {
     var thinkPhase: Double
     var pulsePhase: Double
 
-    init(state: CompanionVoiceIndicatorState = .idle, reducedMotion: Bool = false) {
+    init(state: CompanionVoiceIndicatorState = .idle, reducedMotion: Bool = false, connecting: Bool = false) {
         var initialWeights = CompanionVoiceIndicatorWeights(idle: 0, listen: 0, think: 0, speak: 0)
         initialWeights[state] = 1
         self.lastMs = nil
@@ -210,6 +216,9 @@ nonisolated struct CompanionCosmicV2Clock: Equatable, Sendable {
         self.weights = initialWeights
         self.mutedWeight = 0
         self.approvalWeight = 0
+        self.connectingWeight = connecting ? 1 : 0
+        self.connectingTime = 0
+        self.connectingFade = 0
         self.motionAmp = reducedMotion ? CompanionCosmicV2Contract.reducedMotionAmp : 1.0
         self.silenceSeconds = 0
         self.inSilenceHold = false
@@ -270,7 +279,8 @@ nonisolated struct CompanionCosmicV2Clock: Equatable, Sendable {
 
     /// Advance to `nowMs` (milliseconds). Returns `.throttled` without mutating state when Reduce Motion skips a frame.
     @discardableResult
-    mutating func step(nowMs: Double, input: CompanionVoiceIndicatorInput) -> StepOutcome {
+    /// `connecting` is the desktop `connecting` state: weights target idle while the arrival streams run.
+    mutating func step(nowMs: Double, input: CompanionVoiceIndicatorInput, connecting: Bool = false) -> StepOutcome {
         typealias C = CompanionCosmicV2Contract
         guard let last = lastMs, nowMs.isFinite else {
             lastMs = nowMs.isFinite ? nowMs : nil
@@ -305,6 +315,9 @@ nonisolated struct CompanionCosmicV2Clock: Equatable, Sendable {
         mutedWeight = Self.approach(mutedWeight, mutedTarget, dt: realDt, tau: C.modifierTau)
         approvalWeight = Self.approach(approvalWeight, input.approvalPending ? 1.0 : 0.0, dt: realDt, tau: C.modifierTau)
         motionAmp = Self.approach(motionAmp, input.reducedMotion ? C.reducedMotionAmp : 1.0, dt: realDt, tau: C.modifierTau)
+        connectingWeight = Self.approach(connectingWeight, connecting ? 1.0 : 0.0, dt: realDt, tau: 1.2)
+        connectingTime += connecting ? visualDt : 0.0
+        connectingFade = Self.approach(connectingFade, 1.0, dt: realDt, tau: 2.4)
 
         let live = input.state == .speak || (input.state == .listen && !input.muted)
         silenceSeconds = (live && raw < C.silenceRaw) ? (silenceSeconds + realDt) : 0.0
@@ -324,8 +337,8 @@ nonisolated struct CompanionCosmicV2Clock: Equatable, Sendable {
 
     /// Convenience stepping with seconds (e.g. `Date.timeIntervalSinceReferenceDate`).
     @discardableResult
-    mutating func step(nowSeconds: Double, input: CompanionVoiceIndicatorInput) -> StepOutcome {
-        step(nowMs: nowSeconds * 1000.0, input: input)
+    mutating func step(nowSeconds: Double, input: CompanionVoiceIndicatorInput, connecting: Bool = false) -> StepOutcome {
+        step(nowMs: nowSeconds * 1000.0, input: input, connecting: connecting)
     }
 
     /// Functional helper matching desktop `stepClock(clock, nowMs, props)`.
