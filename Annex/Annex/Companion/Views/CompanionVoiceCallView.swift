@@ -263,7 +263,7 @@ struct CompanionVoiceCallView: View {
     }
 
     private var transcript: some View {
-        LazyVStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             if voice.lines.isEmpty {
                 Text("Talk to \(name). What you say and \(name)'s replies appear here during the call.")
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
