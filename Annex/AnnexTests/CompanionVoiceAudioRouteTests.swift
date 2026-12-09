@@ -72,6 +72,12 @@ import XCTest
         func startObserving() { observing = true }
         func stopObserving() { observing = false }
 
+        // System call UI (#1040): not exercised here; CompanionVoiceCallKitTests has its own fake.
+        func configureSystemSession() throws {}
+        func systemSessionDidActivate(speakerOverride: Bool) throws { try activateSession(speakerOverride: speakerOverride) }
+        func systemSessionDidDeactivate() { observing = false; isSessionActive = false }
+        func releaseSystemSession(audioWasActive: Bool) { deactivateSession() }
+
         private func scheduleOverrideEcho() {
             switch overrideEchoMode {
             case .immediate:
