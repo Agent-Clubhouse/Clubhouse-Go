@@ -18,7 +18,8 @@ final class CompanionVoiceCallScreenStillsUITests: ReliableUITestCase {
         element(app, "voice-mic").tap()
         let mid = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Line 4:")).firstMatch
         XCTAssertTrue(mid.waitForExistence(timeout: 30))
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        // The screen's own capture: the app's screenshot draws a landscape app rotated into a portrait-width strip.
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "still-\(variant)"
         shot.lifetime = .keepAlways
         add(shot)
