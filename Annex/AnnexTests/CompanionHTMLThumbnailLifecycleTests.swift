@@ -192,6 +192,39 @@ import WebKit
         XCTAssertEqual(reads, 2)
         XCTAssertEqual(renders, 2)
     }
+    func testVisibleCardRecoversFromATransientFailureWithoutScrolling() async throws {
+        // A timed-out or refused render records nothing. On a slow device the later serialized
+        // cards hit this while they stay on screen (#1051); they must not stay plain.
+        let model = ThumbnailRequestHarness(holdRender: false, activated: true)
+        model.failingRenders = 1
+        // The harness holds B's first read; let it straight through.
+        model.onHeld = { Task { @MainActor in model.release() } }
+        let window = try mount(model, references: [model.b])
+        defer { model.release(); window.isHidden = true; window.rootViewController = nil }
+        let recovered = await eventually(within: 5) { model.published[model.b.id] != nil }
+        XCTAssertTrue(recovered, "A visible card must retry a transient render failure without scrolling")
+        XCTAssertEqual(model.renders, 2)
+        XCTAssertEqual(model.state.ready, [model.b.id + ":false"])
+    }
+    func testTransientRetriesAreBoundedAndEndWithTheirTask() async throws {
+        var loads = 0
+        let exhausted = await CompanionHTMLThumbnailRequestPipeline.loadRetryingTransientFailures(delay: .milliseconds(10)) {
+            loads += 1; return nil
+        }
+        XCTAssertNil(exhausted)
+        XCTAssertEqual(loads, 1 + CompanionHTMLThumbnailRequestPipeline.transientRetries, "Retries must stay bounded")
+        loads = 0
+        let started = ContinuousClock.now
+        let task = Task { @MainActor in
+            await CompanionHTMLThumbnailRequestPipeline.loadRetryingTransientFailures(delay: .seconds(30)) { loads += 1; return nil }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        let cancelled = await task.value
+        XCTAssertNil(cancelled)
+        XCTAssertEqual(loads, 1, "Scrolling away (task cancellation) must end the retries")
+        XCTAssertLessThan(started.duration(to: .now), .seconds(5))
+    }
     func testQueuedCardGetsItsOwnRenderBudgetAfterAdmission() async throws {
         let held = expectation(description: "First renderer held")
         var release: CheckedContinuation<Void, Never>?
@@ -262,8 +295,8 @@ import WebKit
         XCTAssertNotNil(current)
         XCTAssertEqual(CompanionHTMLThumbnail.cache[CompanionHTMLThumbnail.key(path: bPath, source: bSource, dark: false)], current)
     }
-    private func eventually(_ predicate: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(2)
+    private func eventually(within seconds: TimeInterval = 2, _ predicate: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             if predicate() { return true }
             try? await Task.sleep(for: .milliseconds(20))
@@ -314,6 +347,9 @@ import WebKit
     var state = CompanionHTMLThumbnailState()
     var published: [String: Data] = [:]
     var onHeld: () -> Void = {}
+    /// Renders that time out before one succeeds; a timeout publishes nothing.
+    var failingRenders = 0
+    private(set) var renders = 0
     private var held: CheckedContinuation<Void, Never>?
     private var didHold = false
     init(holdRender: Bool, activated: Bool) {
@@ -337,7 +373,8 @@ import WebKit
                     return CompanionContent(kind: "text", name: reference.label, mimeType: "text/html", text: "<p>Card</p>")
                 }, render: { _, _, _ in
                     await self.hold(reference, duringRender: true)
-                    return Data([7])
+                    self.renders += 1
+                    return self.renders <= self.failingRenders ? nil : Data([7])
                 })
             if !Task.isCancelled, let result { self.published[reference.id] = result }
             return result

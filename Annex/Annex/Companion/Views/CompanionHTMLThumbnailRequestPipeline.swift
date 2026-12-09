@@ -63,6 +63,27 @@ import SwiftUI
     }
 }
 
+extension CompanionHTMLThumbnailRequestPipeline {
+    /// A timeout or admission refusal records nothing, so a card that stays visible would otherwise stay plain
+    /// until it scrolls away and back. Renders are serialized, so on a slow device the later visible cards are the
+    /// ones that run out of budget (#1051). Retry a few times after a pause, for as long as the requesting task
+    /// lives: scrolling away cancels it, and a recorded outcome (rendered, over cap, rejected) changes the chip's
+    /// task identity, which replaces it. Nothing is published between attempts, so there is no restart loop.
+    static let transientRetries = 2
+    static let transientRetryDelay: Duration = .seconds(1)
+    static func loadRetryingTransientFailures(retries: Int = transientRetries, delay: Duration = transientRetryDelay,
+                                              _ load: @MainActor () async -> Data?) async -> Data? {
+        var bytes = await load()
+        var attempt = 0
+        while bytes == nil, attempt < retries, !Task.isCancelled {
+            do { try await Task.sleep(for: delay) } catch { return nil }
+            attempt += 1
+            bytes = await load()
+        }
+        return bytes
+    }
+}
+
 extension View {
     func companionHTMLThumbnailScope(_ scope: AnyHashable?, state: Binding<CompanionHTMLThumbnailState>) -> some View {
         onChange(of: scope, initial: true) { _, current in state.wrappedValue.activate(current) }

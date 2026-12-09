@@ -112,7 +112,10 @@ struct CompanionContentChip: View {
                                    ready: presenter.htmlReady.contains(reference.id + ":" + String(colorScheme == .dark)))) {
             guard isHTML, visible else { htmlThumbnail = nil; return }
             htmlThumbnail = nil
-            let bytes = await presenter.loadHTMLThumbnail(reference, colorScheme == .dark)
+            let dark = colorScheme == .dark
+            let bytes = await CompanionHTMLThumbnailRequestPipeline.loadRetryingTransientFailures {
+                await presenter.loadHTMLThumbnail(reference, dark)
+            }
             guard !Task.isCancelled else { return }
             htmlScope = presenter.statScope
             htmlThumbnail = bytes
