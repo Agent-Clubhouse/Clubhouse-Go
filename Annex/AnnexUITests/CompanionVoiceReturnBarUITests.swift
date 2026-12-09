@@ -44,8 +44,9 @@ import XCTest
     }
     /// Pan only the visible content between navigation and the capsule/composer. A whole-app
     /// swipe can start on the capsule or native tab bar in landscape and never reach the list.
-    /// Each pan is slow and no longer than the remaining distance: a flick carries the list well
-    /// past a short landscape viewport and bounces either side of the target (#1041).
+    /// Searching pans flick to cover distance. Once a target that must be fully visible exists,
+    /// pan slowly by the remaining distance: a flick carries the list well past a short landscape
+    /// viewport and bounces either side of it (#1041).
     private func reach(_ target: XCUIElement, in app: XCUIApplication, fullTarget: Bool = false, towardEnd: Bool = true) -> Bool {
         var clear = CGRect.zero
         func reached() -> Bool {
@@ -59,14 +60,17 @@ import XCTest
         for _ in 0..<12 {
             if reached() { return true }
             guard clear.height > 24 else { XCTFail("No content gesture region clear of the capsule/composer: \(clear)"); return false }
+            // Remaining content travel: positive pans toward the end of the list.
             let remaining = target.exists ? target.frame.midY - clear.midY : (towardEnd ? clear.height : -clear.height)
+            let down = fullTarget && target.exists ? remaining < 0 : (target.exists ? target.frame.minY < clear.minY : !towardEnd)
+            let bounded = fullTarget && target.exists
             // The extra 10 points cover the pan recognizer's slop.
-            let distance = min(max(abs(remaining) + 10, 24), clear.height - 16)
-            let from = remaining > 0 ? clear.maxY - 8 : clear.minY + 8
+            let distance = bounded ? min(max(abs(remaining) + 10, 24), clear.height - 16) : clear.height - 16
+            let from = down ? clear.minY + 8 : clear.maxY - 8
             let origin = app.coordinate(withNormalizedOffset: .zero)
             let start = origin.withOffset(CGVector(dx: clear.midX, dy: from))
-            let end = origin.withOffset(CGVector(dx: clear.midX, dy: remaining > 0 ? from - distance : from + distance))
-            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            let end = origin.withOffset(CGVector(dx: clear.midX, dy: down ? from + distance : from - distance))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: bounded ? .slow : .default, thenHoldForDuration: bounded ? 0.3 : 0.1)
         }
         return reached()
     }
