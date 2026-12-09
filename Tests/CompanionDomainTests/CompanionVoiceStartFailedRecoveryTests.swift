@@ -77,7 +77,7 @@ enum StartRefusalBody: String, CaseIterable, Sendable {
         case .failed, .replayed: .startFailed
         case .uncoded5xx: .unknown(code: "server_500")
         case .malformed200: .unknown(code: "malformed_response")
-        case .unknownCode: .unknown(code: "brand_new_refusal")
+        case .unknownCode: .hostRefusal(code: "brand_new_refusal", message: "x")
         }
     }
 }

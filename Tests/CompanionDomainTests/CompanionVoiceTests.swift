@@ -72,7 +72,7 @@ import Testing
         #expect(request.disclosureVersion == 2)
         let body = try JSONDecoder().decode(AnnexJSON.self, from: CompanionVoiceWire.startBody(request))
         #expect(body == .object(["offerSdp": .string(request.offerSDP), "clientSessionId": .string("client-1"),
-                                 "disclosureVersion": .integer(2)]), "exactly offerSdp, clientSessionId and disclosureVersion")
+                                 "disclosureVersion": .integer(2), "capabilities": .array([.string("provider_reason")])]), "start fields include the provider reason opt-in")
     }
 
     @Test func anAcceptanceStoredForVersionOneShowsTheNoticeAgain() async {
