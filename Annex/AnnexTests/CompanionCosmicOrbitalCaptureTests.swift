@@ -137,7 +137,12 @@ final class CompanionCosmicOrbitalCaptureTests: XCTestCase {
         }
         samples.sort()
         evalSamples.sort()
-        print("COSMIC_ORBITAL_PERF phone_393x220_motes=\(scene.dust.count) listen+speak median=\(String(format: "%.2f", samples[samples.count / 2]))ms p95=\(String(format: "%.2f", samples[Int(Double(samples.count) * 0.95)]))ms evalMedian=\(String(format: "%.3f", evalSamples[evalSamples.count / 2]))ms")
+        let line = "COSMIC_ORBITAL_PERF phone_393x220_motes=\(scene.dust.count) listen+speak median=\(String(format: "%.2f", samples[samples.count / 2]))ms p95=\(String(format: "%.2f", samples[Int(Double(samples.count) * 0.95)]))ms evalMedian=\(String(format: "%.3f", evalSamples[evalSamples.count / 2]))ms"
+        print(line)
+        if let dir = ProcessInfo.processInfo.environment["GO_1044_CAPTURE_DIR"], !dir.isEmpty {
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try line.write(toFile: dir + "/perf-orbital.txt", atomically: true, encoding: .utf8)
+        }
     }
 
     // MARK: - Optional proof captures
