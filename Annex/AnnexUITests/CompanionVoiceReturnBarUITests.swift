@@ -62,8 +62,8 @@ import XCTest
             guard clear.height > 24 else { XCTFail("No content gesture region clear of the capsule/composer: \(clear)"); return false }
             // Remaining content travel: positive pans toward the end of the list.
             let remaining = target.exists ? target.frame.midY - clear.midY : (towardEnd ? clear.height : -clear.height)
-            let down = fullTarget && target.exists ? remaining < 0 : (target.exists ? target.frame.minY < clear.minY : !towardEnd)
             let bounded = fullTarget && target.exists
+            let down = bounded ? remaining < 0 : (target.exists ? target.frame.minY < clear.minY : !towardEnd)
             // The extra 10 points cover the pan recognizer's slop.
             let distance = bounded ? min(max(abs(remaining) + 10, 24), clear.height - 16) : clear.height - 16
             let from = down ? clear.minY + 8 : clear.maxY - 8
