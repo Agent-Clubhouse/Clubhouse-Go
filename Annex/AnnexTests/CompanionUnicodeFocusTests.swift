@@ -44,6 +44,14 @@ import SwiftUI
         }
     }
 
+    /// A typed edit reaches the store at once, but SwiftUI's field commits it through a render; a person's Send tap is
+    /// a later event, after that render. Sending in the same turn as `insertText` leaves the field holding the sent
+    /// text (#975: it stayed "🙂q" once 10 ms condition polling removed the old ~1 s predicate gap). 250 ms is several
+    /// frames even on a loaded hosted simulator, a quarter of the gap that always held.
+    private func renderTypedEdit() async throws {
+        try await Task.sleep(for: .milliseconds(250))
+    }
+
     private func findInput(_ view: UIView) -> UITextView? {
         (view as? UITextView) ?? view.subviews.lazy.compactMap(findInput).first
     }
@@ -261,6 +269,7 @@ import SwiftUI
             await waitForCondition(timeout: 5) { store.drafts[target] == draft + "q" }
             XCTAssertEqual(Array(input.text.utf8), Array((draft + "q").utf8))
             XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array((draft + "q").utf8))
+            try await renderTypedEdit()
             await store.sendDraft(to: target)
             XCTAssertEqual(service.requests.count, 1)
             XCTAssertEqual(Array(try XCTUnwrap(service.requests.first).text.utf8), Array((draft + "q").utf8))
@@ -270,6 +279,7 @@ import SwiftUI
             await waitForCondition(timeout: 5) { store.drafts[target] == draft }
             XCTAssertEqual(Array(input.text.utf8), Array(draft.utf8))
             XCTAssertEqual(Array((store.drafts[target] ?? "").utf8), Array(draft.utf8))
+            try await renderTypedEdit()
             await store.sendDraft(to: target)
             XCTAssertEqual(service.requests.count, 2)
             XCTAssertEqual(Array(try XCTUnwrap(service.requests.last).text.utf8), Array(draft.utf8))

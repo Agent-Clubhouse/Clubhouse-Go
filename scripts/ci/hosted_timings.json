@@ -1,5 +1,5 @@
 {
- "_source": "Median per-class XCTest seconds on the hosted iPhone lane, main runs 48273377096 48255090838 48171223939 48027076311 48011068200 47982440752 (2026-12-08/09), before the #975 condition-wait change; Swift Testing run 134-143 s in the same runs. Refresh from hosted logs with scripts/ci/hosted_shards.py measure.",
+ "_source": "Median per-class XCTest seconds on the hosted iPhone lane, main runs 48273377096 48255090838 48171223939 48027076311 48011068200 47982440752 (2026-12-08/09), before the #975 condition-wait change; Swift Testing run 134-143 s in the same runs. Refresh from hosted logs with scripts/ci/hosted_shards.py measure. The four classes whose predicate waits #975 replaced (CompanionUnicodeFocusTests, CompanionWakeFocusTests, CompanionDispatcherSettingsDraftTests, CompanionComposerApprovalReviewTests) use run 48358395654 instead. CompanionUnicodeFocusTests is its passing cases there plus an estimated 5 s for testAppComposerFocusRequestPreservesNonBMPDraftsDuringNativeInsertion, which failed on that run (fixed since).",
  "swift_testing_seconds": 140.0,
  "xctest_seconds": {
   "CompanionAgentDefaultCacheTests": 0.2,
@@ -12,7 +12,7 @@
   "CompanionChatHeaderIdentityTests": 8.2,
   "CompanionChatPerformanceTests": 5.3,
   "CompanionChatResyncViewTests": 12.7,
-  "CompanionComposerApprovalReviewTests": 26.5,
+  "CompanionComposerApprovalReviewTests": 28.9,
   "CompanionComposerIsolationTests": 6.7,
   "CompanionComposerLoadTests": 36.7,
   "CompanionComposerReturnTests": 16.0,
@@ -25,7 +25,7 @@
   "CompanionDispatcherLaunchRecoveryTests": 38.8,
   "CompanionDispatcherLaunchTests": 0.0,
   "CompanionDispatcherPresentationTests": 6.2,
-  "CompanionDispatcherSettingsDraftTests": 45.4,
+  "CompanionDispatcherSettingsDraftTests": 21.6,
   "CompanionFileStatMountedTests": 0.5,
   "CompanionHTMLLivenessTests": 55.7,
   "CompanionHTMLMediaRouteTests": 13.1,
@@ -58,9 +58,9 @@
   "CompanionSceneOwnershipTests": 20.6,
   "CompanionSessionModelTests": 36.7,
   "CompanionThemeContrastVisualTests": 3.7,
-  "CompanionUnicodeFocusTests": 124.9,
+  "CompanionUnicodeFocusTests": 12.6,
   "CompanionVideoPreviewLifecycleTests": 10.4,
-  "CompanionWakeFocusTests": 14.8,
+  "CompanionWakeFocusTests": 13.7,
   "QA361AccessRegressionTests": 0.7
  }
 }
