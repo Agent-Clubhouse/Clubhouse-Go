@@ -175,6 +175,7 @@ struct CompanionVoiceCallView: View {
     var openChat: (CompanionTarget) -> Void
     var minimize: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var dispatcher: CompanionAgent? { target.flatMap { store.agent(for: $0) } }
     private var name: String { dispatcher?.displayName ?? voice.targetName }
@@ -213,13 +214,17 @@ struct CompanionVoiceCallView: View {
         }
     }
 
+    private var constrainedCallLayout: Bool { verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize }
+
     private var call: some View {
-        VStack(spacing: 0) {
+        let lines = voice.lines
+        let reply = voice.attention.isEmpty ? nil : lines.last { $0.speaker == .voice }
+        return VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 12) {
                         CompanionVoiceIndicatorView(voice: voice, agent: dispatcher, name: name)
-                            .frame(height: voice.attention.isEmpty ? nil : 80)
+                            .frame(height: voice.attention.isEmpty ? nil : constrainedCallLayout ? 48 : 80)
                             .padding(.top, 4)
                         VStack(spacing: 2) {
                             Text(name).font(.title3.weight(.semibold))
@@ -241,25 +246,29 @@ struct CompanionVoiceCallView: View {
                             CompanionVoiceApprovalCard(voice: voice, store: store, item: item, openChat: openChat)
                                 .id(item.id)
                         }
-                        transcript
+                        transcript(lines: lines, approvalReplyID: reply?.id)
                     }
                     .padding(.horizontal, 16).padding(.bottom, 12)
                 }
-                .onChange(of: voice.lines.last?.text) { _, _ in
-                    guard voice.attention.isEmpty, let last = voice.lines.last else { return }
+                .onChange(of: lines.last?.text) { _, _ in
+                    guard voice.attention.isEmpty, let last = lines.last else { return }
                     proxy.scrollTo(last.id, anchor: .bottom)
                 }
                 .onChange(of: voice.attention.count) { old, new in
                     // A new approval scrolls into view by the avatar; the call carries on.
                     if new > old, let item = voice.attention.last { proxy.scrollTo(item.id, anchor: .center) }
+                    if new == 0, let last = lines.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
             }
             // Approval insertion changes the scroll content's height while auto-follow is paused.
             // Reserve a reply preview outside that viewport: neither card layout nor scroll timing
             // can move it below the fold. The full line remains in the capped history.
-            if let reply = approvalReply {
-                transcriptLine(reply)
-                    .lineLimit(3)
+            if let reply {
+                Text(reply.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(constrainedCallLayout ? 1 : 3)
+                    .truncationMode(.head)
+                    .accessibilityLabel(reply.text)
                     .padding(.horizontal, 16).padding(.vertical, 8)
             }
             Divider()
@@ -271,10 +280,6 @@ struct CompanionVoiceCallView: View {
         }
     }
 
-    private var approvalReply: CompanionVoiceLine? {
-        voice.attention.isEmpty ? nil : voice.lines.last { $0.speaker == .voice }
-    }
-
     private func transcriptLine(_ line: CompanionVoiceLine) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(line.speaker == .person ? "You" : name).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -283,14 +288,13 @@ struct CompanionVoiceCallView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var transcript: some View {
+    private func transcript(lines: [CompanionVoiceLine], approvalReplyID: Int?) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if voice.lines.isEmpty {
+            if lines.isEmpty {
                 Text("Talk to \(name). What you say and \(name)'s replies appear here during the call.")
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
-            let approvalReplyID = approvalReply?.id
-            ForEach(voice.lines) { line in
+            ForEach(lines) { line in
                 transcriptLine(line)
                     // The pinned preview is the single accessible copy while approval is pending.
                     .accessibilityHidden(line.id == approvalReplyID)
@@ -303,12 +307,11 @@ struct CompanionVoiceCallView: View {
     @ViewBuilder private var controls: some View {
         let style = CompanionVoiceControlStyle.self
         VStack(spacing: 10) {
-            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: style.spacing / 2))
-                : AnyLayout(HStackLayout(alignment: .top, spacing: style.spacing))
+            let layout = AnyLayout(HStackLayout(alignment: .top, spacing: constrainedCallLayout ? 16 : style.spacing))
             layout {
                 if voice.isInterrupted {
                     CompanionVoiceRoundControl(title: "Resume", systemImage: style.resumeIcon, fill: style.neutralFill,
-                                               foreground: style.neutralForeground, id: "voice-resume") { voice.resumeAfterInterruption() }
+                                               foreground: style.neutralForeground, id: "voice-resume", compact: constrainedCallLayout) { voice.resumeAfterInterruption() }
                         .accessibilityHint("Turns the microphone back on after the other call.")
                 } else {
                     // Mute only disables the outgoing mic track; the call carries on.
@@ -316,15 +319,15 @@ struct CompanionVoiceCallView: View {
                                                systemImage: voice.isMuted ? style.mutedIcon : style.muteIcon,
                                                fill: voice.isMuted ? style.activeFill : style.neutralFill,
                                                foreground: voice.isMuted ? style.activeForeground : style.neutralForeground,
-                                               id: "voice-mute") { voice.toggleMute() }
+                                               id: "voice-mute", compact: constrainedCallLayout) { voice.toggleMute() }
                         .accessibilityLabel("Mute")
                         .accessibilityValue(voice.isMuted ? "Muted" : "Not muted")
                         .accessibilityAddTraits(voice.isMuted ? [.isToggle, .isSelected] : .isToggle)
                         .accessibilityHint("Turns your microphone off or on. The call continues.")
                 }
-                CompanionVoiceRouteControl(route: voice.route) { voice.setSpeaker($0) }
+                CompanionVoiceRouteControl(route: voice.route, compact: constrainedCallLayout) { voice.setSpeaker($0) }
                 CompanionVoiceRoundControl(title: "End", systemImage: style.hangUpIcon, fill: style.hangUpFill,
-                                           foreground: style.hangUpForeground, id: "voice-end") { voice.end() }
+                                           foreground: style.hangUpForeground, id: "voice-end", compact: constrainedCallLayout) { voice.end() }
                     .accessibilityLabel("End call")
                     .accessibilityHint("Hangs up the call with \(name).")
             }
@@ -629,6 +632,7 @@ struct CompanionVoiceRoundControl: View {
     let fill: Color
     let foreground: Color
     let id: String
+    var compact = false
     let action: () -> Void
     @ScaledMetric(relativeTo: .title2) private var diameter = CompanionVoiceControlStyle.diameter
     @ScaledMetric(relativeTo: .title2) private var iconSize = CompanionVoiceControlStyle.iconSize
@@ -636,7 +640,7 @@ struct CompanionVoiceRoundControl: View {
     var body: some View {
         Button(action: action) {
             CompanionVoiceRoundFace(title: title, systemImage: systemImage, fill: fill, foreground: foreground,
-                                    diameter: diameter, iconSize: iconSize)
+                                    diameter: compact ? 48 : diameter, iconSize: compact ? 24 : iconSize, compact: compact)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
@@ -651,6 +655,7 @@ struct CompanionVoiceRoundFace: View {
     let foreground: Color
     let diameter: CGFloat
     let iconSize: CGFloat
+    var compact = false
     var body: some View {
         VStack(spacing: 6) {
             Image(systemName: systemImage)
@@ -658,7 +663,7 @@ struct CompanionVoiceRoundFace: View {
                 .foregroundStyle(foreground)
                 .frame(width: max(44, diameter), height: max(44, diameter))
                 .background(fill, in: .circle)
-            Text(title).font(.caption).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.center)
+            if !compact { Text(title).font(.caption).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.center) }
         }
         .contentShape(.rect)
     }
@@ -671,6 +676,7 @@ struct CompanionVoiceRoundFace: View {
 /// for AirPods, Bluetooth and car audio.
 struct CompanionVoiceRouteControl: View {
     let route: CompanionVoiceRoute
+    var compact = false
     let onSetSpeaker: (Bool) -> Void
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #if DEBUG
@@ -704,7 +710,7 @@ struct CompanionVoiceRouteControl: View {
     }
 
     var body: some View {
-        let layout = verticalSizeClass == .compact
+        let layout = compact || verticalSizeClass == .compact
             ? AnyLayout(HStackLayout(alignment: .top, spacing: 14))
             : AnyLayout(VStackLayout(spacing: 6))
         layout {
@@ -722,8 +728,9 @@ struct CompanionVoiceRouteControl: View {
                 systemImage: faceIcon,
                 fill: active ? style.activeFill : style.neutralFill,
                 foreground: active ? style.activeForeground : style.neutralForeground,
-                diameter: diameter,
-                iconSize: iconSize
+                diameter: compact ? 48 : diameter,
+                iconSize: compact ? 24 : iconSize,
+                compact: compact
             )
         }
         .buttonStyle(.plain)

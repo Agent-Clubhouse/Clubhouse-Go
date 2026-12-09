@@ -19,6 +19,23 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         XCTAssertGreaterThanOrEqual(button.frame.width, 44, file: file, line: line)
     }
 
+    func testLandscapeApprovalKeepsReplyAndActionsVisible() {
+        let app = launch(["--voice-mock-accepted"])
+        XCUIDevice.shared.orientation = .landscapeRight
+        defer { XCUIDevice.shared.orientation = .portrait }
+        element(app, "voice-mic").tap()
+        XCTAssertTrue(element(app, "voice-approval-allow").waitForExistence(timeout: 10))
+        let copies = app.staticTexts.matching(NSPredicate(format: "label == %@", "The build agent is on step 3 of 5. Tests are next."))
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertTrue(copies.firstMatch.isHittable)
+        for id in ["voice-approval-allow", "voice-approval-deny", "voice-end"] {
+            let button = element(app, id)
+            requireTarget(button)
+            XCTAssertTrue(button.isHittable, id)
+        }
+        element(app, "voice-end").tap()
+    }
+
     func testCallFlowStaysLiveThroughATapApprovalAndANetworkSwitch() {
         let app = launch()
         element(app, "voice-mic").tap()
@@ -38,9 +55,13 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         let allow = element(app, "voice-approval-allow")
         XCTAssertTrue(allow.waitForExistence(timeout: 10))
         requireTarget(allow)
-        let reply = app.staticTexts["The build agent is on step 3 of 5. Tests are next."]
+        let copies = app.staticTexts.matching(NSPredicate(format: "label == %@", "The build agent is on step 3 of 5. Tests are next."))
+        XCTAssertEqual(copies.count, 1, "Only one accessible copy of the pending reply")
+        let reply = copies.firstMatch
         XCTAssertTrue(reply.isHittable, "The latest reply stays visible while approval is pending")
         requireTarget(element(app, "voice-approval-deny"))
+        requireTarget(element(app, "voice-end"))
+        XCTAssertTrue(element(app, "voice-end").isHittable)
         XCTAssertTrue(status.label.contains("Live"))
         allow.tap()
         XCTAssertTrue(element(app, "voice-approval-card").waitForNonExistence(timeout: 10), "The answered card goes away")
