@@ -158,6 +158,9 @@ import WebRTC
     private var isActive = false
     /// The system call UI (CallKit) owns session activation for this call (#1040).
     private(set) var systemManaged = false
+    /// This app activated the session itself (in-app-only path) and must deactivate it. Never set for a
+    /// system-managed call, so a release after the system's End can't be mistaken for an app-owned session (#1073).
+    private var appOwnsSession = false
     private var nextSelfOverrideID: UInt64 = 0
     private var pendingSelfOverrides: [PendingSelfOverride] = []
     private var lastReportedRoute: CompanionVoiceRoute?
@@ -204,10 +207,14 @@ import WebRTC
             throw error
         }
         isActive = true
+        appOwnsSession = true
         backend.startObserving()
         publishRoute(deviceRemoved: false)
     }
 
+    /// Releases whatever this call holds, exactly once. A second release (for example `shutdown` after the call
+    /// already finished) does nothing: it never deactivates a session the system owns, and never balances
+    /// WebRTC's activation twice (#1073).
     func deactivate() {
         let wasActive = isActive
         isActive = false
@@ -218,7 +225,8 @@ import WebRTC
             // The system deactivates the session itself once its End completes; only WebRTC audio is released here.
             systemManaged = false
             backend.releaseSystemSession(audioWasActive: wasActive)
-        } else {
+        } else if appOwnsSession {
+            appOwnsSession = false
             backend.deactivateSession()
         }
     }
@@ -228,6 +236,7 @@ import WebRTC
     func prepareForSystemCall() throws {
         try backend.configureSystemSession()
         systemManaged = true
+        appOwnsSession = false
     }
 
     func systemAudioActivated() throws {
