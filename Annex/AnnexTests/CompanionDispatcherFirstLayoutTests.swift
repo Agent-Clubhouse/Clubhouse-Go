@@ -590,13 +590,17 @@ import ClubhouseTransport
     var finished: Bool { prepared || aborted }
     var summary: String { rows.joined(separator: " ") }
 
-    func mark(_ label: String) { rows.append("\(label)@\(elapsedMS)") }
+    /// Marks a point in the timeline and restarts the outcome latches, so only stages after it can end a wait.
+    func mark(_ label: String) {
+        prepared = false; aborted = false
+        rows.append("\(label)@\(elapsedMS)")
+    }
 
     func record(_ stage: Int, _ flags: [String: Bool]) {
         if stage == 3 { prepared = true }
         if stage == 9 { aborted = true }
-        let held = flags.filter(\.value).keys.sorted().joined(separator: ",")
-        rows.append("s\(stage)[\(held)]@\(elapsedMS)")
+        let shown = flags.keys.sorted().map { flags[$0] == true ? $0 : "!" + $0 }.joined(separator: ",")
+        rows.append("s\(stage)[\(shown)]@\(elapsedMS)")
     }
 
     private var elapsedMS: Int { Int((CACurrentMediaTime() - start) * 1_000) }

@@ -136,6 +136,8 @@ import WebKit
         }
     }
     func testBusyLoopRetiresFromNativeWatchdogAndReleasesGuest() async throws {
+        // The window below and the stop reason's "5 seconds" both rely on this constant.
+        XCTAssertEqual(CompanionHTMLPreviewPolicy.watchdogSeconds, 5)
         for remote in [false, true] {
             let stopped = expectation(description: "Native watchdog retires the runaway view, remote=\(remote)")
             let started = ContinuousClock.now

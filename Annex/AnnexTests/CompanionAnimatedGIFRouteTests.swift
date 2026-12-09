@@ -48,6 +48,8 @@ import UniformTypeIdentifiers
         // Sample the frames the tile actually installs from its animation start, like G2 and G4; whole-window
         // snapshots against the wall clock missed frames on slow hosted runners.
         assertAnimates(try await CompanionMediaRouteHarness.displayedAnimationColors(in: window), route: "G1 inline tile")
+        // The frame callbacks prove animation; also require the tile to be on screen, not zero-size or covered.
+        XCTAssertNotNil(CompanionMediaRouteHarness.dominantFixtureColor(in: window), "G1 inline tile: the GIF must be visible in the window")
     }
 
     // MARK: G2 preview sheet (image, localImage, file, link, folder/ZIP entry all decode here)
