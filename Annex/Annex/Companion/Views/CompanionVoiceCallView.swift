@@ -771,6 +771,8 @@ struct CompanionVoiceReturnBar: View {
     let name: String
     var show: () -> Void
     var body: some View {
+        // Leave a 2pt margin around the 44pt minimum on both actions. Window/AX
+        // coordinate conversion can round an exactly 44pt frame slightly below 44.
         HStack(spacing: 8) {
             Button(action: show) {
                 Label {
@@ -783,14 +785,14 @@ struct CompanionVoiceReturnBar: View {
                 } icon: {
                     Image(systemName: voice.attention.isEmpty ? "waveform" : "hand.raised.fill")
                 }
-                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .frame(minWidth: 48, minHeight: 48, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .accessibilityIdentifier("voice-return")
             .companionLayoutProbe("voice-return")
             Button(role: .destructive) { voice.end() } label: {
                 Label("End call", systemImage: "phone.down.fill").labelStyle(.iconOnly)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: 48, minHeight: 48)
                     .contentShape(Rectangle())
                     .foregroundStyle(.red)
             }
