@@ -108,7 +108,15 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
                 do {
                     while clock.monotonicNow() - quietSince < 1.8 {
                         guard !Task.isCancelled else { return }
-                        guard self?.isQuietForWarmup == true else { self?.warmup = nil; return }
+                        #if DEBUG
+                        CompanionDispatcherWarmupDiagnostics.record(stage: 8, flags: ["quiet": self?.isQuietForWarmup == true])
+                        #endif
+                        guard self?.isQuietForWarmup == true else {
+                            #if DEBUG
+                            CompanionDispatcherWarmupDiagnostics.record(stage: 9, flags: self?.quietDiagnostics ?? ["owner": false])
+                            #endif
+                            self?.warmup = nil; return
+                        }
                         try await clock.sleep(.milliseconds(100))
                     }
                 } catch {
@@ -312,6 +320,25 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         return !interacting(parent.view)
     }
 
+    #if DEBUG
+    /// Which quiet condition held, for the readiness diagnostics when an attempt aborts.
+    private var quietDiagnostics: [String: Bool] {
+        let parent = parentController()
+        func interacting(_ view: UIView) -> Bool {
+            guard !view.isHidden, view.alpha > 0, let window = view.window,
+                  view.convert(view.bounds, to: window).intersects(window.bounds) else { return false }
+            if view.isFirstResponder || (view as? UIControl)?.isTracking == true { return true }
+            if let scroll = view as? UIScrollView,
+               scroll.isTracking || scroll.isDragging || scroll.isDecelerating { return true }
+            return view.subviews.contains(where: interacting)
+        }
+        return ["disposed": disposed, "presented": presented, "shown": shown, "working": working, "opened": hasOpened,
+                "content": warmupContent != nil, "parent": parent != nil, "presentedChild": parent?.presentedViewController != nil,
+                "keyWindow": anchor.window?.isKeyWindow == true, "hasSize": anchor.bounds.width > 0,
+                "interacting": parent.map { interacting($0.view) } ?? false]
+    }
+    #endif
+
     private func prepareCachedContent() {
         #if DEBUG
         CompanionDispatcherWarmupDiagnostics.record(stage: 2, flags: ["disposed": disposed, "presented": presented, "shown": shown, "working": working, "opened": hasOpened,
@@ -350,6 +377,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         os_signpost(.end, log: CompanionDispatcherMotionTrace.log, name: "DispatcherIdleWarmup", signpostID: id)
         #if DEBUG
         CompanionDispatcherMotionTrace.recordWarmup(seconds: CACurrentMediaTime() - started)
+        CompanionDispatcherWarmupDiagnostics.record(stage: 3, flags: ["prepared": true])
         #endif
     }
 
@@ -676,7 +704,10 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
 #if DEBUG
 /// Opt-in readiness diagnostics only: booleans and fixed stage numbers, no identity or content.
 @MainActor enum CompanionDispatcherWarmupDiagnostics {
+    /// Test observation of each stage, independent of the opt-in launch-argument log.
+    static var observe: ((Int, [String: Bool]) -> Void)?
     static func record(stage: Int, flags: [String: Bool], clock: AnnexClock? = nil) {
+        observe?(stage, flags)
         guard ProcessInfo.processInfo.arguments.contains("--dispatcher-warmup-readiness") else { return }
         var row: [String: Any] = flags
         row["stage"] = stage

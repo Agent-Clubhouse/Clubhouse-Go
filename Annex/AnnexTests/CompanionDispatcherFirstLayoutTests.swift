@@ -70,7 +70,11 @@ import ClubhouseTransport
         let cached = AnyView(DispatcherInitialLayoutMarker(recorder: recorder))
         owner.update(content: AnyView(Color.clear), presented: false, reduceMotion: false,
                      warmupContent: cached, warmupKey: "structure")
-        for _ in 0..<100 where clock.sleeperCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        // Advance only once the warm-up's sleep is registered: an earlier advance leaves it asleep forever.
+        let registering = ContinuousClock.now
+        await waitForCondition(timeout: 1, "warm-up sleep registered") { clock.sleeperCount > 0 }
+        print("DISPATCHER_WARMUP_SLEEPER_REGISTERED_MS \(Int((ContinuousClock.now - registering) / .milliseconds(1)))")
+        guard clock.sleeperCount > 0 else { await owner.stop().value; return }
         clock.advance(by: .seconds(2)); await owner.warmup?.value
         let hosting = try XCTUnwrap(owner.hosting)
         let count = recorder.sizes.count
@@ -277,6 +281,10 @@ import ClubhouseTransport
     }
 
     private func assertCachedRootWarmupPreservesUnreadDispatcherBadge(showsSidebar: Bool = false) async throws {
+        let timeline = DispatcherWarmupTimeline()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, flags in timeline.record(stage, flags) }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
         let service = DispatcherWarmupService()
         let store = CompanionStore(service: service)
         let hosts = CompanionPreviewService.hosts(now: Date(), dispatcher: true)
@@ -323,8 +331,12 @@ import ClubhouseTransport
         }
         XCTAssertNil(preparedController(root))
         XCTAssertTrue(window.isKeyWindow, "The mounted fixture must be eligible for idle preparation")
+        timeline.mark("active")
         root.rootView = content.environment(\.scenePhase, .active)
-        for _ in 0..<50 where preparedController(root) == nil { try await Task.sleep(for: .milliseconds(100)) }
+        // Wait for the warm-up's own outcome: prepared, or an aborted quiet check that never retries.
+        await waitForCondition(timeout: 5, "idle warm-up prepared or aborted") { timeline.finished }
+        print("DISPATCHER_WARMUP_TIMELINE \(timeline.summary)")
+        XCTAssertTrue(timeline.prepared, "Idle warm-up did not prepare: \(timeline.summary)")
         XCTAssertNotNil(preparedController(root))
         XCTAssertTrue(window.isKeyWindow, "The fixture must stay eligible through preparation")
         // Re-read the currently installed tab, since SwiftUI may replace native tab objects.
@@ -521,4 +533,25 @@ import ClubhouseTransport
                 recorder.status = status
             }
     }
+}
+
+/// Each idle warm-up stage with its offset from the test's start, so a failure shows where the time went.
+@MainActor private final class DispatcherWarmupTimeline {
+    private let start = CACurrentMediaTime()
+    private var rows: [String] = []
+    private(set) var prepared = false
+    private(set) var aborted = false
+    var finished: Bool { prepared || aborted }
+    var summary: String { rows.joined(separator: " ") }
+
+    func mark(_ label: String) { rows.append("\(label)@\(elapsedMS)") }
+
+    func record(_ stage: Int, _ flags: [String: Bool]) {
+        if stage == 3 { prepared = true }
+        if stage == 9 { aborted = true }
+        let held = flags.filter(\.value).keys.sorted().joined(separator: ",")
+        rows.append("s\(stage)[\(held)]@\(elapsedMS)")
+    }
+
+    private var elapsedMS: Int { Int((CACurrentMediaTime() - start) * 1_000) }
 }
