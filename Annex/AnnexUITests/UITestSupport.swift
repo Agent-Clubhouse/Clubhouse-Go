@@ -348,26 +348,35 @@ class ReliableUITestCase: XCTestCase {
     @discardableResult
     func scrollIntoClearArea(_ element: XCUIElement, in app: XCUIApplication, maxDrags: Int = 12,
                              file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        func clear() -> Bool {
-            let area = clearTranscriptArea(in: app), frame = element.frame
+        func clear(in area: CGRect) -> Bool {
+            let frame = element.frame
             guard element.exists, element.isHittable, frame.minY >= area.minY else { return false }
             return frame.height > area.height || frame.maxY <= area.maxY
         }
         for _ in 0..<maxDrags {
             checkTimeLeft("moving \(element) clear of the floating chrome", file: file, line: line)
-            if clear() { return true }
+            // Resolving the chrome is the slow part of each step on a hosted runner (#1051), so do it once per drag.
             let area = clearTranscriptArea(in: app)
+            if clear(in: area) { return true }
             guard area.height > 40 else { return false }
             // Content above the clear area comes down; content below it goes up. Held, so it doesn't fling past.
-            let above = !element.exists || element.frame.minY < area.minY
+            // Each drag covers the distance still needed to centre the element (plus the pan's ~14 pt slop), up to
+            // 80% of the clear area, rather than a fixed 40%: a caption far up the transcript then takes a few drags,
+            // not a dozen.
+            let exists = element.exists, frame = element.frame
+            let target = frame.height < area.height ? area.minY + (area.height - frame.height) / 2 : area.minY + 8
+            let needed = exists ? target - frame.minY : area.height
+            let above = needed > 0
+            let travel = min(max(abs(needed) + 14, 40), area.height * 0.8)
             let origin = app.coordinate(withNormalizedOffset: .zero)
-            func point(_ fraction: CGFloat) -> XCUICoordinate {
-                origin.withOffset(CGVector(dx: area.midX - app.frame.minX, dy: area.minY + area.height * fraction - app.frame.minY))
+            func point(_ y: CGFloat) -> XCUICoordinate {
+                origin.withOffset(CGVector(dx: area.midX - app.frame.minX, dy: y - app.frame.minY))
             }
-            point(above ? 0.3 : 0.7).press(forDuration: 0.05, thenDragTo: point(above ? 0.7 : 0.3),
-                                           withVelocity: .slow, thenHoldForDuration: 0.2)
+            let start = above ? area.minY + area.height * 0.1 : area.maxY - area.height * 0.1
+            point(start).press(forDuration: 0.05, thenDragTo: point(above ? start + travel : start - travel),
+                               withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        return clear()
+        return clear(in: clearTranscriptArea(in: app))
     }
 
     /// The plain timeline exposes off-screen frames. Choose direction from geometry instead of assuming it opens
