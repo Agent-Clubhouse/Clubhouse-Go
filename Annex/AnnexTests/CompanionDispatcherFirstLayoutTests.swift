@@ -238,9 +238,9 @@ import ClubhouseTransport
         await owner.stop().value
     }
 
-    /// #1069: the live quiet checks must keep time while the cooperative pool is saturated. Before the main-queue
-    /// pause, each 100 ms check resumed through that pool at `.background` QoS, so the first check could not resume
-    /// until the spinners ended at the 3.5 s window and preparation landed after it.
+    /// #1069: the live quiet checks must keep time while the cooperative pool is saturated. When each 100 ms check
+    /// suspended the `.background` task, its resume went through a low-QoS executor enqueue that the busy pool held
+    /// back, so preparation missed the 3.5 s window (hosted iPad: one check completed, then none).
     func testLiveIdleWarmupKeepsItsQuietChecksOnTimeUnderABusyCooperativePool() async throws {
         let root = UIViewController()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -257,12 +257,13 @@ import ClubhouseTransport
             prepared.at = CACurrentMediaTime()
         }
         let content = AnyView(DispatcherInitialLayoutMarker(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea())
-        // Diagnostics: each pause's timer and resume times, main-thread busy time, and a control chain of plain
-        // main-queue callbacks (no task suspension) covering the same 18 x 100 ms.
-        let pauses = DispatcherPauseRows()
-        let previousPauseObserver = CompanionMainQueuePause.observe
-        CompanionMainQueuePause.observe = { requested, fired, resumed in pauses.rows.append("p\(requested)[fired+\(Int(fired)),resumed+\(Int(resumed))]") }
-        defer { CompanionMainQueuePause.observe = previousPauseObserver }
+        // Diagnostics: each warm-up stage with its time, main-thread busy time, and a control chain of plain
+        // main-queue callbacks covering the same 18 x 100 ms.
+        let stages = DispatcherPauseRows()
+        let stagesSince = CACurrentMediaTime()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, _ in stages.rows.append("s\(stage)@\(Int((CACurrentMediaTime() - stagesSince) * 1_000))") }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
         let mainBusy = MainThreadBusyMeter()
         let control = MainQueueControlChain()
         let assertionWindow = 3.5
@@ -290,7 +291,7 @@ import ClubhouseTransport
         mainBusy.stop()
         let elapsed = prepared.at.map { $0 - updated }
         print("DISPATCHER_WARMUP_BUSY_POOL spinners=\(spinners.count) preparedAfterMS=\(elapsed.map { String(Int($0 * 1_000)) } ?? "none") " +
-              "\(control.summary(since: updated)) mainBusy[\(mainBusy.summary)] \(pauses.rows.joined(separator: " "))")
+              "\(control.summary(since: updated)) mainBusy[\(mainBusy.summary)] \(stages.rows.joined(separator: " "))")
         XCTAssertLessThan(try XCTUnwrap(elapsed, "Idle preparation did not complete under a busy cooperative pool"), assertionWindow)
         XCTAssertTrue(owner.hosting?.view.isHidden == true)
         await owner.stop().value
@@ -342,11 +343,8 @@ import ClubhouseTransport
         let timeline = DispatcherWarmupTimeline()
         let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
         CompanionDispatcherWarmupDiagnostics.observe = { stage, flags in timeline.record(stage, flags) }
-        let previousPauseObserver = CompanionMainQueuePause.observe
-        CompanionMainQueuePause.observe = { requested, fired, resumed in timeline.pause(requested, fired: fired, resumed: resumed) }
         defer {
             CompanionDispatcherWarmupDiagnostics.observe = previousObserver
-            CompanionMainQueuePause.observe = previousPauseObserver
             timeline.stopMetering()
         }
         let service = DispatcherWarmupService()
@@ -618,11 +616,6 @@ import ClubhouseTransport
         mainBusy.start()
     }
 
-    /// One main-queue pause: requested, timer fired and caller resumed, in ms after the request.
-    func pause(_ requested: Int, fired: Double, resumed: Double) {
-        rows.append("p\(requested)[fired+\(Int(fired)),resumed+\(Int(resumed))]@\(elapsedMS)")
-    }
-
     func stopMetering() { mainBusy.stop() }
 
     func record(_ stage: Int, _ flags: [String: Bool]) {
@@ -713,7 +706,7 @@ import ClubhouseTransport
     }
 }
 
-/// Main-queue pause rows recorded during one test.
+/// Diagnostic rows recorded during one test.
 @MainActor private final class DispatcherPauseRows {
     var rows: [String] = []
 }

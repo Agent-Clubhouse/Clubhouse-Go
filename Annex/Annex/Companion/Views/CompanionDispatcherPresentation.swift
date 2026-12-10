@@ -106,6 +106,46 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
                 let quietSince = clock.monotonicNow()
                 // Abort this opportunity on any observed interaction; never extend or repeatedly
                 // reschedule idle work as reports arrive. No owner is held across the sleep.
+                guard clockIsInjected else {
+                    // Live checks run as main-queue timer callbacks rather than suspensions of this task. A resumed
+                    // `.background` task re-enters the MainActor through a low-QoS executor enqueue, which hosted
+                    // runners delayed by up to ~1.2 s per 100 ms check and stalled while the cooperative pool was
+                    // busy (#1069), even with the timer itself on time. The callbacks hold the owner weakly; this
+                    // `.background` task is only the cancellable handle, and preparation still needs 1.8 s of quiet.
+                    let timer = DispatchSource.makeTimerSource(queue: .main)
+                    await withTaskCancellationHandler {
+                        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                            timer.setCancelHandler { done.resume() }
+                            timer.setEventHandler { [weak self] in
+                                MainActor.assumeIsolated {
+                                    guard let self else { timer.cancel(); return }
+                                    #if DEBUG
+                                    CompanionDispatcherWarmupDiagnostics.record(stage: 8, flags: ["quiet": self.isQuietForWarmup])
+                                    #endif
+                                    guard self.isQuietForWarmup else {
+                                        #if DEBUG
+                                        CompanionDispatcherWarmupDiagnostics.record(stage: 9, flags: self.quietDiagnostics)
+                                        #endif
+                                        timer.cancel(); self.warmup = nil; return
+                                    }
+                                    guard clock.monotonicNow() - quietSince >= 1.8 else { return }
+                                    timer.cancel()
+                                    #if DEBUG
+                                    CompanionDispatcherWarmupDiagnostics.record(stage: 5, flags: ["owner": true, "cancelled": false], clock: clock)
+                                    #endif
+                                    self.prepareCachedContent()
+                                    self.warmup = nil
+                                }
+                            }
+                            timer.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(10))
+                            timer.activate()
+                        }
+                    } onCancel: { timer.cancel() }
+                    #if DEBUG
+                    if Task.isCancelled { CompanionDispatcherWarmupDiagnostics.record(stage: 6, flags: ["owner": self != nil, "cancelled": true], clock: clock) }
+                    #endif
+                    return
+                }
                 do {
                     while clock.monotonicNow() - quietSince < 1.8 {
                         guard !Task.isCancelled else { return }
@@ -118,13 +158,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
                             #endif
                             self?.warmup = nil; return
                         }
-                        // The live clock's `@concurrent` sleep resumes through a delayed enqueue on the global pool at
-                        // this task's `.background` QoS. That tier's timer leeway and scheduling stretched one 100 ms
-                        // quiet check to ~2.5 s on hosted runners (#1069), so idle preparation could miss its moment.
-                        // A main-queue timer keeps each check on time; the task itself stays `.background` and
-                        // only ever runs while the root is quiet. Injected test clocks keep their own sleep.
-                        if clockIsInjected { try await clock.sleep(.milliseconds(100)) }
-                        else { try await CompanionMainQueuePause.sleep(milliseconds: 100) }
+                        try await clock.sleep(.milliseconds(100))
                     }
                 } catch {
                     #if DEBUG
@@ -707,59 +741,6 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
     }
 }
 #endif
-
-/// A cancellable pause whose timer fires on the main queue and resumes a MainActor caller directly, without the
-/// global-pool hop `Task.sleep` takes at the caller's priority. For low-priority MainActor work that must keep time.
-nonisolated enum CompanionMainQueuePause {
-    private nonisolated enum State: Sendable { case pending, waiting(CheckedContinuation<Void, Error>), cancelled, finished }
-
-    #if DEBUG
-    /// Test observation: requested ms, then when the main-queue timer fired and when the caller resumed after it,
-    /// both in ms after the request.
-    @MainActor static var observe: ((Int, Double, Double) -> Void)?
-    #endif
-
-    @MainActor static func sleep(milliseconds: Int) async throws {
-        #if DEBUG
-        let requested = CACurrentMediaTime()
-        let fired = OSAllocatedUnfairLock<Double?>(initialState: nil)
-        defer {
-            let resumed = (CACurrentMediaTime() - requested) * 1_000
-            observe?(milliseconds, fired.withLock { $0 } ?? -1, resumed)
-        }
-        #endif
-        let state = OSAllocatedUnfairLock<State>(initialState: .pending)
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let cancelled = state.withLock { current -> Bool in
-                    if case .cancelled = current { return true }
-                    current = .waiting(continuation); return false
-                }
-                if cancelled { continuation.resume(throwing: CancellationError()); return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(milliseconds)) {
-                    #if DEBUG
-                    let at = (CACurrentMediaTime() - requested) * 1_000
-                    fired.withLock { $0 = at }
-                    #endif
-                    let waiting = state.withLock { current -> CheckedContinuation<Void, Error>? in
-                        guard case .waiting(let continuation) = current else { return nil }
-                        current = .finished; return continuation
-                    }
-                    waiting?.resume()
-                }
-            }
-        } onCancel: {
-            let waiting = state.withLock { current -> CheckedContinuation<Void, Error>? in
-                switch current {
-                case .pending: current = .cancelled; return nil
-                case .waiting(let continuation): current = .finished; return continuation
-                case .cancelled, .finished: return nil
-                }
-            }
-            waiting?.resume(throwing: CancellationError())
-        }
-    }
-}
 
 #if DEBUG
 /// Opt-in readiness diagnostics only: booleans and fixed stage numbers, no identity or content.
