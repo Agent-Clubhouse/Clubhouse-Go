@@ -912,6 +912,28 @@ import Testing
         #expect(h.group.participants.first { !$0.isPrimary }?.status != .connecting, "drawn ended, with no problem text")
     }
 
+    @Test func theOneToOneLayoutNamesALeftParticipantsWords() async throws {
+        let h = GroupHarness()
+        await h.added()
+        h.transport.speak(h.legB, "Atlas words before leaving.")
+        await h.settle()
+        h.transport.floorFreed()
+        h.transport.speak(h.legA, "Navi again.")
+        await h.settle()
+        h.transport.floorFreed()
+        await h.settle()
+        h.transport.leave(h.legB)
+        await h.settle()
+        #expect(h.group.isGroup && !h.group.showsGroupLayout, "back to the 1:1 layout")
+        let atlas = try #require(h.voice.lines.first { $0.text == "Atlas words before leaving." })
+        #expect(atlas.speakerName == "Atlas")
+        #expect(atlas.speakerLabel(dispatcherName: "Navi") == "Atlas", "shown and read as Atlas, not the call's Dispatcher")
+        let navi = try #require(h.voice.lines.first { $0.text == "Navi again." })
+        #expect(navi.speakerName == nil && navi.speakerLabel(dispatcherName: "Navi") == "Navi")
+        let person = try #require(h.voice.lines.first { $0.speaker == .person })
+        #expect(person.speakerLabel(dispatcherName: "Navi") == "You")
+    }
+
     @Test func aGroupLeftWithOnlyThePrimaryHangsUpWithEndAll() async throws {
         let h = GroupHarness()
         await h.live()

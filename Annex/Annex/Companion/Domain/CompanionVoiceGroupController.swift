@@ -571,11 +571,15 @@ import ClubhouseTransport
 
     /// The group transcript is the call's only transcript: the 1:1 layout (only the primary present) draws it too.
     private func publishTranscript(_ entries: [CompanionGroupTranscriptEntry]) {
+        let primary = primaryLegID
         let lines = entries.map { entry -> CompanionVoiceLine in
             let number = lineNumbers[entry.id] ?? (lineNumbers.count + 1)
             lineNumbers[entry.id] = number
+            // Words from anyone but the person and the primary keep their speaker's name.
+            let other = entry.participantID != nil && entry.participantID != primary
             return CompanionVoiceLine(id: number, speaker: entry.participantID == nil ? .person : .voice,
-                                      itemID: entry.id, text: entry.text, isFinal: entry.isFinal)
+                                      itemID: entry.id, text: entry.text, isFinal: entry.isFinal,
+                                      speakerName: other ? entry.speaker : nil)
         }
         voice.setGroupTranscript(lines)
     }

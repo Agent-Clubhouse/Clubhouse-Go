@@ -276,7 +276,8 @@ struct CompanionVoiceCallView: View {
     /// move, resize or remount it.
     private var call: some View {
         let lines = voice.lines
-        let reply = voice.attention.isEmpty ? nil : lines.last { $0.speaker == .voice }
+        // The Dispatcher's own latest reply (never an added participant's words).
+        let reply = voice.attention.isEmpty ? nil : lines.last { $0.speaker == .voice && $0.speakerName == nil }
         return GeometryReader { geo in
             let landscape = verticalSizeClass == .compact
             let stage = CompanionVoiceCallStage.size(in: geo.size, landscape: landscape,
@@ -619,7 +620,7 @@ struct CompanionVoiceTranscriptLine: View {
     let name: String
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(line.speaker == .person ? "You" : name).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(line.speakerLabel(dispatcherName: name)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Text(line.text).frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityElement(children: .combine)

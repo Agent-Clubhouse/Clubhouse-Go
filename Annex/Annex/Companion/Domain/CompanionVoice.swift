@@ -152,6 +152,14 @@ nonisolated struct CompanionVoiceLine: Identifiable, Equatable, Sendable {
     var itemID: String?
     var text: String
     var isFinal: Bool
+    /// Group calls (#5189): who said it, when that isn't the call's own Dispatcher (an added participant's words
+    /// drawn in the 1:1 layout). Nil for the person and for the call's Dispatcher.
+    var speakerName: String? = nil
+
+    /// The name shown and read for this line: "You", another participant's name, or the call's Dispatcher.
+    func speakerLabel(dispatcherName: String) -> String {
+        speaker == .person ? "You" : (speakerName ?? dispatcherName)
+    }
 }
 
 /// `voice.attention`: something on the computer needs a tap. Voice never answers it.
@@ -1088,7 +1096,6 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     // MARK: Transcript
 
     private func appendTranscript(speaker: CompanionVoiceSpeaker, text: String, itemID: String?, isFinal: Bool) {
-        guard groupLines == nil else { return }
         transcript.append(speaker: speaker, text: text, itemID: itemID, isFinal: isFinal)
     }
 
