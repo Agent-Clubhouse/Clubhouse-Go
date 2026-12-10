@@ -96,8 +96,9 @@ jobs:
     name: Repeat on ${{ inputs.device || 'iphone' }}
     needs: plan
     runs-on: macos-26
-    # About 8 minutes of build and boot + the test step's deadline + report and upload.
-    timeout-minutes: 120
+    # Above every step deadline together (build 30, boot 5, tests 90) plus setup, report and upload, so a slow run
+    # still reports.
+    timeout-minutes: 135
     env:
       SELECTION: ${{ needs.plan.outputs.selection }}
       ITERATIONS: ${{ needs.plan.outputs.iterations }}

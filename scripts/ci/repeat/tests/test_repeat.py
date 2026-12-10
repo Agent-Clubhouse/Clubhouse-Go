@@ -121,6 +121,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertGreater(self.workflow.index("boot-simulator:"), build)
         self.assertGreater(self.workflow.index("xcrun simctl boot "), build)
 
+    def test_the_job_outlasts_its_step_deadlines_so_it_still_reports(self):
+        job = self.workflow.split("\n  repeat:\n", 1)[1]
+        limit = int(re.search(r"^    timeout-minutes: (\d+)$", job, re.MULTILINE)[1])
+        steps = [int(minutes) for minutes in re.findall(r"^        timeout-minutes: (\d+)$", job, re.MULTILINE)]
+        self.assertGreaterEqual(limit, sum(steps) + 10)
+
     def test_one_macos_job_without_retries(self):
         self.assertEqual(self.workflow.count("runs-on: macos-26"), 1)
         self.assertNotIn("matrix:", self.workflow)

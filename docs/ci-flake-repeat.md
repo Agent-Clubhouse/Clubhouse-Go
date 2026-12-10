@@ -37,9 +37,12 @@ gh workflow run ci-repeat.yml -R Agent-Clubhouse/Clubhouse-Go --ref my-branch \
 ## Read the result
 
 The run summary has one row per test: runs, passed, failed, skipped. Nothing is retried, so one failed iteration
-fails the run. It also fails if a selected test produced no result, or ran fewer times than asked (for example when
-the 90-minute test deadline cut it off). The `repeat-results` artifact holds the result bundle and the full log for
-seven days.
+fails the run. It also fails if a selected test produced no result, or ran fewer times than asked. The
+`repeat-results` artifact holds the result bundle and the full log for seven days.
+
+A run cut off at the 90-minute test deadline usually leaves no complete result bundle, so there is no table: the report
+says `No readable test details`. The iterations that did finish are in `xcodebuild-repeat.log`, and the first failure
+of each test is annotated on the run. Ask for fewer iterations or tests and run it again.
 
 A mistyped name fails the Linux plan job, before a macOS runner is used.
 
