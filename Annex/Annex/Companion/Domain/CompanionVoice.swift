@@ -362,7 +362,11 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     private(set) var phase: CompanionVoicePhase = .idle {
         // Group calls (#5189): after a reconnect the group pulls the primary's full snapshot.
-        didSet { if oldValue == .reconnecting, phase == .live { onGroupReconnected?() } }
+        didSet {
+            if oldValue == .reconnecting, phase == .live { onGroupReconnected?() }
+            // #1062: the goodbye monitor samples remote output only while live.
+            if phase == .live { drainDetector?.startMonitoring() } else if oldValue == .live { drainDetector?.stopMonitoring() }
+        }
     }
     private(set) var hostID: String?
     private(set) var hostName: String = ""
@@ -370,6 +374,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private(set) var sessionID: String?
     private(set) var expiresAt: Date?
     private(set) var isStandby = false
+    /// #1062: the host said its goodbye has begun (`voice.ending` for this session); the call ends at `voice.ended`.
+    private(set) var isHangingUp = false
     private(set) var isMuted = false
     /// Another call or Siri took the audio session, or the system call UI held the call; the mic is off until it
     /// ends or the person resumes.
@@ -663,6 +669,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             isStandby = standby
         case let .ending(id):
             guard let currentSessionID = sessionID, id == currentSessionID else { return }
+            isHangingUp = true
             drainDetector?.arm(sessionID: currentSessionID)
         case let .ended(reason, _):
             finish(.ended(reason))
@@ -677,7 +684,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     private func reset(hostID: String, hostName: String, targetName: String) {
         self.hostID = hostID; self.hostName = hostName; self.targetName = targetName
-        sessionID = nil; expiresAt = nil; isStandby = false; isMuted = false; isInterrupted = false
+        sessionID = nil; expiresAt = nil; isStandby = false; isMuted = false; isInterrupted = false; isHangingUp = false
         mutedByPerson = false; mutedForRouteLoss = false
         drainDetector?.reset()
         transcript.clear(); attention = []
@@ -792,6 +799,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private func startHeartbeat(hostID: String, sessionID: String) {
         heartbeat?.cancel()
         heartbeatSeq = 0
+        isHangingUp = false
         drainDetector?.reset()
         let clock = clock
         heartbeat = Task { [weak self] in
