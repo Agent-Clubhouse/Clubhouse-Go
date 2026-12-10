@@ -330,26 +330,32 @@ struct CompanionChatControlsBar: View, Equatable {
     private var behaviorValue: String { dispatcherBehavior?.selected?.label ?? "Not reported" }
     private var dispatcherBehaviorDisplayTitle: String { dispatcherBehavior?.selected?.label ?? "Behavior" }
 
+    // Its own typed builder: inline, the behavior menu took over a second to type-check on CI.
+    @ViewBuilder private func behaviorChoice(_ choice: CompanionDispatcherSettings.Choice, selected: Bool) -> some View {
+        let spoken: [String?] = [choice.label, choice.description]
+        let spokenLabel: String = spoken.compactMap { (part: String?) -> String? in part }.joined(separator: ", ")
+        let traits: AccessibilityTraits = selected ? .isSelected : []
+        Button {
+            if !selected { setBehavior(choice.id) }
+        } label: {
+            if selected { Label(choice.label, systemImage: "checkmark") }
+            else { Text(choice.label) }
+            if !dynamicTypeSize.isAccessibilitySize, let description = choice.description {
+                Text(description)
+            }
+        }
+        .disabled(!canSetBehavior)
+        .accessibilityLabel(spokenLabel)
+        .accessibilityAddTraits(traits)
+        .accessibilityIdentifier("companion-dispatcher-behavior-\(choice.id)")
+    }
+
     /// Single compact Dispatcher behavior control — no pills, no regular agent model/effort/context controls (#756).
     /// The host owns these choices and their descriptions, including models-by-hand notes.
     private var dispatcherBehaviorControl: some View {
         Menu {
             if let behavior = dispatcherBehavior {
-                ForEach(behavior.choices) { choice in
-                    Button {
-                        if choice.id != behavior.value { setBehavior(choice.id) }
-                    } label: {
-                        if choice.id == behavior.value { Label(choice.label, systemImage: "checkmark") }
-                        else { Text(choice.label) }
-                        if !dynamicTypeSize.isAccessibilitySize, let description = choice.description {
-                            Text(description)
-                        }
-                    }
-                    .disabled(!canSetBehavior)
-                    .accessibilityLabel([choice.label, choice.description].compactMap { $0 }.joined(separator: ", "))
-                    .accessibilityAddTraits(choice.id == behavior.value ? .isSelected : [])
-                    .accessibilityIdentifier("companion-dispatcher-behavior-\(choice.id)")
-                }
+                ForEach(behavior.choices) { choice in behaviorChoice(choice, selected: choice.id == behavior.value) }
                 if let note = behavior.note {
                     Section {
                         Button(note) {}.disabled(true)
