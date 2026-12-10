@@ -313,6 +313,10 @@ struct CompanionMarkdownBlocks: View {
                 CompanionMarkdownBlockView(block: block, depth: depth)
             }
         }
+        // Always as tall as its content (#1086). In the conversation SwiftUI can lay a reply out again offering the
+        // height it measured. A stack splits an offered height into equal shares, even one that is enough in total,
+        // which cut long list items to one line while paragraphs took the rest.
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
