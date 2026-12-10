@@ -412,8 +412,8 @@ nonisolated struct CompanionGroupLegRoute: Equatable, Sendable {
     }
 }
 
-/// The phone ↔ primary routes of contract §6, plus the `voice.group.snapshot` event. Swappable: only the DEBUG mock
-/// implements it until the contract is final. Implementations map `{code, message}` refusals to
+/// The phone ↔ primary routes of contract §6, plus the `voice.group.snapshot` event. Swappable: the live transport
+/// (`CompanionLiveGroupCallTransport`, gated on the switch and the catalog) or the DEBUG-only mock. Implementations map `{code, message}` refusals to
 /// `CompanionGroupCallError` (never showing the host's text) and decode pushes before calling `onSnapshot`.
 protocol CompanionGroupCallTransport: AnyObject {
     /// `voice.group.snapshot {sessionId, snapshot}` from a primary host.
@@ -432,7 +432,7 @@ protocol CompanionGroupCallTransport: AnyObject {
     @MainActor func control(primaryHostID: String, callID: String, _ control: CompanionGroupCallControl) async throws
 }
 
-/// No transport: the contract isn't final. Every host has no capability, so the Add control never shows.
+/// No transport (no live 1:1 broker to pair through). Every host has no capability, so the Add control never shows.
 @MainActor final class CompanionUnavailableGroupCallTransport: CompanionGroupCallTransport {
     // ARC-only teardown: an optional callback only; see docs/isolated-deinit.md.
     nonisolated deinit {}

@@ -156,6 +156,8 @@ import ClubhouseTransport
     var onNetworkRefusal: ((String) async -> Void)?
     /// Voice prototype events (#1024), already decoded by the voice wire adapter. Text only, never logged.
     var onVoiceEvent: ((String, CompanionVoiceEvent) -> Void)?
+    /// Group calls (#5189): a live `voice.group.snapshot` event's payload, for the group transport to decode. Never logged.
+    var onVoiceGroupSnapshot: ((String, AnnexJSON) -> Void)?
     /// A registration for a host whose pairing incarnation changed (a re-pair), before its transport is
     /// installed. Voice ends that host's call here; an unrelated host or a route-only relocation never calls it.
     var onVoicePairingReplaced: ((String) -> Void)?
@@ -1931,7 +1933,10 @@ import ClubhouseTransport
                 emitHosts()
             default:
                 // Replayed voice events describe a call that may be long over; only live ones count.
-                if envelope.replayed != true, let event = CompanionVoiceWire.event(type: envelope.type, payload: payload) {
+                if envelope.replayed == true { break }
+                if CompanionVoiceGroupWire.isSnapshotEvent(envelope.type) {
+                    onVoiceGroupSnapshot?(hostID, payload)
+                } else if let event = CompanionVoiceWire.event(type: envelope.type, payload: payload) {
                     onVoiceEvent?(hostID, event)
                 }
             }

@@ -302,6 +302,10 @@ nonisolated struct CompanionVoicePairingBinding: Hashable, Sendable {
         sessions.last { $0.key == SessionKey(hostID: hostID, sessionID: sessionID) }?.binding
     }
 
+    /// Group calls (#5189): the pairing a session this broker started is bound to. Its group routes go only over
+    /// that pairing (the send checks it is still current).
+    func pairing(hostID: String, sessionID: String) -> CompanionVoicePairingBinding? { bound(hostID, sessionID) }
+
     func start(hostID: String, _ request: CompanionVoiceStartRequest) async throws -> CompanionVoiceSession {
         // Captured before sending: the session belongs to the pairing it was requested on, even if that
         // pairing is replaced while the answer is in flight. A resume must stay on its session's pairing.

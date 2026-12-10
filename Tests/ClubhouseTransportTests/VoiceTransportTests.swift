@@ -64,7 +64,55 @@ private func makeTransport(_ io: VoiceIO, token: Bool = true) async throws -> An
     _ = try await transport.voice(.catalogWithProviderReason, body: nil)
     _ = try await transport.voice(.catalog, body: nil)
     let requests = await io.all()
-    #expect(requests[0].url?.query == "capabilities=provider_reason")
+    // Comma-separated, as the desktop's catalog route splits it (annex-voice-routes.ts:19/221 at 95c4b0a3d).
+    #expect(requests[0].url?.query == "capabilities=provider_reason,group_call")
     #expect(requests[1].url?.query == nil)
     #expect(requests.allSatisfy { $0.httpMethod == "GET" && $0.url?.path == "/api/v1/mobile/voice/catalog" })
+}
+
+/// Records the response cap each request was sent with.
+private actor CappedVoiceIO: AnnexIO {
+    var requests: [(URLRequest, Int)] = []
+    func perform(_ request: URLRequest) throws -> AnnexHTTPResponse { throw URLError(.badServerResponse) }
+    func perform(_ request: URLRequest, maximumBytes: Int) throws -> AnnexHTTPResponse {
+        requests.append((request, maximumBytes))
+        return .init(status: 200, data: Data(#"{"ok":true}"#.utf8))
+    }
+    func openWebSocket(_ request: URLRequest) throws -> any AnnexWebSocket { throw AnnexTransportError.disconnected }
+    func all() -> [(URLRequest, Int)] { requests }
+}
+
+/// Group calls (#5189): the desktop's phone routes at Agent-Clubhouse/Clubhouse#5420 @ 95c4b0a3d
+/// (src/main/services/annex-voice-routes.ts:23-27), on the same paired, authenticated path as the 1:1 call.
+@Test func groupRoutesMatchTheDesktopsRouteTable() async throws {
+    let io = CappedVoiceIO()
+    let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 4321), verifiedHostID: "01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef",
+                                   verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "ab", count: 32)))
+    let credentials = MemoryAnnexCredentialStore()
+    await credentials.save(try AnnexCredential(bearerToken: "fake-token"), for: host.hostID)
+    let transport = AnnexTransport(host: host, credentials: credentials, io: io)
+    let body = Data(#"{"action":"end_all"}"#.utf8)
+    _ = try await transport.voice(.groupHosts(sessionID: "s_1"), body: nil)
+    _ = try await transport.voice(.groupPrepareAdd, body: body)
+    _ = try await transport.voice(.groupAdd, body: body)
+    _ = try await transport.voice(.groupSnapshot(callID: "s_1"), body: nil)
+    _ = try await transport.voice(.groupControl(callID: "s_1"), body: body)
+    let requests = await io.all()
+    #expect(requests.map { $0.0.httpMethod } == ["GET", "POST", "POST", "GET", "POST"])
+    #expect(requests.map { $0.0.url?.path } == ["/api/v1/mobile/voice/group/hosts", "/api/v1/mobile/voice/group/prepare-add",
+                                               "/api/v1/mobile/voice/group/add", "/api/v1/mobile/voice/group/s_1/snapshot",
+                                               "/api/v1/mobile/voice/group/s_1/control"])
+    // The hosts route matches only `?sessionId=<id>` exactly.
+    #expect(requests[0].0.url?.query == "sessionId=s_1")
+    #expect(requests[1...].allSatisfy { $0.0.url?.query == nil })
+    #expect(requests.allSatisfy { $0.0.value(forHTTPHeaderField: "Authorization") == "Bearer fake-token" && $0.0.url?.scheme == "https" })
+    #expect(requests.map { $0.0.httpBody } == [nil, body, body, nil, body])
+    // Only a snapshot pull (the whole transcript) may be larger than the usual voice answer.
+    #expect(requests.map(\.1) == [AnnexVoiceRoute.maximumResponseBytes, AnnexVoiceRoute.maximumResponseBytes, AnnexVoiceRoute.maximumResponseBytes,
+                                  AnnexVoiceRoute.maximumGroupSnapshotBytes, AnnexVoiceRoute.maximumResponseBytes])
+    // Ids that could leave the group path are refused before anything is sent.
+    for route in [AnnexVoiceRoute.groupHosts(sessionID: "../x"), .groupSnapshot(callID: "a/b"), .groupControl(callID: ""), .groupHosts(sessionID: "s 1")] {
+        await #expect(throws: AnnexTransportError.invalidEndpoint) { try await transport.voice(route, body: nil) }
+    }
+    #expect(await io.all().count == 5)
 }

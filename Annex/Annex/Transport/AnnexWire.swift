@@ -150,22 +150,59 @@ nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
     case hangUp(sessionID: String)
     /// `GET /api/v1/mobile/voice/catalog`: whether this computer can take a call now (#1061).
     case catalog
+    /// The catalog with `?capabilities=provider_reason,group_call`: the provider reason and `availability.group`.
     case catalogWithProviderReason
+    /// Group calls (voice-group-v1 §6), on the phone's own 1:1 session with this computer.
+    /// `GET /api/v1/mobile/voice/group/hosts?sessionId=`
+    case groupHosts(sessionID: String)
+    /// `POST /api/v1/mobile/voice/group/prepare-add` `{sessionId, hostId}`
+    case groupPrepareAdd
+    /// `POST /api/v1/mobile/voice/group/add` `{consentId, offerSdp}`
+    case groupAdd
+    /// `GET /api/v1/mobile/voice/group/{callId}/snapshot`: the whole call.
+    case groupSnapshot(callID: String)
+    /// `POST /api/v1/mobile/voice/group/{callId}/control` `{action, legId?}`
+    case groupControl(callID: String)
 
     public static let maximumBodyBytes = 64 * 1024
     public static let maximumResponseBytes = 128 * 1024
+    /// A group snapshot pull carries the whole transcript: the phone keeps the newest 200 entries, each up to the
+    /// desktop's 4,000-character delta cap (4 bytes per character at most), plus the rest of the snapshot.
+    public static let maximumGroupSnapshotBytes = 4 * 1024 * 1024
 
     var method: String {
-        switch self { case .start: "POST"; case .reoffer: "PUT"; case .hangUp: "DELETE"; case .catalog, .catalogWithProviderReason: "GET" }
+        switch self {
+        case .start, .groupPrepareAdd, .groupAdd, .groupControl: "POST"
+        case .reoffer: "PUT"
+        case .hangUp: "DELETE"
+        case .catalog, .catalogWithProviderReason, .groupHosts, .groupSnapshot: "GET"
+        }
     }
     var path: [String]? {
         let base = ["api", "v1", "mobile", "voice", "session"]
+        let group = ["api", "v1", "mobile", "voice", "group"]
         switch self {
         case .start: return base
         case .reoffer(let id): return Self.validSessionID(id) ? base + [id, "offer"] : nil
         case .hangUp(let id): return Self.validSessionID(id) ? base + [id] : nil
         case .catalog, .catalogWithProviderReason: return ["api", "v1", "mobile", "voice", "catalog"]
+        case .groupHosts(let id): return Self.validSessionID(id) ? group + ["hosts"] : nil
+        case .groupPrepareAdd: return group + ["prepare-add"]
+        case .groupAdd: return group + ["add"]
+        case .groupSnapshot(let id): return Self.validSessionID(id) ? group + [id, "snapshot"] : nil
+        case .groupControl(let id): return Self.validSessionID(id) ? group + [id, "control"] : nil
         }
+    }
+    var query: [URLQueryItem] {
+        switch self {
+        case .catalogWithProviderReason: [URLQueryItem(name: "capabilities", value: "provider_reason,group_call")]
+        case .groupHosts(let id): [URLQueryItem(name: "sessionId", value: id)]
+        default: []
+        }
+    }
+    var maximumResponseBytes: Int {
+        if case .groupSnapshot = self { return Self.maximumGroupSnapshotBytes }
+        return Self.maximumResponseBytes
     }
     static func validSessionID(_ id: String) -> Bool {
         !id.isEmpty && id.utf8.count <= 256 && id.unicodeScalars.allSatisfy { $0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0) || "-_.:".unicodeScalars.contains($0)) }

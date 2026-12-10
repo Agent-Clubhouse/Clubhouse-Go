@@ -122,22 +122,27 @@ import ClubhouseTransport
         #endif
         let service = CompanionLiveService(appearanceCache: self.preferences.appearanceCache)
         self.service = service
+        var liveBroker: CompanionLiveVoiceBroker?
         #if DEBUG
         if let voice {
             self.voice = voice
         } else if CompanionVoiceMockScenario.isRequested {
             self.voice = CompanionVoiceMockScenario.makeController()
         } else {
-            self.voice = Self.makeLiveVoice(service: service)
+            let broker = Self.makeLiveVoiceBroker(service: service)
+            liveBroker = broker
+            self.voice = Self.makeLiveVoice(broker: broker)
         }
         let availability = voiceAvailability ?? (CompanionVoiceMockScenario.isRequested
             ? CompanionVoiceMockScenario.makeAvailability() : Self.makeLiveVoiceAvailability(service: service))
         #else
-        self.voice = Self.makeLiveVoice(service: service)
+        let broker = Self.makeLiveVoiceBroker(service: service)
+        liveBroker = broker
+        self.voice = Self.makeLiveVoice(broker: broker)
         let availability = Self.makeLiveVoiceAvailability(service: service)
         #endif
         self.voiceAvailability = availability
-        self.groupCall = Self.makeGroupCall(voice: self.voice)
+        self.groupCall = Self.makeGroupCall(voice: self.voice, service: service, broker: liveBroker, availability: availability)
         self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
             if active {
                 await service.resume()
@@ -161,27 +166,44 @@ import ClubhouseTransport
         CompanionSceneTestSupport.didCreateRuntime?(self)
         #endif
     }
-    private static func makeGroupCall(voice: CompanionVoiceController) -> CompanionGroupCallController {
+    private static func makeGroupCall(voice: CompanionVoiceController, service: CompanionLiveService,
+                                      broker: CompanionLiveVoiceBroker?, availability: CompanionVoiceAvailability) -> CompanionGroupCallController {
         #if DEBUG
         if CompanionVoiceGroupMockScenario.isRequested {
             return CompanionVoiceGroupMockScenario.makeController(voice: voice, isEnabled: { CompanionVoiceGroupSetting.isEnabled })
         }
         #endif
-        // TODO(contract): the live transport follows the desktop's phone routes (voice-group-v1 §6). Until then no
-        // host has a group capability here, so Add never shows.
-        return CompanionGroupCallController(voice: voice, transport: CompanionUnavailableGroupCallTransport(),
+        // Without the live voice broker (an injected or mock 1:1 call) there is no session pairing to use: unavailable.
+        guard let broker else {
+            return CompanionGroupCallController(voice: voice, transport: CompanionUnavailableGroupCallTransport(),
+                                                makePeer: { CompanionWebRTCVoicePeer() }, isEnabled: { CompanionVoiceGroupSetting.isEnabled })
+        }
+        // The live transport (voice-group-v1 §6) offers Add only with group calls on here AND the host's catalog
+        // advertising availability.group.version ≥ 1 and enabled; otherwise it is as unavailable as before.
+        let transport = CompanionLiveGroupCallTransport(
+            binding: { [weak broker] hostID, sessionID in broker?.pairing(hostID: hostID, sessionID: sessionID) },
+            catalog: { [weak availability] hostID in availability?.groupCapability(hostID: hostID) },
+            isEnabled: { CompanionVoiceGroupSetting.isEnabled }) { [weak service] binding, route, body in
+            guard let service else { throw AnnexTransportError.disconnected }
+            return try await service.voice(binding: binding, route: route, body: body)
+        }
+        service.onVoiceGroupSnapshot = { [weak transport] hostID, payload in transport?.receive(hostID: hostID, payload: payload) }
+        return CompanionGroupCallController(voice: voice, transport: transport,
                                             makePeer: { CompanionWebRTCVoicePeer() }, isEnabled: { CompanionVoiceGroupSetting.isEnabled })
     }
-    private static func makeLiveVoice(service: CompanionLiveService) -> CompanionVoiceController {
+    private static func makeLiveVoiceBroker(service: CompanionLiveService) -> CompanionLiveVoiceBroker {
+        CompanionLiveVoiceBroker(binding: { [weak service] hostID in service?.voiceBinding(hostID: hostID) },
+                                 heartbeat: { [weak service] binding, sessionID, seq, playbackDrained in
+            guard let service else { throw AnnexTransportError.disconnected }
+            try await service.voiceHeartbeat(binding: binding, sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
+        }) { [weak service] binding, route, body in
+            guard let service else { throw AnnexTransportError.disconnected }
+            return try await service.voice(binding: binding, route: route, body: body)
+        }
+    }
+    private static func makeLiveVoice(broker: CompanionLiveVoiceBroker) -> CompanionVoiceController {
         CompanionVoiceController(
-            broker: CompanionLiveVoiceBroker(binding: { [weak service] hostID in service?.voiceBinding(hostID: hostID) },
-                                             heartbeat: { [weak service] binding, sessionID, seq, playbackDrained in
-                guard let service else { throw AnnexTransportError.disconnected }
-                try await service.voiceHeartbeat(binding: binding, sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
-            }) { [weak service] binding, route, body in
-                guard let service else { throw AnnexTransportError.disconnected }
-                return try await service.voice(binding: binding, route: route, body: body)
-            },
+            broker: broker,
             makePeer: { CompanionWebRTCVoicePeer() }, audio: CompanionSystemVoiceAudio(),
             pathMonitor: CompanionSystemVoicePath(), disclosure: CompanionVoiceDefaultsDisclosure(),
             // #1040: the system call UI for outgoing calls; off (or a refused start) keeps the in-app-only path.
