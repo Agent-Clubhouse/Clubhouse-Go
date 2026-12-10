@@ -42,6 +42,20 @@ import XCTest
         }
         print("RETURN_BAR_COMPOSER screen=\(screen) landscape=\(landscape) pill=\(pill.frame) composerRegion=\(composerRegion.frame) composer=\(composer.frame) mic=\(micDescription)")
     }
+    /// The content strip between navigation and the capsule/composer, 8 points clear of each.
+    private func contentRegion(_ app: XCUIApplication) -> CGRect {
+        let transcript = app.scrollViews["companion-transcript"]
+        var top = app.navigationBars.firstMatch.frame.maxY + 8
+        var bottom = item(app, "voice-return-pill").frame.minY - 8
+        let composer = item(app, "companion-composer-region")
+        if composer.exists { bottom = min(bottom, composer.frame.minY - 8) }
+        if transcript.exists {
+            top = max(top, transcript.frame.minY)
+            let footer = item(app, "companion-grant-footer-scroll")
+            if footer.exists { bottom = min(bottom, footer.frame.minY) }
+        }
+        return CGRect(x: app.frame.minX + 12, y: top, width: app.frame.width - 24, height: max(0, bottom - top))
+    }
     /// Pan only the visible content between navigation and the capsule/composer. A whole-app
     /// swipe can start on the capsule or native tab bar in landscape and never reach the list.
     /// Searching pans flick to cover distance. Once a target that must be fully visible exists,
@@ -50,21 +64,13 @@ import XCTest
     /// In a chat, pans start inside the transcript: a banner above it or the footer over it doesn't
     /// scroll it. The strip can be short, so the finger carries on past it. Pans keep to the left of
     /// the Latest button, which can fill the strip, and a target is reached when enough of it shows (#1066).
-    private func reach(_ target: XCUIElement, in app: XCUIApplication, fullTarget: Bool = false, towardEnd: Bool = true) -> Bool {
+    /// `forTap` asks for enough of a row inside the strip to tap: a hittable row can still have its centre on the capsule.
+    private func reach(_ target: XCUIElement, in app: XCUIApplication, fullTarget: Bool = false, towardEnd: Bool = true, forTap: Bool = false) -> Bool {
         var clear = CGRect.zero
         let transcript = app.scrollViews["companion-transcript"]
         func reached() -> Bool {
-            var top = app.navigationBars.firstMatch.frame.maxY + 8
-            var bottom = item(app, "voice-return-pill").frame.minY - 8
-            let composer = item(app, "companion-composer-region")
-            if composer.exists { bottom = min(bottom, composer.frame.minY - 8) }
-            if transcript.exists {
-                top = max(top, transcript.frame.minY)
-                let footer = item(app, "companion-grant-footer-scroll")
-                if footer.exists { bottom = min(bottom, footer.frame.minY) }
-            }
-            clear = CGRect(x: app.frame.minX + 12, y: top, width: app.frame.width - 24, height: max(0, bottom - top))
-            if transcript.exists && !fullTarget {
+            clear = contentRegion(app)
+            if forTap || (transcript.exists && !fullTarget) {
                 return target.exists && target.frame.intersection(clear).height >= min(target.frame.height, 24)
             }
             return target.exists && target.isHittable && (!fullTarget || clear.contains(target.frame))
@@ -74,7 +80,7 @@ import XCTest
             guard clear.height > 24 else { XCTFail("No content gesture region clear of the capsule/composer: \(clear)"); return false }
             // Remaining content travel: positive pans toward the end of the list.
             let remaining = target.exists ? target.frame.midY - clear.midY : (towardEnd ? clear.height : -clear.height)
-            let bounded = target.exists && (fullTarget || transcript.exists)
+            let bounded = target.exists && (fullTarget || forTap || transcript.exists)
             let down = bounded ? remaining < 0 : (target.exists ? target.frame.minY < clear.minY : !towardEnd)
             // The extra 10 points cover the pan recognizer's slop.
             let travel = transcript.exists ? max(120, clear.height - 16) : clear.height - 16
@@ -88,6 +94,19 @@ import XCTest
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: bounded ? .slow : .default, thenHoldForDuration: bounded ? 0.3 : 0.1)
         }
         return reached()
+    }
+    /// `tap()` aims at the row's centre, which in a short landscape window can be on the return capsule and reopen
+    /// the call (#1041). Tap the middle of the part of the row that `reach(forTap:)` brought into the content strip.
+    private func tapClear(_ row: XCUIElement, in app: XCUIApplication) {
+        let visible = row.frame.intersection(contentRegion(app))
+        let point = CGPoint(x: visible.midX, y: visible.midY)
+        let pill = item(app, "voice-return-pill").frame
+        XCTAssertFalse(pill.insetBy(dx: -8, dy: -8).contains(point), "Tap stays clear of the return capsule: point=\(point), pill=\(pill)")
+        for bar in app.tabBars.allElementsBoundByIndex where bar.isHittable {
+            XCTAssertFalse(bar.frame.contains(point), "Tap stays clear of the tab bar: point=\(point), bar=\(bar.frame)")
+        }
+        print("RETURN_BAR_TAP row=\(row.frame) pill=\(pill) point=\(point)")
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
     }
     private func exercise(largeLandscape: Bool) {
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -122,7 +141,7 @@ import XCTest
         let home = app.tabBars.buttons["Home"]
         XCTAssertTrue(home.waitForExistence(timeout: 10)); home.tap()
         let river = item(app, "agent-preview-studio-river")
-        XCTAssertTrue(reach(river, in: app)); river.tap()
+        XCTAssertTrue(reach(river, in: app, forTap: true)); tapClear(river, in: app)
         let composer = item(app, "companion-composer")
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         assertComposerClear(app, screen: "River", expectsMic: false, landscape: largeLandscape)
@@ -157,7 +176,7 @@ import XCTest
         XCTAssertTrue(app.staticTexts["Edit Docs/Companion.md"].waitForNonExistence(timeout: 10), "Deny resolves the second request")
         expandCollapsedTabBarIfNeeded(in: app)
         app.tabBars.buttons["Home"].tap()
-        XCTAssertTrue(reach(river, in: app)); river.tap()
+        XCTAssertTrue(reach(river, in: app, forTap: true)); tapClear(river, in: app)
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         for receipt in ["Synthetic decision: approval-1 / allow-once", "Synthetic decision: approval-2 / reject-once-2"] {
             let received = app.staticTexts[receipt]
