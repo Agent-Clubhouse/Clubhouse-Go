@@ -49,6 +49,27 @@ nonisolated struct CompanionConversationChrome: Equatable, Sendable {
     }
 }
 
+private extension CompanionConversationState.NarrowUpdate {
+    var canAppend: Bool { if case .reply = self { true } else { false } }
+}
+
+/// The store's conversations by agent. It remembers which one a write touched, so the work that follows a write
+/// reads that conversation alone. Every mutation goes through a subscript.
+nonisolated struct CompanionConversations: Sendable {
+    private var values: [CompanionTarget: CompanionConversation] = [:]
+    private(set) var lastWritten: CompanionTarget?
+    var keys: Dictionary<CompanionTarget, CompanionConversation>.Keys { values.keys }
+
+    subscript(_ target: CompanionTarget) -> CompanionConversation? {
+        get { values[target] }
+        _modify { lastWritten = target; yield &values[target] }
+    }
+    subscript(_ target: CompanionTarget, default fallback: @autoclosure () -> CompanionConversation) -> CompanionConversation {
+        get { values[target] ?? fallback() }
+        _modify { lastWritten = target; yield &values[target, default: fallback()] }
+    }
+}
+
 /// A stable observation identity per target. The public read API still returns immutable value
 /// snapshots; views that display only controls subscribe to the smaller chrome projection.
 @MainActor @Observable final class CompanionConversationState {
@@ -57,7 +78,8 @@ nonisolated struct CompanionConversationChrome: Equatable, Sendable {
     @ObservationIgnored private var value: CompanionConversation?
     private var revision: UInt64 = 0
     private(set) var chrome: CompanionConversationChrome
-    enum TextUpdate { case delta(String), finished(String) }
+    /// A change to one message's text or streaming state, which leaves tools and decisions as they were.
+    enum NarrowUpdate { case delta(String), finished(String), reply(String, streaming: Bool) }
 
     init(_ value: CompanionConversation?) {
         self.value = value
@@ -66,23 +88,32 @@ nonisolated struct CompanionConversationChrome: Equatable, Sendable {
 
     var snapshot: CompanionConversation { _ = revision; return value ?? .init() }
 
-    func replace(with next: CompanionConversation?, textUpdate: TextUpdate?) {
+    func replace(with next: CompanionConversation?, update: NarrowUpdate?) {
         if value == nil, next == nil { return }
         if let value, let next, value.itemsRevision == next.itemsRevision,
            value.historyRevision == next.historyRevision, value.isLoading == next.isLoading,
            value.isLoaded == next.isLoaded, value.error == next.error,
            value.hasEarlierMessages == next.hasEarlierMessages, value.lastSequence == next.lastSequence,
            value.requiresResync == next.requiresResync, value.sessionID == next.sessionID { return }
-        // textDelta/streamFinished can change text and streaming state, never a tool/decision.
-        // A first delta that inserts a new row must still publish the changed item count.
-        let keepItems = textUpdate != nil && !chrome.hasDuplicateMessageIDs && value?.items.count == next?.items.count
-        var nextChrome = CompanionConversationChrome(next ?? .init(), preservingItems: keepItems ? chrome : nil)
-        if keepItems, value?.itemsRevision != next?.itemsRevision {
-            switch textUpdate {
+        var nextChrome: CompanionConversationChrome
+        if let value, let next, value.itemsRevision == next.itemsRevision {
+            // Sequence, load and error writes leave the history alone.
+            nextChrome = .init(next, preservingItems: chrome)
+        } else if let value, let next, let update, !chrome.hasDuplicateMessageIDs,
+                  next.items.count == value.items.count || (next.items.count == value.items.count + 1 && update.canAppend) {
+            // A first delta that inserts a new row falls through, so the full projection reads it.
+            let appended = next.items.count != value.items.count
+            nextChrome = .init(next, preservingItems: chrome)
+            switch update {
             case .delta(let id) where nextChrome.assistantStreams[id] == false: nextChrome.assistantStreams[id] = true
             case .finished(let id) where nextChrome.assistantStreams[id] == true: nextChrome.assistantStreams[id] = false
+            case .reply(let id, let streaming):
+                if appended { nextChrome.latestAssistantID = id }
+                if nextChrome.assistantStreams[id] != streaming { nextChrome.assistantStreams[id] = streaming }
             default: break
             }
+        } else {
+            nextChrome = .init(next ?? .init())
         }
         value = next
         if chrome != nextChrome { chrome = nextChrome }

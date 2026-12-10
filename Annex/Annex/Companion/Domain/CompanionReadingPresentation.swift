@@ -29,8 +29,10 @@ enum CompanionAssistantNavigation {
             case .row(.item(.message(let value))), .slice(let value, _): message = value
             default: return nil
             }
-            guard message.isUserFacingAssistant, case .you = message.display,
-                  !CompanionMessageRouting.stripTaskMarker(message.text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            // A long reply has an entry per slice; read its text once, and only as far as its first visible character.
+            guard message.isUserFacingAssistant, case .you = message.display, !seen.contains(message.id),
+                  CompanionMessageRouting.stripTaskMarker(message.text).unicodeScalars
+                    .contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }),
                   seen.insert(message.id).inserted else { return nil }
             return entry.id
         }

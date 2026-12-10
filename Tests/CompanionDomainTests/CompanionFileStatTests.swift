@@ -195,3 +195,19 @@ import Testing
     tool.images = []
     #expect(!CompanionStore.replacesFileStatContent([original], with: [.tool(tool)]), "A retained tool's live output/references may change during progress")
 }
+
+@Test @MainActor func fileStatReplacementTrustsTheAppendWitnessAndStillReadsRewrites() {
+    var reply = CompanionMessage(id: "m", role: .assistant, text: "Original")
+    let before = CompanionTimelineItem.message(reply)
+    reply.appendStreamingText(" and more")
+    #expect(!CompanionStore.replacesFileStatContent([before], with: [.message(reply)]))
+    // A chunk that completes a grapheme is still an append, though String.hasPrefix says otherwise.
+    var accented = CompanionMessage(id: "m", role: .assistant, text: "e")
+    let unaccented = CompanionTimelineItem.message(accented)
+    accented.appendStreamingText("\u{301}")
+    #expect(!CompanionStore.replacesFileStatContent([unaccented], with: [.message(accented)]))
+    reply.text = "Rewritten"
+    #expect(CompanionStore.replacesFileStatContent([before], with: [.message(reply)]))
+    // Out-of-order copies of one stream are not an extension.
+    #expect(CompanionStore.replacesFileStatContent([.message(accented)], with: [unaccented]))
+}
