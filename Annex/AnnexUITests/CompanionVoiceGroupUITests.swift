@@ -40,7 +40,7 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         let azure = element(app, "voice-group-unavailable-mock-host-c")
         XCTAssertTrue(azure.exists)
         XCTAssertTrue(azure.label.contains("Can't join from phone yet"))
-        XCTAssertFalse(element(app, "voice-group-next").isEnabled, "nothing picked yet")
+        XCTAssertFalse(app.buttons["voice-group-next"].isEnabled, "nothing picked yet")
         atlas.tap()
         element(app, "voice-group-next").tap()
 
@@ -82,7 +82,9 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         add.tap()
         let atlas = element(app, "voice-group-candidate-mock-host-b")
         XCTAssertTrue(atlas.waitForExistence(timeout: 5))
+        for _ in 0..<6 where !atlas.isHittable { app.swipeUp() }
         atlas.tap()
+        XCTAssertTrue(app.buttons["voice-group-next"].isEnabled)
         element(app, "voice-group-next").tap()
         let confirm = element(app, "voice-group-confirm")
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))

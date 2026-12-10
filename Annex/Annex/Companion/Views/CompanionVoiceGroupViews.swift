@@ -84,6 +84,23 @@ struct CompanionVoiceGroupAddSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { group.cancelSheet() }.accessibilityIdentifier("voice-group-cancel")
                 }
+                // In the bar, so it is always on screen at any text size and orientation without taking list space.
+                ToolbarItem(placement: .confirmationAction) {
+                    switch group.sheet {
+                    case .choose?:
+                        Button("Next") { Task { await group.review() } }
+                            .disabled(group.selectedHostID == nil)
+                            .accessibilityIdentifier("voice-group-next")
+                    case .confirming(let consent)?:
+                        // Confirming is the only way anything connects.
+                        Button("Add") { Task { await group.addParticipant(consent: consent) } }
+                            .accessibilityLabel("Add \(consent.participants.last?.label ?? "Dispatcher") to the call")
+                            .accessibilityHint("Connects them to this call.")
+                            .accessibilityIdentifier("voice-group-confirm")
+                    default:
+                        EmptyView()
+                    }
+                }
             }
         }
         .interactiveDismissDisabled(group.sheet == .joining)
@@ -140,16 +157,6 @@ struct CompanionVoiceGroupAddSheet: View {
                 Text("A group call has at most \(CompanionGroupCall.maximumParticipants) Dispatchers. Nothing connects until you confirm on the next screen.")
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            Button { Task { await group.review() } } label: {
-                Text("Next").frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(group.selectedHostID == nil)
-            .accessibilityIdentifier("voice-group-next")
-            .padding(.horizontal, 20).padding(.vertical, 8)
-            .background(.bar)
-        }
     }
 
     private func confirm(_ consent: CompanionGroupCallConsentRequest) -> some View {
@@ -173,17 +180,6 @@ struct CompanionVoiceGroupAddSheet: View {
                 Text("Approvals still need a tap. Nothing said on the call can approve anything.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-        }
-        .safeAreaInset(edge: .bottom) {
-            // Always on screen: confirming is the only way anything connects.
-            Button { Task { await group.addParticipant(consent: consent) } } label: {
-                Text("Add \(consent.participants.last?.label ?? "Dispatcher")").frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.borderedProminent)
-            .accessibilityIdentifier("voice-group-confirm")
-            .accessibilityHint("Connects them to this call.")
-            .padding(.horizontal, 20).padding(.vertical, 8)
-            .background(.bar)
         }
     }
 

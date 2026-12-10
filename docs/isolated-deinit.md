@@ -394,3 +394,10 @@ Cosmic review fixes: CompanionVoiceIndicatorModel moved from Views to Domain for
 The call-button probe cache (#1061) adds `CompanionVoiceAvailability` to `CompanionRuntime`. It has an empty nonisolated deinit, holds only values, request task handles (tasks capture it weakly) and closures holding LiveService weakly, and needs no teardown. Runtime's MainActor-task teardown and policy mode are unchanged.
 
 Runtime's `CompanionLifecycle` transition also captures `CompanionVoiceAvailability` (#1061), to ask computers again once `service.resume()` finishes. The availability object holds no reference back to the lifecycle or Runtime (its closures hold LiveService weakly), so this adds no cycle and no teardown work.
+
+Group calls (#5189) add `CompanionRuntime.groupCall`, a `CompanionGroupCallController` with an explicit empty
+nonisolated deinit (ARC-only: values, cancellable stale and drain tasks, the added leg's peer, and voice/transport
+hooks that capture it weakly). It is not an isolated path, so the counts stay 54/3/32. Runtime's deferred MainActor
+task retains it and calls `groupCall.shutdown()` before `voice.shutdown()`: any Add sheet is cancelled, the added
+leg's peer is closed exactly once, its timers are cancelled and its hooks cleared, before the 1:1 call's own
+shutdown releases the primary leg, CallKit and audio. Only CompanionRuntime's reviewed surface and deinit body change.
