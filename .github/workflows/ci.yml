@@ -449,18 +449,35 @@ jobs:
             xcodebuild-*.log
           retention-days: 7
 
-  # The hosted ClubhouseGoTests bundle in its own job, beside the UI shards instead of ahead of one (it takes 12–18
-  # minutes; as a passenger with a 4-minute budget it pushed its shard past the job limit in 29% of runs).
+  # The hosted ClubhouseGoTests bundle in its own jobs, beside the UI shards instead of ahead of one (as a passenger
+  # with a 4-minute budget it pushed its shard past the job limit in 29% of runs). Serially it outgrew its 22-minute
+  # step (about 17-18 minutes of XCTest, then the Swift Testing run that the deadline cut off, #975), so it runs as two
+  # measured, balanced shards: scripts/ci/hosted_shards.py puts every XCTest class and Swift Testing suite in exactly
+  # one shard, and shard 2 runs the bundle less shard 1's classes, so a class added later still runs.
   hosted-tests:
-    name: Hosted unit tests
+    name: Hosted unit tests (${{ matrix.shard }}/2)
     needs: [changes, build]
     if: needs.changes.outputs.unit == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))
     runs-on: macos-26
-    # Predicted 7 setup + 17 tests (measured p90). The test step's own deadline is 25 minutes, so verification,
-    # uploads and the 6-minute runtime observation always run inside the job; scripts/ci/tests checks these numbers.
+    # Predicted 7 setup + 12 per shard (9.5 measured test minutes, launch and result bundle). The test step's own
+    # deadline is 22 minutes, so verification, uploads and the 2-minute runtime observation always run inside the
+    # job; scripts/ci/tests checks these numbers.
     timeout-minutes: 34
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      HOSTED_SHARD: ${{ matrix.shard }}
+      TEST_LANE: Hosted unit tests (${{ matrix.shard }}/2)
     steps:
       - uses: actions/checkout@v4
+
+      - name: Plan hosted shard
+        run: |
+          python3 scripts/ci/hosted_shards.py check
+          python3 scripts/ci/hosted_shards.py plan
+          echo "TEST_SELECTION=$(python3 scripts/ci/hosted_shards.py selection "$HOSTED_SHARD")" >> "$GITHUB_ENV"
 
       - uses: actions/download-artifact@v4
         with:
@@ -495,13 +512,13 @@ jobs:
           xcodebuild test-without-building \
             -xctestrun "$XCTESTRUN" \
             -destination "$DEST" \
-            -only-testing:ClubhouseGoTests \
+            $TEST_SELECTION \
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 120 \
             -resultBundlePath TestResults/HostedTests.xcresult \
             2>&1 | tee xcodebuild-hosted.log \
-              | python3 scripts/ci/report_test_failures.py --label "Hosted unit tests" --events TestResults/first-failures.jsonl
+              | python3 scripts/ci/report_test_failures.py --label "$TEST_LANE" --events TestResults/first-failures.jsonl
           status=("${PIPESTATUS[@]}")
           set -e
           printf '{"xcodebuild":%s,"tee":%s,"reporter":%s}\n' "${status[@]}" > TestResults/hosted-pipeline-status.json
@@ -510,9 +527,6 @@ jobs:
       - name: Verify hosted test results
         if: ${{ !cancelled() && steps.run-tests.outcome != 'skipped' }}
         shell: bash
-        env:
-          TEST_LANE: Hosted unit tests
-          TEST_SELECTION: -only-testing:ClubhouseGoTests
         run: |
           if [ "${{ steps.run-tests.outcome }}" != success ]; then
             python3 scripts/ci/report_unfinished.py "$TEST_SELECTION" xcodebuild-hosted.log
@@ -532,7 +546,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results-hosted
+          name: test-results-hosted-${{ matrix.shard }}
           path: |
             TestResults
             xcodebuild-hosted.log
@@ -540,13 +554,13 @@ jobs:
 
       # Observation cannot prevent tests/results from running. No OS guard or test-framework task locals.
       - name: Observe installed runtime isolated-deinit control
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 1 }}
         continue-on-error: true
         timeout-minutes: 2
         run: scripts/probe-isolated-deinit-runtime.sh "$SIMULATOR_UDID"
 
       - name: Upload runtime observation
-        if: always()
+        if: ${{ always() && matrix.shard == 1 }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:

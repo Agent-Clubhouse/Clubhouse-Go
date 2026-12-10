@@ -340,11 +340,25 @@ extension CompanionNetworkTests {
         }
     }
 
-    private func waitForRendered(_ text: String, in window: UIWindow) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+    /// OCR of the mounted window. `ready` only gates when OCR starts, so synchronous main-thread OCR passes do not
+    /// compete with the mount they wait for; the gate and the OCR share one 10 s budget, keeping 2 s for OCR.
+    private func waitForRendered(_ text: String, in window: UIWindow, after ready: (@MainActor () -> Bool)? = nil) async throws {
+        let start = ContinuousClock.now
+        let deadline = start.advanced(by: .seconds(10))
+        func elapsedMS(since instant: ContinuousClock.Instant) -> Int { Int((ContinuousClock.now - instant) / .milliseconds(1)) }
+        if let ready {
+            let gateDeadline = deadline.advanced(by: .seconds(-2))
+            var gated = ready()
+            while !gated, ContinuousClock.now < gateDeadline {
+                try await Task.sleep(for: .milliseconds(20)); gated = ready()
+            }
+            print("RENDER_GATE \(text): ready=\(gated) afterMS=\(elapsedMS(since: start))")
+        }
         var image: UIImage?
         var recognized = ""
+        var passes: [Int] = []
         repeat {
+            let pass = ContinuousClock.now
             image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             }
@@ -352,9 +366,11 @@ extension CompanionNetworkTests {
             request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
             try VNImageRequestHandler(cgImage: XCTUnwrap(image?.cgImage)).perform([request])
             recognized = (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+            passes.append(elapsedMS(since: pass))
             if recognized.contains(text) { break }
             try await Task.sleep(for: .milliseconds(100))
         } while ContinuousClock.now < deadline
+        if ready != nil { print("RENDER_OCR \(text): passesMS=\(passes) totalMS=\(elapsedMS(since: start))") }
         let attachment = XCTAttachment(image: try XCTUnwrap(image))
         attachment.name = "Actual mounted root — \(text)"; attachment.lifetime = .keepAlways; add(attachment)
         XCTAssertTrue(recognized.contains(text), "Expected visible \(text); OCR: \(recognized)")
@@ -574,11 +590,37 @@ extension CompanionNetworkTests {
         try await waitUntil { runtime.store.hosts.first(where: { $0.id == fixture.host.hostID })?.dispatcher?.agent != nil }
         let agent = try XCTUnwrap(runtime.store.hosts.first?.dispatcher?.agent)
         // A NEW external invocation must travel through the mounted AppRoot/Root and open this target.
+        // The opened conversation's header (which shows the name) has rendered and the window has stopped animating.
+        let headerRendered = ChromeRenderLatch()
+        let previousChromeProbe = CompanionConversationBuildProbe.recordChrome
+        CompanionConversationBuildProbe.recordChrome = { kind, target in
+            if kind == .header, target == agent.id { headerRendered.at = headerRendered.at ?? ContinuousClock.now }
+        }
+        defer { CompanionConversationBuildProbe.recordChrome = previousChromeProbe }
+        let opened = ContinuousClock.now
         inbox.submit(.appIntent)
         try await waitUntil { runtime.store.selection == agent.id && inbox.pending == nil }
         XCTAssertEqual(runtime.preferences.lastTab, .dispatcher)
         XCTAssertEqual(runtime.preferences.lastDispatcherHostID, fixture.host.hostID)
-        try await waitForRendered("Recovered Navi", in: window)
+        // Finite animations (the presentation, layout transitions) must settle; endlessly repeating ones such as a
+        // progress spinner never do and do not move the content OCR reads.
+        func finiteAnimations(_ layer: CALayer) -> [String] {
+            let own = (layer.animationKeys() ?? []).filter { key in
+                guard let animation = layer.animation(forKey: key) else { return false }
+                return animation.repeatCount != .infinity && animation.repeatDuration != .infinity
+            }.map { "\(type(of: layer)).\($0)" }
+            return own + (layer.sublayers ?? []).flatMap(finiteAnimations)
+        }
+        try await waitForRendered("Recovered Navi", in: window) {
+            headerRendered.gateChecks += 1
+            let running = finiteAnimations(window.layer)
+            let ready = headerRendered.at != nil && running.isEmpty
+            if ready || headerRendered.gateChecks % 50 == 0 {
+                let header = headerRendered.at.map { String(Int(($0 - opened) / .milliseconds(1))) } ?? "none"
+                print("RENDER_PROBE headerAfterOpenMS=\(header) finiteAnimations=\(running.count) \(running.prefix(4).joined(separator: ","))")
+            }
+            return ready
+        }
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
@@ -586,4 +628,10 @@ extension CompanionNetworkTests {
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         _ = try XCTUnwrap(condition() ? true : nil, "The actual runtime and mounted root must advance the recovery handoff")
     }
+}
+
+/// When a conversation chrome probe first fired, for gating OCR on the actual render.
+@MainActor private final class ChromeRenderLatch {
+    var at: ContinuousClock.Instant?
+    var gateChecks = 0
 }

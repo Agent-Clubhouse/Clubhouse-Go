@@ -65,10 +65,7 @@ import ClubhouseTransport
         let size = CGSize(width: 402, height: 1000)
         XCTAssertGreaterThan(controller.sizeThatFits(in: size).height, 0)
         let originalItems = fixture.store.conversation(for: fixture.target).items
-        let retired = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            controller.sizeThatFits(in: size).height == 0
-        }, object: nil)
-        await fulfillment(of: [retired], timeout: 8)
+        await waitForCondition(timeout: 8) { controller.sizeThatFits(in: size).height == 0 }
         XCTAssertEqual(controller.sizeThatFits(in: size).height, 0)
         XCTAssertFalse(try renderedText(window).contains("Review one-shot"), "The expired tray is absent from the mounted screen")
         XCTAssertNil(activateOpenedMenu(), "The callback captured before expiry rechecks the deadline at activation")
@@ -85,10 +82,7 @@ import ClubhouseTransport
             presentation: fixture.store.decisionPresentation(.approval(approval), target: fixture.target))
         let (window, controller, originalKey) = try mountTray(fixture, initialReview: selection)
         defer { window.isHidden = true; window.rootViewController = nil; originalKey?.makeKey() }
-        let appeared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            controller.presentedViewController?.viewIfLoaded?.window === window
-        }, object: nil)
-        await fulfillment(of: [appeared], timeout: 5)
+        await waitForCondition(timeout: 5) { controller.presentedViewController?.viewIfLoaded?.window === window }
         let presented = try XCTUnwrap(controller.presentedViewController)
         try await requireRenderedLabel("Review last", in: window)
         var uncertain = approval

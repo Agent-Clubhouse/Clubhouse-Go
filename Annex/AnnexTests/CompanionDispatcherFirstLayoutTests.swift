@@ -70,7 +70,13 @@ import ClubhouseTransport
         let cached = AnyView(DispatcherInitialLayoutMarker(recorder: recorder))
         owner.update(content: AnyView(Color.clear), presented: false, reduceMotion: false,
                      warmupContent: cached, warmupKey: "structure")
-        for _ in 0..<100 where clock.sleeperCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        // Advance only once the warm-up's sleep is registered: an earlier advance leaves it asleep forever.
+        // Registration is setup, not the behaviour under test: the injected path keeps its background-priority task,
+        // whose start can lag by seconds on a loaded runner (1.8 s on hosted run 48508309764), so await the
+        // registration itself rather than bounding it.
+        let registering = ContinuousClock.now
+        await clock.waitForSleepers()
+        print("DISPATCHER_WARMUP_SLEEPER_REGISTERED_MS \(Int((ContinuousClock.now - registering) / .milliseconds(1)))")
         clock.advance(by: .seconds(2)); await owner.warmup?.value
         let hosting = try XCTUnwrap(owner.hosting)
         let count = recorder.sizes.count
@@ -168,6 +174,135 @@ import ClubhouseTransport
         XCTAssertEqual(clock.sleeperCount, 0)
     }
 
+    // Live-clock versions of the abort and cancel paths: the shipping quiet checks run as main-queue timer
+    // callbacks, so these cover that code rather than the injected clock's suspending loop.
+
+    func testLiveVisibleDeceleratingScrollAbortsTheOneShotWarmup() async throws {
+        let stages = DispatcherStageLog()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, flags in
+            stages.stages.append(stage)
+            if stage == 9 { stages.abortFlags = flags }
+        }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
+        let owner = CompanionDispatcherPresentationOwner()
+        let root = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        let scrolling = DispatcherWarmupScrollView(frame: root.view.bounds)
+        root.view.addSubview(scrolling)
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+        let content = AnyView(Text("Cached"))
+        owner.update(content: content, presented: false, reduceMotion: false, warmupContent: content, warmupKey: "structure")
+        let task = try XCTUnwrap(owner.warmup)
+        await waitForCondition(timeout: 5, "live quiet check aborted") { stages.stages.contains(9) }
+        // The task ends only through the timer's cancel handler, so its completion proves the timer stopped.
+        let ended = DispatcherStageLog()
+        Task { @MainActor in await task.value; ended.finished = true }
+        await waitForCondition(timeout: 5, "aborted warm-up task ended") { ended.finished }
+        XCTAssertEqual(stages.abortFlags?["interacting"], true, "The abort must come from the visible scroll: \(stages.abortFlags ?? [:])")
+        XCTAssertFalse(stages.stages.contains(5), "An aborted attempt must not reach preparation")
+        XCTAssertNil(owner.hosting, "Idle work must yield to visible scrolling")
+        XCTAssertNil(owner.warmup)
+        scrolling.simulatingDeceleration = false
+        owner.update(content: content, presented: false, reduceMotion: false, warmupContent: content, warmupKey: "structure")
+        XCTAssertNil(owner.warmup, "Reports cannot repeatedly retry an aborted one-shot")
+        await owner.stop().value
+    }
+
+    func testLiveOpeningBeforeIdleWarmupCancelsItAndUsesTheLayoutFallback() async throws {
+        let stages = DispatcherStageLog()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, _ in stages.stages.append(stage) }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
+        let owner = CompanionDispatcherPresentationOwner()
+        let root = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible() }
+        let content = AnyView(Text("Cached conversation"))
+        owner.update(content: content, presented: false, reduceMotion: false,
+                     warmupContent: content, warmupKey: "cached-history")
+        let warming = try XCTUnwrap(owner.warmup)
+        owner.update(content: content, presented: true, reduceMotion: false)
+        owner.reconcile()
+        await warming.value
+        XCTAssertTrue(warming.isCancelled)
+        XCTAssertTrue(stages.stages.contains(6), "The live attempt must end through cancellation: \(stages.stages)")
+        XCTAssertFalse(stages.stages.contains(5), "A cancelled attempt must not reach preparation")
+        XCTAssertFalse(stages.stages.contains(8), "Cancelled before it started, the timer must never check")
+        XCTAssertFalse(try XCTUnwrap(owner.hosting).view.isHidden)
+        await owner.stop().value
+    }
+
+    func testLiveOpeningDuringRunningQuietChecksCancelsTheirTimer() async throws {
+        let stages = DispatcherStageLog()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, _ in stages.stages.append(stage) }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
+        let owner = CompanionDispatcherPresentationOwner()
+        let root = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible() }
+        let content = AnyView(Text("Cached conversation"))
+        owner.update(content: content, presented: false, reduceMotion: false,
+                     warmupContent: content, warmupKey: "cached-history")
+        let warming = try XCTUnwrap(owner.warmup)
+        await waitForCondition(timeout: 5, "live quiet check running") { stages.stages.contains(8) }
+        owner.update(content: content, presented: true, reduceMotion: false)
+        owner.reconcile()
+        await warming.value
+        XCTAssertTrue(warming.isCancelled)
+        XCTAssertTrue(stages.stages.contains(6), "The live attempt must end through cancellation: \(stages.stages)")
+        XCTAssertFalse(stages.stages.contains(5), "A cancelled attempt must not reach preparation")
+        XCTAssertFalse(stages.stages.contains(9), "Cancellation, not a later quiet check, must stop the timer")
+        XCTAssertFalse(try XCTUnwrap(owner.hosting).view.isHidden)
+        await owner.stop().value
+    }
+
+    func testLiveRetirementCancelsRunningQuietChecksWithoutRetainingTheOwner() async throws {
+        let stages = DispatcherStageLog()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, _ in stages.stages.append(stage) }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
+        let root = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible() }
+        var owner: CompanionDispatcherPresentationOwner? = CompanionDispatcherPresentationOwner()
+        let anchor = try XCTUnwrap(owner?.anchor)
+        anchor.frame = root.view.bounds; root.view.addSubview(anchor)
+        owner?.update(content: AnyView(Text("Hidden")), presented: false, reduceMotion: false,
+                      warmupContent: AnyView(Text("Cached")), warmupKey: "cached-history")
+        let warming = try XCTUnwrap(owner?.warmup)
+        await waitForCondition(timeout: 5, "live quiet check running") { stages.stages.contains(8) }
+        weak var released = owner
+        await owner?.stop().value
+        anchor.removeFromSuperview()
+        owner = nil
+        XCTAssertNil(released, "The running timer's callbacks must not retain the owner")
+        await warming.value
+        XCTAssertTrue(warming.isCancelled)
+        XCTAssertTrue(stages.stages.contains(6), "The live attempt must end through cancellation: \(stages.stages)")
+        XCTAssertFalse(stages.stages.contains(5), "A retired attempt must not reach preparation")
+    }
+
     func testRenderOnlyWarmupKeepsTheDraftAndSavedReadingPositionAndDoesNotReadHistory() async throws {
         let service = DispatcherWarmupService()
         let store = CompanionStore(service: service)
@@ -234,6 +369,65 @@ import ClubhouseTransport
         await owner.stop().value
     }
 
+    /// #1069: the live quiet checks must keep time while the cooperative pool is saturated. When each 100 ms check
+    /// suspended the `.background` task, its resume went through a low-QoS executor enqueue that the busy pool held
+    /// back, so preparation missed the 3.5 s window (hosted iPad: one check completed, then none).
+    func testLiveIdleWarmupKeepsItsQuietChecksOnTimeUnderABusyCooperativePool() async throws {
+        let root = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        let owner = CompanionDispatcherPresentationOwner()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        let recorder = DispatcherInitialLayoutRecorder()
+        let prepared = DispatcherPreparedInstant()
+        recorder.didLayout = { [weak recorder] in
+            recorder?.didLayout = nil
+            prepared.at = CACurrentMediaTime()
+        }
+        let content = AnyView(DispatcherInitialLayoutMarker(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea())
+        // Diagnostics: each warm-up stage with its time, main-thread busy time, and a control chain of plain
+        // main-queue callbacks covering the same 18 x 100 ms.
+        let stages = DispatcherPauseRows()
+        let stagesSince = CACurrentMediaTime()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, _ in stages.rows.append("s\(stage)@\(Int((CACurrentMediaTime() - stagesSince) * 1_000))") }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
+        let mainBusy = MainThreadBusyMeter()
+        let control = MainQueueControlChain()
+        let assertionWindow = 3.5
+        // One non-yielding spinner per core occupies every cooperative thread for at most the assertion window.
+        // Nothing after this point throws, so the spinners are always joined below; the defer also cancels them.
+        let spinUntil = CACurrentMediaTime() + assertionWindow
+        let spinners = (0..<ProcessInfo.processInfo.activeProcessorCount).map { _ in
+            Task.detached(priority: .userInitiated) {
+                while CACurrentMediaTime() < spinUntil, !Task.isCancelled {}
+            }
+        }
+        defer {
+            spinners.forEach { $0.cancel() }
+            control.cancel()
+            recorder.didLayout = nil; window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible()
+        }
+        XCTAssertTrue(window.isKeyWindow, "Idle preparation requires a real key window")
+        let updated = CACurrentMediaTime()
+        mainBusy.start(); control.start(steps: 18, milliseconds: 100)
+        owner.update(content: AnyView(Color.clear), presented: false, reduceMotion: false,
+                     warmupContent: content, warmupKey: "cached-busy-pool")
+        // Any wait here would resume through the same saturated pool, so join the spinners at the window's end; the
+        // preparation timestamp is taken on the main thread as it happens.
+        for spinner in spinners { await spinner.value }
+        mainBusy.stop()
+        let elapsed = prepared.at.map { $0 - updated }
+        print("DISPATCHER_WARMUP_BUSY_POOL spinners=\(spinners.count) preparedAfterMS=\(elapsed.map { String(Int($0 * 1_000)) } ?? "none") " +
+              "\(control.summary(since: updated)) mainBusy[\(mainBusy.summary)] \(stages.rows.joined(separator: " "))")
+        XCTAssertLessThan(try XCTUnwrap(elapsed, "Idle preparation did not complete under a busy cooperative pool"), assertionWindow)
+        XCTAssertTrue(owner.hosting?.view.isHidden == true)
+        await owner.stop().value
+    }
+
     func testWarmedConversationStartsItsPerformanceLeaseWhenOpened() async throws {
         let service = DispatcherWarmupService()
         let store = CompanionStore(service: service)
@@ -277,6 +471,13 @@ import ClubhouseTransport
     }
 
     private func assertCachedRootWarmupPreservesUnreadDispatcherBadge(showsSidebar: Bool = false) async throws {
+        let timeline = DispatcherWarmupTimeline()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, flags in timeline.record(stage, flags) }
+        defer {
+            CompanionDispatcherWarmupDiagnostics.observe = previousObserver
+            timeline.stopMetering()
+        }
         let service = DispatcherWarmupService()
         let store = CompanionStore(service: service)
         let hosts = CompanionPreviewService.hosts(now: Date(), dispatcher: true)
@@ -323,8 +524,12 @@ import ClubhouseTransport
         }
         XCTAssertNil(preparedController(root))
         XCTAssertTrue(window.isKeyWindow, "The mounted fixture must be eligible for idle preparation")
+        timeline.mark("active")
         root.rootView = content.environment(\.scenePhase, .active)
-        for _ in 0..<50 where preparedController(root) == nil { try await Task.sleep(for: .milliseconds(100)) }
+        // Wait for the warm-up's own outcome: prepared, or an aborted quiet check that never retries.
+        await waitForCondition(timeout: 5, "idle warm-up prepared or aborted") { timeline.finished }
+        print("DISPATCHER_WARMUP_TIMELINE \(timeline.summary)")
+        XCTAssertTrue(timeline.prepared, "Idle warm-up did not prepare: \(timeline.summary)")
         XCTAssertNotNil(preparedController(root))
         XCTAssertTrue(window.isKeyWindow, "The fixture must stay eligible through preparation")
         // Re-read the currently installed tab, since SwiftUI may replace native tab objects.
@@ -521,4 +726,125 @@ import ClubhouseTransport
                 recorder.status = status
             }
     }
+}
+
+/// Each idle warm-up stage with its offset from the test's start, so a failure shows where the time went.
+@MainActor private final class DispatcherWarmupTimeline {
+    private let start = CACurrentMediaTime()
+    private var rows: [String] = []
+    private(set) var prepared = false
+    private(set) var aborted = false
+    var finished: Bool { prepared || aborted }
+
+    private let mainBusy = MainThreadBusyMeter()
+    var summary: String { (rows + ["mainBusy[\(mainBusy.summary)]"]).joined(separator: " ") }
+
+    /// Marks a point in the timeline, restarts the outcome latches so only stages after it can end a wait, and
+    /// starts metering main-thread busy time.
+    func mark(_ label: String) {
+        prepared = false; aborted = false
+        rows.append("\(label)@\(elapsedMS)")
+        mainBusy.start()
+    }
+
+    func stopMetering() { mainBusy.stop() }
+
+    func record(_ stage: Int, _ flags: [String: Bool]) {
+        if stage == 3 { prepared = true }
+        if stage == 9 { aborted = true }
+        let shown = flags.keys.sorted().map { flags[$0] == true ? $0 : "!" + $0 }.joined(separator: ",")
+        rows.append("s\(stage)[\(shown)]@\(elapsedMS)")
+    }
+
+    private var elapsedMS: Int { Int((CACurrentMediaTime() - start) * 1_000) }
+}
+
+/// When the idle warm-up first laid out its hidden content.
+@MainActor private final class DispatcherPreparedInstant {
+    var at: CFTimeInterval?
+}
+
+/// Main-thread busy time from main run-loop wake-ups: total awake time and the longest single awake stretch.
+@MainActor private final class MainThreadBusyMeter {
+    private var observers: [CFRunLoopObserver] = []
+    private var awakeSince: CFTimeInterval?
+    private var totalMS = 0.0
+    private var longestMS = 0.0
+    var summary: String { "total=\(Int(totalMS))ms,longest=\(Int(longestMS))ms" }
+
+    /// Wake-up is observed first (order 0) and sleep last (CFIndex.max), so Core Animation's beforeWaiting
+    /// commit (order 2,000,000) and other late observers count as busy.
+    func start() {
+        guard observers.isEmpty else { return }
+        awakeSince = CACurrentMediaTime()
+        for (activity, order) in [(CFRunLoopActivity.afterWaiting, CFIndex(0)), (.beforeWaiting, CFIndex.max)] {
+            let observer = CFRunLoopObserverCreateWithHandler(nil, activity.rawValue, true, order) { [weak self] _, activity in
+                MainActor.assumeIsolated { self?.note(activity) }
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+            observers.append(observer!)
+        }
+    }
+
+    func stop() {
+        guard !observers.isEmpty else { return }
+        note(.beforeWaiting)
+        for observer in observers { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        observers = []
+    }
+
+    private func note(_ activity: CFRunLoopActivity) {
+        let now = CACurrentMediaTime()
+        if activity == .afterWaiting { awakeSince = now; return }
+        guard let since = awakeSince else { return }
+        let stretch = (now - since) * 1_000
+        totalMS += stretch; longestMS = max(longestMS, stretch); awakeSince = nil
+    }
+}
+
+/// Plain main-queue callbacks with no task suspension, as a control for the warm-up's pauses.
+@MainActor private final class MainQueueControlChain {
+    private(set) var finishedAt: CFTimeInterval?
+    private(set) var completedSteps = 0
+    private(set) var lastStepAt: CFTimeInterval?
+    private var remaining = 0
+    private var milliseconds = 0
+    private var cancelled = false
+
+    func start(steps: Int, milliseconds: Int) {
+        remaining = steps; self.milliseconds = milliseconds; step()
+    }
+
+    /// Stops the chain so a late step cannot fire into a later test.
+    func cancel() { cancelled = true }
+
+    func summary(since start: CFTimeInterval) -> String {
+        func ms(_ time: CFTimeInterval?) -> String { time.map { String(Int(($0 - start) * 1_000)) } ?? "none" }
+        return "controlChainMS=\(ms(finishedAt)) controlSteps=\(completedSteps) controlLastStepMS=\(ms(lastStepAt))"
+    }
+
+    private func step() {
+        guard !cancelled else { return }
+        guard remaining > 0 else { finishedAt = CACurrentMediaTime(); return }
+        remaining -= 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(milliseconds)) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.cancelled else { return }
+                self.completedSteps += 1; self.lastStepAt = CACurrentMediaTime()
+                self.step()
+            }
+        }
+    }
+}
+
+/// Diagnostic rows recorded during one test.
+@MainActor private final class DispatcherPauseRows {
+    var rows: [String] = []
+}
+
+/// Warm-up diagnostic stages recorded during one test.
+@MainActor private final class DispatcherStageLog {
+    var stages: [Int] = []
+    var abortFlags: [String: Bool]?
+    var finished = false
 }
