@@ -70,9 +70,11 @@ private actor ForegroundIO: AnnexIO {
         try await wait { store.hosts.first?.connection == .connected }
         await service.suspend()
         let before = await io.paths.count
+        var active = transport
         if relocate {
             // Registry.relocate creates a replacement transport after disconnecting the old one.
             let replacement = AnnexTransport(host: host, credentials: credentials, io: io, telemetry: AnnexTelemetry())
+            active = replacement
             service.prepareResume = {
                 await service.register(.init(host: host, alias: "Moved", transport: replacement))
                 return [hostID]
@@ -90,6 +92,8 @@ private actor ForegroundIO: AnnexIO {
         #expect(paths.filter { $0.hasSuffix("/projects") }.count == 1)
         #expect(paths.filter { $0.hasSuffix("/agents") }.count == 13)
         #expect(paths.count == 16)
+        #expect(await active.takeConnectCapabilities() == nil,
+                "The refresh took the connect's document; a later pass reads its own")
         store.stop(); await service.suspend(); service.remove(hostID: hostID)
     }
 }

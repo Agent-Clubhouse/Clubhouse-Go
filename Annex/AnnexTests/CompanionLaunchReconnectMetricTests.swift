@@ -38,6 +38,9 @@ private actor MetricNetwork {
     private(set) var lastActivity = ContinuousClock.now
     private var active: [String: Int] = [:]
     private(set) var mostDesktopsAtOnce = 0
+    private var probing: Set<String> = []
+    /// Desktops whose saved route was being probed at the same moment: 1 when restore goes one computer at a time.
+    private(set) var mostProbingAtOnce = 0
     private var sockets: [MetricSocket] = []
 
     init(latency: Duration, probeLatency: Duration, identities: [String: AnnexPairingIdentity], pins: [String: AnnexCertificatePin]) {
@@ -54,7 +57,7 @@ private actor MetricNetwork {
         active[address, default: 1] -= 1
         lastActivity = .now
     }
-    func resetCounts() { reads = [:]; mostDesktopsAtOnce = 0 }
+    func resetCounts() { reads = [:]; mostDesktopsAtOnce = 0; mostProbingAtOnce = 0 }
 
     func perform(address: String, path: String) async throws -> AnnexJSON {
         let kind = path.split(separator: "/").last.map(String.init) ?? path
@@ -87,7 +90,9 @@ private actor MetricNetwork {
     /// The saved route answers with its pin; every other route refuses.
     func probe(_ endpoint: AnnexEndpoint) async throws -> AnnexCertificatePin {
         begin(endpoint.host, "probe")
+        if pins[endpoint.host] != nil { probing.insert(endpoint.host); mostProbingAtOnce = max(mostProbingAtOnce, probing.count) }
         try? await Task.sleep(for: probeLatency)
+        probing.remove(endpoint.host)
         defer { end(endpoint.host) }
         guard let pin = pins[endpoint.host] else { throw AnnexTransportError.disconnected }
         return pin
@@ -189,9 +194,10 @@ private struct MetricIO: AnnexIO {
         Self.signposter.endInterval("launch-to-quiet", state)
         let elapsed = milliseconds(last - started)
         let together = await fixture.network.mostDesktopsAtOnce
-        print("LAUNCH_METRIC desktops=\(Self.desktops) launch_to_quiet_ms=\(elapsed) most_desktops_at_once=\(together)")
+        let probing = await fixture.network.mostProbingAtOnce
+        print("LAUNCH_METRIC desktops=\(Self.desktops) launch_to_quiet_ms=\(elapsed) most_desktops_at_once=\(together) most_probing_at_once=\(probing)")
         await assertOneConnectionEach(fixture, probes: 1)
-        XCTAssertEqual(together, Self.desktops, "Every desktop probes and connects alongside the others")
+        XCTAssertEqual(probing, Self.desktops, "Every desktop probes its routes alongside the others")
     }
 
     func testScriptedReconnectRunsDesktopsInParallelWithOneReadOfEach() async throws {
@@ -207,8 +213,9 @@ private struct MetricIO: AnnexIO {
         Self.signposter.endInterval("reconnect-to-quiet", state)
         let elapsed = milliseconds(last - started)
         let together = await fixture.network.mostDesktopsAtOnce
-        print("RECONNECT_METRIC desktops=\(Self.desktops) reconnect_to_quiet_ms=\(elapsed) most_desktops_at_once=\(together)")
+        let probing = await fixture.network.mostProbingAtOnce
+        print("RECONNECT_METRIC desktops=\(Self.desktops) reconnect_to_quiet_ms=\(elapsed) most_desktops_at_once=\(together) most_probing_at_once=\(probing)")
         await assertOneConnectionEach(fixture, probes: 1)
-        XCTAssertEqual(together, Self.desktops, "Every desktop probes and reconnects alongside the others")
+        XCTAssertEqual(probing, Self.desktops, "Every desktop probes its routes alongside the others")
     }
 }
