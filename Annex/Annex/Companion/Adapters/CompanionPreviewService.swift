@@ -767,6 +767,11 @@ import ClubhouseTransport
             if dispatcherRecoveryFixture {
                 return .init(items: Self.dispatcherHistory, sessionID: "synthetic-visible-chat-session")
             }
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-long-list-items") {
+                return .init(items: Self.dispatcherHistory + [
+                    .message(.init(id: "dispatcher-long-list-items", role: .assistant, text: Self.longListItemsReply))
+                ])
+            }
             #endif
             return .init(items: Self.dispatcherHistory + (showsLongReply ? [
                 .message(.init(id: "dispatcher-long-reply", role: .assistant, text: Self.longReply))
@@ -887,6 +892,24 @@ import ClubhouseTransport
         ```
         """
     }()
+    #if DEBUG
+    /// Short and long list items between wrapping paragraphs: the shape whose long items were cut to one line (#1086).
+    static let longListItemsReply = """
+    The next preview build is ready and has been reviewed independently. It includes the earlier changes plus these:
+
+    - Done.
+    - Lock Screen calls.
+    - A call screen with one-tap hang-up.
+    - Clearer messages when a computer can't take calls from the phone at all.
+
+    **Two separate yes-or-no questions:**
+
+    1. Install it on the large phone only, and keep the other phone exactly as it is?
+    2. Do a short test call to check the Lock Screen controls and the new call screen?
+
+    I'd say yes to the install, and then you could simply try a call yourself.
+    """
+    #endif
     /// About 10,000 words: a hundred plain paragraphs, one unbroken paragraph of 1,500 words, headings, a long list,
     /// and the large table and code block from `longTableReply` and `longCodeReply`. It starts and ends with a line the UI test finds (#188).
     static let longReply: String = {
