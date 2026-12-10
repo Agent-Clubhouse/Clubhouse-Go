@@ -18,6 +18,8 @@
         202610230000000000000004 /* Transport package sources */ = {
             isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
             membershipExceptions = (
+                Transport/AnnexCrypto.swift,
+                Transport/AnnexPairingIdentity.swift,
                 Transport/AnnexOTLPModels.swift,
                 Transport/AnnexIOModels.swift,
                 Transport/AnnexEndpointModels.swift,

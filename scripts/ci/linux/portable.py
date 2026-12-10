@@ -24,8 +24,27 @@ def declarations(text):
     # Ignore examples/comments, preserving positions of real annotations.
     code = re.sub(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*[\s\S]*?\*/',
                   lambda m: re.sub(r'[^\n]', ' ', m.group(0)), text)
-    return [re.search(r'\bfunc\s+(\w+)\s*\(', code[m.end():]).group(1)
-            for m in re.finditer(r'@Test\b', code)]
+    # Portable builds run in debug configuration, so `#if !DEBUG` blocks are not compiled.
+    lines, skip_depth = [], 0
+    for line in code.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if skip_depth:
+            if stripped.startswith('#if '):
+                skip_depth += 1
+            elif stripped.startswith('#endif'):
+                skip_depth -= 1
+            elif skip_depth == 1 and stripped.startswith('#else'):
+                skip_depth = 0
+            lines.append('\n' if line.endswith('\n') else '')
+            continue
+        if re.match(r'#if\s+!DEBUG\b', stripped):
+            skip_depth = 1
+            lines.append('\n' if line.endswith('\n') else '')
+            continue
+        lines.append(line)
+    active = ''.join(lines)
+    return [re.search(r'\bfunc\s+(\w+)\s*\(', active[m.end():]).group(1)
+            for m in re.finditer(r'@Test\b', active)]
 
 
 def prepare(root, output, scope, template):
