@@ -253,6 +253,10 @@ nonisolated struct CompanionGroupParticipant: Equatable, Sendable, Identifiable 
     var queued: Int
     /// The primary's own leg. Ending it ends the call.
     let isPrimary: Bool
+    /// Contract delta 2: the host says whether this leg hears the person's mic (every live leg, muted included;
+    /// false while connecting, paused, left or ended). REQUIRED on the wire: nil means the snapshot is invalid,
+    /// which counts as false for the mic and asks for a full pull.
+    var hearsMic: Bool?
 }
 
 /// Mirrors `GroupTranscriptEntryView`. Entry ids are stable.
@@ -367,15 +371,15 @@ nonisolated struct CompanionGroupLegRoute: Equatable, Sendable {
     var play: Bool
     static let closed = CompanionGroupLegRoute(sendMicrophone: false, play: false)
 
-    /// Mic only to the addressed leg; playback only from the floor-holder; nothing to a muted, paused, left or
-    /// ended leg.
+    /// Contract deltas 1 and 2: the person's mic goes to every leg the host says `hearsMic` (a muted, listen-only
+    /// Dispatcher included) all the time; their own mute stops it to all. `addressedId` only marks who answers
+    /// next: it never gates the mic. Playback comes only from `audibleId`, the floor-holder.
     static func routes(_ snapshot: CompanionGroupCallSnapshot, personMuted: Bool) -> [String: CompanionGroupLegRoute] {
         var routes: [String: CompanionGroupLegRoute] = [:]
         let active = snapshot.state == .active
         for participant in snapshot.participants {
-            let reachable = active && participant.status.isReachable
-            routes[participant.id] = .init(sendMicrophone: reachable && !personMuted && snapshot.addressedID == participant.id,
-                                           play: reachable && snapshot.audibleID == participant.id)
+            routes[participant.id] = .init(sendMicrophone: active && participant.hearsMic == true && !personMuted,
+                                           play: active && snapshot.audibleID == participant.id)
         }
         return routes
     }

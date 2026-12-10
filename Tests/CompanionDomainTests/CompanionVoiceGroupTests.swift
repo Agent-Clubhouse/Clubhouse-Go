@@ -270,34 +270,125 @@ import Testing
 
     // MARK: Floor routing
 
-    @Test func micGoesOnlyToTheAddressedLegAndPlaybackOnlyFromTheFloorHolder() async throws {
+    @Test func micGoesToEveryNonMutedLegAndAddressOnlyMovesTheIndicator() async throws {
         let h = GroupHarness()
         await h.added()
-        // Primary addressed; B connected and waiting.
+        // Both connected: both hear the person; neither is played (nobody holds the floor).
         #expect(h.voice.groupRoute == .init(sendMicrophone: true, play: false))
-        #expect(h.primaryPeer.microphoneEnabled && !h.primaryPeer.remoteAudioEnabled)
-        #expect(!h.legPeer.microphoneEnabled && !h.legPeer.remoteAudioEnabled)
-        // Address B: the mic moves.
+        #expect(h.primaryPeer.microphoneEnabled && h.legPeer.microphoneEnabled)
+        #expect(!h.primaryPeer.remoteAudioEnabled && !h.legPeer.remoteAudioEnabled)
+        // Address B: only the indicator moves.
         h.group.address(h.legB)
         await h.settle()
         #expect(h.sent.contains(.address(legID: h.legB)))
-        #expect(!h.primaryPeer.microphoneEnabled && h.legPeer.microphoneEnabled)
-        // B speaks: only B is heard.
-        h.transport.speak(h.legB, "Atlas here.")
-        await h.settle()
-        #expect(h.legPeer.remoteAudioEnabled && !h.primaryPeer.remoteAudioEnabled)
-        // The person's own mute closes every leg's mic.
+        #expect(h.group.snapshot?.addressedID == h.legB)
+        #expect(h.primaryPeer.microphoneEnabled && h.legPeer.microphoneEnabled, "addressing never gates the mic")
+        // Self-mute closes every leg's mic; unmute opens them all again.
         h.voice.toggleMute()
         await h.settle()
         #expect(!h.legPeer.microphoneEnabled && !h.primaryPeer.microphoneEnabled)
         h.voice.toggleMute()
-        #expect(h.legPeer.microphoneEnabled)
-        // Muting B: neither heard nor sent the mic.
+        #expect(h.legPeer.microphoneEnabled && h.primaryPeer.microphoneEnabled)
+    }
+
+    @Test func aMutedDispatcherIsListenOnly() async throws {
+        let h = GroupHarness()
+        await h.added()
         h.group.setMuted(h.legB, muted: true)
         await h.settle()
+        #expect(h.group.snapshot?.participants[1].hearsMic == true, "the host says a muted leg still hears")
         #expect(h.group.participants[1].status == .muted)
-        #expect(!h.legPeer.microphoneEnabled && !h.legPeer.remoteAudioEnabled)
-        #expect(h.primaryPeer.microphoneEnabled, "the addressed participant moves back to the primary")
+        #expect(h.legPeer.microphoneEnabled, "listen-only: it still hears the person")
+        h.transport.speak(h.legB, "Can I say something?")
+        await h.settle()
+        #expect(!h.legPeer.remoteAudioEnabled, "never voiced")
+        #expect(h.group.snapshot?.audibleID != h.legB, "never holds the floor")
+    }
+
+    @Test func playbackComesOnlyFromTheFloorHolder() async throws {
+        let h = GroupHarness()
+        await h.added()
+        h.transport.speak(h.legB, "Atlas here.")
+        await h.settle()
+        #expect(h.legPeer.remoteAudioEnabled && !h.primaryPeer.remoteAudioEnabled)
+    }
+
+    @Test func aLegProducingAudioWhileAnotherIsAudibleStaysSilent() async throws {
+        let h = GroupHarness()
+        await h.added()
+        h.transport.speak(h.legA, "Navi first.")
+        await h.settle()
+        #expect(h.primaryPeer.remoteAudioEnabled)
+        // B's own host produces a reply anyway (only the phone can gate it): B's track stays off.
+        h.legPeer.level = 0.8
+        h.transport.speak(h.legB, "Talking over.")
+        await h.settle()
+        #expect(!h.legPeer.remoteAudioEnabled)
+        #expect(h.primaryPeer.remoteAudioEnabled)
+    }
+
+    @Test func anAudibleSwitchNeverOverlaps() async throws {
+        let h = GroupHarness()
+        await h.added()
+        h.transport.speak(h.legA, "Navi first.")
+        await h.settle()
+        // Watch both tracks at every change: never both on.
+        var overlapped = false
+        let check = { overlapped = overlapped || (h.primaryPeer.remoteAudioEnabled && h.legPeer.remoteAudioEnabled) }
+        let switched = CompanionGroupCallSnapshot(
+            callID: "mock-session-1", seq: (h.group.snapshot?.seq ?? 0) + 1, state: .active,
+            participants: h.group.snapshot!.participants, addressedID: h.legA, audibleID: h.legB, transcript: [],
+            transcriptDelta: true, notices: h.group.snapshot!.notices, remainingSeconds: 100)
+        h.group.receive(switched, primaryHostID: "host-a", sessionID: "mock-session-1")
+        check()
+        #expect(!h.primaryPeer.remoteAudioEnabled, "A is silenced on the same turn")
+        #expect(!overlapped)
+        // A push that can't be placed (a seq gap) still silences everything it doesn't name, at once.
+        let gap = CompanionGroupCallSnapshot(
+            callID: "mock-session-1", seq: switched.seq + 5, state: .active,
+            participants: h.group.snapshot!.participants, addressedID: h.legA, audibleID: h.legA, transcript: [],
+            transcriptDelta: true, notices: [], remainingSeconds: 100)
+        h.group.receive(gap, primaryHostID: "host-a", sessionID: "mock-session-1")
+        #expect(!h.legPeer.remoteAudioEnabled)
+        check()
+        #expect(!overlapped)
+    }
+
+    @Test func aStalePrimarySilencesAddedLegsUntilAFreshSnapshot() async throws {
+        let h = GroupHarness()
+        await h.added()
+        h.transport.speak(h.legB, "Atlas here.")
+        await h.settle()
+        #expect(h.legPeer.remoteAudioEnabled)
+        h.transport.holdPulls = true
+        await h.advance(milliseconds: 10_500, step: 500)
+        #expect(h.group.isDegraded)
+        #expect(!h.legPeer.remoteAudioEnabled, "stale: default off")
+        // The person's mute or a route re-apply can't turn it back on while stale.
+        h.voice.toggleMute(); h.voice.toggleMute()
+        #expect(!h.legPeer.remoteAudioEnabled)
+        h.transport.holdPulls = false
+        h.transport.keepalive()
+        await h.settle()
+        #expect(!h.group.isDegraded)
+        #expect(h.legPeer.remoteAudioEnabled, "a fresh snapshot naming B audible restores it")
+    }
+
+    @Test func aReconnectSilencesAddedLegsUntilTheFirstSnapshot() async throws {
+        let h = GroupHarness()
+        await h.added()
+        h.transport.speak(h.legB, "Atlas here.")
+        await h.settle()
+        #expect(h.legPeer.remoteAudioEnabled)
+        h.transport.holdPulls = true
+        h.primaryPeer.drop()
+        await h.settle()
+        #expect(h.voice.phase == .live)
+        #expect(!h.legPeer.remoteAudioEnabled, "silent until the first snapshot after the reconnect")
+        h.transport.holdPulls = false
+        h.transport.keepalive()
+        await h.settle()
+        #expect(h.legPeer.remoteAudioEnabled)
     }
 
     @Test func aNewLegGetsNoAudioBeforeItsFirstSnapshot() async throws {
@@ -550,18 +641,49 @@ import Testing
         #expect(many.transcript.count == 200 && many.transcript.last?.id == "x249")
     }
 
-    @Test func routesMirrorTheDesktopRenderer() {
-        let participants: [CompanionGroupParticipant] = CompanionGroupParticipantStatus.allCases.enumerated().map {
-            .init(id: "l\($0.offset)", hostID: "h", label: "L", providerLabel: "P", voiceLabel: "V", status: $0.element, queued: 0, isPrimary: false)
+    @Test func routesFollowHearsMicAndAudibleOnly() {
+        func leg(_ id: String, _ status: CompanionGroupParticipantStatus, hears: Bool?) -> CompanionGroupParticipant {
+            .init(id: id, hostID: "h", label: "L", providerLabel: "P", voiceLabel: "V", status: status, queued: 0, isPrimary: false, hearsMic: hears)
         }
-        for participant in participants {
-            let snapshot = CompanionGroupCallSnapshot(callID: "c", seq: 1, state: .active, participants: participants,
-                                                      addressedID: participant.id, audibleID: participant.id, transcript: [],
-                                                      notices: [], remainingSeconds: 1)
-            let route = CompanionGroupLegRoute.routes(snapshot, personMuted: false)[participant.id]
-            #expect(route == .init(sendMicrophone: participant.status.isReachable, play: participant.status.isReachable))
-            #expect(CompanionGroupLegRoute.routes(snapshot, personMuted: true)[participant.id]?.sendMicrophone == false)
+        let participants = [leg("a", .listening, hears: true), leg("b", .muted, hears: true), leg("c", .connecting, hears: false),
+                            leg("d", .waiting, hears: nil)]
+        func snapshot(_ state: CompanionGroupCallSnapshot.State, audible: String?) -> CompanionGroupCallSnapshot {
+            .init(callID: "c", seq: 1, state: state, participants: participants, addressedID: "c", audibleID: audible, transcript: [],
+                  notices: [], remainingSeconds: 1)
         }
+        let routes = CompanionGroupLegRoute.routes(snapshot(.active, audible: "a"), personMuted: false)
+        #expect(routes["a"] == .init(sendMicrophone: true, play: true))
+        #expect(routes["b"] == .init(sendMicrophone: true, play: false), "muted: listen-only")
+        #expect(routes["c"] == .closed, "addressed but not hearing: the indicator never gates the mic")
+        #expect(routes["d"] == .closed, "a missing hearsMic is false")
+        #expect(CompanionGroupLegRoute.routes(snapshot(.active, audible: "a"), personMuted: true).values.allSatisfy { !$0.sendMicrophone })
+        #expect(CompanionGroupLegRoute.routes(snapshot(.ended, audible: "a"), personMuted: false).values.allSatisfy { $0 == .closed })
+    }
+
+    @Test func aSnapshotMissingHearsMicIsPulled() async throws {
+        let h = GroupHarness()
+        await h.added()
+        let current = try #require(h.group.snapshot)
+        let invalid = CompanionGroupCallSnapshot(
+            callID: current.callID, seq: current.seq + 1, state: .active,
+            participants: current.participants.map { var p = $0; p.hearsMic = nil; return p },
+            addressedID: current.addressedID, audibleID: nil, transcript: [], transcriptDelta: true, notices: current.notices, remainingSeconds: 1)
+        let pulls = h.transport.pulls
+        h.group.receive(invalid, primaryHostID: "host-a", sessionID: current.callID)
+        #expect(!h.legPeer.microphoneEnabled && !h.primaryPeer.microphoneEnabled)
+        await h.settle()
+        #expect(h.transport.pulls == pulls + 1)
+        #expect(h.legPeer.microphoneEnabled, "the full snapshot restores it")
+    }
+
+    @Test func aStoppedPrimaryDispatcherEndsTheCallWithFixedText() async throws {
+        let h = GroupHarness()
+        await h.added()
+        h.transport.endCall(.turnedOff)
+        await h.settle()
+        #expect(h.voice.phase == .ended(.dispatcherStopped))
+        #expect(CompanionVoiceEndReason.dispatcherStopped.message == "The Dispatcher was stopped or turned off on your computer, so the call ended.")
+        #expect(h.legPeer.closeCount == 1)
     }
 
     @Test func refusalCodesMapToFixedText() {

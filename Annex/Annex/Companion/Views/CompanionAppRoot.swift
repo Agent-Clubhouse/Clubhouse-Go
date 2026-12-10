@@ -9,15 +9,16 @@ import ClubhouseTransport
     nonisolated deinit {
         // Keep owned subtrees alive until a real main-actor task, avoiding the iOS 26.0
         // isolated-deinit task-local runtime bug during UIKit's deferred root destruction.
-        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle, voice, terminationCleanup] in
+        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle, voice, groupCall, terminationCleanup] in
             terminationCleanup?()
+            groupCall.shutdown()
             voice.shutdown()
             feedbackPresenter.stop()
             store.shutdown()
             appTelemetry?.stop()
             await lifecycle.settle()
             await service.shutdown()
-            withExtendedLifetime((feedback, appTelemetry, feedbackPresenter, store, lifecycle, voice)) {}
+            withExtendedLifetime((feedback, appTelemetry, feedbackPresenter, store, lifecycle, voice, groupCall)) {}
         }
     }
 
@@ -36,6 +37,8 @@ import ClubhouseTransport
     let preferences: CompanionPreferences
     /// Voice prototype (#1024). Idle unless the person starts a call from the Dispatcher composer.
     let voice: CompanionVoiceController
+    /// Group calls (#5189): adds a Dispatcher to the live call. Owns only the added leg; idle until Add.
+    let groupCall: CompanionGroupCallController
     /// Which computers can take a call now (#1061).
     let voiceAvailability: CompanionVoiceAvailability
     var voiceTarget: CompanionTarget?
@@ -134,6 +137,7 @@ import ClubhouseTransport
         let availability = Self.makeLiveVoiceAvailability(service: service)
         #endif
         self.voiceAvailability = availability
+        self.groupCall = Self.makeGroupCall(voice: self.voice)
         self.lifecycle = CompanionLifecycle(backgroundTasks: CompanionUIKitBackgroundTasks()) { active in
             if active {
                 await service.resume()
@@ -156,6 +160,17 @@ import ClubhouseTransport
         #if DEBUG
         CompanionSceneTestSupport.didCreateRuntime?(self)
         #endif
+    }
+    private static func makeGroupCall(voice: CompanionVoiceController) -> CompanionGroupCallController {
+        #if DEBUG
+        if CompanionVoiceGroupMockScenario.isRequested {
+            return CompanionVoiceGroupMockScenario.makeController(voice: voice, isEnabled: { CompanionVoiceGroupSetting.isEnabled })
+        }
+        #endif
+        // TODO(contract): the live transport follows the desktop's phone routes (voice-group-v1 §6). Until then no
+        // host has a group capability here, so Add never shows.
+        return CompanionGroupCallController(voice: voice, transport: CompanionUnavailableGroupCallTransport(),
+                                            makePeer: { CompanionWebRTCVoicePeer() }, isEnabled: { CompanionVoiceGroupSetting.isEnabled })
     }
     private static func makeLiveVoice(service: CompanionLiveService) -> CompanionVoiceController {
         CompanionVoiceController(
@@ -601,7 +616,8 @@ struct CompanionAppRoot: View {
                                              target: Binding(get: { runtime.voiceTarget }, set: { runtime.voiceTarget = $0 }),
                                              minimized: Binding(get: { runtime.voiceMinimized }, set: { runtime.voiceMinimized = $0 }),
                                              availability: runtime.voiceAvailability,
-                                             willStart: runtime.voiceWillStart, didGoLive: runtime.voiceDidGoLive))
+                                             willStart: runtime.voiceWillStart, didGoLive: runtime.voiceDidGoLive,
+                                             group: runtime.groupCall))
                 .companionFeedbackEntryPoints(runtime.feedbackPresenter)
             if showsWelcome && !welcomeDone && runtime.store.hosts.isEmpty && !runtime.isRestoring {
                 CompanionWelcomeView(onPair: { welcomeDone = true; showPairing = true }, onDemo: { showDemo = true })

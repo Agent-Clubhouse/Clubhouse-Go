@@ -77,6 +77,8 @@ import ClubhouseTransport
     @ObservationIgnored private var pendingConsent: CompanionGroupCallConsentRequest?
     @ObservationIgnored private var staleTask: Task<Void, Never>?
     @ObservationIgnored private var pulling = false
+    /// After a stale primary or a reconnect, no added leg is played until a fresh snapshot is applied.
+    @ObservationIgnored private var playbackHeld = false
     /// Each notice's anchor: the last transcript entry present when it was first seen (nil: before every entry).
     @ObservationIgnored private var noticeAnchors: [String: String?] = [:]
     /// Fences every await: bumped whenever the group is torn down, so a late answer can't revive anything.
@@ -98,7 +100,7 @@ import ClubhouseTransport
             onDrain: { [weak self] key in self?.floorTurnDrained(key) })
         voice.onGroupMicrophoneChanged = { [weak self] in self?.applyRoutes() }
         voice.onGroupReleased = { [weak self] in self?.callReleased() }
-        voice.onGroupReconnected = { [weak self] in Task { await self?.pull() } }
+        voice.onGroupReconnected = { [weak self] in self?.reconnected() }
         transport.onSnapshot = { [weak self] host, session, snapshot in self?.receive(snapshot, primaryHostID: host, sessionID: session) }
     }
 
@@ -364,6 +366,9 @@ import ClubhouseTransport
     /// A `voice.group.snapshot` push. Counts only for this call, after `add` returned ok.
     func receive(_ incoming: CompanionGroupCallSnapshot, primaryHostID host: String, sessionID: String) {
         guard host == primaryHostID, let callID, incoming.callID == callID, sessionID == callID else { return }
+        // A remote leg's replies are gated only here, at playback: whatever this push says, a leg it doesn't name
+        // as audible goes silent on this same turn, before anything else (even if the push is placed later by a pull).
+        if incoming.seq >= (snapshot?.seq ?? 0) { silenceAllBut(incoming.state == .active ? incoming.audibleID : nil) }
         guard let current = snapshot else {
             // No base to place a delta on: the full snapshot is authoritative.
             if incoming.transcriptDelta { Task { await pull() } } else { apply(incoming) }
@@ -373,6 +378,8 @@ import ClubhouseTransport
         if incoming.seq > current.seq + 1 { Task { await pull() }; return }
         // seq + 1 is a change; the same seq is a keepalive (empty delta, every other field complete).
         apply(incoming.merged(onto: current))
+        // A participant without the required `hearsMic` makes the snapshot invalid: its mic stays off; pull.
+        if incoming.participants.contains(where: { $0.hearsMic == nil }) { Task { await pull() } }
     }
 
     /// `GET group/{callId}/snapshot`: replaces state. After a gap, a reconnect, a stale primary, or the first add.
@@ -383,13 +390,17 @@ import ClubhouseTransport
         let current = generation
         guard let full = try? await transport.snapshot(primaryHostID: host, callID: callID),
               current == generation, full.callID == callID else { return }
-        if let snapshot, full.seq < snapshot.seq { return }
+        // An invalid snapshot (a participant without `hearsMic`) is replaced by the pull whatever its seq.
+        if let snapshot, full.seq < snapshot.seq, !snapshot.participants.contains(where: { $0.hearsMic == nil }) { return }
         var replacement = full
         replacement.transcriptDelta = false
         apply(replacement)
     }
 
     private func apply(_ next: CompanionGroupCallSnapshot) {
+        // First, synchronously: only the floor-holder may be heard.
+        silenceAllBut(next.state == .active ? next.audibleID : nil)
+        playbackHeld = false
         let previous = snapshot
         var next = next
         if next.transcript.count > CompanionGroupCall.transcriptMaximum {
@@ -418,7 +429,7 @@ import ClubhouseTransport
         endAllSent = true
         let voiceReason: CompanionVoiceEndReason = switch reason {
         case .cap: .lifetimeCap
-        case .turnedOff: .revoked
+        case .turnedOff: .dispatcherStopped
         case .backend, .failed: .providerError
         case .stopped: .hangup
         }
@@ -435,8 +446,29 @@ import ClubhouseTransport
         for media in legs.values {
             let route = routes[media.legID] ?? .closed
             media.peer.setMicrophoneEnabled(route.sendMicrophone && media.connected && voice.phase.holdsMicrophone)
-            media.peer.setRemoteAudioEnabled(route.play && media.connected)
+            media.peer.setRemoteAudioEnabled(route.play && media.connected && !playbackHeld)
         }
+    }
+
+    /// Disables every leg's playback except `audible`'s. Only ever turns audio off; `applyRoutes` turns it on.
+    private func silenceAllBut(_ audible: String?) {
+        for media in legs.values where media.legID != audible { media.peer.setRemoteAudioEnabled(false) }
+        if let primaryLegID, primaryLegID != audible, let route = voice.groupRoute, route.play {
+            voice.setGroupRoute(.init(sendMicrophone: route.sendMicrophone, play: false))
+        }
+    }
+
+    /// No fresh snapshot to trust: every added leg is silent until one is applied (default off).
+    private func holdPlayback() {
+        playbackHeld = true
+        for media in legs.values { media.peer.setRemoteAudioEnabled(false) }
+    }
+
+    /// The primary leg reconnected: added legs stay silent until the first snapshot after it.
+    private func reconnected() {
+        guard isGroup else { return }
+        holdPlayback()
+        Task { await pull() }
     }
 
     // MARK: Drained (the floor-holder's playback finished on this phone)
@@ -481,6 +513,7 @@ import ClubhouseTransport
             do { try await clock.sleep(CompanionGroupCall.snapshotStale) } catch { return }
             guard let self, current == self.generation, self.isGroup else { return }
             self.isDegraded = true
+            self.holdPlayback()
             await self.pull()
         }
     }

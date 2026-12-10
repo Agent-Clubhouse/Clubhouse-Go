@@ -1,0 +1,458 @@
+import SwiftUI
+
+// Group calls UI (Agent-Clubhouse/Clubhouse#5189). Off by default behind Settings > Experimental > Group calls, which
+// needs Voice on. The only entry point is the call screen's Add control: a live 1:1 call adds one more Dispatcher
+// in place. There is no separate start, banner or bar.
+
+enum CompanionVoiceGroupSetting {
+    /// Mirrors the desktop's `voiceGroupCalls` experimental flag, kept locally on this phone.
+    static let key = "companion.voice.groupCalls"
+    /// Group calls count only while voice itself is on.
+    static var isEnabled: Bool {
+        #if DEBUG
+        if CompanionVoiceGroupMockScenario.isRequested { return CompanionVoiceSetting.isEnabled }
+        #endif
+        return CompanionVoiceSetting.isEnabled && UserDefaults.standard.bool(forKey: key)
+    }
+}
+
+extension EnvironmentValues {
+    /// The app's group-call controller. Nil in previews and tests that don't install one.
+    @Entry var companionGroupCall: CompanionGroupCallController? = nil
+}
+
+/// The "Group calls" switch, under Voice. Shown only while Voice is on.
+struct CompanionVoiceGroupSettingToggle: View {
+    @AppStorage(CompanionVoiceGroupSetting.key) private var enabled = false
+    var body: some View {
+        Toggle(isOn: $enabled) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Group calls")
+                Text("Adds an Add button to a call, to bring in one more Dispatcher. You confirm where your audio goes first.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityIdentifier("settings-voice-group-calls")
+    }
+}
+
+// MARK: Add control
+
+/// The call screen's Add, between Mute and Hang up, like a phone's "add call".
+struct CompanionVoiceAddControl: View {
+    @Bindable var group: CompanionGroupCallController
+    var compact = false
+    var body: some View {
+        let style = CompanionVoiceControlStyle.self
+        CompanionVoiceRoundControl(title: "Add", systemImage: style.systemName("person.badge.plus"), fill: style.neutralFill,
+                                   foreground: style.neutralForeground, id: "voice-add", compact: compact) {
+            Task { await group.beginAdd() }
+        }
+        .disabled(!group.canAdd)
+        .opacity(group.canAdd ? 1 : 0.4)
+        .accessibilityLabel("Add a Dispatcher")
+        .accessibilityHint(group.canAdd ? "Lists who can join this call. Nothing connects until you confirm."
+                           : "The call already has \(CompanionGroupCall.maximumParticipants) Dispatchers.")
+    }
+}
+
+// MARK: Consent sheet
+
+struct CompanionVoiceGroupAddSheet: View {
+    @Bindable var group: CompanionGroupCallController
+    /// The current participant, before the upgrade (the 1:1 call's Dispatcher and computer).
+    let currentName: String
+    let currentComputer: String
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch group.sheet {
+                case .loading?, .joining?:
+                    ProgressView(group.sheet == .joining ? "Adding…" : "Checking who can join…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("voice-group-progress")
+                case .choose(let hosts)?: choose(hosts)
+                case .confirming(let consent)?: confirm(consent)
+                case .failed(let message)?: failed(message)
+                case nil: EmptyView()
+                }
+            }
+            .navigationTitle("Add to call")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { group.cancelSheet() }.accessibilityIdentifier("voice-group-cancel")
+                }
+            }
+        }
+        .interactiveDismissDisabled(group.sheet == .joining)
+    }
+
+    private func choose(_ hosts: CompanionGroupCallHosts) -> some View {
+        List {
+            Section("In this call") {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(currentName).font(.headline)
+                    Text("On \(currentComputer)").font(.subheadline).foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            Section {
+                if hosts.eligible.isEmpty {
+                    Text("No other Dispatcher can join from this phone right now. Your call continues as it is.")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("voice-group-none-eligible")
+                }
+                ForEach(hosts.eligible) { candidate in
+                    Button { group.select(candidate.hostID) } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(candidate.label).font(.headline).foregroundStyle(.primary)
+                                Text("\(candidate.providerLabel) · \(candidate.voiceLabel)").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if group.selectedHostID == candidate.hostID {
+                                Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(group.selectedHostID == candidate.hostID ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityIdentifier("voice-group-candidate-\(candidate.hostID)")
+                }
+                ForEach(hosts.unavailable) { host in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(host.label).font(.headline)
+                        Text(host.reason.message).font(.subheadline)
+                    }
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityHint("Can't be added.")
+                    .accessibilityIdentifier("voice-group-unavailable-\(host.hostID)")
+                }
+            } header: {
+                Text("Add one Dispatcher")
+            } footer: {
+                Text("A group call has at most \(CompanionGroupCall.maximumParticipants) Dispatchers. Nothing connects until you confirm on the next screen.")
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            Button { Task { await group.review() } } label: {
+                Text("Next").frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(group.selectedHostID == nil)
+            .accessibilityIdentifier("voice-group-next")
+            .padding(.horizontal, 20).padding(.vertical, 8)
+            .background(.bar)
+        }
+    }
+
+    private func confirm(_ consent: CompanionGroupCallConsentRequest) -> some View {
+        List {
+            Section {
+                Text("Your voice will go to every Dispatcher below, all the time, until you mute yourself. One speaks at a time.")
+            }
+            ForEach(consent.participants) { participant in
+                Section(participant.label) {
+                    LabeledContent("Voice service", value: participant.providerLabel)
+                        .accessibilityIdentifier("voice-group-consent-\(participant.hostID)")
+                    LabeledContent("Voice", value: participant.voiceLabel)
+                    LabeledContent("Hears your audio", value: participant.audioRecipient)
+                    LabeledContent("Price", value: participant.priceText)
+                        .accessibilityIdentifier("voice-group-consent-price-\(participant.hostID)")
+                }
+            }
+            Section {
+                LabeledContent("Call ends after", value: CompanionGroupCall.capText(consent.capSeconds))
+                    .accessibilityIdentifier("voice-group-consent-cap")
+                Text("Approvals still need a tap. Nothing said on the call can approve anything.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            // Always on screen: confirming is the only way anything connects.
+            Button { Task { await group.addParticipant(consent: consent) } } label: {
+                Text("Add \(consent.participants.last?.label ?? "Dispatcher")").frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("voice-group-confirm")
+            .accessibilityHint("Connects them to this call.")
+            .padding(.horizontal, 20).padding(.vertical, 8)
+            .background(.bar)
+        }
+    }
+
+    private func failed(_ message: String) -> some View {
+        VStack(spacing: 16) {
+            Label(message, systemImage: "exclamationmark.triangle")
+                .font(.headline).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("voice-group-failed")
+            Button { group.cancelSheet() } label: { Text("Close").frame(maxWidth: .infinity, minHeight: 44) }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("voice-group-failed-close")
+        }
+        .padding(20)
+        .onAppear { AccessibilityNotification.Announcement(message).post() }
+    }
+}
+
+// MARK: Group call screen
+
+/// The call screen once the call is a group: per-participant chips, the one transcript, and the controls.
+struct CompanionVoiceGroupCallContent: View {
+    @Bindable var group: CompanionGroupCallController
+    @Bindable var voice: CompanionVoiceController
+    @Bindable var store: CompanionStore
+    var openChat: (CompanionTarget) -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var confirmingEnd: CompanionGroupParticipant?
+
+    private var landscape: Bool { verticalSizeClass == .compact }
+    private var compactControls: Bool { landscape || dynamicTypeSize.isAccessibilitySize }
+
+    var body: some View {
+        let layout = landscape ? AnyLayout(HStackLayout(alignment: .top, spacing: 12)) : AnyLayout(VStackLayout(spacing: 0))
+        layout {
+            ScrollView {
+                VStack(spacing: 10) {
+                    header
+                    ForEach(group.participants) { participant in
+                        CompanionVoiceGroupLegChip(group: group, participant: participant) { confirmingEnd = participant }
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+            }
+            .frame(maxWidth: landscape ? 360 : .infinity)
+            .frame(maxHeight: landscape ? .infinity : (dynamicTypeSize.isAccessibilitySize ? 320 : 280))
+            .scrollBounceBehavior(.basedOnSize)
+            VStack(spacing: 0) {
+                Divider()
+                CompanionVoiceGroupTranscript(group: group, voice: voice, store: store, openChat: openChat)
+                Divider()
+                controls.padding(.horizontal, 16).padding(.vertical, 12)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .confirmationDialog(endTitle, isPresented: Binding(get: { confirmingEnd != nil }, set: { if !$0 { confirmingEnd = nil } }),
+                            titleVisibility: .visible, presenting: confirmingEnd) { participant in
+            Button(group.endingEndsCall(participant.id) ? "End call" : "End \(participant.label)", role: .destructive) {
+                group.endLeg(participant.id)
+            }
+            .accessibilityIdentifier("voice-group-end-confirm")
+        }
+        .onChange(of: group.isDegraded) { _, degraded in
+            if degraded { AccessibilityNotification.Announcement("Reconnecting to the group call").post() }
+        }
+    }
+
+    private var endTitle: String {
+        guard let participant = confirmingEnd else { return "" }
+        return group.endingEndsCall(participant.id) ? "Ending \(participant.label) ends the whole call."
+            : "\(participant.label) leaves the call. The call continues."
+    }
+
+    private var header: some View {
+        VStack(spacing: 2) {
+            Text("Group call").font(.title2.weight(.semibold))
+            Text(status).font(.subheadline).foregroundStyle(.secondary)
+                .accessibilityIdentifier("voice-group-status")
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits([.isHeader, .updatesFrequently])
+    }
+
+    private var status: String {
+        if group.isDegraded { return "Reconnecting…" }
+        if voice.isOnHold { return "On hold" }
+        if voice.isMuted { return "You're muted" }
+        guard let remaining = group.snapshot?.remainingSeconds else { return "Connecting…" }
+        return "\(Int((Double(remaining) / 60).rounded(.up))) min left"
+    }
+
+    private var controls: some View {
+        let style = CompanionVoiceControlStyle.self
+        return HStack(alignment: .top, spacing: compactControls ? 12 : 20) {
+            if voice.isInterrupted {
+                CompanionVoiceRoundControl(title: "Resume", systemImage: style.resumeIcon, fill: style.neutralFill,
+                                           foreground: style.neutralForeground, id: "voice-resume", compact: compactControls) { voice.resumeAfterInterruption() }
+            } else {
+                CompanionVoiceRoundControl(title: voice.isMuted ? "Unmute" : "Mute",
+                                           systemImage: voice.isMuted ? style.mutedIcon : style.muteIcon,
+                                           fill: voice.isMuted ? style.activeFill : style.neutralFill,
+                                           foreground: voice.isMuted ? style.activeForeground : style.neutralForeground,
+                                           id: "voice-mute", compact: compactControls) { voice.toggleMute() }
+                    .accessibilityLabel("Mute")
+                    .accessibilityValue(voice.isMuted ? "Muted" : "Not muted")
+                    .accessibilityHint("Turns your microphone off or on for everyone. The call continues.")
+            }
+            CompanionVoiceAddControl(group: group, compact: compactControls)
+            CompanionVoiceRouteControl(route: voice.route, compact: compactControls) { voice.setSpeaker($0) }
+            CompanionVoiceRoundControl(title: "End all", systemImage: style.hangUpIcon, fill: style.hangUpFill,
+                                       foreground: style.hangUpForeground, id: "voice-end", compact: compactControls) { group.endAll() }
+                .accessibilityLabel("End call")
+                .accessibilityHint("Ends the call with every Dispatcher.")
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// One participant: name, service and voice, status, queue badge, and its Talk, Mute and End controls.
+struct CompanionVoiceGroupLegChip: View {
+    @Bindable var group: CompanionGroupCallController
+    let participant: CompanionGroupParticipant
+    let askEnd: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var isFloorHolder: Bool { group.snapshot?.audibleID == participant.id && participant.status == .speaking }
+    private var isAddressed: Bool { group.snapshot?.addressedID == participant.id }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            summary
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityText)
+                .accessibilityAddTraits(.updatesFrequently)
+                .accessibilityIdentifier("voice-group-leg-\(participant.id)")
+            if participant.status.isPresent {
+                let buttons = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                                                                  : AnyLayout(HStackLayout(spacing: 8))
+                buttons { actions }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(isFloorHolder ? 0.9 : 0.4), in: .rect(cornerRadius: 14))
+        .overlay {
+            // The floor-holder is outlined, so who is heard shows without colour alone (it also reads "Speaking").
+            RoundedRectangle(cornerRadius: 14).strokeBorder(.tint, lineWidth: isFloorHolder ? 3 : 0)
+        }
+    }
+
+    private var summary: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: icon).foregroundStyle(isFloorHolder ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(participant.label).font(.headline)
+                    if participant.isPrimary {
+                        Text("Host").font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.quaternary, in: .capsule)
+                    }
+                }
+                Text("\(participant.providerLabel) · \(participant.voiceLabel)").font(.footnote).foregroundStyle(.secondary)
+                Text(statusText).font(.subheadline)
+                if let problem = group.legProblems[participant.id] {
+                    Text(problem).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            if participant.queued > 0 {
+                Text("\(participant.queued)")
+                    .font(.footnote.weight(.bold)).monospacedDigit()
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(.tint, in: .capsule).foregroundStyle(.white)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if participant.status.isReachable, !isAddressed {
+            Button("Talk to \(participant.label)") { group.address(participant.id) }
+                .accessibilityIdentifier("voice-group-address-\(participant.id)")
+                .accessibilityHint("Marks \(participant.label) as the one you're talking to. Everyone in the call hears you.")
+        }
+        if participant.status == .muted {
+            Button("Unmute") { group.setMuted(participant.id, muted: false) }
+                .accessibilityLabel("Unmute \(participant.label)")
+                .accessibilityIdentifier("voice-group-mute-\(participant.id)")
+        } else if participant.status.isReachable {
+            Button("Mute") { group.setMuted(participant.id, muted: true) }
+                .accessibilityLabel("Mute \(participant.label)")
+                .accessibilityHint("\(participant.label) still hears you but isn't voiced.")
+                .accessibilityIdentifier("voice-group-mute-\(participant.id)")
+        }
+        Button("End", role: .destructive) { askEnd() }
+            .accessibilityLabel(group.endingEndsCall(participant.id) ? "End call" : "End \(participant.label)")
+            .accessibilityIdentifier("voice-group-end-\(participant.id)")
+    }
+
+    private var statusText: String {
+        switch participant.status {
+        case .listening: "Listening, you're talking to them"
+        case .speaking: "Speaking"
+        default: participant.status.label
+        }
+    }
+
+    private var icon: String {
+        switch participant.status {
+        case .speaking: "waveform"
+        case .listening: "mic.fill"
+        case .muted: "speaker.slash.fill"
+        case .paused: "wifi.exclamationmark"
+        case .connecting: "ellipsis"
+        case .left, .ended: "person.crop.circle.badge.xmark"
+        case .waiting: "hourglass"
+        }
+    }
+
+    private var accessibilityText: String {
+        var parts = [participant.label, participant.isPrimary ? "host" : nil, participant.providerLabel, "\(participant.voiceLabel) voice", statusText]
+        if participant.queued > 0 { parts.append(participant.queued == 1 ? "1 reply waiting" : "\(participant.queued) replies waiting") }
+        if let problem = group.legProblems[participant.id] { parts.append(problem) }
+        return parts.compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+/// The ONE transcript, with speaker labels and joined/left notices inline; approval cards stay on top.
+struct CompanionVoiceGroupTranscript: View {
+    @Bindable var group: CompanionGroupCallController
+    @Bindable var voice: CompanionVoiceController
+    @Bindable var store: CompanionStore
+    var openChat: (CompanionTarget) -> Void
+
+    var body: some View {
+        let rows = group.transcriptRows
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(voice.attention) { item in
+                    CompanionVoiceApprovalCard(voice: voice, store: store, item: item, openChat: openChat)
+                }
+                ForEach(rows) { row in
+                    switch row {
+                    case .entry(let entry):
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.speaker).font(.footnote.weight(.semibold))
+                                .foregroundStyle(entry.participantID == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                            Text(entry.text).fixedSize(horizontal: false, vertical: true)
+                                .opacity(entry.isFinal ? 1 : 0.75)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(entry.speaker): \(entry.text)")
+                        .accessibilityIdentifier("voice-group-line-\(entry.id)")
+                    case .notice(let notice):
+                        Text(notice.text)
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("voice-group-notice-\(notice.id)")
+                    }
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+        }
+        .defaultScrollAnchor(.bottom)
+        .accessibilityIdentifier("voice-group-transcript")
+    }
+}

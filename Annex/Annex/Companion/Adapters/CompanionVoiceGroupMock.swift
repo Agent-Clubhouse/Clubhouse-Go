@@ -32,6 +32,8 @@ import ClubhouseTransport
     var oneToOneTranscript: [(person: Bool, text: String)] = []
     /// The simulator flow: joins, speaks, frees the floor and sends keepalives by itself.
     var demo = false
+    /// The primary doesn't answer pulls (a stale or unreachable primary).
+    var holdPulls = false
 
     static let fixture = CompanionGroupCallHosts(
         eligible: [
@@ -154,6 +156,7 @@ import ClubhouseTransport
 
     func snapshot(primaryHostID: String, callID: String) async throws -> CompanionGroupCallSnapshot {
         pulls += 1
+        if holdPulls { throw CompanionGroupCallError.hostOffline }
         guard callID == self.callID else { throw CompanionGroupCallError.notActive }
         return current(delta: false)
     }
@@ -282,7 +285,8 @@ import ClubhouseTransport
         return .init(callID: callID ?? "", seq: seq, state: state, endReason: endReason,
                      participants: legs.map { .init(id: $0.id, hostID: $0.candidate.hostID, label: $0.candidate.label,
                                                     providerLabel: $0.candidate.providerLabel, voiceLabel: $0.candidate.voiceLabel,
-                                                    status: state == .ended ? .ended : status($0), queued: $0.queued, isPrimary: $0.primary) },
+                                                    status: state == .ended ? .ended : status($0), queued: $0.queued, isPrimary: $0.primary,
+                                                    hearsMic: state == .active && ($0.phase.isReachable)) },
                      addressedID: state == .active ? addressedID : nil, audibleID: state == .active ? audibleID : nil,
                      transcript: delta ? transcript.filter { ids.contains($0.id) } : transcript, transcriptDelta: delta,
                      notices: notices, remainingSeconds: state == .active ? CompanionGroupCall.defaultCapSeconds : 0)
@@ -333,6 +337,10 @@ import ClubhouseTransport
         transport.demo = true
         transport.oneToOneTranscript = [(true, "What is the build doing?"), (false, "The build agent is on step 3 of 5. Tests are next.")]
         return transport
+    }
+
+    static func makeController(voice: CompanionVoiceController, isEnabled: @escaping @MainActor () -> Bool) -> CompanionGroupCallController {
+        CompanionGroupCallController(voice: voice, transport: makeTransport(), makePeer: { CompanionMockVoicePeer() }, isEnabled: isEnabled)
     }
 }
 #endif

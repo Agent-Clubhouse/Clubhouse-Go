@@ -101,6 +101,8 @@ struct CompanionVoiceSettingsSection: View {
             Toggle("Voice (prototype)", isOn: $enabled)
                 .accessibilityIdentifier("settings-voice-prototype")
             // Only when the computer offers a voice catalog (DEBUG mock today); otherwise nothing more shows.
+            // Group calls (#5189): only while Voice is on.
+            if enabled { CompanionVoiceGroupSettingToggle() }
             if enabled, let voice, voice.settings.isAvailable {
                 CompanionVoiceChoices(settings: voice.settings, store: store, callInProgress: voice.phase.holdsMicrophone,
                                       hostID: voice.hostID ?? store.hosts.first?.id)
@@ -212,6 +214,7 @@ struct CompanionVoiceCallView: View {
     var enabled = true
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.companionGroupCall) private var group
     @State private var showsFullTranscript = false
 
     private var dispatcher: CompanionAgent? { target.flatMap { store.agent(for: $0) } }
@@ -225,7 +228,13 @@ struct CompanionVoiceCallView: View {
                 case .disclosure: disclosure
                 case .failed(let failure): finished(failure.message, failure: failure)
                 case .ended(let reason): finished(reason.message, failure: nil, canRetry: reason == .lostConnection)
-                default: call
+                default:
+                    // Group calls (#5189): the same call, upgraded in place, draws as a group.
+                    if let group, group.isGroup {
+                        CompanionVoiceGroupCallContent(group: group, voice: voice, store: store, openChat: openChat)
+                    } else {
+                        call
+                    }
                 }
             }
             // The live call shows the name in its own header, like a phone call; other phases keep the title.
@@ -241,6 +250,11 @@ struct CompanionVoiceCallView: View {
             }
         }
         .interactiveDismissDisabled()
+        .sheet(isPresented: Binding(get: { group?.sheet != nil }, set: { if !$0 { group?.cancelSheet() } })) {
+            if let group {
+                CompanionVoiceGroupAddSheet(group: group, currentName: name, currentComputer: computerName)
+            }
+        }
         .modifier(CompanionVoiceProbeModifier(availability: enabled ? availability : nil, hostID: voice.hostID,
                                               watched: [voice.phase.isFinished, store.hosts.first { $0.id == voice.hostID }?.connection == .connected]))
     }
@@ -362,6 +376,10 @@ struct CompanionVoiceCallView: View {
                         .accessibilityValue(voice.isMuted ? "Muted" : "Not muted")
                         .accessibilityAddTraits(voice.isMuted ? [.isToggle, .isSelected] : .isToggle)
                         .accessibilityHint("Turns your microphone off or on. The call continues.")
+                }
+                // Group calls (#5189): Add sits between Mute and Hang up; never shown with the setting off.
+                if let group, group.showsAdd {
+                    CompanionVoiceAddControl(group: group, compact: constrainedCallLayout)
                 }
                 CompanionVoiceRouteControl(route: voice.route, compact: constrainedCallLayout) { voice.setSpeaker($0) }
                 CompanionVoiceRoundControl(title: "End", systemImage: style.hangUpIcon, fill: style.hangUpFill,
@@ -1117,6 +1135,9 @@ struct CompanionVoiceHost: ViewModifier {
     var willStart: () -> Void = {}
     /// Runs once the call is connected (the live app asks for notification permission here, not before).
     var didGoLive: () -> Void = {}
+    /// Group calls (#5189). Nil leaves the call screen exactly as before.
+    var group: CompanionGroupCallController? = nil
+    @AppStorage(CompanionVoiceGroupSetting.key) private var groupEnabled = false
     @State private var coverShown = false
 
     private var name: String {
@@ -1139,11 +1160,13 @@ struct CompanionVoiceHost: ViewModifier {
                                        openChat: { chat in minimized = true; store.selection = chat },
                                        minimize: { minimized = true },
                                        availability: availability, enabled: enabled)
+                    .environment(\.companionGroupCall, group)
             }
             .environment(\.companionVoiceReturn, voice.phase.holdsMicrophone && minimized
                 ? CompanionVoiceReturnAffordance(voice: voice, name: name, show: { minimized = false }) : nil)
             .environment(\.companionVoiceController, voice)
-            .onChange(of: enabled) { _, on in if !on { voice.settingDisabled() } }
+            .onChange(of: enabled) { _, on in if !on { group?.settingDisabled(); voice.settingDisabled() } }
+            .onChange(of: groupEnabled) { _, on in if !on { group?.settingDisabled() } }
             .onChange(of: voice.phase) { _, phase in if phase == .live { didGoLive() } }
             .onChange(of: voice.phase.isFinished) { _, finished in
                 // Show how the call ended even if it was running behind the app.

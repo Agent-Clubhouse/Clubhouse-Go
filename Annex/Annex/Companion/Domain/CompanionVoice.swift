@@ -15,6 +15,8 @@ nonisolated enum CompanionVoiceEndReason: Equatable, Sendable {
     case lostConnection
     /// Turned off on this phone, the computer was unpaired, or the app left the foreground before the call was live.
     case stoppedOnPhone
+    /// Group calls (#5189): the primary's Dispatcher was stopped or turned off (`turned_off`).
+    case dispatcherStopped
     case other(String)
 
     var message: String {
@@ -26,6 +28,7 @@ nonisolated enum CompanionVoiceEndReason: Equatable, Sendable {
         case .replaced: "This call moved to a newer session."
         case .lostConnection: "Lost the connection to the voice service."
         case .stoppedOnPhone: "Call ended on this device."
+        case .dispatcherStopped: "The Dispatcher was stopped or turned off on your computer, so the call ended."
         case .other: "Call ended."
         }
     }
