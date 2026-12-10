@@ -333,7 +333,7 @@ import Testing
         h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
         await h.controller.reconnect()
         #expect(h.controller.phase == .reconnecting)
-        await h.clock.waitForSleepers()
+        await h.clock.waitForSleeper(due: CompanionVoiceController.connectTimeout)
         h.peers.connects = true
         h.clock.advance(by: .seconds(61))
         await settle()
@@ -534,7 +534,7 @@ import Testing
         h.peers.connects = false
         await h.start()
         #expect(h.controller.phase == .connecting)
-        await h.clock.waitForSleepers()
+        await h.clock.waitForSleeper(due: CompanionVoiceController.connectTimeout)
         h.peers.connects = true
         h.clock.advance(by: CompanionVoiceController.connectTimeout)
         await settle()
