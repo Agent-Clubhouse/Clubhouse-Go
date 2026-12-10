@@ -265,9 +265,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: CompilationCache
-          key: xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ github.sha }}
+          key: xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ steps.xcode.outputs.build }}-${{ github.sha }}
           restore-keys: |
-            xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-
+            xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ steps.xcode.outputs.build }}-
 
       # No simulator needed: build for the generic simulator, Apple-silicon only, like the runners.
       - name: Build for testing
@@ -290,7 +290,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: CompilationCache
-          key: xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ github.sha }}
+          key: xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ steps.xcode.outputs.build }}-${{ github.sha }}
 
       - name: Check reviewed deinit field-affinity policy
         run: |

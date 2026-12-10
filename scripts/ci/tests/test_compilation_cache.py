@@ -1,6 +1,9 @@
 """The Xcode compilation cache is published by main only, and every user of it names the same entry (#1096)."""
+import os
 import pathlib
 import re
+import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -25,9 +28,21 @@ class CompilationCacheTests(unittest.TestCase):
             self.assertEqual(key(restore), saved, workflow)
             self.assertIn(f"            {saved.removesuffix('${{ github.sha }}')}", restore)
             self.assertIn("          path: CompilationCache\n", restore)
+            self.assertIn("${{ steps.xcode.outputs.build }}-", saved)
             build = step(workflow, "Build for testing")
             self.assertIn("COMPILATION_CACHE_ENABLE_CACHING=YES", build)
             self.assertIn('COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/CompilationCache"', build)
+
+
+    def test_setup_xcode_publishes_the_build_number_the_key_names(self):
+        action = (ROOT / ".github/actions/setup-xcode/action.yml").read_text()
+        self.assertIn("    value: ${{ steps.select.outputs.build }}\n", action)
+        line = next(line.strip() for line in action.splitlines() if 'echo "build=' in line)
+        script = "xcodebuild() { printf 'Xcode 26.5\\nBuild version 17F42\\n'; }\n" + line
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "output"
+            subprocess.run(["bash", "-c", script], env=dict(os.environ, GITHUB_OUTPUT=str(output)), check=True)
+            self.assertEqual(output.read_text(), "build=17F42\n")
 
 
 if __name__ == "__main__":

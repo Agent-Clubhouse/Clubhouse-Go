@@ -213,9 +213,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: CompilationCache
-          key: xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ github.sha }}
+          key: xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ steps.xcode.outputs.build }}-${{ github.sha }}
           restore-keys: |
-            xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-
+            xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ steps.xcode.outputs.build }}-
 
       - name: Build for testing
         id: build

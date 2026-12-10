@@ -4,7 +4,7 @@
 | --- | --- | --- | --- |
 | Resolved Swift package clones (`.build/repositories`) | Swift packages, Rolling Swift packages | `Package.resolved` | the first run that misses |
 | Xcode package checkouts (`SourcePackages`) | Build for testing, Release build | both `Package.resolved` files | Build for testing |
-| Xcode compilation cache (`CompilationCache`) | Build for testing, Rolling build for testing | Xcode, then commit | Build for testing on `main` only |
+| Xcode compilation cache (`CompilationCache`) | Build for testing, Rolling build for testing | Xcode path and build number, then commit | Build for testing on `main` only |
 
 The compilation cache is content-addressed: a compile is replayed only when its command and every input match, so an
 old entry can cost a miss but can't give a stale result. `main` builds from nothing, so its entry holds one build
