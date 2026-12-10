@@ -24,11 +24,15 @@ import ClubhouseTransport
     private var eventGenerations: [String: UUID] = [:]
     private var refreshTasks: [String: Task<Void, Never>] = [:]
     private var refreshAgain: Set<String> = []
-    /// Status-only events refresh the catalog at most once per `statusRefreshInterval` per host: the first one at once,
-    /// the rest of a burst in one trailing pass. Working helpers send status continuously, and refreshing the whole
-    /// catalog for each one kept passes running back to back and overflowed the event queue.
-    var statusRefreshInterval: Duration = .seconds(3)
-    private var lastStatusRefresh: [String: ContinuousClock.Instant] = [:]
+    /// A status event the cached catalog row already shows (see `patchCatalogStatus`) needs no catalog read for the
+    /// status itself. Its other row fields (model, context, title) may still have moved, so patched status keeps a slow
+    /// safety refresh: a full pass at most once per `statusRefreshInterval` per host, counted from the last full pass
+    /// of any kind. Working helpers send status continuously; re-reading every project's agents every few seconds for
+    /// them cost one `projects/:id/agents` read per project per pass (#1094). Structural events, connects, resyncs,
+    /// overflow recovery and status the cache can't patch still refresh at once.
+    var statusRefreshInterval: Duration = .seconds(30)
+    /// When each host's last full catalog pass began.
+    private var lastCatalogPass: [String: ContinuousClock.Instant] = [:]
     private var trailingStatusRefresh: [String: Task<Void, Never>] = [:]
     /// The last catalog each host applied (projects, agents, quick agents, meta). A status event patches its row here
     /// and re-applies it, so the row comes from the same mapping as a catalog read.
@@ -1359,16 +1363,16 @@ import ClubhouseTransport
         refreshTasks.removeValue(forKey: hostID)?.cancel()
         refreshAgain.remove(hostID)
         trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
-        lastStatusRefresh.removeValue(forKey: hostID)
+        lastCatalogPass.removeValue(forKey: hostID)
     }
 
-    /// A status-only event's catalog refresh, throttled (see `statusRefreshInterval`). Structural events keep
-    /// `scheduleRefresh`.
+    /// The safety refresh after a patched status event (see `statusRefreshInterval`): due one interval after the
+    /// host's last full pass began, or at once when that was longer ago. Any full pass that begins first covers it.
+    /// Structural events keep `scheduleRefresh`.
     private func scheduleStatusRefresh(hostID: String) {
         guard trailingStatusRefresh[hostID] == nil else { return }
         let now = ContinuousClock.now
-        guard let last = lastStatusRefresh[hostID], now < last + statusRefreshInterval else {
-            lastStatusRefresh[hostID] = now
+        guard let last = lastCatalogPass[hostID], now < last + statusRefreshInterval else {
             scheduleRefresh(hostID: hostID)
             return
         }
@@ -1377,7 +1381,6 @@ import ClubhouseTransport
             try? await Task.sleep(until: due, clock: .continuous)
             guard !Task.isCancelled, let self else { return }
             self.trailingStatusRefresh.removeValue(forKey: hostID)
-            self.lastStatusRefresh[hostID] = .now
             self.scheduleRefresh(hostID: hostID)
         }
     }
@@ -1537,6 +1540,9 @@ import ClubhouseTransport
         refreshTasks[hostID] = Task { [weak self] in
             repeat {
                 self?.refreshAgain.remove(hostID)
+                // This pass reads every row after the patches applied so far, so it stands in for their safety refresh.
+                self?.lastCatalogPass[hostID] = .now
+                self?.trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
                 await self?.refresh(hostID: hostID)
                 guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
             } while self?.refreshAgain.contains(hostID) == true
@@ -1784,7 +1790,7 @@ import ClubhouseTransport
                         projections[target]?.status = status
                     }
                 }
-                // Show the new status now, from the cached catalog row; the throttled refresh fills in the rest. A
+                // Show the new status now, from the cached catalog row; the slow safety refresh fills in the rest. A
                 // completion can change more than the status (a quick agent's exit), and an agent with no cached row
                 // has nothing to patch: both refresh at once.
                 let patched = envelope.type == "agent:status" && patchCatalogStatus(payload, hostID: hostID)
