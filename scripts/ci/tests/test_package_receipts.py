@@ -89,12 +89,11 @@ class PackageReceiptTests(unittest.TestCase):
 
     def test_release_build_and_coverage_ratchet_stay_off_pull_requests_without_ci_full(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        gate = ("(github.event_name != 'pull_request' || "
-                "contains(github.event.pull_request.labels.*.name, 'ci:full'))")
+        gate = "github.event_name != 'pull_request' || needs.changes.outputs.full == 'true'"
         release = workflow.split("\n  release-build:\n", 1)[1].split("    runs-on:", 1)[0]
-        self.assertIn(gate, release)
+        self.assertIn(f"({gate})", release)
         packages = workflow.split("\n  swift-packages:\n", 1)[1].split("\n  build:\n", 1)[0]
-        self.assertIn("COVERAGE: ${{ " + gate[1:-1] + " }}", packages)
+        self.assertIn("COVERAGE: ${{ " + gate + " }}", packages)
         ratchet = packages.split("      - name: Check coverage ratchet\n", 1)[1].split("\n      #", 1)[0]
         self.assertIn("if: env.COVERAGE == 'true'", ratchet)
 

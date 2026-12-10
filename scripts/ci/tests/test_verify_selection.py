@@ -1,6 +1,8 @@
 """A planned UI selection must execute as planned, and the workflow must feed it immutable inputs."""
 import importlib.util
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import textwrap
 import unittest
@@ -141,6 +143,33 @@ class SelectionWorkflowTests(unittest.TestCase):
         self.assertNotIn("labeled", self.workflow.split("jobs:")[0])
         self.assertNotIn("actions: write", self.workflow)
         self.assertFalse((ROOT / ".github/workflows/ci-full-label.yml").exists())
+
+    def plan_outputs(self, event, labels=()):
+        """Run the plan step's own shell with a stubbed label lookup and an empty diff; its $GITHUB_OUTPUT lines."""
+        step = self.workflow.split("      - name: Choose lanes and UI shards\n", 1)[1].split("\n      # The selection", 1)[0]
+        script = "\n".join(line[10:] for line in step.split("        run: |\n", 1)[1].splitlines())
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "scripts").symlink_to(ROOT / "scripts")
+            for name, body in {"gh": "".join(f"echo '{label}'\n" for label in labels), "git": ""}.items():
+                (work / name).write_text("#!/bin/sh\n" + body)
+                (work / name).chmod(0o755)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], GITHUB_EVENT_NAME=event,
+                       GITHUB_OUTPUT=str(work / "output"), GITHUB_REPOSITORY="o/r", PR_NUMBER="1", PUSHED_COMMITS="[]")
+            result = subprocess.run(["bash", "-c", script], cwd=work, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return (work / "output").read_text().splitlines()
+
+    def test_the_live_ci_full_label_reaches_the_jobs_through_the_plan(self):
+        self.assertIn("full=true", self.plan_outputs("pull_request", ["bug", "ci:full"]))
+        self.assertNotIn("full=true", self.plan_outputs("pull_request", ["bug", "ci:full-ish"]))
+        self.assertIn("      full: ${{ steps.plan.outputs.full }}\n", self.workflow)
+        # A re-run repeats the event payload, so no job may decide from the payload's labels.
+        self.assertNotIn("github.event.pull_request.labels", self.workflow)
+        for job in ("release-build", "ui-tests", "hosted-tests", "ipad-tests"):
+            header = self.workflow.split(f"\n  {job}:\n", 1)[1].split("    runs-on:", 1)[0]
+            self.assertIn("(github.event_name != 'pull_request' || needs.changes.outputs.full == 'true')", header, job)
+            self.assertRegex(header, r"needs: (changes\n|\[changes, )", job)
 
     def test_the_schedule_has_its_own_concurrency_group_and_a_failed_label_lookup_fails(self):
         self.assertIn("github.event_name == 'schedule' && '-schedule'", self.workflow)
