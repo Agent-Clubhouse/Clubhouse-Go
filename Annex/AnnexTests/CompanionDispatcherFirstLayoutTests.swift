@@ -276,6 +276,7 @@ import ClubhouseTransport
         }
         defer {
             spinners.forEach { $0.cancel() }
+            control.cancel()
             recorder.didLayout = nil; window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible()
         }
         XCTAssertTrue(window.isKeyWindow, "Idle preparation requires a real key window")
@@ -289,7 +290,7 @@ import ClubhouseTransport
         mainBusy.stop()
         let elapsed = prepared.at.map { $0 - updated }
         print("DISPATCHER_WARMUP_BUSY_POOL spinners=\(spinners.count) preparedAfterMS=\(elapsed.map { String(Int($0 * 1_000)) } ?? "none") " +
-              "controlChainMS=\(control.finishedAt.map { String(Int(($0 - updated) * 1_000)) } ?? "none") mainBusy[\(mainBusy.summary)] \(pauses.rows.joined(separator: " "))")
+              "\(control.summary(since: updated)) mainBusy[\(mainBusy.summary)] \(pauses.rows.joined(separator: " "))")
         XCTAssertLessThan(try XCTUnwrap(elapsed, "Idle preparation did not complete under a busy cooperative pool"), assertionWindow)
         XCTAssertTrue(owner.hosting?.view.isHidden == true)
         await owner.stop().value
@@ -641,28 +642,31 @@ import ClubhouseTransport
 
 /// Main-thread busy time from main run-loop wake-ups: total awake time and the longest single awake stretch.
 @MainActor private final class MainThreadBusyMeter {
-    private var observer: CFRunLoopObserver?
+    private var observers: [CFRunLoopObserver] = []
     private var awakeSince: CFTimeInterval?
     private var totalMS = 0.0
     private var longestMS = 0.0
     var summary: String { "total=\(Int(totalMS))ms,longest=\(Int(longestMS))ms" }
 
+    /// Wake-up is observed first (order 0) and sleep last (CFIndex.max), so Core Animation's beforeWaiting
+    /// commit (order 2,000,000) and other late observers count as busy.
     func start() {
-        guard observer == nil else { return }
+        guard observers.isEmpty else { return }
         awakeSince = CACurrentMediaTime()
-        let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
-        let observer = CFRunLoopObserverCreateWithHandler(nil, activities, true, 0) { [weak self] _, activity in
-            MainActor.assumeIsolated { self?.note(activity) }
+        for (activity, order) in [(CFRunLoopActivity.afterWaiting, CFIndex(0)), (.beforeWaiting, CFIndex.max)] {
+            let observer = CFRunLoopObserverCreateWithHandler(nil, activity.rawValue, true, order) { [weak self] _, activity in
+                MainActor.assumeIsolated { self?.note(activity) }
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+            observers.append(observer!)
         }
-        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
-        self.observer = observer
     }
 
     func stop() {
-        guard let observer else { return }
+        guard !observers.isEmpty else { return }
         note(.beforeWaiting)
-        CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
-        self.observer = nil
+        for observer in observers { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        observers = []
     }
 
     private func note(_ activity: CFRunLoopActivity) {
@@ -677,18 +681,34 @@ import ClubhouseTransport
 /// Plain main-queue callbacks with no task suspension, as a control for the warm-up's pauses.
 @MainActor private final class MainQueueControlChain {
     private(set) var finishedAt: CFTimeInterval?
+    private(set) var completedSteps = 0
+    private(set) var lastStepAt: CFTimeInterval?
     private var remaining = 0
     private var milliseconds = 0
+    private var cancelled = false
 
     func start(steps: Int, milliseconds: Int) {
         remaining = steps; self.milliseconds = milliseconds; step()
     }
 
+    /// Stops the chain so a late step cannot fire into a later test.
+    func cancel() { cancelled = true }
+
+    func summary(since start: CFTimeInterval) -> String {
+        func ms(_ time: CFTimeInterval?) -> String { time.map { String(Int(($0 - start) * 1_000)) } ?? "none" }
+        return "controlChainMS=\(ms(finishedAt)) controlSteps=\(completedSteps) controlLastStepMS=\(ms(lastStepAt))"
+    }
+
     private func step() {
+        guard !cancelled else { return }
         guard remaining > 0 else { finishedAt = CACurrentMediaTime(); return }
         remaining -= 1
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(milliseconds)) {
-            MainActor.assumeIsolated { self.step() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(milliseconds)) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.cancelled else { return }
+                self.completedSteps += 1; self.lastStepAt = CACurrentMediaTime()
+                self.step()
+            }
         }
     }
 }
