@@ -148,9 +148,10 @@ nonisolated enum CompanionVoiceGroupWire {
 
     private static func participant(_ json: AnnexJSON) -> CompanionGroupParticipant? {
         guard let id = identifier(json["id"]), let host = identifier(json["hostId"]), let label = text(json["label"], 64) else { return nil }
-        // A missing or unknown status can't be read: the participant (and so the whole snapshot) is dropped, so no
-        // route is ever opened on a state this phone doesn't know. The last routes stay, then staleness closes them.
-        guard let status = json["status"]?.string.flatMap(CompanionGroupParticipantStatus.init(rawValue:)) else { return nil }
+        // A missing, null or non-string status is malformed: the participant (and so the snapshot) is dropped. A
+        // string this phone doesn't know is a present leg it can't reach: `.unknown`, mic and playback closed.
+        guard case .string(let raw)? = json["status"] else { return nil }
+        let status = CompanionGroupParticipantStatus(rawValue: raw).flatMap { $0 == .unknown ? nil : $0 } ?? .unknown
         let hearsMic: Bool? = if case .bool(let value)? = json["hearsMic"] { value } else { nil }
         return .init(id: id, hostID: host, label: label, providerLabel: text(json["providerLabel"], 64) ?? "",
                      voiceLabel: text(json["voiceLabel"], 64) ?? "", status: status, queued: Int(max(0, json["queued"]?.int ?? 0)),

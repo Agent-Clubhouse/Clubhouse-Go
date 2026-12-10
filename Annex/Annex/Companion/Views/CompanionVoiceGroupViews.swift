@@ -399,6 +399,7 @@ struct CompanionVoiceGroupLegChip: View {
         case .connecting: "ellipsis"
         case .left, .ended: "person.crop.circle.badge.xmark"
         case .waiting: "hourglass"
+        case .unknown: "questionmark.circle"
         }
     }
 

@@ -64,7 +64,7 @@ private func makeTransport(_ io: VoiceIO, token: Bool = true) async throws -> An
     _ = try await transport.voice(.catalogWithProviderReason, body: nil)
     _ = try await transport.voice(.catalog, body: nil)
     let requests = await io.all()
-    // Comma-separated, as the desktop's catalog route splits it (annex-voice-routes.ts:19/221 at 95c4b0a3d).
+    // Comma-separated, as the desktop's catalog route splits it (annex-voice-routes.ts:19/221 at 69536b986).
     #expect(requests[0].url?.query == "capabilities=provider_reason,group_call")
     #expect(requests[1].url?.query == nil)
     #expect(requests.allSatisfy { $0.httpMethod == "GET" && $0.url?.path == "/api/v1/mobile/voice/catalog" })
@@ -82,7 +82,7 @@ private actor CappedVoiceIO: AnnexIO {
     func all() -> [(URLRequest, Int)] { requests }
 }
 
-/// Group calls (#5189): the desktop's phone routes at Agent-Clubhouse/Clubhouse#5420 @ 95c4b0a3d
+/// Group calls (#5189): the desktop's phone routes at Agent-Clubhouse/Clubhouse#5420 @ 69536b986 (merged as d4db0e597)
 /// (src/main/services/annex-voice-routes.ts:23-27), on the same paired, authenticated path as the 1:1 call.
 @Test func groupRoutesMatchTheDesktopsRouteTable() async throws {
     let io = CappedVoiceIO()

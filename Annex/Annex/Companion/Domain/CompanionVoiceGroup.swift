@@ -36,6 +36,9 @@ nonisolated enum CompanionGroupParticipantStatus: String, Equatable, Sendable, C
     case left
     /// Ended by the person, the cap or the backend.
     case ended
+    /// A status this phone doesn't know (a newer host): still in the call, but it neither hears the mic nor is
+    /// played, whatever `hearsMic` or `audibleId` say, until a known status comes back. Never sent by a host.
+    case unknown = "__unknown__"
 
     /// Connected and addressable. Mic and playback come only from `hearsMic` and `audibleID`, never from status.
     var isReachable: Bool { self == .listening || self == .waiting || self == .speaking }
@@ -52,6 +55,7 @@ nonisolated enum CompanionGroupParticipantStatus: String, Equatable, Sendable, C
         case .paused: "Reconnecting"
         case .left: "Left"
         case .ended: "Ended"
+        case .unknown: "Unavailable"
         }
     }
 }
@@ -413,8 +417,10 @@ nonisolated struct CompanionGroupLegRoute: Equatable, Sendable {
         var routes: [String: CompanionGroupLegRoute] = [:]
         let active = snapshot.state == .active
         for participant in snapshot.participants {
-            routes[participant.id] = .init(sendMicrophone: active && participant.hearsMic == true && !personMuted,
-                                           play: active && snapshot.audibleID == participant.id)
+            // A status this phone doesn't know closes that leg both ways, the primary's included.
+            let known = participant.status != .unknown
+            routes[participant.id] = .init(sendMicrophone: active && known && participant.hearsMic == true && !personMuted,
+                                           play: active && known && snapshot.audibleID == participant.id)
         }
         return routes
     }

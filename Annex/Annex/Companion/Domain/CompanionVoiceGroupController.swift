@@ -498,12 +498,17 @@ import ClubhouseTransport
         // as audible goes silent on this same turn, before anything else (even if the push is placed later by a pull).
         if incoming.seq >= (snapshot?.seq ?? 0) { silenceAllBut(incoming.state == .active ? incoming.audibleID : nil) }
         guard let current = snapshot else {
+            // The call's end is final even with no base to place it on: its reason counts, nothing is pulled.
+            if incoming.state == .ended { endedByPrimary(incoming.endReason ?? .stopped); return }
             // No base to place a delta on: the full snapshot is authoritative.
             if incoming.transcriptDelta { bound(by: incoming); Task { await pull() } } else { apply(incoming) }
             return
         }
         if incoming.seq < current.seq { return }
         if incoming.seq > current.seq + 1 {
+            // The call's end is final across a gap too: its reason, one release, and no end_all from the phone (the
+            // primary already ended it). A resync could only find the call gone and lose why.
+            if incoming.state == .ended { endedByPrimary(incoming.endReason ?? .stopped); return }
             // Can't be placed: it still narrows the mic and playback now (and ends the added legs if it says ended).
             bound(by: incoming)
             Task { await pull() }

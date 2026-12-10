@@ -4,13 +4,15 @@ import Testing
 @testable import CompanionDomain
 
 // Group calls (Agent-Clubhouse/Clubhouse#5189): the live transport against the desktop's phone routes
-// (voice-group-v1 §6), desktop draft PR Agent-Clubhouse/Clubhouse#5420 at 95c4b0a3d08ccd17b13c617a8dd7a14caceae958.
+// (voice-group-v1 §6), desktop PR Agent-Clubhouse/Clubhouse#5420 at 69536b98600727e4afb91511ffcc75ace64fbc49, merged to
+// Clubhouse main as d4db0e597 at exactly that head (review fixes cd7018aeb). The fixtures below are unchanged from the
+// first pin, 95c4b0a3d.
 // Every JSON body below is copied from a desktop test or type at that SHA; each cites its file and line.
 // The HTTP boundary is the voice send closure (the same one the 1:1 call uses, over the paired mTLS client), so these
 // stub it rather than URLProtocol: the real client pins the host certificate and can't be pointed at a stub server.
 
 private enum Desktop {
-    static let sha = "95c4b0a3d08ccd17b13c617a8dd7a14caceae958"
+    static let sha = "69536b98600727e4afb91511ffcc75ace64fbc49"
 
     // src/main/services/annex-voice-broker.test.ts:2459 (CANDIDATE)
     static let candidate = """
@@ -31,7 +33,7 @@ private enum Desktop {
     static func participant(_ id: String, host: String, label: String, status: String, primary: Bool, hearsMic: Bool) -> String {
         #"{"id":"\#(id)","hostId":"\#(host)","label":"\#(label)","providerLabel":"P","voiceLabel":"V","status":"\#(status)","queued":0,"primary":\#(primary),"hearsMic":\#(hearsMic)}"#
     }
-    // annex-voice-broker.test.ts:2491 (the first snapshot), 2600/2611 (pushes carry transcriptDelta), 2465 (entry)
+    // annex-voice-broker.test.ts:2491 (the first snapshot), 2600/2611 (pushes carry transcriptDelta), 2464 (entry)
     static func snapshot(_ id: String, seq: Int, state: String = "active", participants: [String] = [], audible: String? = nil,
                          transcript: [(String, String)] = [], delta: Bool, endReason: String? = nil) -> String {
         let words = transcript.map { #"{"id":"\#($0.0)","participantId":null,"speaker":"Person","text":"\#($0.1)","final":true}"# }
@@ -39,7 +41,7 @@ private enum Desktop {
             #""audibleId":\#(audible.map { "\"\($0)\"" } ?? "null"),"transcript":[\#(words.joined(separator: ","))],"notices":[],"remainingS":1200"# +
             (delta ? #","transcriptDelta":true"# : "") + (endReason.map { #","endReason":"\#($0)""# } ?? "") + "}"
     }
-    // annex-voice-broker.ts:1299 / src/shared/voice-broker.ts:415 (the event: {type, sessionId, snapshot})
+    // annex-voice-broker.ts:1325 / src/shared/voice-broker.ts:415 (the event: {type, sessionId, snapshot})
     static func event(_ sessionID: String, _ snapshot: String) -> String {
         #"{"type":"voice.group.snapshot","sessionId":"\#(sessionID)","snapshot":\#(snapshot)}"#
     }
@@ -51,13 +53,15 @@ private enum Desktop {
     }
     // annex-voice-broker.test.ts:2633 (control's answer)
     static let controlAnswer = #"{"ok":true}"#
-    // src/shared/voice-group.ts GROUP_CALL_ERROR_CODES, and src/shared/voice-broker.ts:255 voiceBrokerGroupRefusalStatus
+    // src/shared/voice-group.ts:213 GROUP_CALL_ERROR_CODES, and src/shared/voice-broker.ts:255 voiceBrokerGroupRefusalStatus
     static let groupCodes = ["off", "busy", "too_many", "unknown_host", "no_consent", "consent_changed", "bad_media", "not_active",
                              "not_paused", "not_owner", "failed", "host_offline", "group_calls_off", "voice_calls_off",
                              "voice_not_configured", "provider_needs_data_channel", "host_outdated", "not_upgradable"]
     static func status(of code: String) -> Int {
         switch code { case "not_owner": 403; case "bad_media": 400; case "unknown_host": 404; case "not_active": 410; default: 409 }
     }
+    // src/shared/voice-broker.ts:166 VOICE_BROKER_REFUSAL_STATUS: the voice layer's refusals the group routes send first.
+    static let voiceRefusals: [(code: String, status: Int)] = [("not_paired", 401), ("session_gone", 410), ("bad_request", 400)]
     static func refusal(_ code: String, _ message: String = "Some host text.") -> String { #"{"code":"\#(code)","message":"\#(message)"}"# }
 }
 
@@ -632,19 +636,45 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
 
     // MARK: Unknown status
 
-    @Test func anUnknownOrMissingStatusNeverOpensAudio() throws {
-        for status in [#""not-a-status""#, "1", "null", nil] as [String?] {
-            var participant = Desktop.participant("a", host: "a", label: "a", status: "listening", primary: true, hearsMic: true)
-            participant = participant.replacingOccurrences(of: #""status":"listening","#, with: status.map { #""status":\#($0),"# } ?? "")
-            let raw = Desktop.snapshot("s_1", seq: 1, participants: [participant], audible: "a", delta: false)
-            if let snapshot = CompanionVoiceGroupWire.snapshot(json(raw)) {
-                Issue.record("status \(status ?? "missing") decoded")
-                #expect(CompanionGroupLegRoute.routes(snapshot, personMuted: false)["a"] == .closed)
-            }
-            // And as a push: dropped, never handed on.
+    @Test func anUnknownStatusIsAPresentClosedLegAndAMalformedOneIsRejected() throws {
+        func raw(_ status: String?) -> String {
+            let primary = Desktop.participant("a", host: "this-computer", label: "Navi", status: "listening", primary: true, hearsMic: true)
+                .replacingOccurrences(of: #""status":"listening","#, with: status.map { #""status":\#($0),"# } ?? "")
+            let added = Desktop.participant("b", host: "peer:laptop", label: "Nova", status: "listening", primary: false, hearsMic: true)
+            return Desktop.snapshot("s_1", seq: 1, participants: [primary, added], audible: "a", delta: false)
+        }
+        // An unknown string: kept, with its id, host and primary flag, as `.unknown`; closed whatever hearsMic or audibleId say.
+        for status in [#""not-a-status""#, #""__unknown__""#, #""""#] {
+            let snapshot = try #require(CompanionVoiceGroupWire.snapshot(json(raw(status))), "\(status)")
+            let leg = try #require(snapshot.participants.first)
+            #expect(leg.id == "a" && leg.hostID == "this-computer" && leg.isPrimary && leg.status == .unknown && leg.hearsMic == true)
+            #expect(leg.status.isPresent && !leg.status.isReachable)
+            #expect(CompanionGroupLegRoute.routes(snapshot, personMuted: false)["a"] == .closed)
+            #expect(CompanionGroupLegRoute.routes(snapshot, personMuted: false)["b"] == .init(sendMicrophone: true, play: false))
+        }
+        // Missing, null or not a string: malformed. The snapshot is rejected, and as a push never handed on.
+        for status in ["1", "null", "true", #"{"s":"listening"}"#, nil] as [String?] {
+            #expect(CompanionVoiceGroupWire.snapshot(json(raw(status))) == nil, "\(status ?? "missing")")
             let w = Wire()
-            w.transport.receive(hostID: "host-a", payload: json(Desktop.event("s_1", raw)))
+            w.transport.receive(hostID: "host-a", payload: json(Desktop.event("s_1", raw(status))))
             #expect(w.received.isEmpty)
+        }
+    }
+
+    // MARK: Desktop #5420 §6: the voice layer's refusals come first
+
+    @Test func theVoiceRefusalsTheGroupRoutesSendMapToFixedErrors() async throws {
+        // annex-voice-broker.test.ts:2537-2539 (hosts: another phone → session_gone, a re-paired phone → not_paired,
+        // an extra key → bad_request), 2731 (another phone's control → session_gone; not_owner is never sent).
+        let expected: [String: CompanionGroupCallError] = ["not_paired": .failed, "session_gone": .notActive, "bad_request": .failed]
+        for (code, status) in Desktop.voiceRefusals {
+            let response = reply(status, Desktop.refusal(code, "That voice session is no longer on."))
+            #expect(CompanionVoiceGroupWire.failure(from: response) == expected[code], "\(code) \(status)")
+            let w = Wire()
+            _ = try await w.addNova()
+            w.answer = { _, _ in response }
+            await #expect(throws: expected[code]!) { try await w.transport.control(primaryHostID: "host-a", callID: "s_1", .endAll) }
+            await #expect(throws: expected[code]!) { _ = try await w.transport.hosts(primaryHostID: "host-a", sessionID: "s_1") }
         }
     }
 
@@ -776,5 +806,189 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         g.push(Desktop.snapshot(g.session, seq: 2, participants: g.people, transcript: [("g1", "checking")], delta: true))
         await g.settle()
         #expect(g.voice.attention.count == 1 && g.group.snapshot?.seq == 2)
+    }
+}
+
+// MARK: Review round 2 (go-review-group-live on dc76edfca)
+
+/// The controller over the live transport, through LiveService's event routing (from the reviewer's flow probes).
+@MainActor private final class ReviewFlow {
+    let host = LiveServiceHarness.hostID
+    let clock = AnnexManualClock(origin: Date(timeIntervalSince1970: 1_800_000_000))
+    let voice: CompanionVoiceController
+    var group: CompanionGroupCallController!
+    var transport: CompanionLiveGroupCallTransport!
+    var session = ""
+    var peers: [CompanionMockVoicePeer] = []
+    var pullBody: String?
+    var pullFails = false
+    var pulls = 0
+    var controls = 0
+    var reviewedCap: Int?
+    let pairing = CompanionVoicePairingBinding(hostID: LiveServiceHarness.hostID, incarnation: UUID(), epoch: UUID())
+
+    init() {
+        voice = CompanionVoiceController(broker: CompanionMockVoiceBroker(), makePeer: { CompanionMockVoicePeer() },
+            audio: CompanionMockVoiceAudio(), pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion), clock: clock.clock)
+        transport = CompanionLiveGroupCallTransport(binding: { [weak self] host, session in
+            guard let self else { return nil }
+            return host == self.host && session == self.session ? pairing : nil
+        }, catalog: { _ in .init(version: 1, enabled: true) }, isEnabled: { true }) { [weak self] _, route, _ in
+            guard let self else { throw AnnexTransportError.disconnected }
+            switch route {
+            case .groupHosts: return reply(200, Desktop.hosts)
+            case .groupPrepareAdd:
+                // Desktop #5420 B3: an upgrade's cap is the call's time left.
+                return reply(200, Desktop.consent(upgradeOf: session).replacingOccurrences(of: #""capS":1200"#, with: #""capS":1387"#))
+            case .groupAdd: return reply(200, Desktop.started(session))
+            case .groupSnapshot:
+                pulls += 1
+                return pullFails ? reply(410, Desktop.refusal("not_active")) : reply(200, pullBody ?? snapshot(seq: 1))
+            case .groupControl: controls += 1; return reply(200, Desktop.controlAnswer)
+            default: return reply(500, "")
+            }
+        }
+        group = CompanionGroupCallController(voice: voice, transport: transport, makePeer: { [weak self] in
+            let peer = CompanionMockVoicePeer(); self?.peers.append(peer); return peer
+        }, clock: clock.clock, isEnabled: { true })
+    }
+
+    func snapshot(seq: Int, primaryStatus: String = "listening", addedStatus: String = "listening", hears: Bool = true,
+                  audible: String? = nil) -> String {
+        let people = [Desktop.participant("\(session)-1", host: "this-computer", label: "Navi", status: primaryStatus, primary: true, hearsMic: hears),
+                      Desktop.participant("\(session)-2", host: "peer:laptop", label: "Nova", status: addedStatus, primary: false, hearsMic: hears)]
+        return Desktop.snapshot(session, seq: seq, participants: people, audible: audible ?? "\(session)-2", delta: false)
+    }
+    func settle() async { for _ in 0..<100 { await Task.yield() } }
+    func push(_ snapshot: String) { transport.receive(hostID: host, payload: json(Desktop.event(session, snapshot))) }
+    var leg: CompanionMockVoicePeer? { peers.last }
+
+    /// Live, consent reviewed and confirmed; `pullFirst` false leaves the call with no base snapshot.
+    func added(pullFirst: Bool = true) async throws {
+        pullFails = !pullFirst
+        await voice.start(hostID: host, hostName: "Fixture", targetName: "Navi")
+        await settle()
+        session = try #require(voice.sessionID)
+        await group.beginAdd(); group.select("peer:laptop"); await group.review()
+        guard case .confirming(let consent) = group.sheet else { Issue.record("no consent"); return }
+        reviewedCap = consent.capSeconds
+        await group.addParticipant(consent: consent); await settle()
+        #expect(group.isGroup && voice.phase == .live)
+        if pullFirst { #expect(group.snapshot?.seq == 1 && voice.groupRoute?.sendMicrophone == true) } else { #expect(group.snapshot == nil) }
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) @MainActor struct CompanionVoiceGroupTerminalAndUnknownTests {
+    /// Desktop #5420: attention keeps flowing, and the final ended snapshot comes before voice.ended, raw through
+    /// LiveService. Seq 2 is the next push; seq 4 is across a gap: either way the call ends once with the snapshot's
+    /// reason, the added leg closes once, and the phone sends no end_all.
+    @Test(arguments: [2, 4]) func attentionAndTheFinalSnapshotThroughLiveService(_ finalSeq: Int) async throws {
+        let g = ReviewFlow()
+        try await g.added()
+        defer { g.group.shutdown(); g.voice.shutdown() }
+        #expect(g.reviewedCap == 1387 && CompanionGroupCall.capText(g.reviewedCap!) == "23 min 7 s")
+        var voiceEvents = 0
+        let h = try await LiveServiceHarness.start(prepare: { service in
+            service.onVoiceGroupSnapshot = { host, payload in g.transport.receive(hostID: host, payload: payload) }
+            service.onVoiceEvent = { host, event in voiceEvents += 1; g.voice.handle(event, hostID: host) }
+        })
+        defer { h.stop() }
+        // annex-voice-broker.test.ts:2685 (voice.attention during a group call).
+        let attention: AnnexJSON = .object(["type": .string("voice.attention"), "sessionId": .string(g.session), "kind": .string("approval"),
+                                            "agentId": .string("agent-7"), "requestId": .string("r1"), "cardKind": .string("grant")])
+        await h.transport.emit(.message(.init(type: "voice.attention", payload: attention, seq: 201)))
+        try await h.waitUntil { g.voice.attention.count == 1 }
+        #expect(g.group.isGroup && g.voice.phase == .live)
+        let pulls = g.pulls
+        let final = Desktop.snapshot(g.session, seq: finalSeq, state: "ended", delta: true, endReason: "idle")
+        await h.transport.emit(.message(.init(type: "voice.group.snapshot", payload: json(Desktop.event(g.session, final)), seq: 202)))
+        await h.transport.emit(.message(.init(type: "voice.ended", payload: .object(["type": .string("voice.ended"),
+            "sessionId": .string(g.session), "reason": .string("hangup")]), seq: 203)))
+        try await h.waitUntil { voiceEvents == 2 }
+        await g.settle()
+        #expect(g.voice.phase == .ended(.quietPeriod) && g.group.snapshot == nil && !g.group.isGroup)
+        #expect(g.leg?.closeCount == 1 && g.controls == 0 && g.pulls == pulls, "no end_all, no resync")
+    }
+
+    /// No base snapshot yet (the first pull failed): an ended push is still final, with its reason.
+    @Test(arguments: [("idle", CompanionVoiceEndReason.quietPeriod), ("cap", .lifetimeCap), ("stopped", .hangup)])
+    func anEndedPushWithNoBaseEndsTheCall(_ wire: String, _ reason: CompanionVoiceEndReason) async throws {
+        let g = ReviewFlow()
+        try await g.added(pullFirst: false)
+        defer { g.group.shutdown(); g.voice.shutdown() }
+        let pulls = g.pulls
+        g.push(Desktop.snapshot(g.session, seq: 3, state: "ended", delta: true, endReason: wire))
+        await g.settle()
+        #expect(g.voice.phase == .ended(reason) && !g.group.isGroup)
+        #expect(g.leg?.closeCount == 1 && g.controls == 0 && g.pulls == pulls)
+        // The 1:1 end that follows changes nothing.
+        g.voice.handle(.ended(.hangup, sessionID: g.session), hostID: g.host)
+        await g.settle()
+        #expect(g.voice.phase == .ended(reason) && g.leg?.closeCount == 1 && g.controls == 0)
+    }
+
+    /// An older ended push (behind the applied seq) is ignored; another call's is never terminal for this one.
+    @Test func onlyThisCallsCurrentEndIsTerminal() async throws {
+        let g = ReviewFlow()
+        try await g.added()
+        defer { g.group.shutdown(); g.voice.shutdown() }
+        g.pullBody = g.snapshot(seq: 5)
+        g.push(g.snapshot(seq: 5))
+        await g.settle()
+        #expect(g.group.snapshot?.seq == 5)
+        g.push(Desktop.snapshot(g.session, seq: 4, state: "ended", delta: true, endReason: "idle"))
+        g.transport.receive(hostID: g.host, payload: json(Desktop.event(g.session,
+            Desktop.snapshot("other_call", seq: 9, state: "ended", delta: true, endReason: "idle"))))
+        await g.settle()
+        #expect(g.group.isGroup && g.voice.phase == .live && g.group.snapshot?.seq == 5 && g.leg?.closeCount == 0)
+    }
+
+    /// An unknown status on the primary closes the primary's mic and playback at once (not after staleness).
+    @Test func anUnknownStatusOnThePrimaryClosesItAndAKnownOneReopensIt() async throws {
+        let g = ReviewFlow()
+        try await g.added()
+        defer { g.group.shutdown(); g.voice.shutdown() }
+        g.push(g.snapshot(seq: 2, primaryStatus: "future-paused-state", audible: "\(g.session)-1"))
+        await g.settle()
+        #expect(g.group.snapshot?.seq == 2, "the snapshot is kept, not dropped")
+        #expect(g.voice.groupRoute == .closed)
+        #expect(g.group.participants.first { $0.isPrimary }?.status == .unknown)
+        #expect(g.leg?.microphoneEnabled == true, "the added leg it doesn't name stays as routed")
+        g.push(g.snapshot(seq: 3, audible: "\(g.session)-1"))
+        await g.settle()
+        #expect(g.voice.groupRoute == .init(sendMicrophone: true, play: true))
+    }
+
+    /// An unknown status on an added leg closes that leg both ways, whatever hearsMic and audibleId say; it stays in
+    /// the call (its peer kept) and a known status reopens it.
+    @Test func anUnknownStatusOnAnAddedLegClosesItAndAKnownOneReopensIt() async throws {
+        let g = ReviewFlow()
+        try await g.added()
+        defer { g.group.shutdown(); g.voice.shutdown() }
+        let leg = try #require(g.leg)
+        #expect(leg.microphoneEnabled && leg.remoteAudioEnabled)
+        g.push(g.snapshot(seq: 2, addedStatus: "future-state"))
+        await g.settle()
+        #expect(!leg.microphoneEnabled && !leg.remoteAudioEnabled && leg.closeCount == 0)
+        #expect(g.group.participants.contains { $0.id == "\(g.session)-2" && $0.status == .unknown })
+        #expect(g.voice.groupRoute?.sendMicrophone == true, "the primary is unaffected")
+        g.push(g.snapshot(seq: 3))
+        await g.settle()
+        #expect(leg.microphoneEnabled && leg.remoteAudioEnabled && g.peers.count == 1)
+    }
+
+    /// Across a gap the unknown status still bounds the routes (pending bound) until the pull places it.
+    @Test func anUnknownStatusAcrossAGapClosesTheLegBeforeTheResync() async throws {
+        let g = ReviewFlow()
+        try await g.added()
+        defer { g.group.shutdown(); g.voice.shutdown() }
+        let leg = try #require(g.leg)
+        let unknown = g.snapshot(seq: 5, primaryStatus: "future-state", addedStatus: "future-state")
+        g.pullBody = unknown
+        g.push(unknown)
+        await g.settle()
+        #expect(g.voice.groupRoute == .closed && !leg.microphoneEnabled && !leg.remoteAudioEnabled)
+        #expect(g.group.snapshot?.seq == 5 && g.group.isGroup && g.voice.phase == .live)
     }
 }
