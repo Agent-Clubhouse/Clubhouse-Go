@@ -78,14 +78,18 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
 
     init() {
         transport = CompanionLiveGroupCallTransport(
-            binding: { [unowned self] host, session in host == pairing.hostID && sessions.contains(session) ? pairing : nil },
-            catalog: { [unowned self] host in host == pairing.hostID ? capability : nil },
-            isEnabled: { [unowned self] in enabled }) { [unowned self] binding, route, body in
+            binding: { [weak self] host, session in
+                guard let self else { return nil }
+                return host == pairing.hostID && sessions.contains(session) ? pairing : nil
+            },
+            catalog: { [weak self] host in host == self?.pairing.hostID ? self?.capability : nil },
+            isEnabled: { [weak self] in self?.enabled ?? false }) { [weak self] binding, route, body in
+            guard let self else { throw AnnexTransportError.disconnected }
             let decoded = try body.map { try JSONDecoder().decode(AnnexJSON.self, from: $0) }
             sent.append(.init(binding: binding, route: route, body: decoded))
             return try answer(route, decoded)
         }
-        transport.onSnapshot = { [unowned self] host, session, snapshot in received.append((host, session, snapshot)) }
+        transport.onSnapshot = { [weak self] host, session, snapshot in self?.received.append((host, session, snapshot)) }
     }
 
     /// prepare-add then add, as the desktop answers them: the group's call id is the 1:1 session's.
@@ -474,5 +478,303 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         await availability.refresh(hostID: "host-a", enabledLocally: true, force: true)?.value
         pairing = .init(hostID: "host-a", incarnation: UUID(), epoch: UUID())
         #expect(availability.groupCapability(hostID: "host-a") == nil)
+    }
+}
+
+// MARK: Review round 1 (go-review-group-live on 50f712c9a): ownership, disclosure, unknown status; desktop #5420 changes
+
+/// Two hosts on one transport, each with its own pairing; `sessions` says which sessions each host has.
+@MainActor private final class TwoHosts {
+    var pairings: [String: CompanionVoicePairingBinding] = [
+        "host-a": .init(hostID: "host-a", incarnation: UUID(), epoch: UUID()),
+        "host-b": .init(hostID: "host-b", incarnation: UUID(), epoch: UUID()),
+    ]
+    var sessions: [String: Set<String>] = ["host-a": ["s_1"], "host-b": ["s_1", "s_other"]]
+    var sent: [(host: String, route: AnnexVoiceRoute)] = []
+    var transport: CompanionLiveGroupCallTransport!
+
+    init() {
+        transport = CompanionLiveGroupCallTransport(
+            binding: { [weak self] host, session in self?.sessions[host]?.contains(session) == true ? self?.pairings[host] : nil },
+            catalog: { _ in .init(version: 1, enabled: true) }, isEnabled: { true }) { [weak self] binding, route, _ in
+            guard let self else { throw AnnexTransportError.disconnected }
+            sent.append((binding.hostID, route))
+            switch route {
+            case .groupPrepareAdd: return reply(200, Desktop.consent(upgradeOf: "s_1"))
+            case .groupAdd: return reply(200, Desktop.started("s_1"))
+            case .groupSnapshot: return reply(200, Desktop.snapshot("s_1", seq: 1, delta: false))
+            default: return reply(200, Desktop.controlAnswer)
+            }
+        }
+    }
+    func sent(to host: String, _ route: AnnexVoiceRoute) -> Bool { sent.contains { $0.host == host && $0.route == route } }
+}
+
+@Suite(.timeLimit(.minutes(1))) @MainActor struct CompanionVoiceGroupOwnershipTests {
+    @Test func aConsentIsUsedOnlyOnTheHostThatListedIt() async throws {
+        let h = TwoHosts()
+        let consent = try await h.transport.prepareAdd(primaryHostID: "host-a", sessionID: "s_1", hostID: "peer:laptop")
+        await #expect(throws: CompanionGroupCallError.noConsent) {
+            _ = try await h.transport.add(primaryHostID: "host-b", consentID: consent.id, offerSDP: "v=0 fixture")
+        }
+        #expect(!h.sent(to: "host-b", .groupAdd), "A's consent and offer never go to B")
+        // And it was used up: it can't then be used on A either.
+        await #expect(throws: CompanionGroupCallError.noConsent) {
+            _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture")
+        }
+        #expect(!h.sent(to: "host-a", .groupAdd))
+    }
+
+    @Test func aCallIsPulledAndControlledOnlyOnItsHost() async throws {
+        let h = TwoHosts()
+        let consent = try await h.transport.prepareAdd(primaryHostID: "host-a", sessionID: "s_1", hostID: "peer:laptop")
+        _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture")
+        await #expect(throws: CompanionGroupCallError.notActive) { try await h.transport.control(primaryHostID: "host-b", callID: "s_1", .endAll) }
+        await #expect(throws: CompanionGroupCallError.notActive) { _ = try await h.transport.snapshot(primaryHostID: "host-b", callID: "s_1") }
+        #expect(!h.sent(to: "host-b", .groupControl(callID: "s_1")) && !h.sent(to: "host-b", .groupSnapshot(callID: "s_1")))
+        try await h.transport.control(primaryHostID: "host-a", callID: "s_1", .endAll)
+        #expect(h.sent(to: "host-a", .groupControl(callID: "s_1")))
+    }
+
+    @Test func anotherHostsPushNeverReplacesACallsRecord() async throws {
+        let h = TwoHosts()
+        let consent = try await h.transport.prepareAdd(primaryHostID: "host-a", sessionID: "s_1", hostID: "peer:laptop")
+        _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture")
+        // B pushes a snapshot naming A's call id, for one of B's own sessions.
+        h.transport.receive(hostID: "host-b", payload: json(Desktop.event("s_other", Desktop.snapshot("s_1", seq: 999, delta: true))))
+        try await h.transport.control(primaryHostID: "host-a", callID: "s_1", .endAll)
+        #expect(h.sent.last?.host == "host-a" && h.sent.last?.route == .groupControl(callID: "s_1"))
+        // B's push recorded B's call under B only: it goes to B, never to A.
+        try await h.transport.control(primaryHostID: "host-b", callID: "s_1", .endAll)
+        #expect(h.sent.last?.host == "host-b")
+    }
+
+    @Test func anotherSessionsPushOnTheSameHostNeverReplacesACurrentCall() async throws {
+        let h = TwoHosts()
+        h.sessions["host-a"] = ["s_1", "s_2"]
+        let consent = try await h.transport.prepareAdd(primaryHostID: "host-a", sessionID: "s_1", hostID: "peer:laptop")
+        _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture")
+        h.transport.receive(hostID: "host-a", payload: json(Desktop.event("s_2", Desktop.snapshot("s_1", seq: 2, delta: true))))
+        // s_1's record stands: dropping s_1 (not s_2) makes the call unreachable.
+        h.sessions["host-a"] = ["s_2"]
+        await #expect(throws: CompanionGroupCallError.notActive) { try await h.transport.control(primaryHostID: "host-a", callID: "s_1", .endAll) }
+    }
+
+    /// The real broker: a re-pair, then a new session on the new pairing that reuses the session id.
+    @Test func aConsentFromBeforeARepairIsNeverSentOnTheNewPairing() async throws {
+        var current = CompanionVoicePairingBinding(hostID: "host-a", incarnation: UUID(), epoch: UUID())
+        let initial = current
+        let broker = CompanionLiveVoiceBroker(binding: { host in host == current.hostID ? current : nil }) { _, _, _ in
+            reply(200, #"{"sessionId":"s_1","answerSdp":"v=0 fixture"}"#)
+        }
+        _ = try await broker.start(hostID: initial.hostID, .init(offerSDP: "v=0 fixture", clientSessionID: "client-1", disclosureVersion: 2, resumeOf: nil))
+        var sent: [(CompanionVoicePairingBinding, AnnexVoiceRoute)] = []
+        let transport = CompanionLiveGroupCallTransport(binding: { host, session in broker.pairing(hostID: host, sessionID: session) },
+                                                        catalog: { _ in .init(version: 1, enabled: true) }, isEnabled: { true }) { binding, route, _ in
+            // LiveService refuses a pairing that is no longer current, too.
+            guard binding == current else { throw AnnexTransportError.credentialMissing }
+            sent.append((binding, route))
+            return route == .groupPrepareAdd ? reply(200, Desktop.consent(upgradeOf: "s_1")) : reply(200, Desktop.started("s_1"))
+        }
+        let consent = try await transport.prepareAdd(primaryHostID: initial.hostID, sessionID: "s_1", hostID: "peer:laptop")
+        current = .init(hostID: initial.hostID, incarnation: UUID(), epoch: UUID())
+        _ = try await broker.start(hostID: initial.hostID, .init(offerSDP: "v=0 fixture", clientSessionID: "client-2", disclosureVersion: 2, resumeOf: nil))
+        #expect(broker.pairing(hostID: "host-a", sessionID: "s_1") == current, "the id now names the new pairing's session")
+        await #expect(throws: CompanionGroupCallError.noConsent) {
+            _ = try await transport.add(primaryHostID: initial.hostID, consentID: consent.id, offerSDP: "v=0 fixture")
+        }
+        #expect(!sent.contains { $0.1 == .groupAdd }, "a pre-repair consent is never sent")
+    }
+
+    @Test func aCallFromBeforeARepairIsNeverControlledOnTheNewPairing() async throws {
+        let h = TwoHosts()
+        let consent = try await h.transport.prepareAdd(primaryHostID: "host-a", sessionID: "s_1", hostID: "peer:laptop")
+        _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture")
+        let before = h.sent.count
+        h.pairings["host-a"] = .init(hostID: "host-a", incarnation: UUID(), epoch: UUID())
+        await #expect(throws: CompanionGroupCallError.notActive) { try await h.transport.control(primaryHostID: "host-a", callID: "s_1", .endAll) }
+        await #expect(throws: CompanionGroupCallError.notActive) { _ = try await h.transport.snapshot(primaryHostID: "host-a", callID: "s_1") }
+        #expect(h.sent.count == before)
+        // A push for the same call on the new pairing's session names it afresh, on the new pairing.
+        h.transport.receive(hostID: "host-a", payload: json(Desktop.event("s_1", Desktop.snapshot("s_1", seq: 1, delta: true))))
+        try await h.transport.control(primaryHostID: "host-a", callID: "s_1", .endAll)
+        #expect(h.sent.count == before + 1)
+    }
+
+    // MARK: Disclosure
+
+    @Test func aConsentWithoutTheFullDisclosureFailsClosed() throws {
+        func consent(_ edit: (inout [String: AnnexJSON]) -> Void) -> AnnexHTTPResponse {
+            guard case .object(var candidate) = json(Desktop.candidate) else { fatalError() }
+            edit(&candidate)
+            let body: AnnexJSON = .object(["id": .string("consent-1"), "participants": .array([.object(candidate)]), "capS": .integer(1200)])
+            return .init(status: 200, data: try! JSONEncoder().encode(body))
+        }
+        _ = try CompanionVoiceGroupWire.consent(from: consent { _ in })
+        for field in ["providerId", "providerLabel", "audioRecipient", "voice", "voiceLabel"] {
+            for (label, value) in [("missing", nil), ("number", AnnexJSON.integer(1)), ("null", .null), ("empty", .string("")),
+                                   ("blank", .string("  \n\t ")), ("control-only", .string("\u{0007}\u{0001}"))] as [(String, AnnexJSON?)] {
+                #expect(throws: CompanionGroupCallError.failed, "\(field) \(label)") {
+                    try CompanionVoiceGroupWire.consent(from: consent { $0[field] = value })
+                }
+            }
+        }
+        // The reviewer's minimal consent: no provider or audio recipient at all.
+        let incomplete = #"{"id":"c","participants":[{"hostId":"peer:laptop","label":"Nova","phoneJoinable":true,"requiresDataChannel":false}],"capS":1200}"#
+        #expect(throws: CompanionGroupCallError.failed) { try CompanionVoiceGroupWire.consent(from: reply(200, incomplete)) }
+        // A hosts listing drops an undisclosed candidate rather than offering it.
+        guard case .object(var bare) = json(Desktop.candidate) else { return }
+        bare["audioRecipient"] = nil
+        let hosts = try CompanionVoiceGroupWire.hosts(from: .init(status: 200, data: try JSONEncoder().encode(
+            AnnexJSON.object(["eligible": .array([.object(bare), json(Desktop.candidate)]), "unavailable": .array([])]))))
+        #expect(hosts.eligible.map(\.hostID) == ["peer:laptop"] && hosts.eligible.count == 1)
+    }
+
+    // MARK: Unknown status
+
+    @Test func anUnknownOrMissingStatusNeverOpensAudio() throws {
+        for status in [#""not-a-status""#, "1", "null", nil] as [String?] {
+            var participant = Desktop.participant("a", host: "a", label: "a", status: "listening", primary: true, hearsMic: true)
+            participant = participant.replacingOccurrences(of: #""status":"listening","#, with: status.map { #""status":\#($0),"# } ?? "")
+            let raw = Desktop.snapshot("s_1", seq: 1, participants: [participant], audible: "a", delta: false)
+            if let snapshot = CompanionVoiceGroupWire.snapshot(json(raw)) {
+                Issue.record("status \(status ?? "missing") decoded")
+                #expect(CompanionGroupLegRoute.routes(snapshot, personMuted: false)["a"] == .closed)
+            }
+            // And as a push: dropped, never handed on.
+            let w = Wire()
+            w.transport.receive(hostID: "host-a", payload: json(Desktop.event("s_1", raw)))
+            #expect(w.received.isEmpty)
+        }
+    }
+
+    // MARK: Desktop #5420: an upgrade's cap is the call's time left
+
+    @Test func anUpgradesCapIsTheTimeLeftOnTheCall() throws {
+        let body = Desktop.consent(upgradeOf: "s_1").replacingOccurrences(of: #""capS":1200"#, with: #""capS":1387"#)
+        let consent = try CompanionVoiceGroupWire.consent(from: reply(200, body))
+        #expect(consent.capSeconds == 1387 && consent.upgradeOf == "s_1")
+        #expect(CompanionGroupCall.capText(consent.capSeconds) == "23 min 7 s")
+        #expect(CompanionGroupCall.capText(0) == "0 min" && CompanionGroupCall.capText(-5) == "0 min", "never a negative time")
+        let snapshot = try CompanionVoiceGroupWire.snapshot(from: reply(200, Desktop.snapshot("s_1", seq: 1, delta: false)
+            .replacingOccurrences(of: #""remainingS":1200"#, with: #""remainingS":1387"#)))
+        #expect(snapshot.remainingSeconds == 1387)
+    }
+}
+
+/// The controller over the live transport against a scripted desktop, added and live.
+@MainActor private final class LiveGroup {
+    let clock = AnnexManualClock(origin: Date(timeIntervalSince1970: 1_800_000_000))
+    let voice: CompanionVoiceController
+    var group: CompanionGroupCallController!
+    var transport: CompanionLiveGroupCallTransport!
+    let pairing = CompanionVoicePairingBinding(hostID: "host-a", incarnation: UUID(), epoch: UUID())
+    var sent: [(AnnexVoiceRoute, AnnexJSON?)] = []
+    var session = ""
+    var peers: [CompanionMockVoicePeer] = []
+
+    init() {
+        voice = CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(), makePeer: { CompanionMockVoicePeer() }, audio: CompanionMockVoiceAudio(),
+            pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion), clock: clock.clock)
+        transport = CompanionLiveGroupCallTransport(
+            binding: { [weak self] host, id in
+                guard let self else { return nil }
+                return host == "host-a" && id == session ? pairing : nil
+            },
+            catalog: { _ in .init(version: 1, enabled: true) }, isEnabled: { true }) { [weak self] _, route, body in
+            guard let self else { throw AnnexTransportError.disconnected }
+            sent.append((route, try body.map { try JSONDecoder().decode(AnnexJSON.self, from: $0) }))
+            switch route {
+            case .groupHosts: return reply(200, Desktop.hosts)
+            case .groupPrepareAdd: return reply(200, Desktop.consent(upgradeOf: session))
+            case .groupAdd: return reply(200, Desktop.started(session))
+            case .groupSnapshot: return reply(200, Desktop.snapshot(session, seq: 1, participants: people, delta: false))
+            default: return reply(200, Desktop.controlAnswer)
+            }
+        }
+        group = CompanionGroupCallController(voice: voice, transport: transport,
+                                             makePeer: { [weak self] in let p = CompanionMockVoicePeer(); self?.peers.append(p); return p },
+                                             clock: clock.clock, isEnabled: { true })
+    }
+
+    var people: [String] {
+        [Desktop.participant("\(session)-1", host: "this-computer", label: "Navi", status: "listening", primary: true, hearsMic: true),
+         Desktop.participant("\(session)-2", host: "peer:laptop", label: "Nova", status: "listening", primary: false, hearsMic: true)]
+    }
+    func settle() async { for _ in 0..<30 { await Task.yield() } }
+    func push(_ snapshot: String) { transport.receive(hostID: "host-a", payload: json(Desktop.event(session, snapshot))) }
+    var controls: [AnnexJSON?] { sent.filter { if case .groupControl = $0.0 { true } else { false } }.map(\.1) }
+
+    func added() async throws {
+        await voice.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
+        await settle()
+        session = try #require(voice.sessionID)
+        await group.beginAdd()
+        group.select("peer:laptop")
+        await group.review()
+        guard case .confirming(let consent) = group.sheet else { Issue.record("no consent sheet"); return }
+        await group.addParticipant(consent: consent)
+        await settle()
+        push(Desktop.snapshot(session, seq: 1, participants: people, audible: "\(session)-2", delta: true))
+        await settle()
+        #expect(group.snapshot?.seq == 1 && voice.phase == .live)
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) @MainActor struct CompanionVoiceGroupDesktopEndTests {
+    /// Desktop #5420: the broker ends the call first (hang-up, silence, cap, revoke): the last group snapshot says
+    /// ended, then voice.ended hangup. The call ends once, with the snapshot's reason, and the phone sends nothing.
+    @Test(arguments: [("idle", CompanionVoiceEndReason.quietPeriod), ("cap", .lifetimeCap), ("stopped", .hangup),
+                      ("turned_off", .dispatcherStopped), ("a_future_reason", .hangup)])
+    func theBrokersFinalEndedSnapshotEndsTheCallOnce(_ wire: String, _ reason: CompanionVoiceEndReason) async throws {
+        let g = LiveGroup()
+        defer { g.group.shutdown() }
+        try await g.added()
+        let leg = try #require(g.peers.last)
+        g.push(Desktop.snapshot(g.session, seq: 2, state: "ended", participants: g.people, delta: true, endReason: wire))
+        await g.settle()
+        #expect(g.voice.phase == .ended(reason))
+        #expect(leg.closeCount == 1)
+        #expect(g.group.snapshot == nil && g.voice.groupLines == nil)
+        // The 1:1 end that follows changes nothing.
+        g.voice.handle(.ended(.hangup, sessionID: g.session), hostID: "host-a")
+        g.push(Desktop.snapshot(g.session, seq: 2, state: "ended", participants: g.people, delta: true, endReason: wire))
+        await g.settle()
+        #expect(g.voice.phase == .ended(reason) && leg.closeCount == 1)
+        #expect(g.controls.isEmpty, "the broker ended it: no end_all from the phone")
+    }
+
+    /// Should the 1:1 end arrive first anyway, the call still ends once and a later ended snapshot is ignored.
+    @Test func aOneToOneEndBeforeTheFinalSnapshotStillEndsOnce() async throws {
+        let g = LiveGroup()
+        defer { g.group.shutdown() }
+        try await g.added()
+        let leg = try #require(g.peers.last)
+        g.voice.handle(.ended(.hangup, sessionID: g.session), hostID: "host-a")
+        await g.settle()
+        #expect(g.voice.phase == .ended(.hangup) && leg.closeCount == 1 && g.group.snapshot == nil)
+        g.push(Desktop.snapshot(g.session, seq: 2, state: "ended", participants: g.people, delta: true, endReason: "idle"))
+        await g.settle()
+        #expect(g.voice.phase == .ended(.hangup) && leg.closeCount == 1 && g.group.snapshot == nil)
+        #expect(g.controls.count <= 1)
+    }
+
+    /// Desktop #5420: voice.attention keeps flowing in a group call; the approval card shows and the group goes on.
+    @Test func approvalsStillArriveDuringAGroupCall() async throws {
+        let g = LiveGroup()
+        defer { g.group.shutdown() }
+        try await g.added()
+        var raised: [CompanionVoiceAttention] = []
+        g.voice.onAttention = { raised.append($0) }
+        g.voice.handle(.attention(agentID: "agent-7", sessionID: g.session), hostID: "host-a")
+        await g.settle()
+        #expect(g.voice.attention == [CompanionVoiceAttention(hostID: "host-a", agentID: "agent-7")] && raised.count == 1)
+        #expect(g.group.isGroup && g.voice.phase == .live && g.group.snapshot?.seq == 1)
+        // A later group push keeps the card (it is cleared only by answering it or by the call ending).
+        g.push(Desktop.snapshot(g.session, seq: 2, participants: g.people, transcript: [("g1", "checking")], delta: true))
+        await g.settle()
+        #expect(g.voice.attention.count == 1 && g.group.snapshot?.seq == 2)
     }
 }

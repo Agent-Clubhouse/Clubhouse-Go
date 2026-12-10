@@ -253,6 +253,10 @@ import ClubhouseTransport
             guard consent.participants.count <= CompanionGroupCall.maximumParticipants else {
                 sheet = .failed(CompanionGroupCallError.tooMany.message); return
             }
+            // Every destination's disclosure must be shown before anything can be confirmed.
+            guard consent.participants.allSatisfy(\.isDisclosed) else {
+                sheet = .failed(CompanionGroupCallError.failed.message); return
+            }
             guard consent.participants.contains(where: { $0.hostID == hostID }),
                   consent.participants.filter({ $0.hostID != host }).allSatisfy(\.phoneJoinable) else {
                 sheet = .failed(CompanionGroupCallError.providerNeedsDataChannel.message); return
@@ -268,7 +272,8 @@ import ClubhouseTransport
     /// The person confirmed exactly this consent: make the new leg's offer, and upgrade the call in place.
     func addParticipant(consent: CompanionGroupCallConsentRequest) async {
         // Consent first: only the exact listing the person saw, and only once.
-        guard case .confirming(let shown) = sheet, shown == consent, pendingConsent == consent else { return }
+        guard case .confirming(let shown) = sheet, shown == consent, pendingConsent == consent,
+              consent.participants.allSatisfy(\.isDisclosed) else { return }
         pendingConsent = nil
         guard isEnabled(), voice.phase == .live, let host = primaryHostID ?? voice.hostID, voice.sessionID != nil else {
             sheet = .failed(CompanionGroupCallError.notActive.message); return

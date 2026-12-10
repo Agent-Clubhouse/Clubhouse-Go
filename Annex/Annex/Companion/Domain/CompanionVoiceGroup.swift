@@ -192,8 +192,10 @@ nonisolated enum CompanionGroupCall {
     /// `GROUP_CALL_CATCH_UP_MAX_CHARS`. The primary writes the catch-up; the phone never sends one.
     static let catchUpMaximumCharacters = 2_000
 
+    /// The call's time bound. On an upgrade it is what is left of the 1:1 call's own bound, not a fresh cap.
     static func capText(_ seconds: Int) -> String {
-        seconds % 60 == 0 ? "\(seconds / 60) min" : "\(seconds / 60) min \(seconds % 60) s"
+        let seconds = max(0, seconds)
+        return seconds % 60 == 0 ? "\(seconds / 60) min" : "\(seconds / 60) min \(seconds % 60) s"
     }
 }
 
@@ -224,6 +226,12 @@ nonisolated struct CompanionGroupCallCandidate: Equatable, Sendable, Identifiabl
     let phoneJoinable: Bool
 
     static let cantJoinFromPhoneText = "Can't join from phone yet"
+
+    /// The privacy disclosure the consent sheet must show is all there: who runs the voice, who hears the audio, and
+    /// which voice. Without it the destination can't be confirmed.
+    var isDisclosed: Bool {
+        [providerID, providerLabel, audioRecipient, voice, voiceLabel].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
 
     var priceText: String {
         guard let activePerMinute else { return "Not priced" }

@@ -148,8 +148,9 @@ nonisolated enum CompanionVoiceGroupWire {
 
     private static func participant(_ json: AnnexJSON) -> CompanionGroupParticipant? {
         guard let id = identifier(json["id"]), let host = identifier(json["hostId"]), let label = text(json["label"], 64) else { return nil }
-        // An unknown status is present but never routed (mic and playback come only from hearsMic and audibleId).
-        let status = json["status"]?.string.flatMap(CompanionGroupParticipantStatus.init(rawValue:)) ?? .paused
+        // A missing or unknown status can't be read: the participant (and so the whole snapshot) is dropped, so no
+        // route is ever opened on a state this phone doesn't know. The last routes stay, then staleness closes them.
+        guard let status = json["status"]?.string.flatMap(CompanionGroupParticipantStatus.init(rawValue:)) else { return nil }
         let hearsMic: Bool? = if case .bool(let value)? = json["hearsMic"] { value } else { nil }
         return .init(id: id, hostID: host, label: label, providerLabel: text(json["providerLabel"], 64) ?? "",
                      voiceLabel: text(json["voiceLabel"], 64) ?? "", status: status, queued: Int(max(0, json["queued"]?.int ?? 0)),
@@ -174,14 +175,17 @@ nonisolated enum CompanionVoiceGroupWire {
         return .init(id: id, kind: kind, participantID: participant, label: label, at: at)
     }
 
+    /// A destination the person may send audio to. The privacy disclosure (who runs the voice, who hears the audio,
+    /// which voice) is required: a candidate missing any of it, as a non-blank string, can't be read and fails closed.
     private static func candidate(_ json: AnnexJSON) -> CompanionGroupCallCandidate? {
         guard let host = identifier(json["hostId"]), let label = text(json["label"], 64),
+              let providerID = text(json["providerId"], 64), let providerLabel = text(json["providerLabel"], 64),
+              let audioRecipient = text(json["audioRecipient"], 80), let voice = text(json["voice"], 64),
+              let voiceLabel = text(json["voiceLabel"], 64),
               case .bool(let dataChannel)? = json["requiresDataChannel"], case .bool(let joinable)? = json["phoneJoinable"] else { return nil }
         let price: Double? = switch json["activePerMin"] { case .number(let value)?: value; case .integer(let value)?: Double(value); default: nil }
-        return .init(hostID: host, label: label, providerID: text(json["providerId"], 64) ?? "",
-                     providerLabel: text(json["providerLabel"], 64) ?? "", audioRecipient: text(json["audioRecipient"], 80) ?? "",
-                     voice: text(json["voice"], 64) ?? "", voiceLabel: text(json["voiceLabel"], 64) ?? "",
-                     activePerMinute: price.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil },
+        return .init(hostID: host, label: label, providerID: providerID, providerLabel: providerLabel, audioRecipient: audioRecipient,
+                     voice: voice, voiceLabel: voiceLabel, activePerMinute: price.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil },
                      requiresDataChannel: dataChannel, phoneJoinable: joinable && !dataChannel)
     }
 
@@ -212,20 +216,32 @@ nonisolated enum CompanionVoiceGroupWire {
 /// authenticated voice request path. No new auth: every request goes over the pairing that session started on.
 /// Gated: it offers nothing (no capability, no request) unless group calls are on here and the host's catalog
 /// advertised `availability.group.version ≥ 1` and enabled.
+/// Every consent and call it knows is recorded with the host, session and pairing it came from (a witness), and is
+/// used only while that host's session is still on that exact pairing: never on another host, never after a re-pair.
 @MainActor final class CompanionLiveGroupCallTransport: CompanionGroupCallTransport {
     // ARC-only teardown: closures and value state only; see docs/isolated-deinit.md.
     nonisolated deinit {}
+
+    /// Where a consent or call came from: the host, the phone's 1:1 session on it, and that session's pairing.
+    private struct Witness: Equatable {
+        let hostID: String
+        let sessionID: String
+        let pairing: CompanionVoicePairingBinding
+    }
+    private struct CallKey: Hashable {
+        let hostID: String
+        let callID: String
+    }
 
     var onSnapshot: (@MainActor (String, String, CompanionGroupCallSnapshot) -> Void)?
     private let binding: @MainActor (_ hostID: String, _ sessionID: String) -> CompanionVoicePairingBinding?
     private let send: @MainActor (CompanionVoicePairingBinding, AnnexVoiceRoute, Data?) async throws -> AnnexHTTPResponse
     private let catalog: @MainActor (_ hostID: String) -> CompanionGroupCallCapability?
     private let isEnabled: @MainActor () -> Bool
-    /// The session each listed consent is for (its requests go over that session's pairing). At most one Add at a time.
-    private var consentSessions: [String: String] = [:]
-    /// The 1:1 session each group call upgraded (from its Add or its events): a call's pulls and controls go over
-    /// that session's pairing. The call id is never used as a session id.
-    private var callSessions: [String: String] = [:]
+    /// The listed consent (at most one: one Add at a time) and where it came from.
+    private var consent: (id: String, witness: Witness)?
+    /// Each group call this phone is in, per host: the session it upgraded and that session's pairing.
+    private var calls: [CallKey: Witness] = [:]
 
     /// `binding(hostID, sessionID)`: the pairing that 1:1 session started on (nil once replaced). `catalog(hostID)`:
     /// the host's last `availability.group`. `isEnabled()`: the experimental switch (and voice) on here.
@@ -243,26 +259,32 @@ nonisolated enum CompanionVoiceGroupWire {
 
     func hosts(primaryHostID: String, sessionID: String) async throws -> CompanionGroupCallHosts {
         try requireAdmitted(primaryHostID)
-        return try CompanionVoiceGroupWire.hosts(from: try await request(primaryHostID, sessionID, .groupHosts(sessionID: sessionID), nil))
+        let witness = try current(primaryHostID, sessionID)
+        return try CompanionVoiceGroupWire.hosts(from: try await request(witness, .groupHosts(sessionID: sessionID), nil))
     }
 
     func prepareAdd(primaryHostID: String, sessionID: String, hostID: String) async throws -> CompanionGroupCallConsentRequest {
         try requireAdmitted(primaryHostID)
-        let response = try await request(primaryHostID, sessionID, .groupPrepareAdd,
+        let witness = try current(primaryHostID, sessionID)
+        consent = nil
+        let response = try await request(witness, .groupPrepareAdd,
                                          CompanionVoiceGroupWire.prepareAddBody(sessionID: sessionID, hostID: hostID))
-        let consent = try CompanionVoiceGroupWire.consent(from: response)
-        consentSessions = [consent.id: sessionID]
-        return consent
+        let listed = try CompanionVoiceGroupWire.consent(from: response)
+        consent = (listed.id, witness)
+        return listed
     }
 
     func add(primaryHostID: String, consentID: String, offerSDP: String) async throws -> CompanionGroupCallStarted {
-        // Used once, whatever the outcome; only a consent this transport listed.
-        guard let sessionID = consentSessions.removeValue(forKey: consentID) else { throw CompanionGroupCallError.noConsent }
+        // Used once, whatever the outcome; only the consent this transport listed, on the host and pairing it came
+        // from. A consent from another host, or from before a re-pair, sends nothing.
+        guard let listed = consent, listed.id == consentID else { throw CompanionGroupCallError.noConsent }
+        consent = nil
+        let witness = listed.witness
+        guard witness.hostID == primaryHostID, isCurrent(witness) else { throw CompanionGroupCallError.noConsent }
         try requireAdmitted(primaryHostID)
-        let response = try await request(primaryHostID, sessionID, .groupAdd,
-                                         CompanionVoiceGroupWire.addBody(consentID: consentID, offerSDP: offerSDP))
+        let response = try await request(witness, .groupAdd, CompanionVoiceGroupWire.addBody(consentID: consentID, offerSDP: offerSDP))
         let started = try CompanionVoiceGroupWire.started(from: response)
-        callSessions[started.callID] = sessionID
+        calls[CallKey(hostID: primaryHostID, callID: started.callID)] = witness
         return started
     }
 
@@ -270,35 +292,52 @@ nonisolated enum CompanionVoiceGroupWire {
     // so the call can always be resynced and ended.
 
     func snapshot(primaryHostID: String, callID: String) async throws -> CompanionGroupCallSnapshot {
-        try CompanionVoiceGroupWire.snapshot(from: try await request(primaryHostID, try session(of: callID), .groupSnapshot(callID: callID), nil))
+        let witness = try call(primaryHostID, callID)
+        return try CompanionVoiceGroupWire.snapshot(from: try await request(witness, .groupSnapshot(callID: callID), nil))
     }
 
     func control(primaryHostID: String, callID: String, _ control: CompanionGroupCallControl) async throws {
-        let response = try await request(primaryHostID, try session(of: callID), .groupControl(callID: callID),
-                                         CompanionVoiceGroupWire.controlBody(control))
+        let witness = try call(primaryHostID, callID)
+        let response = try await request(witness, .groupControl(callID: callID), CompanionVoiceGroupWire.controlBody(control))
         try CompanionVoiceGroupWire.controlAccepted(from: response)
     }
 
     /// A `voice.group.snapshot` event from this host's event stream (already known not to be a replay).
     func receive(hostID: String, payload: AnnexJSON) {
         guard let event = CompanionVoiceGroupWire.snapshotEvent(payload: payload) else { return }
-        // Only a session this phone started (its pairing is known) can name the call's session.
-        if binding(hostID, event.sessionID) != nil { callSessions[event.snapshot.callID] = event.sessionID }
+        // Only a session this phone started on this host names the call's session, and only on this host. A call
+        // already recorded on a still-current pairing is never replaced by another session's event.
+        if let pairing = binding(hostID, event.sessionID) {
+            let key = CallKey(hostID: hostID, callID: event.snapshot.callID)
+            if calls[key].map(isCurrent) != true {
+                calls[key] = Witness(hostID: hostID, sessionID: event.sessionID, pairing: pairing)
+            }
+        }
         onSnapshot?(hostID, event.sessionID, event.snapshot)
-    }
-
-    private func session(of callID: String) throws -> String {
-        guard let sessionID = callSessions[callID] else { throw CompanionGroupCallError.notActive }
-        return sessionID
     }
 
     private func requireAdmitted(_ hostID: String) throws {
         guard capability(hostID: hostID) != nil else { throw CompanionGroupCallError.off }
     }
 
-    private func request(_ hostID: String, _ sessionID: String, _ route: AnnexVoiceRoute, _ body: Data?) async throws -> AnnexHTTPResponse {
+    /// The session's pairing now, as a witness: nil (not active) when this phone has no such session on that host.
+    private func current(_ hostID: String, _ sessionID: String) throws -> Witness {
         guard let pairing = binding(hostID, sessionID) else { throw CompanionGroupCallError.notActive }
-        do { return try await send(pairing, route, body) }
+        return Witness(hostID: hostID, sessionID: sessionID, pairing: pairing)
+    }
+
+    private func isCurrent(_ witness: Witness) -> Bool { binding(witness.hostID, witness.sessionID) == witness.pairing }
+
+    private func call(_ hostID: String, _ callID: String) throws -> Witness {
+        let key = CallKey(hostID: hostID, callID: callID)
+        guard let witness = calls[key] else { throw CompanionGroupCallError.notActive }
+        guard isCurrent(witness) else { calls[key] = nil; throw CompanionGroupCallError.notActive }
+        return witness
+    }
+
+    /// Sent only on the witnessed pairing (the send refuses it too once it is no longer current).
+    private func request(_ witness: Witness, _ route: AnnexVoiceRoute, _ body: Data?) async throws -> AnnexHTTPResponse {
+        do { return try await send(witness.pairing, route, body) }
         catch { throw CompanionVoiceGroupWire.failure(from: error) }
     }
 }

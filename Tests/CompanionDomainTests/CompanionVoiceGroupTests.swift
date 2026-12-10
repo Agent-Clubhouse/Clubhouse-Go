@@ -176,6 +176,24 @@ import Testing
         #expect(hosts.unavailable.first?.reason == .providerNeedsDataChannel)
     }
 
+    /// Review round 1: a destination without its full privacy disclosure can never be confirmed, whatever the transport.
+    @Test(arguments: ["providerID", "providerLabel", "audioRecipient", "voice", "voiceLabel"])
+    func aConsentMissingADisclosureFieldIsNeverConfirmable(_ field: String) async throws {
+        let h = GroupHarness()
+        func value(_ name: String, _ normal: String) -> String { name == field ? "  " : normal }
+        h.transport.hostsFixture = .init(eligible: [CompanionGroupCallCandidate(
+            hostID: "mock-host-b", label: "Atlas", providerID: value("providerID", "openai-realtime"),
+            providerLabel: value("providerLabel", "OpenAI"), audioRecipient: value("audioRecipient", "OpenAI"),
+            voice: value("voice", "cedar"), voiceLabel: value("voiceLabel", "Cedar"), activePerMinute: nil,
+            requiresDataChannel: false, phoneJoinable: true)], unavailable: [])
+        await h.live()
+        await h.group.beginAdd()
+        h.group.select("mock-host-b")
+        await h.group.review()
+        #expect(h.group.sheet == .failed(CompanionGroupCallError.failed.message))
+        #expect(h.transport.adds.isEmpty && h.box.groupPeers.isEmpty, "nothing connected")
+    }
+
     // MARK: Upgrade in place
 
     @Test func addUpgradesTheOneToOneCallInPlace() async throws {
