@@ -172,6 +172,91 @@ import ClubhouseTransport
         XCTAssertEqual(clock.sleeperCount, 0)
     }
 
+    // Live-clock versions of the abort and cancel paths: the shipping quiet checks run as main-queue timer
+    // callbacks, so these cover that code rather than the injected clock's suspending loop.
+
+    func testLiveVisibleDeceleratingScrollAbortsTheOneShotWarmup() async throws {
+        let stages = DispatcherStageLog()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, flags in
+            stages.stages.append(stage)
+            if stage == 9 { stages.abortFlags = flags }
+        }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
+        let owner = CompanionDispatcherPresentationOwner()
+        let root = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        let scrolling = DispatcherWarmupScrollView(frame: root.view.bounds)
+        root.view.addSubview(scrolling)
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+        let content = AnyView(Text("Cached"))
+        owner.update(content: content, presented: false, reduceMotion: false, warmupContent: content, warmupKey: "structure")
+        let task = try XCTUnwrap(owner.warmup)
+        await waitForCondition(timeout: 5, "live quiet check aborted") { stages.stages.contains(9) }
+        // The task ends only through the timer's cancel handler, so its completion proves the timer stopped.
+        await task.value
+        XCTAssertEqual(stages.abortFlags?["interacting"], true, "The abort must come from the visible scroll: \(stages.abortFlags ?? [:])")
+        XCTAssertFalse(stages.stages.contains(5), "An aborted attempt must not reach preparation")
+        XCTAssertNil(owner.hosting, "Idle work must yield to visible scrolling")
+        XCTAssertNil(owner.warmup)
+        scrolling.simulatingDeceleration = false
+        owner.update(content: content, presented: false, reduceMotion: false, warmupContent: content, warmupKey: "structure")
+        XCTAssertNil(owner.warmup, "Reports cannot repeatedly retry an aborted one-shot")
+        await owner.stop().value
+    }
+
+    func testLiveOpeningBeforeIdleWarmupCancelsItAndUsesTheLayoutFallback() async throws {
+        let stages = DispatcherStageLog()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, _ in stages.stages.append(stage) }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
+        let owner = CompanionDispatcherPresentationOwner()
+        let root = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible() }
+        let content = AnyView(Text("Cached conversation"))
+        owner.update(content: content, presented: false, reduceMotion: false,
+                     warmupContent: content, warmupKey: "cached-history")
+        let warming = try XCTUnwrap(owner.warmup)
+        owner.update(content: content, presented: true, reduceMotion: false)
+        owner.reconcile()
+        await warming.value
+        XCTAssertTrue(warming.isCancelled)
+        XCTAssertTrue(stages.stages.contains(6), "The live attempt must end through cancellation: \(stages.stages)")
+        XCTAssertFalse(stages.stages.contains(5), "A cancelled attempt must not reach preparation")
+        XCTAssertFalse(try XCTUnwrap(owner.hosting).view.isHidden)
+        await owner.stop().value
+    }
+
+    func testLiveRetirementCancelsIdleWarmupWithoutRetainingTheOwner() async throws {
+        let stages = DispatcherStageLog()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, _ in stages.stages.append(stage) }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
+        var owner: CompanionDispatcherPresentationOwner? = CompanionDispatcherPresentationOwner()
+        owner?.update(content: AnyView(Text("Hidden")), presented: false, reduceMotion: false,
+                      warmupContent: AnyView(Text("Cached")), warmupKey: "cached-history")
+        let warming = try XCTUnwrap(owner?.warmup)
+        weak var released = owner
+        await owner?.stop().value
+        owner = nil
+        await warming.value
+        XCTAssertNil(released, "The live timer callbacks must not retain the owner")
+        XCTAssertTrue(warming.isCancelled)
+        XCTAssertTrue(stages.stages.contains(6), "The live attempt must end through cancellation: \(stages.stages)")
+        XCTAssertFalse(stages.stages.contains(5), "A retired attempt must not reach preparation")
+    }
+
     func testRenderOnlyWarmupKeepsTheDraftAndSavedReadingPositionAndDoesNotReadHistory() async throws {
         let service = DispatcherWarmupService()
         let store = CompanionStore(service: service)
@@ -709,4 +794,10 @@ import ClubhouseTransport
 /// Diagnostic rows recorded during one test.
 @MainActor private final class DispatcherPauseRows {
     var rows: [String] = []
+}
+
+/// Warm-up diagnostic stages recorded during one test.
+@MainActor private final class DispatcherStageLog {
+    var stages: [Int] = []
+    var abortFlags: [String: Bool]?
 }
