@@ -56,10 +56,25 @@ nonisolated enum CompanionGroupParticipantStatus: String, Equatable, Sendable, C
 }
 
 /// Why a group call, or one of its legs, ended. Mirrors `GroupCallEndReason`.
-nonisolated enum CompanionGroupCallEndReason: String, Equatable, Sendable {
-    case stopped, cap, backend
-    case turnedOff = "turned_off"
-    case failed
+/// Unknown reasons decode to `unknown` and end with the generic "Call ended." text.
+nonisolated enum CompanionGroupCallEndReason: Equatable, Sendable {
+    case stopped, cap, backend, turnedOff, failed
+    /// Delta 3: 5 minutes with no speech from anyone, the same as a 1:1 call.
+    case idle
+    /// A reason this app doesn't know. Its text is never shown.
+    case unknown
+
+    init(wire: String) {
+        self = switch wire {
+        case "stopped": .stopped
+        case "cap": .cap
+        case "backend": .backend
+        case "turned_off": .turnedOff
+        case "failed": .failed
+        case "idle": .idle
+        default: .unknown
+        }
+    }
 }
 
 /// Why a host can't be added now. Mirrors `GroupCallUnavailableReason`; the text is fixed and local.

@@ -431,7 +431,8 @@ import ClubhouseTransport
         case .cap: .lifetimeCap
         case .turnedOff: .dispatcherStopped
         case .backend, .failed: .providerError
-        case .stopped: .hangup
+        case .idle: .quietPeriod
+        case .stopped, .unknown: .hangup
         }
         if voice.phase.holdsMicrophone, let host = primaryHostID {
             voice.handle(.ended(voiceReason, sessionID: voice.sessionID), hostID: host)

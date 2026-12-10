@@ -686,6 +686,34 @@ import Testing
         #expect(h.legPeer.closeCount == 1)
     }
 
+    @Test func aQuietGroupCallEndsWithFixedText() async throws {
+        let h = GroupHarness()
+        await h.added()
+        h.transport.endCall(.idle)
+        await h.settle()
+        #expect(h.voice.phase == .ended(.quietPeriod))
+        #expect(CompanionVoiceEndReason.quietPeriod.message == "The call ended after a quiet period.")
+        #expect(h.legPeer.closeCount == 1)
+    }
+
+    @Test func anUnknownEndReasonEndsWithGenericText() async throws {
+        let h = GroupHarness()
+        await h.added()
+        h.transport.endCall(CompanionGroupCallEndReason(wire: "something_new"))
+        await h.settle()
+        #expect(h.voice.phase == .ended(.hangup))
+        #expect(CompanionVoiceEndReason.hangup.message == "Call ended.", "unknown reasons show the generic text")
+        #expect(h.legPeer.closeCount == 1)
+    }
+
+    @Test func endReasonsDecodeFromTheWire() {
+        let known: [String: CompanionGroupCallEndReason] = ["stopped": .stopped, "cap": .cap, "backend": .backend,
+                                                            "turned_off": .turnedOff, "failed": .failed, "idle": .idle]
+        for (wire, reason) in known { #expect(CompanionGroupCallEndReason(wire: wire) == reason, "\(wire)") }
+        #expect(CompanionGroupCallEndReason(wire: "something_new") == .unknown)
+        #expect(CompanionGroupCallEndReason(wire: "") == .unknown)
+    }
+
     @Test func refusalCodesMapToFixedText() {
         for code in ["too_many", "consent_changed", "host_offline", "group_calls_off", "voice_calls_off", "voice_not_configured",
                      "provider_needs_data_channel", "host_outdated", "not_upgradable"] {
