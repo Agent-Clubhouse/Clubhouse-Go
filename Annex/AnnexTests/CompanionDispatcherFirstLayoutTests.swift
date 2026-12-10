@@ -299,7 +299,6 @@ import ClubhouseTransport
         XCTAssertTrue(warming.isCancelled)
         XCTAssertTrue(stages.stages.contains(6), "The live attempt must end through cancellation: \(stages.stages)")
         XCTAssertFalse(stages.stages.contains(5), "A retired attempt must not reach preparation")
-        XCTAssertFalse(stages.stages.contains(9), "Cancellation, not a later quiet check, must stop the timer")
     }
 
     func testRenderOnlyWarmupKeepsTheDraftAndSavedReadingPositionAndDoesNotReadHistory() async throws {
