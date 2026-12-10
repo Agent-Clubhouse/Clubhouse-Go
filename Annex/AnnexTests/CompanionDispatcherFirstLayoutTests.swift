@@ -257,6 +257,14 @@ import ClubhouseTransport
             prepared.at = CACurrentMediaTime()
         }
         let content = AnyView(DispatcherInitialLayoutMarker(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea())
+        // Diagnostics: each pause's timer and resume times, main-thread busy time, and a control chain of plain
+        // main-queue callbacks (no task suspension) covering the same 18 x 100 ms.
+        let pauses = DispatcherPauseRows()
+        let previousPauseObserver = CompanionMainQueuePause.observe
+        CompanionMainQueuePause.observe = { requested, fired, resumed in pauses.rows.append("p\(requested)[fired+\(Int(fired)),resumed+\(Int(resumed))]") }
+        defer { CompanionMainQueuePause.observe = previousPauseObserver }
+        let mainBusy = MainThreadBusyMeter()
+        let control = MainQueueControlChain()
         let assertionWindow = 3.5
         // One non-yielding spinner per core occupies every cooperative thread for at most the assertion window.
         // Nothing after this point throws, so the spinners are always joined below; the defer also cancels them.
@@ -272,13 +280,16 @@ import ClubhouseTransport
         }
         XCTAssertTrue(window.isKeyWindow, "Idle preparation requires a real key window")
         let updated = CACurrentMediaTime()
+        mainBusy.start(); control.start(steps: 18, milliseconds: 100)
         owner.update(content: AnyView(Color.clear), presented: false, reduceMotion: false,
                      warmupContent: content, warmupKey: "cached-busy-pool")
         // Any wait here would resume through the same saturated pool, so join the spinners at the window's end; the
         // preparation timestamp is taken on the main thread as it happens.
         for spinner in spinners { await spinner.value }
+        mainBusy.stop()
         let elapsed = prepared.at.map { $0 - updated }
-        print("DISPATCHER_WARMUP_BUSY_POOL spinners=\(spinners.count) preparedAfterMS=\(elapsed.map { String(Int($0 * 1_000)) } ?? "none")")
+        print("DISPATCHER_WARMUP_BUSY_POOL spinners=\(spinners.count) preparedAfterMS=\(elapsed.map { String(Int($0 * 1_000)) } ?? "none") " +
+              "controlChainMS=\(control.finishedAt.map { String(Int(($0 - updated) * 1_000)) } ?? "none") mainBusy[\(mainBusy.summary)] \(pauses.rows.joined(separator: " "))")
         XCTAssertLessThan(try XCTUnwrap(elapsed, "Idle preparation did not complete under a busy cooperative pool"), assertionWindow)
         XCTAssertTrue(owner.hosting?.view.isHidden == true)
         await owner.stop().value
@@ -330,7 +341,13 @@ import ClubhouseTransport
         let timeline = DispatcherWarmupTimeline()
         let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
         CompanionDispatcherWarmupDiagnostics.observe = { stage, flags in timeline.record(stage, flags) }
-        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
+        let previousPauseObserver = CompanionMainQueuePause.observe
+        CompanionMainQueuePause.observe = { requested, fired, resumed in timeline.pause(requested, fired: fired, resumed: resumed) }
+        defer {
+            CompanionDispatcherWarmupDiagnostics.observe = previousObserver
+            CompanionMainQueuePause.observe = previousPauseObserver
+            timeline.stopMetering()
+        }
         let service = DispatcherWarmupService()
         let store = CompanionStore(service: service)
         let hosts = CompanionPreviewService.hosts(now: Date(), dispatcher: true)
@@ -588,13 +605,24 @@ import ClubhouseTransport
     private(set) var prepared = false
     private(set) var aborted = false
     var finished: Bool { prepared || aborted }
-    var summary: String { rows.joined(separator: " ") }
 
-    /// Marks a point in the timeline and restarts the outcome latches, so only stages after it can end a wait.
+    private let mainBusy = MainThreadBusyMeter()
+    var summary: String { (rows + ["mainBusy[\(mainBusy.summary)]"]).joined(separator: " ") }
+
+    /// Marks a point in the timeline, restarts the outcome latches so only stages after it can end a wait, and
+    /// starts metering main-thread busy time.
     func mark(_ label: String) {
         prepared = false; aborted = false
         rows.append("\(label)@\(elapsedMS)")
+        mainBusy.start()
     }
+
+    /// One main-queue pause: requested, timer fired and caller resumed, in ms after the request.
+    func pause(_ requested: Int, fired: Double, resumed: Double) {
+        rows.append("p\(requested)[fired+\(Int(fired)),resumed+\(Int(resumed))]@\(elapsedMS)")
+    }
+
+    func stopMetering() { mainBusy.stop() }
 
     func record(_ stage: Int, _ flags: [String: Bool]) {
         if stage == 3 { prepared = true }
@@ -609,4 +637,63 @@ import ClubhouseTransport
 /// When the idle warm-up first laid out its hidden content.
 @MainActor private final class DispatcherPreparedInstant {
     var at: CFTimeInterval?
+}
+
+/// Main-thread busy time from main run-loop wake-ups: total awake time and the longest single awake stretch.
+@MainActor private final class MainThreadBusyMeter {
+    private var observer: CFRunLoopObserver?
+    private var awakeSince: CFTimeInterval?
+    private var totalMS = 0.0
+    private var longestMS = 0.0
+    var summary: String { "total=\(Int(totalMS))ms,longest=\(Int(longestMS))ms" }
+
+    func start() {
+        guard observer == nil else { return }
+        awakeSince = CACurrentMediaTime()
+        let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
+        let observer = CFRunLoopObserverCreateWithHandler(nil, activities, true, 0) { [weak self] _, activity in
+            MainActor.assumeIsolated { self?.note(activity) }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        self.observer = observer
+    }
+
+    func stop() {
+        guard let observer else { return }
+        note(.beforeWaiting)
+        CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
+        self.observer = nil
+    }
+
+    private func note(_ activity: CFRunLoopActivity) {
+        let now = CACurrentMediaTime()
+        if activity == .afterWaiting { awakeSince = now; return }
+        guard let since = awakeSince else { return }
+        let stretch = (now - since) * 1_000
+        totalMS += stretch; longestMS = max(longestMS, stretch); awakeSince = nil
+    }
+}
+
+/// Plain main-queue callbacks with no task suspension, as a control for the warm-up's pauses.
+@MainActor private final class MainQueueControlChain {
+    private(set) var finishedAt: CFTimeInterval?
+    private var remaining = 0
+    private var milliseconds = 0
+
+    func start(steps: Int, milliseconds: Int) {
+        remaining = steps; self.milliseconds = milliseconds; step()
+    }
+
+    private func step() {
+        guard remaining > 0 else { finishedAt = CACurrentMediaTime(); return }
+        remaining -= 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(milliseconds)) {
+            MainActor.assumeIsolated { self.step() }
+        }
+    }
+}
+
+/// Main-queue pause rows recorded during one test.
+@MainActor private final class DispatcherPauseRows {
+    var rows: [String] = []
 }

@@ -713,7 +713,21 @@ private nonisolated final class CompanionDispatcherPanTarget: NSObject, UIGestur
 nonisolated enum CompanionMainQueuePause {
     private nonisolated enum State: Sendable { case pending, waiting(CheckedContinuation<Void, Error>), cancelled, finished }
 
+    #if DEBUG
+    /// Test observation: requested ms, then when the main-queue timer fired and when the caller resumed after it,
+    /// both in ms after the request.
+    @MainActor static var observe: ((Int, Double, Double) -> Void)?
+    #endif
+
     @MainActor static func sleep(milliseconds: Int) async throws {
+        #if DEBUG
+        let requested = CACurrentMediaTime()
+        let fired = OSAllocatedUnfairLock<Double?>(initialState: nil)
+        defer {
+            let resumed = (CACurrentMediaTime() - requested) * 1_000
+            observe?(milliseconds, fired.withLock { $0 } ?? -1, resumed)
+        }
+        #endif
         let state = OSAllocatedUnfairLock<State>(initialState: .pending)
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -723,6 +737,10 @@ nonisolated enum CompanionMainQueuePause {
                 }
                 if cancelled { continuation.resume(throwing: CancellationError()); return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(milliseconds)) {
+                    #if DEBUG
+                    let at = (CACurrentMediaTime() - requested) * 1_000
+                    fired.withLock { $0 = at }
+                    #endif
                     let waiting = state.withLock { current -> CheckedContinuation<Void, Error>? in
                         guard case .waiting(let continuation) = current else { return nil }
                         current = .finished; return continuation
