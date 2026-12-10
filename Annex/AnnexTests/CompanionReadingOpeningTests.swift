@@ -84,9 +84,10 @@ import UIKit
                 return false
             }, "No streaming row may publish a deferred render receipt during the measured opening")
         }
-        /// Checks from main-queue callbacks (shared with the XCTest condition waits, #975) rather than 20 ms
-        /// `Task.sleep` resumes, which can land late on a loaded hosted runner. Prints when the wait ended, how many
-        /// checks ran and the longest gap between them, so a hosted failure shows scheduling versus product state.
+        /// Checks from main-queue callbacks (shared with the XCTest condition waits, #975) instead of 20 ms
+        /// `Task.sleep` resumes. The 5 s hosted miss on run 48508309764 has no known cause yet (the old loop also
+        /// checked after its last sleep), so each wait prints when it ended, how many checks ran and the longest gap
+        /// between them, to separate check pacing from product state on the next hosted failure.
         func wait(line: Int = #line, detail: () -> String = { "" }, _ condition: () -> Bool) async throws {
             let started = ContinuousClock.now
             let pace = ReadingWaitPace(started)
