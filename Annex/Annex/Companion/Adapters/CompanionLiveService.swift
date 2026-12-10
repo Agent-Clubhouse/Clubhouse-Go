@@ -1540,6 +1540,7 @@ import ClubhouseTransport
         refreshTasks[hostID] = Task { [weak self] in
             repeat {
                 self?.refreshAgain.remove(hostID)
+                guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
                 // This pass reads every row after the patches applied so far, so it stands in for their safety refresh.
                 self?.lastCatalogPass[hostID] = .now
                 self?.trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
@@ -1770,6 +1771,8 @@ import ClubhouseTransport
                 rememberQuick(payload, hostID: hostID)
                 scheduleRefresh(hostID: hostID)
             case "agent:status", "agent:completed":
+                // Read before anything below patches it: the status the row showed until this event.
+                let previousStatus = Self.statusAgentID(payload).flatMap { cachedStatus(agentID: $0, hostID: hostID) }
                 if envelope.type == "agent:completed" { rememberExit(payload, hostID: hostID) }
                 rememberDispatcherStatus(payload, hostID: hostID)
                 if let agentID = Self.statusAgentID(payload), let target = target(agentID: agentID, hostID: hostID) {
@@ -1792,9 +1795,11 @@ import ClubhouseTransport
                 }
                 // Show the new status now, from the cached catalog row; the slow safety refresh fills in the rest. A
                 // completion can change more than the status (a quick agent's exit), and an agent with no cached row
-                // has nothing to patch: both refresh at once.
+                // has nothing to patch: both refresh at once. So does a lifecycle change (waking, sleeping, failing,
+                // starting), which moves row fields a status patch can't fill: execution mode, session.
                 let patched = envelope.type == "agent:status" && patchCatalogStatus(payload, hostID: hostID)
-                if patched { scheduleStatusRefresh(hostID: hostID) } else { scheduleRefresh(hostID: hostID) }
+                let lifecycle = Self.crossesLifecycle(from: previousStatus, to: payload["status"]?.string)
+                if patched && !lifecycle { scheduleStatusRefresh(hostID: hostID) } else { scheduleRefresh(hostID: hostID) }
             case "agent:deleted": scheduleRefresh(hostID: hostID)
             case "dispatcher:changed":
                 applyDispatcherChange(enabled: payload["enabled"].boolValue == true,
@@ -2401,6 +2406,28 @@ import ClubhouseTransport
     nonisolated static func statusAgentID(_ payload: AnnexJSON) -> String? { payload["id"]?.string ?? payload["agentId"]?.string }
     /// The lifecycle fields a status event carries, as a catalog row names them.
     nonisolated static let statusFields = ["status", "detailedStatus", "lastActivityAt"]
+
+    /// Whether a status change moves the agent across a lifecycle boundary: into or out of sleep, into an error, or
+    /// starting. Those change row fields only a catalog read carries (`executionMode` while running, `hasSession`),
+    /// so they refresh at once; running and idle and their details keep the safety cadence.
+    nonisolated static func crossesLifecycle(from previous: String?, to next: String?) -> Bool {
+        guard let next else { return false }
+        if next == "error" || next == "creating" { return true }
+        return (previous == "sleeping") != (next == "sleeping")
+    }
+    /// The raw status the cached catalog row (or the Dispatcher's record) holds for an agent.
+    private func cachedStatus(agentID: String, hostID: String) -> String? {
+        if case .object(let dispatcher)? = dispatcherCatalog[hostID], dispatcher["agent"]?["id"]?.string == agentID {
+            return dispatcher["agent"]?["status"]?.string
+        }
+        let lists = [lastCatalog[hostID]?["agents"], lastCatalog[hostID]?["quickAgents"], quickCatalog[hostID]]
+        for case .object(let projects)? in lists {
+            for case .array(let rows) in projects.values {
+                if let row = rows.first(where: { $0["id"]?.string == agentID }) { return row["status"]?.string }
+            }
+        }
+        return nil
+    }
 
     /// Patches a status event's fields onto the agent's cached catalog row (or the Dispatcher's record) and re-applies
     /// the cached catalog. False when there is no cached row to patch; the caller refreshes instead.
