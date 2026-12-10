@@ -116,6 +116,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('--selection="$SELECTION"', self.workflow)
         self.assertNotIn('--selection "$SELECTION"', self.workflow)
 
+    def test_the_simulator_boots_after_the_build(self):
+        build = self.workflow.index("      - name: Build for testing\n")
+        self.assertGreater(self.workflow.index("boot-simulator:"), build)
+        self.assertGreater(self.workflow.index("xcrun simctl boot "), build)
+
     def test_one_macos_job_without_retries(self):
         self.assertEqual(self.workflow.count("runs-on: macos-26"), 1)
         self.assertNotIn("matrix:", self.workflow)
