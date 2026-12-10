@@ -199,7 +199,9 @@ import ClubhouseTransport
         let task = try XCTUnwrap(owner.warmup)
         await waitForCondition(timeout: 5, "live quiet check aborted") { stages.stages.contains(9) }
         // The task ends only through the timer's cancel handler, so its completion proves the timer stopped.
-        await task.value
+        let ended = DispatcherStageLog()
+        Task { @MainActor in await task.value; ended.finished = true }
+        await waitForCondition(timeout: 5, "aborted warm-up task ended") { ended.finished }
         XCTAssertEqual(stages.abortFlags?["interacting"], true, "The abort must come from the visible scroll: \(stages.abortFlags ?? [:])")
         XCTAssertFalse(stages.stages.contains(5), "An aborted attempt must not reach preparation")
         XCTAssertNil(owner.hosting, "Idle work must yield to visible scrolling")
@@ -234,27 +236,70 @@ import ClubhouseTransport
         XCTAssertTrue(warming.isCancelled)
         XCTAssertTrue(stages.stages.contains(6), "The live attempt must end through cancellation: \(stages.stages)")
         XCTAssertFalse(stages.stages.contains(5), "A cancelled attempt must not reach preparation")
+        XCTAssertFalse(stages.stages.contains(8), "Cancelled before it started, the timer must never check")
         XCTAssertFalse(try XCTUnwrap(owner.hosting).view.isHidden)
         await owner.stop().value
     }
 
-    func testLiveRetirementCancelsIdleWarmupWithoutRetainingTheOwner() async throws {
+    func testLiveOpeningDuringRunningQuietChecksCancelsTheirTimer() async throws {
         let stages = DispatcherStageLog()
         let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
         CompanionDispatcherWarmupDiagnostics.observe = { stage, _ in stages.stages.append(stage) }
         defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
+        let owner = CompanionDispatcherPresentationOwner()
+        let root = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        owner.anchor.frame = root.view.bounds; root.view.addSubview(owner.anchor)
+        defer { window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible() }
+        let content = AnyView(Text("Cached conversation"))
+        owner.update(content: content, presented: false, reduceMotion: false,
+                     warmupContent: content, warmupKey: "cached-history")
+        let warming = try XCTUnwrap(owner.warmup)
+        await waitForCondition(timeout: 5, "live quiet check running") { stages.stages.contains(8) }
+        owner.update(content: content, presented: true, reduceMotion: false)
+        owner.reconcile()
+        await warming.value
+        XCTAssertTrue(warming.isCancelled)
+        XCTAssertTrue(stages.stages.contains(6), "The live attempt must end through cancellation: \(stages.stages)")
+        XCTAssertFalse(stages.stages.contains(5), "A cancelled attempt must not reach preparation")
+        XCTAssertFalse(stages.stages.contains(9), "Cancellation, not a later quiet check, must stop the timer")
+        XCTAssertFalse(try XCTUnwrap(owner.hosting).view.isHidden)
+        await owner.stop().value
+    }
+
+    func testLiveRetirementCancelsRunningQuietChecksWithoutRetainingTheOwner() async throws {
+        let stages = DispatcherStageLog()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, _ in stages.stages.append(stage) }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
+        let root = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = root; window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previousKeyWindow?.makeKeyAndVisible() }
         var owner: CompanionDispatcherPresentationOwner? = CompanionDispatcherPresentationOwner()
+        let anchor = try XCTUnwrap(owner?.anchor)
+        anchor.frame = root.view.bounds; root.view.addSubview(anchor)
         owner?.update(content: AnyView(Text("Hidden")), presented: false, reduceMotion: false,
                       warmupContent: AnyView(Text("Cached")), warmupKey: "cached-history")
         let warming = try XCTUnwrap(owner?.warmup)
+        await waitForCondition(timeout: 5, "live quiet check running") { stages.stages.contains(8) }
         weak var released = owner
         await owner?.stop().value
+        anchor.removeFromSuperview()
         owner = nil
+        XCTAssertNil(released, "The running timer's callbacks must not retain the owner")
         await warming.value
-        XCTAssertNil(released, "The live timer callbacks must not retain the owner")
         XCTAssertTrue(warming.isCancelled)
         XCTAssertTrue(stages.stages.contains(6), "The live attempt must end through cancellation: \(stages.stages)")
         XCTAssertFalse(stages.stages.contains(5), "A retired attempt must not reach preparation")
+        XCTAssertFalse(stages.stages.contains(9), "Cancellation, not a later quiet check, must stop the timer")
     }
 
     func testRenderOnlyWarmupKeepsTheDraftAndSavedReadingPositionAndDoesNotReadHistory() async throws {
@@ -800,4 +845,5 @@ import ClubhouseTransport
 @MainActor private final class DispatcherStageLog {
     var stages: [Int] = []
     var abortFlags: [String: Bool]?
+    var finished = false
 }
