@@ -98,9 +98,15 @@ struct CompanionProjectPage: View {
         let tree = CompanionAgentTree.build(agents, sort: preferences.projectSort, held: hold, lastActivity: store.lastActivity(of:))
         let sections = CompanionProjectAgentSections(tree: tree)
         let parentLines = CompanionAgentTree.parentLines(hosts: store.hosts)
-        let runs = members.flatMap { store.finished(in: $0.id) }.enumerated().sorted {
-            $0.element.completedAt == $1.element.completedAt ? $0.offset < $1.offset : $0.element.completedAt > $1.element.completedAt
-        }.map(\.element)
+        // Newest first, ties in member order. Typed steps: as one chain this took over a second to type-check.
+        typealias Numbered = (offset: Int, element: CompanionFinishedRun)
+        let finished: [CompanionFinishedRun] = members.flatMap { member -> [CompanionFinishedRun] in store.finished(in: member.id) }
+        let numbered: [Numbered] = Array(finished.enumerated())
+        let ordered: [Numbered] = numbered.sorted { (first: Numbered, second: Numbered) -> Bool in
+            if first.element.completedAt == second.element.completedAt { return first.offset < second.offset }
+            return first.element.completedAt > second.element.completedAt
+        }
+        let runs: [CompanionFinishedRun] = ordered.map { (run: Numbered) -> CompanionFinishedRun in run.element }
         return List {
             Section {
                 actionRow(entry)
