@@ -56,13 +56,13 @@ import ClubhouseTransport
     private(set) var sheet: Sheet?
     private(set) var selectedHostID: String?
     /// The primary's latest snapshot (transcript merged). Nil while the call is still 1:1.
-    private(set) var snapshot: CompanionGroupCallSnapshot?
+    private(set) var snapshot: CompanionGroupCallSnapshot? { didSet { syncCallerNames() } }
     private(set) var callID: String?
     private(set) var primaryHostID: String?
     /// No snapshot or keepalive from the primary within `CompanionGroupCall.snapshotStale`.
     private(set) var isDegraded = false
     /// The added leg this phone could not carry, by leg id, with fixed local text.
-    private(set) var legProblems: [String: String] = [:]
+    private(set) var legProblems: [String: String] = [:] { didSet { syncCallerNames() } }
 
     let voice: CompanionVoiceController
     private let transport: any CompanionGroupCallTransport
@@ -112,7 +112,7 @@ import ClubhouseTransport
     /// sent for it. New words from that leg start a new turn even if the floor was never seen free in between.
     @ObservationIgnored private var interruptedTurn: (key: String, entryIDs: Set<String>)?
     /// New legs of an abandoned add: drawn ended (no problem text) until a snapshot no longer has them present.
-    @ObservationIgnored private var abandonedLegIDs: Set<String> = []
+    @ObservationIgnored private var abandonedLegIDs: Set<String> = [] { didSet { syncCallerNames() } }
     /// A stable line number per transcript entry id, for the 1:1 layout's lines.
     @ObservationIgnored private var lineNumbers: [String: Int] = [:]
     /// The floor turn drained was already sent for.
@@ -162,6 +162,14 @@ import ClubhouseTransport
             return participant
         }
     }
+
+    /// The others the system call UI names with the primary: the added participants the layout draws as present.
+    var presentOtherNames: [String] {
+        isGroup ? participants.filter { !$0.isPrimary && $0.status.isPresent }.map(\.label) : []
+    }
+
+    /// The system call UI (lock screen, Dynamic Island) names whoever the layout shows present.
+    private func syncCallerNames() { voice.setGroupOtherNames(presentOtherNames) }
 
     var primaryLegID: String? { snapshot?.participants.first(where: \.isPrimary)?.id }
 

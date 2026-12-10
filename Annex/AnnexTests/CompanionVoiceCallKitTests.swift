@@ -1,6 +1,7 @@
 import AVFoundation
 import CallKit
 import WebRTC
+import UIKit
 import XCTest
 @testable import ClubhouseGo
 
@@ -168,7 +169,7 @@ import XCTest
 
     // MARK: Configuration and privacy
 
-    func testConfigurationKeepsCallsOutOfRecentsAndShowsOnlyAGenericName() async {
+    func testConfigurationKeepsCallsOutOfRecentsAndNamesOnlyTheAgent() async {
         let configuration = CompanionCallKitVoiceCall.makeConfiguration()
         XCTAssertFalse(configuration.includesCallsInRecents)
         XCTAssertFalse(configuration.supportsVideo)
@@ -178,27 +179,113 @@ import XCTest
 
         let handle = CompanionCallKitVoiceCall.makeHandle()
         XCTAssertEqual(handle.type, .generic)
-        XCTAssertEqual(handle.value, "Clubhouse voice call")
+        XCTAssertEqual(handle.value, "Dispatcher")
         let update = CompanionCallKitVoiceCall.makeCallUpdate()
-        XCTAssertEqual(update.localizedCallerName, "Clubhouse voice call")
+        XCTAssertEqual(update.localizedCallerName, "Dispatcher")
         XCTAssertEqual(update.remoteHandle?.type, .generic)
         XCTAssertEqual(update.remoteHandle?.value, handle.value)
         XCTAssertTrue(update.supportsHolding)
         XCTAssertFalse(update.hasVideo)
 
-        // What a real call sends: no computer, agent, person or id anywhere in the handle or name.
+        // What a real call sends: the agent's name as the handle and caller name; no computer, person or id.
         let h = makeHarness()
         await startLive(h)
         defer { h.controller.shutdown() }
         let start = try! XCTUnwrap(h.system.requests("start").first as? CXStartCallAction)
         XCTAssertEqual(start.handle.type, .generic)
-        XCTAssertEqual(start.handle.value, handle.value)
-        XCTAssertNil(start.contactIdentifier)
+        XCTAssertEqual(start.handle.value, "Navi")
+        XCTAssertNil(start.contactIdentifier, "no Contacts match")
         XCTAssertFalse(start.isVideo)
+        XCTAssertEqual(h.system.updates.map(\.localizedCallerName), ["Navi"])
+        XCTAssertEqual(h.system.updates.map { $0.remoteHandle?.value }, ["Navi"])
+        XCTAssertEqual(h.system.updates.first?.remoteHandle?.type, .generic)
         let shown = [start.handle.value] + h.system.updates.flatMap { [$0.localizedCallerName ?? "", $0.remoteHandle?.value ?? ""] }
-        for detail in ["Mason", "MacBook", "Navi", "host-secret-id", "Dispatcher"] {
+        for detail in ["Mason", "MacBook", "host-secret-id"] {
             XCTAssertFalse(shown.contains { $0.contains(detail) }, "\(detail) reached CallKit")
         }
+    }
+
+    // MARK: Who the call is with (lock screen, in-call UI, Dynamic Island)
+
+    func testConfigurationCarriesTheWaveformTemplateIcon() throws {
+        let data = try XCTUnwrap(CompanionCallKitVoiceCall.makeConfiguration().iconTemplateImageData)
+        XCTAssertEqual(Array(data.prefix(8)), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], "PNG data")
+        let image = try XCTUnwrap(UIImage(data: data)?.cgImage)
+        XCTAssertEqual(image.width, 120); XCTAssertEqual(image.height, 120)
+        // A template mask (only alpha is used): clear corners, and a glyph covering a real share of the square.
+        let context = try XCTUnwrap(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                              bytesPerRow: image.width, space: CGColorSpaceCreateDeviceGray(),
+                                              bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let alpha = Array(UnsafeBufferPointer(start: context.data!.assumingMemoryBound(to: UInt8.self), count: image.width * image.height))
+        XCTAssertEqual(alpha[0], 0); XCTAssertEqual(alpha[alpha.count - 1], 0)
+        let opaque = Double(alpha.filter { $0 > 200 }.count) / Double(alpha.count)
+        XCTAssertGreaterThan(opaque, 0.05, "the waveform is drawn"); XCTAssertLessThan(opaque, 0.7, "not a filled square")
+    }
+
+    func testCallerNameNamesTheAgentAndTheOthersPresent() {
+        XCTAssertEqual(CompanionVoiceCallIdentity.callerName(primary: "Navi", others: []), "Navi")
+        XCTAssertEqual(CompanionVoiceCallIdentity.callerName(primary: "Navi", others: ["Studio Dispatcher"]), "Navi + Studio Dispatcher")
+        XCTAssertEqual(CompanionVoiceCallIdentity.callerName(primary: "Navi", others: ["Atlas", "Orion"]), "Navi + 2 others")
+        XCTAssertEqual(CompanionVoiceCallIdentity.callerName(primary: "Navi", others: ["Atlas", " ", "Orion", "Lab"]), "Navi + 3 others")
+        // Blank names: the agent falls back to "Dispatcher"; a blank other isn't counted.
+        XCTAssertEqual(CompanionVoiceCallIdentity.callerName(primary: " \n\t", others: []), "Dispatcher")
+        XCTAssertEqual(CompanionVoiceCallIdentity.callerName(primary: "", others: ["", "Atlas"]), "Dispatcher + Atlas")
+        // One line, trimmed.
+        XCTAssertEqual(CompanionVoiceCallIdentity.callerName(primary: "  Navi\nBot ", others: []), "Navi Bot")
+    }
+
+    func testCallerNameChangesAreReportedOnceAndOnlyForTheLiveCall() async {
+        let h = makeHarness()
+        // Before any call: nothing to update.
+        h.callKit.updateCallerName("Early")
+        XCTAssertTrue(h.system.updates.isEmpty)
+        await startLive(h)
+        defer { h.controller.shutdown() }
+        XCTAssertEqual(h.system.updates.map(\.localizedCallerName), ["Navi"], "the start replaced the earlier name")
+
+        // A rename during the call: one update; the same name again sends nothing.
+        h.controller.updateTargetName("Navigator")
+        h.controller.updateTargetName("Navigator")
+        h.controller.updateTargetName("  ")
+        XCTAssertEqual(h.controller.targetName, "Navigator")
+        XCTAssertEqual(h.system.updates.map(\.localizedCallerName), ["Navi", "Navigator"])
+        XCTAssertEqual(h.system.updates.last?.remoteHandle?.value, "Navigator")
+        XCTAssertTrue(h.system.updates.last?.supportsHolding == true, "each update keeps the call's capabilities")
+
+        h.controller.end()
+        await settle()
+        let count = h.system.updates.count
+        h.controller.updateTargetName("Later")
+        h.controller.setGroupOtherNames(["Atlas"])
+        XCTAssertEqual(h.system.updates.count, count, "no update after the call ended")
+    }
+
+    func testANameChangeWhileTheSystemAnswersTheStartGoesOutWithTheStart() async {
+        let system = FakeSystem()
+        system.performsRequests = false
+        let h = makeHarness(system: system)
+        defer { h.controller.shutdown() }
+        let started = Task { await h.controller.start(hostID: "h", hostName: "Mac", targetName: "Navi") }
+        await settle()
+        h.callKit.updateCallerName("Navi + Atlas")
+        XCTAssertTrue(system.updates.isEmpty, "nothing is reported before the system starts the call")
+        let start = try! XCTUnwrap(system.requests("start").first as? CXStartCallAction)
+        XCTAssertEqual(start.handle.value, "Navi")
+        system.systemPerforms(start)
+        await started.value
+        XCTAssertEqual(system.updates.map(\.localizedCallerName), ["Navi + Atlas"])
+    }
+
+    func testTheInAppPathNeverTouchesTheSystemName() async {
+        let system = FakeSystem()
+        system.refused = ["start"]
+        let h = makeHarness(system: system)
+        await startLive(h)
+        defer { h.controller.shutdown() }
+        XCTAssertFalse(h.controller.usesSystemCall)
+        h.controller.updateTargetName("Navigator")
+        XCTAssertTrue(system.updates.isEmpty)
     }
 
     // MARK: Start → fulfil → didActivate
@@ -1051,9 +1138,11 @@ import XCTest
         XCTAssertTrue(h.system.ended.isEmpty)
         XCTAssertEqual(h.system.connected, [callID])
         XCTAssertTrue(h.controller.usesSystemCall)
-        // The system's generic name only: no added Dispatcher, computer or id reaches CallKit.
+        // The system call UI names the added Dispatcher with the primary; never its computer or id.
+        XCTAssertEqual(h.system.updates.last?.localizedCallerName, "Navi + Atlas")
+        XCTAssertEqual(h.system.updates.last?.remoteHandle?.value, "Navi + Atlas")
         let shown = h.system.updates.flatMap { [$0.localizedCallerName ?? "", $0.remoteHandle?.value ?? ""] }
-        XCTAssertFalse(shown.contains { $0.contains("Atlas") || $0.contains("mock-host-b") })
+        XCTAssertFalse(shown.contains { $0.contains("mock-host-b") })
 
         // The lock screen's Mute closes every leg's microphone.
         group.address(transport.legIDs[1])
@@ -1064,6 +1153,23 @@ import XCTest
         XCTAssertFalse(h.peer.microphoneEnabled)
         XCTAssertTrue(h.system.systemPerforms(CXSetMutedCallAction(call: callID, muted: false)))
         XCTAssertEqual(peers().last?.microphoneEnabled, true)
+    }
+
+    func testTheSystemNameFollowsWhoIsPresent() async {
+        let h = makeHarness()
+        await startLive(h)
+        let (group, transport, _) = makeGroup(h)
+        defer { group.shutdown(); h.controller.shutdown() }
+        await add(group, transport)
+        XCTAssertEqual(group.presentOtherNames, ["Atlas"])
+        XCTAssertEqual(h.system.updates.map(\.localizedCallerName), ["Navi", "Navi + Atlas"])
+
+        // The added Dispatcher leaves: back to the agent alone, reported once.
+        transport.leave(transport.legIDs[1])
+        await settle()
+        XCTAssertEqual(group.presentOtherNames, [])
+        XCTAssertEqual(h.system.updates.map(\.localizedCallerName), ["Navi", "Navi + Atlas", "Navi"])
+        XCTAssertEqual(h.system.requests("start").count, 1, "still the one system call")
     }
 
     func testTheSystemsEndEndsTheWholeGroupOnce() async {

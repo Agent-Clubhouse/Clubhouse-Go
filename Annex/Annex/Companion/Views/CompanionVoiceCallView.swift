@@ -1166,6 +1166,8 @@ struct CompanionVoiceHost: ViewModifier {
             .environment(\.companionVoiceReturn, voice.phase.holdsMicrophone && minimized
                 ? CompanionVoiceReturnAffordance(voice: voice, name: name, show: { minimized = false }) : nil)
             .environment(\.companionVoiceController, voice)
+            // A rename during the call reaches the call screen and the system call UI, like the chat header.
+            .onChange(of: name) { _, renamed in voice.updateTargetName(renamed) }
             .onChange(of: enabled) { _, on in if !on { group?.settingDisabled(); voice.settingDisabled() } }
             .onChange(of: groupEnabled) { _, on in if !on { group?.settingDisabled() } }
             .onChange(of: voice.phase) { _, phase in if phase == .live { didGoLive() } }
