@@ -29,7 +29,19 @@ class ChangesTests(unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out):
             changes.main(list(argv), io.StringIO("\n".join(paths) + "\n"))
-        return dict(line.split("=") for line in out.getvalue().split())
+        outputs = dict(line.split("=") for line in out.getvalue().split())
+        self.framebriar = outputs.pop("framebriar")
+        return outputs
+
+    def test_framebriar_tests_run_only_when_the_vendored_copy_changes_or_everything_runs(self):
+        for path in ["Vendor/Framebriar/Sources/Framebriar/Telemetry.swift", "Vendor/Framebriar/Package.swift",
+                     "Vendor/Framebriar/Tests/FramebriarTests/A.swift", "Vendor/Framebriar/SOURCE.json"]:
+            self.run_main(["Annex/Annex/A.swift", path])
+            self.assertEqual(self.framebriar, "true", path)
+        self.run_main(["Annex/Annex/A.swift", "Package.swift", "Tests/FramebriarAdoption/Tests/AdoptionTests/A.swift"])
+        self.assertEqual(self.framebriar, "false")
+        self.run_main([], ["--all"])
+        self.assertEqual(self.framebriar, "true")
 
     def test_docs_only_runs_nothing(self):
         self.assertEqual(self.run_main(["README.md", "docs/testing.md"]),
