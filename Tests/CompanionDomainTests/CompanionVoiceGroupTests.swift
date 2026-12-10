@@ -714,6 +714,207 @@ import Testing
         #expect(CompanionGroupCallEndReason(wire: "") == .unknown)
     }
 
+    // MARK: Review fixes (go-review-group on 483f9d036); the first five are its probes, now passing
+
+    @Test func turningGroupCallsOffDuringAnInFlightAddDoesNotUpgrade() async throws {
+        let h = GroupHarness()
+        await h.live()
+        let consent = try #require(await h.reachConsent())
+        h.transport.holdAdd = true
+        let adding = Task { await h.group.addParticipant(consent: consent) }
+        await h.settle()
+        h.enabled = false
+        h.group.settingDisabled()
+        #expect(h.box.groupPeers.allSatisfy { $0.closed }, "the joining peer closes at once")
+        h.transport.releaseAdd()
+        await adding.value
+        await h.settle()
+        #expect(!h.group.isGroup)
+        #expect(h.group.sheet == nil)
+        #expect(h.box.groupPeers.allSatisfy { $0.closeCount == 1 }, "closed once")
+        #expect(h.sent == [.endLeg(legID: h.legB)], "the primary is told to end the leg it made")
+        #expect(h.voice.phase == .live && !h.primaryPeer.closed, "the 1:1 call goes on")
+    }
+
+    @Test func cancelWhileAddingDoesNotUpgrade() async throws {
+        let h = GroupHarness()
+        await h.live()
+        let consent = try #require(await h.reachConsent())
+        h.transport.holdAdd = true
+        let adding = Task { await h.group.addParticipant(consent: consent) }
+        await h.settle()
+        #expect(h.group.sheet == .joining)
+        h.group.cancelSheet()
+        #expect(h.legPeer.closed)
+        h.transport.releaseAdd()
+        await adding.value
+        await h.settle()
+        #expect(!h.group.isGroup)
+        #expect(h.legPeer.closeCount == 1)
+        #expect(h.sent == [.endLeg(legID: h.legB)])
+        #expect(h.voice.phase == .live)
+    }
+
+    @Test func theCallEndingWhileAddingEndsTheNewLegBestEffort() async throws {
+        let h = GroupHarness()
+        await h.live()
+        let consent = try #require(await h.reachConsent())
+        h.transport.holdAdd = true
+        let adding = Task { await h.group.addParticipant(consent: consent) }
+        await h.settle()
+        h.voice.end()
+        h.transport.releaseAdd()
+        await adding.value
+        await h.settle()
+        #expect(!h.group.isGroup)
+        #expect(h.legPeer.closeCount == 1)
+        #expect(h.sent.contains(.endLeg(legID: h.legB)), "adopted by the primary, but not carried here")
+    }
+
+    @Test func aGapPushThatClosesALegsMicClosesItAtOnce() async throws {
+        let h = GroupHarness()
+        await h.added()
+        #expect(h.legPeer.microphoneEnabled)
+        let snap = try #require(h.group.snapshot)
+        let parts = snap.participants.map { p -> CompanionGroupParticipant in
+            var p = p
+            if !p.isPrimary { p.status = .paused; p.hearsMic = false }
+            return p
+        }
+        h.transport.holdPulls = true
+        let gap = CompanionGroupCallSnapshot(callID: snap.callID, seq: snap.seq + 3, state: .active, participants: parts,
+                                             addressedID: snap.addressedID, audibleID: nil, transcript: [], transcriptDelta: true,
+                                             notices: snap.notices, remainingSeconds: 100)
+        h.group.receive(gap, primaryHostID: "host-a", sessionID: snap.callID)
+        #expect(!h.legPeer.microphoneEnabled, "synchronously, before any pull")
+        #expect(h.primaryPeer.microphoneEnabled, "the primary still hears the mic")
+        await h.settle()
+        #expect(!h.legPeer.microphoneEnabled, "a failed pull doesn't reopen it")
+        h.voice.toggleMute(); h.voice.toggleMute()
+        await h.settle()
+        #expect(!h.legPeer.microphoneEnabled, "re-routing still honours the newer push")
+    }
+
+    @Test func aGapPushThatSaysEndedReleasesTheAddedLegsAtOnce() async throws {
+        let h = GroupHarness()
+        await h.added()
+        let snap = try #require(h.group.snapshot)
+        h.transport.holdPulls = true
+        let gap = CompanionGroupCallSnapshot(callID: snap.callID, seq: snap.seq + 3, state: .ended, endReason: .stopped,
+                                             participants: snap.participants, addressedID: nil, audibleID: nil, transcript: [],
+                                             transcriptDelta: true, notices: snap.notices, remainingSeconds: 0)
+        h.group.receive(gap, primaryHostID: "host-a", sessionID: snap.callID)
+        #expect(!h.legPeer.microphoneEnabled)
+        #expect(h.legPeer.closeCount == 1)
+        #expect(!h.primaryPeer.microphoneEnabled, "nothing is sent until the end is confirmed")
+    }
+
+    @Test func aStaleGroupClosesTheAddedMicAndRetriesThePullWithBackoff() async throws {
+        let h = GroupHarness()
+        await h.added()
+        #expect(h.legPeer.microphoneEnabled)
+        h.transport.holdPulls = true
+        await h.advance(milliseconds: 10_500, step: 500)
+        #expect(h.group.isDegraded)
+        #expect(!h.legPeer.microphoneEnabled, "degraded: no mic to added legs")
+        #expect(!h.legPeer.remoteAudioEnabled)
+        let pulls = h.transport.pulls
+        await h.advance(milliseconds: 25_000, step: 500)
+        let retries = h.transport.pulls - pulls
+        #expect(retries >= 3, "retried")
+        #expect(retries <= 6, "bounded: 1, 2, 4, then every 8 s")
+        h.transport.holdPulls = false
+        await h.advance(milliseconds: 8_500, step: 500)
+        #expect(!h.group.isDegraded)
+        #expect(h.legPeer.microphoneEnabled, "a fresh snapshot restores the route")
+    }
+
+    @Test func duplicateTranscriptIDsNeverTrap() async throws {
+        func entry(_ id: String, _ text: String) -> CompanionGroupTranscriptEntry {
+            .init(id: id, participantID: nil, speaker: "You", text: text, isFinal: true)
+        }
+        let base = CompanionGroupCallSnapshot(callID: "c", seq: 1, state: .active, participants: [], addressedID: nil, audibleID: nil,
+                                              transcript: [entry("a", "1"), entry("b", "2"), entry("a", "3")], notices: [], remainingSeconds: 1)
+        let delta = CompanionGroupCallSnapshot(callID: "c", seq: 2, state: .active, participants: [], addressedID: nil, audibleID: nil,
+                                               transcript: [entry("b", "4"), entry("c", "5"), entry("c", "6")], transcriptDelta: true,
+                                               notices: [], remainingSeconds: 1)
+        let merged = delta.merged(onto: base)
+        #expect(merged.transcript.map(\.id) == ["a", "b", "c"], "first-seen order")
+        #expect(merged.transcript.map(\.text) == ["3", "4", "6"], "latest content")
+
+        // And through the controller: a full snapshot with a repeated id.
+        let h = GroupHarness()
+        await h.added()
+        let snap = try #require(h.group.snapshot)
+        let full = CompanionGroupCallSnapshot(callID: snap.callID, seq: snap.seq + 1, state: .active, participants: snap.participants,
+                                              addressedID: snap.addressedID, audibleID: snap.audibleID,
+                                              transcript: [entry("x", "1"), entry("x", "2")], notices: snap.notices, remainingSeconds: 10)
+        h.group.receive(full, primaryHostID: "host-a", sessionID: snap.callID)
+        #expect(h.group.snapshot?.transcript.map(\.text) == ["2"])
+        #expect(h.group.transcriptRows.count == Set(h.group.transcriptRows.map(\.id)).count, "unique row ids")
+    }
+
+    @Test func controlsGoInOrderEvenWhenAnAnswerIsSlow() async throws {
+        let h = GroupHarness()
+        await h.added()
+        h.transport.holdNextControl = true
+        h.group.address(h.legB)
+        h.group.setMuted(h.legA, muted: true)
+        await h.settle()
+        #expect(h.sent == [.address(legID: h.legB)], "the second waits for the first's answer")
+        h.transport.releaseControl()
+        await h.settle()
+        #expect(h.transport.controlsAnswered == [.address(legID: h.legB), .mute(legID: h.legA)])
+    }
+
+    @Test func aRefusedControlResyncsFromAFullSnapshot() async throws {
+        let h = GroupHarness()
+        await h.added()
+        await h.settle()
+        let pulls = h.transport.pulls
+        h.transport.controlFailure = .notActive
+        h.group.address(h.legB)
+        await h.settle()
+        #expect(h.transport.pulls == pulls + 1)
+    }
+
+    @Test func anInterruptedTurnIsNeverReportedDrained() async throws {
+        let h = GroupHarness()
+        await h.added()
+        h.transport.speak(h.legB, "Atlas here.")
+        await h.settle()
+        h.legPeer.level = 0.5
+        await h.advance(milliseconds: 200)
+        h.transport.holdNextControl = true
+        h.group.interrupt()
+        await h.settle()
+        // The primary hasn't taken the interrupt yet: its keepalive still names Atlas audible.
+        h.transport.keepalive()
+        await h.settle()
+        h.legPeer.level = 0.5
+        await h.advance(milliseconds: 200)
+        h.legPeer.level = 0
+        await h.advance(milliseconds: 1_500)
+        #expect(!h.sent.contains(.drained(legID: h.legB)))
+        h.transport.releaseControl()
+        await h.settle()
+        #expect(!h.sent.contains(.drained(legID: h.legB)))
+    }
+
+    @Test func addsHintSaysWhyItIsDimmed() async throws {
+        let h = GroupHarness()
+        await h.live()
+        #expect(h.group.addUnavailableReason == nil)
+        await h.group.beginAdd()
+        #expect(h.group.addUnavailableReason == "Adding is already in progress.")
+        h.group.cancelSheet()
+        await h.group.addParticipant(consent: try #require(await h.reachConsent()))
+        await h.settle()
+        h.transport.join(h.legB)
+        await h.settle()
+        #expect(h.group.addUnavailableReason == "The call already has 2 Dispatchers.")
+    }
+
     @Test func refusalCodesMapToFixedText() {
         for code in ["too_many", "consent_changed", "host_offline", "group_calls_off", "voice_calls_off", "voice_not_configured",
                      "provider_needs_data_channel", "host_outdated", "not_upgradable"] {

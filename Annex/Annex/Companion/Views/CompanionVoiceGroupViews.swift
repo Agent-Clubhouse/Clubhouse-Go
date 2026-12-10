@@ -51,8 +51,7 @@ struct CompanionVoiceAddControl: View {
         .disabled(!group.canAdd)
         .opacity(group.canAdd ? 1 : 0.4)
         .accessibilityLabel("Add a Dispatcher")
-        .accessibilityHint(group.canAdd ? "Lists who can join this call. Nothing connects until you confirm."
-                           : "The call already has \(CompanionGroupCall.maximumParticipants) Dispatchers.")
+        .accessibilityHint(group.addUnavailableReason ?? "Lists who can join this call. Nothing connects until you confirm.")
     }
 }
 

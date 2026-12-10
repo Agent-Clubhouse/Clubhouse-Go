@@ -34,6 +34,10 @@ import ClubhouseTransport
     var demo = false
     /// The primary doesn't answer pulls (a stale or unreachable primary).
     var holdPulls = false
+    /// Holds the next control's answer until `releaseControl()`: a slow answer, so a later control could overtake it.
+    var holdNextControl = false
+    /// The next control is refused with this, once.
+    var controlFailure: CompanionGroupCallError?
 
     static let fixture = CompanionGroupCallHosts(
         eligible: [
@@ -62,6 +66,9 @@ import ClubhouseTransport
     private(set) var adds: [(consentID: String, offer: String)] = []
     private(set) var pulls = 0
     private(set) var controls: [CompanionGroupCallControl] = []
+    /// Controls in the order their answers came back.
+    private(set) var controlsAnswered: [CompanionGroupCallControl] = []
+    private var heldControl: CheckedContinuation<Void, Never>?
     private(set) var pushes: [CompanionGroupCallSnapshot] = []
 
     // MARK: The simulated coordinator
@@ -161,8 +168,13 @@ import ClubhouseTransport
         return current(delta: false)
     }
 
+    func releaseControl() { let held = heldControl; heldControl = nil; held?.resume() }
+
     func control(primaryHostID: String, callID: String, _ control: CompanionGroupCallControl) async throws {
         controls.append(control)
+        if holdNextControl { holdNextControl = false; await withCheckedContinuation { heldControl = $0 } }
+        defer { controlsAnswered.append(control) }
+        if let failure = controlFailure { controlFailure = nil; throw failure }
         guard callID == self.callID, state == .active else { throw CompanionGroupCallError.notActive }
         switch control {
         case .address(let id):

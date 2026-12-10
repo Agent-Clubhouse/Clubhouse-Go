@@ -21,13 +21,14 @@ import ClubhouseTransport
 nonisolated enum CompanionGroupParticipantStatus: String, Equatable, Sendable, CaseIterable {
     /// Its session is being made or attached.
     case connecting
-    /// Connected and holding the person's microphone (addressed).
+    /// Connected and addressed (an indicator only; who hears the mic is each participant's `hearsMic`).
     case listening
-    /// Connected, not addressed; its mic route is closed.
+    /// Connected, not addressed. It still hears the person's mic when the host says `hearsMic`.
     case waiting
     /// Its voice holds the floor and is the one heard.
     case speaking
-    /// The person muted this participant: neither heard nor sent the mic.
+    /// The person muted this participant: listen-only. It is never played, but still hears the mic when the
+    /// host says `hearsMic`.
     case muted
     /// Connection lost, inside `leaveGrace`: audio and its floor turn stop.
     case paused
@@ -36,7 +37,7 @@ nonisolated enum CompanionGroupParticipantStatus: String, Equatable, Sendable, C
     /// Ended by the person, the cap or the backend.
     case ended
 
-    /// Connected and routable: the only statuses that may be sent the mic or played.
+    /// Connected and addressable. Mic and playback come only from `hearsMic` and `audibleID`, never from status.
     var isReachable: Bool { self == .listening || self == .waiting || self == .speaking }
     /// Still part of the call (counts toward the participant cap).
     var isPresent: Bool { self != .left && self != .ended }
@@ -320,7 +321,7 @@ nonisolated struct CompanionGroupCallSnapshot: Equatable, Sendable {
     /// This push's transcript applied on top of what was already held (upsert by id, order kept, newest appended).
     func merged(onto base: CompanionGroupCallSnapshot?) -> CompanionGroupCallSnapshot {
         guard transcriptDelta, let base else { var full = self; full.transcriptDelta = false; return full }
-        var entries = base.transcript
+        var entries = Self.deduplicated(base.transcript)
         var index = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($1.id, $0) })
         for entry in transcript {
             if let at = index[entry.id] { entries[at] = entry } else { index[entry.id] = entries.count; entries.append(entry) }
@@ -330,6 +331,17 @@ nonisolated struct CompanionGroupCallSnapshot: Equatable, Sendable {
         merged.transcript = entries
         merged.transcriptDelta = false
         return merged
+    }
+
+    /// One entry per id, where it was first seen, with the latest content (a replace by id keeps its position).
+    /// Never trusts the primary not to repeat an id.
+    static func deduplicated(_ entries: [CompanionGroupTranscriptEntry]) -> [CompanionGroupTranscriptEntry] {
+        var result: [CompanionGroupTranscriptEntry] = []
+        var index: [String: Int] = [:]
+        for entry in entries {
+            if let at = index[entry.id] { result[at] = entry } else { index[entry.id] = result.count; result.append(entry) }
+        }
+        return result
     }
 }
 

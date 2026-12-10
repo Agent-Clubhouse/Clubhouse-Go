@@ -246,10 +246,6 @@ protocol CompanionVoicePeer: AnyObject {
     @MainActor func setRemoteAudioEnabled(_ enabled: Bool)
 }
 
-extension CompanionVoicePeer {
-    @MainActor func setRemoteAudioEnabled(_ enabled: Bool) {}
-}
-
 protocol CompanionVoiceAudio: AnyObject {
     @MainActor var onEvent: (@MainActor (CompanionVoiceAudioEvent) -> Void)? { get set }
     @MainActor var route: CompanionVoiceRoute { get }

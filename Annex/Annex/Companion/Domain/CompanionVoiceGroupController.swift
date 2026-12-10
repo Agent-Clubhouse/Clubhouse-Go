@@ -12,8 +12,10 @@ import ClubhouseTransport
 /// - Consent first: the added leg's peer and offer are made only after the person confirms the exact consent the
 ///   primary listed (every destination and the cap). A consent is used once, whatever the outcome.
 /// - `add` is all-or-nothing: a failure leaves the 1:1 call exactly as it was. Snapshots count only after it.
-/// - Routing follows the primary's snapshot: the microphone only to the addressed leg, playback only from the
-///   floor-holder, nothing to a muted, paused, left or ended leg. Until its first snapshot a new leg gets neither.
+/// - Routing follows the primary's snapshot: the microphone to every leg the host says `hearsMic` (a muted
+///   participant is listen-only and still hears it), playback only from the `audibleID` leg. Until its first
+///   snapshot a new leg gets neither. A newer push the phone can't place yet only ever narrows routes, at once.
+/// - Stale or reconnecting: added legs get neither mic nor playback until a fresh snapshot, retried with backoff.
 /// - Teardown releases the added leg's media exactly once, whatever ends it.
 @MainActor @Observable final class CompanionGroupCallController {
     // ARC-only teardown: values, weakly-captured hooks and cancellable tasks; `shutdown` releases media before the
@@ -22,6 +24,9 @@ import ClubhouseTransport
 
     /// After the floor-holder was heard, this long under the silence floor counts as its playback finished.
     static let groupDrainQuietWindow: Duration = .milliseconds(700)
+    /// A stale pull that failed is retried after this, doubling up to `staleRetryMaximum`.
+    static let staleRetryInitial: Duration = .seconds(1)
+    static let staleRetryMaximum: Duration = .seconds(8)
 
     /// The Add sheet (consent first).
     enum Sheet: Equatable {
@@ -77,8 +82,15 @@ import ClubhouseTransport
     @ObservationIgnored private var pendingConsent: CompanionGroupCallConsentRequest?
     @ObservationIgnored private var staleTask: Task<Void, Never>?
     @ObservationIgnored private var pulling = false
-    /// After a stale primary or a reconnect, no added leg is played until a fresh snapshot is applied.
-    @ObservationIgnored private var playbackHeld = false
+    /// After a stale primary or a reconnect, no added leg is sent the mic or played until a fresh snapshot is applied.
+    @ObservationIgnored private var routesHeld = false
+    /// A newer push the phone couldn't place yet (seq gap, no base): until a snapshot at least this new is applied,
+    /// every route is also bounded by this one's, so it can close the mic or playback but never open them.
+    @ObservationIgnored private var pendingBound: CompanionGroupCallSnapshot?
+    /// Controls go to the primary one at a time, in the order they were made.
+    @ObservationIgnored private var controlChain: Task<Void, Never>?
+    /// The leg whose turn the person interrupted: no drained is sent for it until the floor moves on.
+    @ObservationIgnored private var interruptedLegID: String?
     /// Each notice's anchor: the last transcript entry present when it was first seen (nil: before every entry).
     @ObservationIgnored private var noticeAnchors: [String: String?] = [:]
     /// Fences every await: bumped whenever the group is torn down, so a late answer can't revive anything.
@@ -134,6 +146,17 @@ import ClubhouseTransport
     var canAdd: Bool {
         showsAdd && voice.phase == .live && voice.sessionID != nil && sheet == nil
             && presentCount < CompanionGroupCall.maximumParticipants && snapshot?.state != .ended
+    }
+
+    /// Why Add is dimmed, as fixed text; nil when it can be used.
+    var addUnavailableReason: String? {
+        guard !canAdd else { return nil }
+        if presentCount >= CompanionGroupCall.maximumParticipants {
+            return "The call already has \(CompanionGroupCall.maximumParticipants) Dispatchers."
+        }
+        if sheet != nil { return "Adding is already in progress." }
+        if snapshot?.state == .ended { return "The call is ending." }
+        return "Available once the call is connected."
     }
 
     /// The one transcript, with joined/left notices inline where they were first seen.
@@ -226,7 +249,8 @@ import ClubhouseTransport
         let started: CompanionGroupCallStarted
         do {
             let offer = try await peer.makeOffer(iceRestart: false)
-            guard current == generation, joiningPeer === peer else { peer.close(); return }
+            // Whoever cleared `joiningPeer` (Cancel, the toggle, teardown) already closed it.
+            guard current == generation, joiningPeer === peer else { return }
             started = try await transport.add(primaryHostID: host, consentID: consent.id, offerSDP: offer)
         } catch {
             // All-or-nothing: the 1:1 call continues exactly as it was; the consent is used up.
@@ -236,8 +260,11 @@ import ClubhouseTransport
             sheet = .failed(Self.message(error))
             return
         }
-        guard current == generation, joiningPeer === peer else {
-            // Torn down while the primary answered: the call is over; nothing of the add remains.
+        guard current == generation, joiningPeer === peer, isEnabled() else {
+            // Cancelled, turned off or torn down while the primary answered: nothing of the add remains here, and
+            // the primary is told to end the leg it just made (best effort; the call itself is untouched).
+            if joiningPeer === peer { joiningPeer = nil; peer.close(); sheet = nil }
+            abandon(started, host: host)
             return
         }
         joiningPeer = nil
@@ -255,6 +282,8 @@ import ClubhouseTransport
                 sheet = nil
                 Task { await pull() }
             } else {
+                // Not upgraded here (or the call is ending): the primary may still hold the new leg.
+                abandon(started, host: host)
                 sheet = .failed(CompanionGroupCallError.failed.message)
             }
             return
@@ -279,11 +308,19 @@ import ClubhouseTransport
         }
     }
 
-    /// Cancel on the sheet. A listed consent can't be used after this (the primary's expires unused).
+    /// Cancel on the sheet. A listed consent can't be used after this (the primary's expires unused). While
+    /// Adding…, the new leg's peer closes now; if the primary answers anyway, its new leg is ended.
     func cancelSheet() {
         pendingConsent = nil
         sheet = nil
         selectedHostID = nil
+        if let peer = joiningPeer { joiningPeer = nil; peer.close() }
+    }
+
+    /// An `add` answer this phone won't use: end every new (not adopted) leg the primary made for it.
+    private func abandon(_ started: CompanionGroupCallStarted, host: String) {
+        guard started.legs.contains(where: \.adopted) else { return }
+        for leg in started.legs where !leg.adopted { send(.endLeg(legID: leg.id), host: host, callID: started.callID) }
     }
 
     private func upgrade(callID: String, host: String) {
@@ -329,8 +366,9 @@ import ClubhouseTransport
 
     /// The person barged in: the primary cancels the audible reply and frees the floor (no auto-advance).
     func interrupt() {
-        guard isGroup, snapshot?.audibleID != nil else { return }
+        guard isGroup, let audible = snapshot?.audibleID else { return }
         drainDetector?.cancel(); drainTurn = nil
+        interruptedLegID = audible
         send(.interrupt)
     }
 
@@ -357,8 +395,22 @@ import ClubhouseTransport
 
     private func send(_ control: CompanionGroupCallControl) {
         guard let host = primaryHostID, let callID else { return }
-        let transport = transport
-        Task { try? await transport.control(primaryHostID: host, callID: callID, control) }
+        send(control, host: host, callID: callID)
+    }
+
+    /// One ordered queue: each control waits for the one before it. A refused or failed control resyncs from a
+    /// full snapshot, so the call screen never shows a state the primary didn't take.
+    private func send(_ control: CompanionGroupCallControl, host: String, callID: String) {
+        let transport = transport, previous = controlChain, current = generation
+        controlChain = Task { [weak self] in
+            await previous?.value
+            do {
+                try await transport.control(primaryHostID: host, callID: callID, control)
+            } catch {
+                guard let self, current == self.generation, self.callID == callID else { return }
+                await self.pull()
+            }
+        }
     }
 
     // MARK: Snapshots
@@ -371,11 +423,16 @@ import ClubhouseTransport
         if incoming.seq >= (snapshot?.seq ?? 0) { silenceAllBut(incoming.state == .active ? incoming.audibleID : nil) }
         guard let current = snapshot else {
             // No base to place a delta on: the full snapshot is authoritative.
-            if incoming.transcriptDelta { Task { await pull() } } else { apply(incoming) }
+            if incoming.transcriptDelta { bound(by: incoming); Task { await pull() } } else { apply(incoming) }
             return
         }
         if incoming.seq < current.seq { return }
-        if incoming.seq > current.seq + 1 { Task { await pull() }; return }
+        if incoming.seq > current.seq + 1 {
+            // Can't be placed: it still narrows the mic and playback now (and ends the added legs if it says ended).
+            bound(by: incoming)
+            Task { await pull() }
+            return
+        }
         // seq + 1 is a change; the same seq is a keepalive (empty delta, every other field complete).
         apply(incoming.merged(onto: current))
         // A participant without the required `hearsMic` makes the snapshot invalid: its mic stays off; pull.
@@ -397,12 +454,26 @@ import ClubhouseTransport
         apply(replacement)
     }
 
+    /// A newer push not applied yet: every route is also bounded by it until a snapshot this new is applied.
+    private func bound(by incoming: CompanionGroupCallSnapshot) {
+        if let pendingBound, pendingBound.seq > incoming.seq { return }
+        pendingBound = incoming
+        if incoming.state != .active {
+            for legID in Array(legs.keys) { releaseLeg(legID) }
+            if voice.groupRoute != nil { voice.setGroupRoute(.closed) }
+            return
+        }
+        applyRoutes()
+    }
+
     private func apply(_ next: CompanionGroupCallSnapshot) {
         // First, synchronously: only the floor-holder may be heard.
         silenceAllBut(next.state == .active ? next.audibleID : nil)
-        playbackHeld = false
+        routesHeld = false
+        if let pendingBound, next.seq >= pendingBound.seq { self.pendingBound = nil }
         let previous = snapshot
         var next = next
+        next.transcript = CompanionGroupCallSnapshot.deduplicated(next.transcript)
         if next.transcript.count > CompanionGroupCall.transcriptMaximum {
             next.transcript.removeFirst(next.transcript.count - CompanionGroupCall.transcriptMaximum)
         }
@@ -442,12 +513,20 @@ import ClubhouseTransport
 
     private func applyRoutes() {
         guard let snapshot, snapshot.state == .active else { return }
-        let routes = CompanionGroupLegRoute.routes(snapshot, personMuted: voice.isMuted)
+        var routes = CompanionGroupLegRoute.routes(snapshot, personMuted: voice.isMuted)
+        if let pendingBound {
+            // Only ever narrower: a leg the newer push doesn't open stays closed.
+            let bounds = CompanionGroupLegRoute.routes(pendingBound, personMuted: voice.isMuted)
+            for (id, route) in routes {
+                let bound = bounds[id] ?? .closed
+                routes[id] = .init(sendMicrophone: route.sendMicrophone && bound.sendMicrophone, play: route.play && bound.play)
+            }
+        }
         if let primaryLegID { voice.setGroupRoute(routes[primaryLegID] ?? .closed) }
         for media in legs.values {
             let route = routes[media.legID] ?? .closed
-            media.peer.setMicrophoneEnabled(route.sendMicrophone && media.connected && voice.phase.holdsMicrophone)
-            media.peer.setRemoteAudioEnabled(route.play && media.connected && !playbackHeld)
+            media.peer.setMicrophoneEnabled(route.sendMicrophone && media.connected && voice.phase.holdsMicrophone && !routesHeld)
+            media.peer.setRemoteAudioEnabled(route.play && media.connected && !routesHeld)
         }
     }
 
@@ -459,16 +538,19 @@ import ClubhouseTransport
         }
     }
 
-    /// No fresh snapshot to trust: every added leg is silent until one is applied (default off).
-    private func holdPlayback() {
-        playbackHeld = true
-        for media in legs.values { media.peer.setRemoteAudioEnabled(false) }
+    /// No fresh snapshot to trust: every added leg gets neither mic nor playback until one is applied (default off).
+    private func holdRoutes() {
+        routesHeld = true
+        for media in legs.values {
+            media.peer.setMicrophoneEnabled(false)
+            media.peer.setRemoteAudioEnabled(false)
+        }
     }
 
     /// The primary leg reconnected: added legs stay silent until the first snapshot after it.
     private func reconnected() {
         guard isGroup else { return }
-        holdPlayback()
+        holdRoutes()
         Task { await pull() }
     }
 
@@ -476,6 +558,11 @@ import ClubhouseTransport
 
     /// Arms the drain detector when a leg takes the floor; words from it restart the quiet window.
     private func trackFloor(previous: CompanionGroupCallSnapshot?, next: CompanionGroupCallSnapshot) {
+        // An interrupted turn never drains: wait until the floor is freed or moves to another leg.
+        if let interrupted = interruptedLegID {
+            if next.audibleID == interrupted { return }
+            interruptedLegID = nil
+        }
         guard let audible = next.audibleID else {
             if drainTurn != nil { drainDetector?.cancel(); drainTurn = nil }
             return
@@ -499,23 +586,30 @@ import ClubhouseTransport
     }
 
     private func floorTurnDrained(_ key: String) {
-        guard let turn = drainTurn, turn.key == key, snapshot?.audibleID == turn.legID else { return }
+        guard let turn = drainTurn, turn.key == key, snapshot?.audibleID == turn.legID, interruptedLegID != turn.legID else { return }
         drainTurn = nil
         send(.drained(legID: turn.legID))
     }
 
     // MARK: Timers
 
-    /// With no snapshot or keepalive for `snapshotStale`, the group is degraded and a full pull is asked for.
+    /// With no snapshot or keepalive for `snapshotStale`, the group is degraded (added legs held) and a full pull is
+    /// asked for, retried with bounded backoff until one is applied (which re-arms this and cancels the retries).
     private func armStale() {
         staleTask?.cancel()
         let clock = clock, current = generation
         staleTask = Task { [weak self] in
             do { try await clock.sleep(CompanionGroupCall.snapshotStale) } catch { return }
-            guard let self, current == self.generation, self.isGroup else { return }
-            self.isDegraded = true
-            self.holdPlayback()
-            await self.pull()
+            var backoff = Self.staleRetryInitial
+            while true {
+                guard let self, current == self.generation, self.isGroup else { return }
+                self.isDegraded = true
+                self.holdRoutes()
+                await self.pull()
+                if Task.isCancelled { return }
+                do { try await clock.sleep(backoff) } catch { return }
+                backoff = min(backoff * 2, Self.staleRetryMaximum)
+            }
         }
     }
 
@@ -548,6 +642,9 @@ import ClubhouseTransport
         joiningPeer?.close(); joiningPeer = nil
         staleTask?.cancel(); staleTask = nil
         drainDetector?.reset(); drainTurn = nil
+        interruptedLegID = nil
+        pendingBound = nil
+        routesHeld = false
         pendingConsent = nil
         sheet = nil
         selectedHostID = nil

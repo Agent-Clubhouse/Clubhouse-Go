@@ -8,6 +8,34 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
+    /// The switch itself: under Voice, off by default, shown only while Voice is on. Restores what it changed.
+    func testGroupCallsToggleSitsUnderVoiceAndNeedsIt() {
+        let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-dispatcher"], attempts: 1)
+        waitAndTap(app.buttons["Settings"], until: app.buttons["settings-close"])
+        let voice = app.switches["settings-voice-prototype"]
+        for _ in 0..<10 where !voice.isHittable { app.swipeUp() }
+        XCTAssertTrue(voice.isHittable)
+        func flip(_ toggle: XCUIElement) { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
+        func isOn(_ toggle: XCUIElement) -> Bool { (toggle.value as? String) == "1" }
+        let voiceWasOn = isOn(voice)
+        let group = app.switches["settings-voice-group-calls"]
+        if !voiceWasOn {
+            XCTAssertFalse(group.exists, "Group calls needs Voice on")
+            flip(voice)
+        }
+        XCTAssertTrue(group.waitForExistence(timeout: 5))
+        for _ in 0..<4 where !group.isHittable { app.swipeUp() }
+        XCTAssertFalse(isOn(group), "off by default")
+        flip(group)
+        XCTAssertTrue(waitFor(group, NSPredicate(format: "value == '1'"), timeout: 5))
+        flip(group)
+        XCTAssertTrue(waitFor(group, NSPredicate(format: "value == '0'"), timeout: 5))
+        if !voiceWasOn {
+            flip(voice)
+            XCTAssertTrue(group.waitForNonExistence(timeout: 5), "hidden again with Voice off")
+        }
+    }
+
     private func liveCall(_ extra: [String]) -> XCUIApplication {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch",
                              "--voice-mock", "--voice-mock-accepted"] + extra, attempts: 1)
@@ -64,7 +92,7 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         XCTAssertTrue(app.staticTexts["Atlas joined"].waitForExistence(timeout: 5))
         XCTAssertFalse(element(app, "voice-add").isEnabled, "the call is full")
 
-        // Talk to Atlas: the microphone moves to Atlas.
+        // Talk to Atlas: Atlas is addressed (an indicator; who hears the mic follows the host's hearsMic).
         let address = element(app, "voice-group-address-mock-session-1-2")
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         address.tap()
