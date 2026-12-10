@@ -236,6 +236,12 @@ protocol CompanionVoicePeer: AnyObject {
     /// The Dispatcher's current speaking level, 0…1, for the call screen's activity ring. Never recorded.
     @MainActor func remoteAudioLevel() async -> Double
     @MainActor func close()
+    /// Group calls (#5189): whether this peer's remote voice is played. Only the floor-holder is heard.
+    @MainActor func setRemoteAudioEnabled(_ enabled: Bool)
+}
+
+extension CompanionVoicePeer {
+    @MainActor func setRemoteAudioEnabled(_ enabled: Bool) {}
 }
 
 protocol CompanionVoiceAudio: AnyObject {
@@ -344,7 +350,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// The host's largest `seq` (it accepts 1…2,147,483,647).
     static let heartbeatSeqLimit = 2_147_483_647
 
-    private(set) var phase: CompanionVoicePhase = .idle
+    private(set) var phase: CompanionVoicePhase = .idle {
+        // Group calls (#5189): after a reconnect the group pulls the primary's full snapshot.
+        didSet { if oldValue == .reconnecting, phase == .live { onGroupReconnected?() } }
+    }
     private(set) var hostID: String?
     private(set) var hostName: String = ""
     private(set) var targetName: String = "Dispatcher"
@@ -425,6 +434,14 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// The app is in the background: no new capture may start (see `sceneBackgrounded`).
     private(set) var inBackground = false
     private var finalized = true
+    /// Group calls (#5189): the route the group's snapshot gives this call's own peer (the primary leg). Nil on an
+    /// ordinary 1:1 call, which keeps today's behaviour exactly.
+    private(set) var groupRoute: CompanionGroupLegRoute?
+    /// The group layer follows the person's mute (it gates every other leg's mic) and the call's release (it tears
+    /// its legs down with the call). Set only by `CompanionGroupCallController`.
+    @ObservationIgnored var onGroupMicrophoneChanged: (@MainActor () -> Void)?
+    @ObservationIgnored var onGroupReleased: (@MainActor () -> Void)?
+    @ObservationIgnored var onGroupReconnected: (@MainActor () -> Void)?
 
     init(broker: any CompanionVoiceBroker, makePeer: @escaping @MainActor () -> any CompanionVoicePeer,
          audio: any CompanionVoiceAudio, pathMonitor: any CompanionVoicePathMonitoring,
@@ -549,6 +566,14 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     }
 
     func clearAttention(_ item: CompanionVoiceAttention) { attention.removeAll { $0 == item } }
+
+    /// Group calls (#5189): route this call's own peer as the group's snapshot says. Nil returns to the 1:1 route.
+    func setGroupRoute(_ route: CompanionGroupLegRoute?) {
+        guard route != groupRoute else { return }
+        groupRoute = route
+        peer?.setRemoteAudioEnabled(route?.play ?? true)
+        applyMicrophone()
+    }
 
     /// 0…1 while the Dispatcher speaks; 0 when there's no live call.
     func remoteAudioLevel() async -> Double {
@@ -723,6 +748,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         let owner = attempt
         peer.onStateChange = { [weak self] state in self?.peerChanged(state, attempt: owner) }
         self.peer = peer
+        peer.setRemoteAudioEnabled(groupRoute?.play ?? true)
         applyMicrophone()
         return peer
     }
@@ -971,9 +997,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     private func applyMicrophone() {
         isMuted = mutedByPerson || mutedForRouteLoss || isInterrupted
-        peer?.setMicrophoneEnabled(!isMuted && phase != .idle)
+        peer?.setMicrophoneEnabled(!isMuted && phase != .idle && groupRoute?.sendMicrophone != false)
         // Hold shows as hold, not mute; the person's mute and the route-loss safety mute show as mute.
         if usesSystemCall, phase.holdsMicrophone { systemCall?.reportMuted(mutedByPerson || mutedForRouteLoss) }
+        onGroupMicrophoneChanged?()
     }
 
     // MARK: System call UI (#1040)
@@ -1097,5 +1124,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         isInterrupted = false
         isOnHold = false
         isMuted = false
+        groupRoute = nil
+        // A group's other legs end with the call that carries them (one call, one CallKit call).
+        onGroupReleased?()
     }
 }
