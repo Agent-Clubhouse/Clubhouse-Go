@@ -602,16 +602,24 @@ extension CompanionNetworkTests {
         try await waitUntil { runtime.store.selection == agent.id && inbox.pending == nil }
         XCTAssertEqual(runtime.preferences.lastTab, .dispatcher)
         XCTAssertEqual(runtime.preferences.lastDispatcherHostID, fixture.host.hostID)
-        func animating(_ layer: CALayer) -> Bool {
-            !(layer.animationKeys() ?? []).isEmpty || (layer.sublayers ?? []).contains(where: animating)
+        // Finite animations (the presentation, layout transitions) must settle; endlessly repeating ones such as a
+        // progress spinner never do and do not move the content OCR reads.
+        func finiteAnimations(_ layer: CALayer) -> [String] {
+            let own = (layer.animationKeys() ?? []).filter { key in
+                guard let animation = layer.animation(forKey: key) else { return false }
+                return animation.repeatCount != .infinity && animation.repeatDuration != .infinity
+            }.map { "\(type(of: layer)).\($0)" }
+            return own + (layer.sublayers ?? []).flatMap(finiteAnimations)
         }
         try await waitForRendered("Recovered Navi", in: window) {
-            guard let at = headerRendered.at else { return false }
-            if !animating(window.layer) {
-                print("RENDER_PROBE header afterOpenMS=\(Int((at - opened) / .milliseconds(1)))")
-                return true
+            headerRendered.gateChecks += 1
+            let running = finiteAnimations(window.layer)
+            let ready = headerRendered.at != nil && running.isEmpty
+            if ready || headerRendered.gateChecks % 50 == 0 {
+                let header = headerRendered.at.map { String(Int(($0 - opened) / .milliseconds(1))) } ?? "none"
+                print("RENDER_PROBE headerAfterOpenMS=\(header) finiteAnimations=\(running.count) \(running.prefix(4).joined(separator: ","))")
             }
-            return false
+            return ready
         }
     }
 
@@ -625,4 +633,5 @@ extension CompanionNetworkTests {
 /// When a conversation chrome probe first fired, for gating OCR on the actual render.
 @MainActor private final class ChromeRenderLatch {
     var at: ContinuousClock.Instant?
+    var gateChecks = 0
 }
