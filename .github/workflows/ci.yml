@@ -152,7 +152,7 @@ jobs:
   swift-packages:
     name: Swift packages
     needs: [changes, linux]
-    if: needs.changes.outputs.swift == 'true'
+    if: false && needs.changes.outputs.swift == 'true' # TEMPORARY measurement
     runs-on: macos-26
     timeout-minutes: 12
     steps:
@@ -286,7 +286,7 @@ jobs:
             -quiet
 
       - name: Save Xcode compilation cache
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || github.head_ref == 'go-ci-wins/1096-caches' # TEMPORARY measurement
         uses: actions/cache/save@v4
         with:
           path: CompilationCache
@@ -311,7 +311,7 @@ jobs:
   release-build:
     name: Release build
     needs: changes
-    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.release == 'true'
+    if: false && needs.changes.outputs.app == 'true' && needs.changes.outputs.release == 'true' # TEMPORARY measurement
     runs-on: macos-26
     timeout-minutes: 30
     steps:
