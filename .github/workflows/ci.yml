@@ -184,19 +184,13 @@ jobs:
       - id: xcode
         uses: ./.github/actions/setup-xcode
 
-      # Keeps the compiled, coverage-instrumented dependencies (swift-markdown, opentelemetry); a fresh
-      # checkout's sources are newer than the cache, so this package's own modules always rebuild.
-      # Coverage data is excluded so the ratchet only ever reads this run's profile.
-      - name: Cache SwiftPM build
+      # Only the resolved dependency clones (14 MB), so nothing is fetched. Caching `.build` moved 208 MB to save about
+      # 15 s of dependency compiling, and a new runner image recompiled it all without ever re-saving (#1096).
+      - name: Cache Swift package clones
         uses: actions/cache@v4
         with:
-          path: |
-            .build
-            !.build/coverage
-            !.build/*/*/codecov
-          key: swiftpm-build-cov-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
-          restore-keys: |
-            swiftpm-build-cov-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-
+          path: .build/repositories
+          key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
 
       - name: Report Swift test toolchain
         shell: bash {0}
@@ -275,6 +269,18 @@ jobs:
           path: SourcePackages
           key: xcode-spm-${{ hashFiles('Package.resolved', 'Annex/Annex.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
+      # Xcode's compilation cache is content-addressed: a compile is replayed only when its command and every input
+      # match, so a restored entry can't be stale. main builds from nothing and publishes what it compiled (which
+      # bounds the entry to one build); other refs restore main's newest and publish nothing (#1096).
+      - name: Restore Xcode compilation cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          path: CompilationCache
+          key: xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ steps.xcode.outputs.build }}-${{ github.sha }}
+          restore-keys: |
+            xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ steps.xcode.outputs.build }}-
+
       # No simulator needed: build for the generic simulator, Apple-silicon only, like the runners.
       - name: Build for testing
         run: |
@@ -287,7 +293,16 @@ jobs:
             ARCHS=arm64 \
             CODE_SIGNING_ALLOWED=NO \
             ASSETCATALOG_COMPILER_SKIP_MIGRATION_CHECK=YES \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/CompilationCache" \
             -quiet
+
+      - name: Save Xcode compilation cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: CompilationCache
+          key: xcode-cas-v1-${{ runner.os }}-${{ steps.xcode.outputs.xcode }}-${{ steps.xcode.outputs.build }}-${{ github.sha }}
 
       - name: Check reviewed deinit field-affinity policy
         run: |
