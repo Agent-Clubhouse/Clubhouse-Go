@@ -1,0 +1,219 @@
+name: CI repeat (flake investigation)
+
+# Run chosen tests N times on ONE macOS job (#1096), so a flake investigation doesn't need `ci:full` on a pull
+# request. How to run it: docs/ci-flake-repeat.md. Not a required check.
+#
+# The plan job (Linux) rejects a mistyped name before any macOS runner starts. A pull request that edits this lane
+# runs one short test twice, so the lane proves itself.
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: 'UI tests as Class or Class/testMethod (space or comma separated); ClubhouseGoTests/… for hosted'
+        required: true
+        type: string
+      iterations:
+        description: Times to run each test (1-100)
+        required: false
+        default: '10'
+        type: string
+      ref:
+        description: Commit SHA, branch or tag to test; empty tests the branch this run was started from
+        required: false
+        default: ''
+        type: string
+      device:
+        description: Simulator
+        required: false
+        default: iphone
+        type: choice
+        options: [iphone, ipad]
+      until_failure:
+        description: Stop at the first failure
+        required: false
+        default: false
+        type: boolean
+      relaunch:
+        description: Start a new test process for every iteration
+        required: false
+        default: true
+        type: boolean
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/ci-repeat.yml
+      - scripts/ci/repeat/**
+
+concurrency:
+  # Every dispatch is its own group: one investigation never cancels or replaces another's.
+  group: ci-repeat-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  PROJECT: Annex/Annex.xcodeproj
+  SCHEME: ClubhouseGo
+
+jobs:
+  plan:
+    name: Repeat plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      selection: ${{ steps.plan.outputs.selection }}
+      iterations: ${{ steps.plan.outputs.iterations }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Test repeat scripts
+        run: python3 -m unittest discover -s scripts/ci/repeat/tests
+
+      # The names are checked against the sources under test, with this branch's scripts.
+      - name: Check out the commit under test
+        if: inputs.ref != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          path: under-test
+          persist-credentials: false
+
+      - name: Check the selection
+        id: plan
+        env:
+          TESTS: ${{ github.event_name == 'pull_request' && 'CompanionSettingsRegroupUITests/testSettingsNamesTheActualDeviceWithoutRenamingPairedComputers' || inputs.tests }}
+          ITERATIONS: ${{ github.event_name == 'pull_request' && '2' || inputs.iterations }}
+          ROOT: ${{ inputs.ref != '' && 'under-test' || '.' }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/repeat/repeat.py plan --tests="$TESTS" --iterations="$ITERATIONS" --root="$ROOT" \
+            | tee -a "$GITHUB_OUTPUT"
+
+  repeat:
+    name: Repeat on ${{ inputs.device || 'iphone' }}
+    needs: plan
+    runs-on: macos-26
+    # About 8 minutes of build and boot + the test step's deadline + report and upload.
+    timeout-minutes: 120
+    env:
+      SELECTION: ${{ needs.plan.outputs.selection }}
+      ITERATIONS: ${{ needs.plan.outputs.iterations }}
+      DEVICE: ${{ inputs.device || 'iphone' }}
+      UNTIL_FAILURE: ${{ inputs.until_failure || false }}
+      RELAUNCH: ${{ github.event_name == 'pull_request' || inputs.relaunch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+
+      # This branch's report script, even when the commit under test predates it.
+      - uses: actions/checkout@v4
+        with:
+          path: .repeat-tools
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - id: xcode
+        uses: ./.github/actions/setup-xcode
+        with:
+          boot-simulator: ${{ env.DEVICE == 'iphone' }}
+
+      - name: Create iPad simulator
+        if: env.DEVICE == 'ipad'
+        run: |
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "
+          import json, sys
+          runtimes = [r for r in json.load(sys.stdin)['runtimes'] if 'iOS' in r['name'] and r.get('isAvailable')]
+          print(max(runtimes, key=lambda r: tuple(map(int, r['version'].split('.'))))['identifier'])
+          ")
+          SIMULATOR_UDID=$(xcrun simctl create "CI iPad" com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-8GB "$RUNTIME")
+          echo "SIMULATOR_UDID=$SIMULATOR_UDID" >> "$GITHUB_ENV"
+          echo "DEST=platform=iOS Simulator,id=$SIMULATOR_UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIMULATOR_UDID"
+
+      - name: Restore Swift package checkouts
+        uses: actions/cache/restore@v4
+        with:
+          path: SourcePackages
+          key: xcode-spm-${{ hashFiles('Package.resolved', 'Annex/Annex.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Build for testing
+        timeout-minutes: 30
+        run: |
+          xcodebuild build-for-testing \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath DerivedData \
+            -clonedSourcePackagesDirPath SourcePackages \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            ASSETCATALOG_COMPILER_SKIP_MIGRATION_CHECK=YES \
+            -quiet
+
+      - name: Wait for simulator boot
+        timeout-minutes: 5
+        run: python3 scripts/ci/wait_simulator.py "$SIMULATOR_UDID"
+
+      - name: Skip first-use keyboard education on the test simulator
+        run: xcrun simctl spawn "$SIMULATOR_UDID" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool YES
+
+      # No retries: every iteration counts. Same per-test allowance as the CI lanes.
+      - name: Run the selected tests repeatedly
+        id: run-tests
+        timeout-minutes: 90
+        shell: bash
+        run: |
+          mkdir -p TestResults
+          read -ra selectors <<< "$SELECTION"
+          repeat=(-test-iterations "$ITERATIONS")
+          # xcodebuild rejects a single iteration as a repetition mode.
+          [ "$ITERATIONS" = 1 ] && repeat=()
+          if [ "$ITERATIONS" != 1 ] && [ "$UNTIL_FAILURE" = true ]; then repeat+=(-run-tests-until-failure); fi
+          if [ "$ITERATIONS" != 1 ] && [ "$RELAUNCH" = true ]; then repeat+=(-test-repetition-relaunch-enabled YES); fi
+          set +e
+          xcodebuild test-without-building \
+            -xctestrun "$(ls DerivedData/Build/Products/*.xctestrun)" \
+            -destination "$DEST" \
+            "${selectors[@]}" \
+            -parallel-testing-enabled NO \
+            ${repeat[@]+"${repeat[@]}"} \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 \
+            -resultBundlePath TestResults/Repeat.xcresult \
+            2>&1 | tee xcodebuild-repeat.log \
+              | python3 scripts/ci/report_test_failures.py --label Repeat --events TestResults/first-failures.jsonl
+          status=("${PIPESTATUS[@]}")
+          set -e
+          # The report step decides; here only the log and reporter must work.
+          exit $(( status[1] != 0 || status[2] != 0 ))
+
+      - name: Report every iteration
+        if: ${{ !cancelled() && steps.run-tests.outcome != 'skipped' }}
+        shell: bash
+        run: |
+          xcrun xcresulttool get test-results tests --path TestResults/Repeat.xcresult > TestResults/tests.json \
+            || rm -f TestResults/tests.json
+          args=(--selection="$SELECTION" --iterations="$ITERATIONS" --root=.)
+          [ "$UNTIL_FAILURE" = true ] && args+=(--until-failure)
+          python3 .repeat-tools/scripts/ci/repeat/repeat.py report TestResults/tests.json "${args[@]}"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: repeat-results
+          path: |
+            TestResults
+            xcodebuild-repeat.log
+          retention-days: 7
+
+      - name: Delete iPad simulator
+        if: ${{ always() && env.DEVICE == 'ipad' && env.SIMULATOR_UDID != '' }}
+        run: |
+          xcrun simctl shutdown "$SIMULATOR_UDID" || true
+          xcrun simctl delete "$SIMULATOR_UDID"

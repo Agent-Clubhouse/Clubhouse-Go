@@ -44,7 +44,8 @@ class ChangesTests(unittest.TestCase):
     def test_ci_only_lanes_run_no_mac_lane_but_shared_ci_files_run_everything(self):
         ci_only = ["scripts/ci/nightly/plan.py", "scripts/ci/rolling/bisect.py", "scripts/ci/rolling/tests/test_x.py",
                    "scripts/ci/linux/run.sh", "scripts/ci/fast/gate.py", ".github/workflows/ci-nightly.yml",
-                   ".github/workflows/ci-rolling.yml", ".github/workflows/ci-linux.yml", ".github/workflows/ci-fast.yml"]
+                   ".github/workflows/ci-rolling.yml", ".github/workflows/ci-linux.yml", ".github/workflows/ci-fast.yml",
+                   "scripts/ci/repeat/repeat.py", ".github/workflows/ci-repeat.yml"]
         self.assertEqual(self.run_main(ci_only), {"swift": "false", "app": "false"})
         for path in [".github/workflows/ci.yml", "scripts/ci/ui_scope.py", "scripts/ci/tests/test_ui_scope.py",
                      "scripts/ci/nightly.py", ".github/workflows/ci-other.yml", "scripts/ci/nightlyx/a.py"]:
