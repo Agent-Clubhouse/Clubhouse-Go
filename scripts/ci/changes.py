@@ -41,10 +41,12 @@ RULES = [
     ("scripts/ci/rolling/*", DOCS),
     ("scripts/ci/linux/*", DOCS),
     ("scripts/ci/fast/*", DOCS),
+    ("scripts/ci/repeat/*", DOCS),
     (".github/workflows/ci-nightly.yml", DOCS),
     (".github/workflows/ci-rolling.yml", DOCS),
     (".github/workflows/ci-linux.yml", DOCS),
     (".github/workflows/ci-fast.yml", DOCS),
+    (".github/workflows/ci-repeat.yml", DOCS),
     # SwiftPM-only test targets: the app's Xcode project never builds them.
     ("Tests/*", SWIFT),
     (".nvmrc", SWIFT),
