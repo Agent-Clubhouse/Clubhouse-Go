@@ -1310,9 +1310,18 @@ import ClubhouseTransport
         lifecycleGeneration = generation
         isSuspended = false
         let reconnected = await prepareResume?() ?? []
-        for id in Array(transports.keys) where !reconnected.contains(id) {
-            guard !Task.isCancelled, !isSuspended, lifecycleGeneration == generation else { return }
-            await reconnect(hostID: id)
+        // Computers reconnect side by side: each one's reads and socket don't wait on another's (#1097).
+        guard !Task.isCancelled, !isSuspended, lifecycleGeneration == generation else { return }
+        let reconnects = transports.keys.filter { !reconnected.contains($0) }.map { id in
+            Task { [weak self] in
+                guard let self, !Task.isCancelled, !self.isSuspended, self.lifecycleGeneration == generation else { return }
+                await self.reconnect(hostID: id)
+            }
+        }
+        await withTaskCancellationHandler {
+            for reconnect in reconnects { await reconnect.value }
+        } onCancel: {
+            for reconnect in reconnects { reconnect.cancel() }
         }
     }
 
@@ -1816,7 +1825,9 @@ import ClubhouseTransport
         let hostToken = projectionOrder[hostID]?.token
         var refreshToken = hostToken
         do {
-            let rawCaps = try? await transport.read(.capabilities)
+            // A connection's first pass reuses the document the connect itself just read (#1097).
+            let connectCaps = await transport.takeConnectCapabilities()
+            let rawCaps: AnnexJSON? = if let connectCaps { connectCaps } else { try? await transport.read(.capabilities) }
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == hostToken else { refreshAgain.insert(hostID); return }
             let headerClient = await transport.desktopClientInfo()
@@ -1827,16 +1838,6 @@ import ClubhouseTransport
             emitHosts()
             let newCapabilities = rawCaps == nil ? capabilities[hostID]
                 : (rawCaps?["controlAvailable"]).boolValue == true ? try rawCaps?.decode(AnnexCapabilities.self) : nil
-            if newCapabilities?.supportsNetwork == true {
-                let raw = try? await transport.read(.network)
-                guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                guard projectionOrder[hostID]?.token == hostToken else { refreshAgain.insert(hostID); return }
-                if let snapshot = try? raw?.decode(AnnexNetworkSnapshot.self) {
-                    await onNetwork?(hostID, snapshot)
-                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                    guard projectionOrder[hostID]?.token == hostToken else { refreshAgain.insert(hostID); return }
-                }
-            }
             // Capabilities (epoch, commands, features) apply before the catalog reads, so the open conversation can
             // reload its history now, under this connection's capabilities, instead of after every project's agents.
             if rawCaps != nil {
@@ -1938,6 +1939,19 @@ import ClubhouseTransport
                hosts[hostID]?.connection == .synchronizing, hosts[hostID]?.historyReadable == false {
                 hosts[hostID]?.historyReadable = true
                 emitHosts()
+            }
+            // The network reconcile follows the capabilities and history gate: the open chat needn't wait on it.
+            // Compared with the token after this pass applied its capabilities, which may have moved the epoch.
+            let networkToken = projectionOrder[hostID]?.token
+            if newCapabilities?.supportsNetwork == true {
+                let raw = try? await transport.read(.network)
+                guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                guard projectionOrder[hostID]?.token == networkToken else { refreshAgain.insert(hostID); return }
+                if let snapshot = try? raw?.decode(AnnexNetworkSnapshot.self) {
+                    await onNetwork?(hostID, snapshot)
+                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                    guard projectionOrder[hostID]?.token == networkToken else { refreshAgain.insert(hostID); return }
+                }
             }
             refreshToken = projectionOrder[hostID]?.token
             let snapshotRevision = projectionOrder[hostID]?.snapshotRevision
