@@ -66,6 +66,19 @@ CLUBHOUSE_PROFILE_LONG_CHAT=1 CLUBHOUSE_PROFILE_FOLD=baseline swift test -c rele
 CLUBHOUSE_PROFILE_LONG_CHAT=1 CLUBHOUSE_PROFILE_FOLD=incremental swift test -c release --skip-build -Xswiftc -DPROFILE_OPTIMIZED --filter CompanionLongChatPerformanceTests
 ```
 
+### Store cost per streamed chunk (#1098)
+
+A live chunk arrives as an upsert of one assistant message. The store finds the earlier copy by id, trusts the message's append witness instead of comparing both texts, and re-reads only the written conversation. A write that leaves the history alone, or only replaces or appends an assistant message, keeps the history-derived controls.
+
+Same benchmark, same machine, three alternating Release runs of main `2cd347a66` and this change (`21a28a317`), medians of the store time for 200 chunks:
+
+| History items | Main | #1098 |
+| --- | ---: | ---: |
+| 1,000 | 166.9 ms | 11.2 ms |
+| 5,000 | 815.5 ms | 50.4 ms |
+
+Timeline preparation was not changed and measured 393 to 399 ms per 200 chunks on both. At the time of this measurement the commands below did not compile on main, because other package tests use DEBUG-only fixtures; both sides were built from throwaway checkouts holding only the benchmark test in `Tests/CompanionDomainTests`.
+
 Optional `permission_request.toolCallId` is preserved as `approval.toolCallID`. Pending, submitting and uncertain approvals keep the linked tool visible/open even when its tool status still says in progress; missing IDs cause no guessed association. Structured terminal exit codes and message/tool subagent IDs are the only other small projector extractions in this change. Projector indexing and publication remain owned by #215.
 
 ## Validation evidence and runtime gate
