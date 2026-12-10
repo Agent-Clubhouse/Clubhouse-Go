@@ -71,10 +71,12 @@ import ClubhouseTransport
         owner.update(content: AnyView(Color.clear), presented: false, reduceMotion: false,
                      warmupContent: cached, warmupKey: "structure")
         // Advance only once the warm-up's sleep is registered: an earlier advance leaves it asleep forever.
+        // Registration is setup, not the behaviour under test: the injected path keeps its background-priority task,
+        // whose start can lag by seconds on a loaded runner (1.8 s on hosted run 48508309764), so await the
+        // registration itself rather than bounding it.
         let registering = ContinuousClock.now
-        await waitForCondition(timeout: 1, "warm-up sleep registered") { clock.sleeperCount > 0 }
+        await clock.waitForSleepers()
         print("DISPATCHER_WARMUP_SLEEPER_REGISTERED_MS \(Int((ContinuousClock.now - registering) / .milliseconds(1)))")
-        guard clock.sleeperCount > 0 else { await owner.stop().value; return }
         clock.advance(by: .seconds(2)); await owner.warmup?.value
         let hosting = try XCTUnwrap(owner.hosting)
         let count = recorder.sizes.count

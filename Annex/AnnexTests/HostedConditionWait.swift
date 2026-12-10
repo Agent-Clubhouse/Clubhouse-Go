@@ -54,7 +54,7 @@ extension XCTestCase {
 /// main-queue timer is rescheduled 10 ms after each check, so a slow check never queues the next one behind it.
 /// The condition is released before `run` returns, so a non-escaping closure may be passed through
 /// `withoutActuallyEscaping`.
-@MainActor private final class MainQueueConditionPoll {
+@MainActor final class MainQueueConditionPoll {
     enum Outcome { case met, timedOut, cancelled }
     private var condition: (@MainActor () -> Bool)?
     private var outcome = Outcome.cancelled

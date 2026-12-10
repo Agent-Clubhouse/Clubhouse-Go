@@ -84,13 +84,26 @@ import UIKit
                 return false
             }, "No streaming row may publish a deferred render receipt during the measured opening")
         }
-        func wait(_ condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-            while !condition(), ContinuousClock.now < deadline {
-                window.layoutIfNeeded()
-                try await Task.sleep(for: .milliseconds(20))
+        /// Checks from main-queue callbacks (shared with the XCTest condition waits, #975) rather than 20 ms
+        /// `Task.sleep` resumes, which can land late on a loaded hosted runner. Prints when the wait ended, how many
+        /// checks ran and the longest gap between them, so a hosted failure shows scheduling versus product state.
+        func wait(line: Int = #line, detail: () -> String = { "" }, _ condition: () -> Bool) async throws {
+            let started = ContinuousClock.now
+            let pace = ReadingWaitPace(started)
+            window.layoutIfNeeded()
+            var outcome = MainQueueConditionPoll.Outcome.met
+            if !condition() {
+                outcome = await withoutActuallyEscaping(condition) { condition in
+                    await MainQueueConditionPoll.run(timeout: 5) {
+                        pace.check()
+                        window.layoutIfNeeded()
+                        return condition()
+                    }
+                }
             }
-            #expect(condition(), "A bounded mount/restore wait must fail if the product does not reach its state")
+            let ms = { (duration: Duration) in Int(duration / .milliseconds(1)) }
+            print("READING_WAIT line=\(line) outcome=\(outcome) afterMS=\(ms(ContinuousClock.now - started)) checks=\(pace.checks) maxGapMS=\(ms(pace.maximumGap)) \(detail())")
+            #expect(outcome == .met, "A bounded mount/restore wait must fail if the product does not reach its state")
         }
         func settle() async throws {
             window.layoutIfNeeded()
@@ -120,7 +133,9 @@ import UIKit
         // Ask through the real delegate without running UIKit's animation: the one-shot adapter must repair it.
         #expect(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) == true)
         #expect(viewport.isScrollingToTop)
-        try await f.wait { !viewport.isScrollingToTop && abs(viewport.metrics?.normalizedOffset ?? -1) <= 1 }
+        try await f.wait(detail: { "scrollingToTop=\(viewport.isScrollingToTop) offset=\(viewport.metrics?.normalizedOffset ?? -1)" }) {
+            !viewport.isScrollingToTop && abs(viewport.metrics?.normalizedOffset ?? -1) <= 1
+        }
         let after = try #require(samples.last { $0.phase == .geometry })
         let nativeAfter = scroll.contentOffset.y + scroll.adjustedContentInset.top
         print("NATIVE_TOP_POSITION before=\(requestedBefore)/\(nativeBefore) after=\(String(describing: after.pointY))/\(nativeAfter) top=\(after.requestedTop) bottom=\(after.requestedBottom) user=\(after.positionedByUser)")
@@ -666,4 +681,16 @@ import UIKit
         #expect(f.store.readingBookmark(for: f.agents[0].id).viewport.metrics == nil)
     }
 
+}
+
+/// Check count and the longest gap between checks of one fixture wait.
+@MainActor private final class ReadingWaitPace {
+    private(set) var checks = 0
+    private(set) var maximumGap = Duration.zero
+    private var last: ContinuousClock.Instant
+    init(_ started: ContinuousClock.Instant) { last = started }
+    func check() {
+        let now = ContinuousClock.now
+        checks += 1; maximumGap = max(maximumGap, now - last); last = now
+    }
 }
