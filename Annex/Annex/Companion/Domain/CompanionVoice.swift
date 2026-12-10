@@ -15,6 +15,10 @@ nonisolated enum CompanionVoiceEndReason: Equatable, Sendable {
     case lostConnection
     /// Turned off on this phone, the computer was unpaired, or the app left the foreground before the call was live.
     case stoppedOnPhone
+    /// Group calls (#5189): the primary's Dispatcher was stopped or turned off (`turned_off`).
+    case dispatcherStopped
+    /// Group calls (#5189, delta 3): nobody spoke for 5 minutes (`idle`).
+    case quietPeriod
     case other(String)
 
     var message: String {
@@ -26,6 +30,8 @@ nonisolated enum CompanionVoiceEndReason: Equatable, Sendable {
         case .replaced: "This call moved to a newer session."
         case .lostConnection: "Lost the connection to the voice service."
         case .stoppedOnPhone: "Call ended on this device."
+        case .dispatcherStopped: "The Dispatcher was stopped or turned off on your computer, so the call ended."
+        case .quietPeriod: "The call ended after a quiet period."
         case .other: "Call ended."
         }
     }
@@ -146,6 +152,14 @@ nonisolated struct CompanionVoiceLine: Identifiable, Equatable, Sendable {
     var itemID: String?
     var text: String
     var isFinal: Bool
+    /// Group calls (#5189): who said it, when that isn't the call's own Dispatcher (an added participant's words
+    /// drawn in the 1:1 layout). Nil for the person and for the call's Dispatcher.
+    var speakerName: String? = nil
+
+    /// The name shown and read for this line: "You", another participant's name, or the call's Dispatcher.
+    func speakerLabel(dispatcherName: String) -> String {
+        speaker == .person ? "You" : (speakerName ?? dispatcherName)
+    }
 }
 
 /// `voice.attention`: something on the computer needs a tap. Voice never answers it.
@@ -236,6 +250,8 @@ protocol CompanionVoicePeer: AnyObject {
     /// The Dispatcher's current speaking level, 0…1, for the call screen's activity ring. Never recorded.
     @MainActor func remoteAudioLevel() async -> Double
     @MainActor func close()
+    /// Group calls (#5189): whether this peer's remote voice is played. Only the floor-holder is heard.
+    @MainActor func setRemoteAudioEnabled(_ enabled: Bool)
 }
 
 protocol CompanionVoiceAudio: AnyObject {
@@ -344,7 +360,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// The host's largest `seq` (it accepts 1…2,147,483,647).
     static let heartbeatSeqLimit = 2_147_483_647
 
-    private(set) var phase: CompanionVoicePhase = .idle
+    private(set) var phase: CompanionVoicePhase = .idle {
+        // Group calls (#5189): after a reconnect the group pulls the primary's full snapshot.
+        didSet { if oldValue == .reconnecting, phase == .live { onGroupReconnected?() } }
+    }
     private(set) var hostID: String?
     private(set) var hostName: String = ""
     private(set) var targetName: String = "Dispatcher"
@@ -362,7 +381,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private(set) var route: CompanionVoiceRoute = .receiver
     /// In memory only; cleared on every end. Consecutive turns join and pure backchannel is left out.
     private var transcript = CompanionVoiceTranscript(maximumUtterances: CompanionVoiceController.maximumLines)
-    var lines: [CompanionVoiceLine] { transcript.lines }
+    /// Group calls (#5189): once `add` returned ok, the group snapshot's transcript is the call's ONLY transcript
+    /// (it carries the earlier 1:1 turns), whatever layout draws it. Late 1:1 transcript events are ignored.
+    private(set) var groupLines: [CompanionVoiceLine]?
+    var lines: [CompanionVoiceLine] { groupLines ?? transcript.lines }
     private(set) var attention: [CompanionVoiceAttention] = []
     private(set) var rateLimitedUntil: Date?
 
@@ -425,6 +447,14 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     /// The app is in the background: no new capture may start (see `sceneBackgrounded`).
     private(set) var inBackground = false
     private var finalized = true
+    /// Group calls (#5189): the route the group's snapshot gives this call's own peer (the primary leg). Nil on an
+    /// ordinary 1:1 call, which keeps today's behaviour exactly.
+    private(set) var groupRoute: CompanionGroupLegRoute?
+    /// The group layer follows the person's mute (it gates every other leg's mic) and the call's release (it tears
+    /// its legs down with the call). Set only by `CompanionGroupCallController`.
+    @ObservationIgnored var onGroupMicrophoneChanged: (@MainActor () -> Void)?
+    @ObservationIgnored var onGroupReleased: (@MainActor () -> Void)?
+    @ObservationIgnored var onGroupReconnected: (@MainActor () -> Void)?
 
     init(broker: any CompanionVoiceBroker, makePeer: @escaping @MainActor () -> any CompanionVoicePeer,
          audio: any CompanionVoiceAudio, pathMonitor: any CompanionVoicePathMonitoring,
@@ -549,6 +579,19 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     }
 
     func clearAttention(_ item: CompanionVoiceAttention) { attention.removeAll { $0 == item } }
+
+    /// Group calls (#5189): route this call's own peer as the group's snapshot says. Nil returns to the 1:1 route.
+    func setGroupTranscript(_ lines: [CompanionVoiceLine]?) {
+        guard lines != groupLines else { return }
+        groupLines = lines
+    }
+
+    func setGroupRoute(_ route: CompanionGroupLegRoute?) {
+        guard route != groupRoute else { return }
+        groupRoute = route
+        peer?.setRemoteAudioEnabled(route?.play ?? true)
+        applyMicrophone()
+    }
 
     /// 0…1 while the Dispatcher speaks; 0 when there's no live call.
     func remoteAudioLevel() async -> Double {
@@ -723,6 +766,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         let owner = attempt
         peer.onStateChange = { [weak self] state in self?.peerChanged(state, attempt: owner) }
         self.peer = peer
+        peer.setRemoteAudioEnabled(groupRoute?.play ?? true)
         applyMicrophone()
         return peer
     }
@@ -971,9 +1015,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     private func applyMicrophone() {
         isMuted = mutedByPerson || mutedForRouteLoss || isInterrupted
-        peer?.setMicrophoneEnabled(!isMuted && phase != .idle)
+        peer?.setMicrophoneEnabled(!isMuted && phase != .idle && groupRoute?.sendMicrophone != false)
         // Hold shows as hold, not mute; the person's mute and the route-loss safety mute show as mute.
         if usesSystemCall, phase.holdsMicrophone { systemCall?.reportMuted(mutedByPerson || mutedForRouteLoss) }
+        onGroupMicrophoneChanged?()
     }
 
     // MARK: System call UI (#1040)
@@ -1097,5 +1142,9 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         isInterrupted = false
         isOnHold = false
         isMuted = false
+        groupRoute = nil
+        groupLines = nil
+        // A group's other legs end with the call that carries them (one call, one CallKit call).
+        onGroupReleased?()
     }
 }

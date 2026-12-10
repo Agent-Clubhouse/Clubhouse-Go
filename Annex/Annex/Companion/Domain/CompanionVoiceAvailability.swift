@@ -74,6 +74,9 @@ nonisolated enum CompanionVoiceProbeVerdict: Equatable, Sendable {
     }
 
     private var answers: [String: Answer] = [:]
+    /// Group calls (#5189): each host's last `availability.group`, for the pairing it was read on. Kept while that
+    /// pairing lasts (not aged out with the Call answer), so a call in progress keeps its Add.
+    private var groupCapabilities: [String: (binding: CompanionVoicePairingBinding, capability: CompanionGroupCallCapability?)] = [:]
     /// Bumped by `pairingChanged`; screens that show Call watch it and probe again.
     private var pairingRevisions: [String: Int] = [:]
     @ObservationIgnored private var pending: [String: Pending] = [:]
@@ -112,6 +115,13 @@ nonisolated enum CompanionVoiceProbeVerdict: Equatable, Sendable {
 
     func pairingRevision(hostID: String) -> Int { pairingRevisions[hostID, default: 0] }
 
+    /// The host's last catalog `availability.group`, while the pairing it was read on is current. Advisory: the
+    /// group routes check everything again.
+    func groupCapability(hostID: String) -> CompanionGroupCallCapability? {
+        guard let entry = groupCapabilities[hostID], entry.binding == binding(hostID) else { return nil }
+        return entry.capability
+    }
+
     /// A screen that offers Call opened, or the connection under it changed: ask again.
     @discardableResult
     func screenOpened(hostID: String, enabledLocally: Bool) -> Task<Void, Never>? {
@@ -141,6 +151,7 @@ nonisolated enum CompanionVoiceProbeVerdict: Equatable, Sendable {
     /// Paired, re-paired or removed: forget the answer and anything in flight.
     func pairingChanged(hostID: String) {
         answers[hostID] = nil
+        groupCapabilities[hostID] = nil
         pending[hostID] = nil
         pairingRevisions[hostID, default: 0] += 1
     }
@@ -170,24 +181,29 @@ nonisolated enum CompanionVoiceProbeVerdict: Equatable, Sendable {
         let id = requests, fetch = fetch
         let task = Task { [weak self] in
             let verdict: CompanionVoiceProbeVerdict
+            // Only an answer replaces the group capability; a failed request keeps what was read.
+            var group: CompanionGroupCallCapability??
             do {
-                verdict = CompanionVoiceWire.availability(from: try await fetch(current),
-                                                          disclosureVersion: CompanionVoiceController.disclosureVersion)
+                let response = try await fetch(current)
+                verdict = CompanionVoiceWire.availability(from: response, disclosureVersion: CompanionVoiceController.disclosureVersion)
+                group = .some(CompanionVoiceGroupWire.capability(from: response))
             } catch {
                 verdict = .hidden([CompanionVoiceWire.failure(from: error) == .notPaired ? .notPaired : .unreachable])
             }
-            self?.record(verdict, hostID: hostID, binding: current, request: id)
+            self?.record(verdict, group: group, hostID: hostID, binding: current, request: id)
         }
         pending[hostID] = Pending(id: id, binding: current, task: task)
         return task
     }
 
-    private func record(_ verdict: CompanionVoiceProbeVerdict, hostID: String, binding asked: CompanionVoicePairingBinding, request: Int) {
+    private func record(_ verdict: CompanionVoiceProbeVerdict, group: CompanionGroupCallCapability??, hostID: String,
+                        binding asked: CompanionVoicePairingBinding, request: Int) {
         // Only the newest request counts, and only while its pairing is still current.
         guard pending[hostID]?.id == request else { return }
         pending[hostID] = nil
         guard binding(hostID) == asked else { return }
         answers[hostID] = Answer(binding: asked, verdict: verdict, at: clock.monotonicNow())
+        if case .some(let read) = group { groupCapabilities[hostID] = (asked, read) }
         if case .hidden(let reasons) = verdict {
             log("Call hidden: \(reasons.map(\.logValue).joined(separator: ","))")
         }

@@ -1016,4 +1016,116 @@ import XCTest
         XCTAssertTrue(ended, "the system call ends")
         controller.shutdown()
     }
+
+    // MARK: Group calls (Agent-Clubhouse/Clubhouse#5189): one system call for the whole group
+
+    private func makeGroup(_ h: Harness) -> (CompanionGroupCallController, CompanionMockGroupCallTransport, () -> [CompanionMockVoicePeer]) {
+        let transport = CompanionMockGroupCallTransport()
+        var peers: [CompanionMockVoicePeer] = []
+        let group = CompanionGroupCallController(voice: h.controller, transport: transport,
+                                                 makePeer: { let peer = CompanionMockVoicePeer(); peer.level = 0; peers.append(peer); return peer },
+                                                 isEnabled: { true })
+        return (group, transport, { peers })
+    }
+
+    private func add(_ group: CompanionGroupCallController, _ transport: CompanionMockGroupCallTransport) async {
+        await group.beginAdd()
+        group.select("mock-host-b")
+        await group.review()
+        guard case .confirming(let consent)? = group.sheet else { return XCTFail("no consent") }
+        await group.addParticipant(consent: consent)
+        await settle()
+        transport.join(transport.legIDs[1])
+        await settle()
+    }
+
+    func testAddingADispatcherKeepsTheOneSystemCall() async {
+        let h = makeHarness()
+        await startLive(h)
+        let (group, transport, peers) = makeGroup(h)
+        defer { group.shutdown(); h.controller.shutdown() }
+        await add(group, transport)
+        XCTAssertTrue(group.isGroup)
+        XCTAssertEqual(h.system.requests("start").count, 1, "no second system call")
+        XCTAssertTrue(h.system.requests("end").isEmpty)
+        XCTAssertTrue(h.system.ended.isEmpty)
+        XCTAssertEqual(h.system.connected, [callID])
+        XCTAssertTrue(h.controller.usesSystemCall)
+        // The system's generic name only: no added Dispatcher, computer or id reaches CallKit.
+        let shown = h.system.updates.flatMap { [$0.localizedCallerName ?? "", $0.remoteHandle?.value ?? ""] }
+        XCTAssertFalse(shown.contains { $0.contains("Atlas") || $0.contains("mock-host-b") })
+
+        // The lock screen's Mute closes every leg's microphone.
+        group.address(transport.legIDs[1])
+        await settle()
+        XCTAssertEqual(peers().last?.microphoneEnabled, true)
+        XCTAssertTrue(h.system.systemPerforms(CXSetMutedCallAction(call: callID, muted: true)))
+        XCTAssertEqual(peers().last?.microphoneEnabled, false)
+        XCTAssertFalse(h.peer.microphoneEnabled)
+        XCTAssertTrue(h.system.systemPerforms(CXSetMutedCallAction(call: callID, muted: false)))
+        XCTAssertEqual(peers().last?.microphoneEnabled, true)
+    }
+
+    func testTheSystemsEndEndsTheWholeGroupOnce() async {
+        let h = makeHarness()
+        await startLive(h)
+        let (group, transport, peers) = makeGroup(h)
+        defer { group.shutdown(); h.controller.shutdown() }
+        await add(group, transport)
+        XCTAssertTrue(h.system.systemPerforms(CXEndCallAction(call: callID)))
+        await settle()
+        XCTAssertEqual(h.controller.phase, .idle)
+        XCTAssertFalse(group.isGroup)
+        XCTAssertEqual(peers().last?.closeCount, 1)
+        XCTAssertEqual(transport.controls.filter { $0 == .endAll }.count, 1)
+        XCTAssertTrue(h.peer.closed)
+    }
+
+    func testEndAllInTheAppEndsTheOneSystemCall() async {
+        let h = makeHarness()
+        await startLive(h)
+        let (group, transport, peers) = makeGroup(h)
+        defer { group.shutdown(); h.controller.shutdown() }
+        await add(group, transport)
+        group.endAll()
+        await settle()
+        XCTAssertEqual(h.system.requests("end").count, 1)
+        XCTAssertEqual(peers().last?.closeCount, 1)
+        XCTAssertEqual(transport.controls.filter { $0 == .endAll }.count, 1)
+    }
+
+    func testAFailedAddLeavesTheSystemCallUntouched() async {
+        let h = makeHarness()
+        await startLive(h)
+        let (group, transport, peers) = makeGroup(h)
+        defer { group.shutdown(); h.controller.shutdown() }
+        transport.addFailure = .hostOffline
+        await group.beginAdd()
+        group.select("mock-host-b")
+        await group.review()
+        guard case .confirming(let consent)? = group.sheet else { return XCTFail("no consent") }
+        let updates = h.system.updates.count
+        await group.addParticipant(consent: consent)
+        await settle()
+        XCTAssertFalse(group.isGroup)
+        XCTAssertEqual(h.system.requests("start").count, 1)
+        XCTAssertTrue(h.system.requests("end").isEmpty && h.system.requests("mute").isEmpty && h.system.requests("held").isEmpty)
+        XCTAssertEqual(h.system.updates.count, updates)
+        XCTAssertEqual(h.controller.phase, .live)
+        XCTAssertTrue(h.peer.microphoneEnabled)
+        XCTAssertEqual(peers().last?.closeCount, 1)
+    }
+
+    func testGroupCallsNeedVoiceOn() {
+        let defaults = UserDefaults.standard
+        let voice = defaults.object(forKey: CompanionVoiceSetting.key), groupValue = defaults.object(forKey: CompanionVoiceGroupSetting.key)
+        defer { defaults.set(voice, forKey: CompanionVoiceSetting.key); defaults.set(groupValue, forKey: CompanionVoiceGroupSetting.key) }
+        defaults.set(false, forKey: CompanionVoiceSetting.key)
+        defaults.set(true, forKey: CompanionVoiceGroupSetting.key)
+        if !CompanionVoiceMockScenario.isRequested { XCTAssertFalse(CompanionVoiceGroupSetting.isEnabled) }
+        defaults.set(true, forKey: CompanionVoiceSetting.key)
+        XCTAssertTrue(CompanionVoiceGroupSetting.isEnabled)
+        defaults.set(false, forKey: CompanionVoiceGroupSetting.key)
+        if !CompanionVoiceGroupMockScenario.isRequested { XCTAssertFalse(CompanionVoiceGroupSetting.isEnabled) }
+    }
 }

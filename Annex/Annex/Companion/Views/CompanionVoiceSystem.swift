@@ -65,6 +65,13 @@ import WebRTC
 
     func setMicrophoneEnabled(_ enabled: Bool) { track.isEnabled = enabled }
 
+    /// Group calls (#5189): a disabled remote audio track plays silence. Only the floor-holder's leg is enabled.
+    func setRemoteAudioEnabled(_ enabled: Bool) {
+        for transceiver in connection.transceivers where transceiver.mediaType == .audio {
+            transceiver.receiver.track?.isEnabled = enabled
+        }
+    }
+
     /// The inbound audio level from WebRTC's own stats (RFC 8834 audioLevel, 0…1). Read only, never stored.
     func remoteAudioLevel() async -> Double {
         let report = await connection.statistics()

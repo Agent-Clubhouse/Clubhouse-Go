@@ -82,8 +82,12 @@ import ClubhouseTransport
         levelReads += 1
         return level ?? (0.35 + 0.3 * sin(Date().timeIntervalSinceReferenceDate * 6))
     }
-    func close() { closed = true; microphoneEnabled = false }
+    func close() { closed = true; closeCount += 1; microphoneEnabled = false; remoteAudioEnabled = false }
     func drop() { onStateChange?(.disconnected) }
+    /// Group calls (#5189): every close is counted, so teardown can be proven exactly once.
+    private(set) var closeCount = 0
+    private(set) var remoteAudioEnabled = true
+    func setRemoteAudioEnabled(_ enabled: Bool) { remoteAudioEnabled = enabled }
 }
 
 @MainActor final class CompanionMockVoiceAudio: CompanionVoiceAudio {
