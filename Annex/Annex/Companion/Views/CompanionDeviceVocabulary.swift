@@ -9,3 +9,5 @@ import UIKit
         }
     }
 }
+
+private func ciCacheMeasurementProbe() {}
