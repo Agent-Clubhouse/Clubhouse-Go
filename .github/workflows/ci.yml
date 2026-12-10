@@ -28,10 +28,11 @@ env:
   PROJECT: Annex/Annex.xcodeproj
   SCHEME: ClubhouseGo
 
-# Fast gate (user-approved fix-forward, 2026-12-06): pull requests run Plan, Swift packages, Build for testing and
-# Release build only. UI scopes, hosted and iPad tests run on pushes to main, the daily run, manual runs and `ci:full`.
+# Fast gate (user-approved fix-forward, 2026-12-06): pull requests run Plan, Swift packages and Build for testing
+# only. UI scopes, hosted and iPad tests run on pushes to main, the daily run, manual runs and `ci:full`; so do the
+# Release build and the coverage ratchet (#1096).
 #
-# changes ─┬─ swift-packages                       (fast lane: vendor check, swift test, coverage ratchet)
+# changes ─┬─ swift-packages                       (fast lane: vendor check, swift test; coverage ratchet off PRs)
 #          ├─ build ── ui-tests × N shards + iPad   (build once, test-without-building)
 #          └─ release-build                         (parallel; not on the critical path)
 # ci-result gathers them into one check.
@@ -48,12 +49,14 @@ jobs:
     timeout-minutes: 5
     outputs:
       swift: ${{ steps.plan.outputs.swift }}
+      framebriar: ${{ steps.plan.outputs.framebriar }}
       app: ${{ steps.plan.outputs.app }}
       ui-shards: ${{ steps.plan.outputs.ui-shards }}
       ui: ${{ steps.plan.outputs.ui }}
       ipad: ${{ steps.plan.outputs.ipad }}
       release: ${{ steps.plan.outputs.release }}
       unit: ${{ steps.plan.outputs.unit }}
+      full: ${{ steps.plan.outputs.full }}
     steps:
       # Two commits: a pull request's merge commit and its base, or a push and its parent.
       - uses: actions/checkout@v4
@@ -102,7 +105,8 @@ jobs:
           SELECT=false
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # Read the labels now (read-only), not from the event payload: after adding `ci:full`, push a commit or
-            # re-run this workflow and it takes every lane. Adding a label alone starts no run; there is no `labeled`
+            # re-run all jobs and it takes every lane. Jobs gate on this step's `full` output, never on the payload's
+            # labels, which a re-run repeats unchanged. Adding a label alone starts no run; there is no `labeled`
             # trigger, so other labels never start or replace one.
             # A failed lookup fails the plan rather than silently narrowing.
             LABELS=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')
@@ -132,7 +136,7 @@ jobs:
           else
             python3 scripts/ci/changes.py --all | tee -a "$GITHUB_OUTPUT"
             python3 scripts/ci/ui_shards.py >> "$GITHUB_OUTPUT"
-            printf 'ui=true\nipad=true\nrelease=true\nunit=true\n' >> "$GITHUB_OUTPUT"
+            printf 'ui=true\nipad=true\nrelease=true\nunit=true\nfull=true\n' >> "$GITHUB_OUTPUT"
             echo '{"decision": {"full": true, "reason": "manual, ci:full or multi-commit push"}}' > impact-manifest.json
           fi
           # Lanes the selection doesn't need report as skipped; the CI result accepts success or skipped.
@@ -155,6 +159,9 @@ jobs:
     if: needs.changes.outputs.swift == 'true'
     runs-on: macos-26
     timeout-minutes: 12
+    env:
+      # Coverage instrumentation and its ratchet run off pull requests (and under `ci:full`).
+      COVERAGE: ${{ github.event_name != 'pull_request' || needs.changes.outputs.full == 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -205,8 +212,10 @@ jobs:
         shell: bash {0}
         run: |
           set -euo pipefail
+          coverage=--enable-code-coverage
+          [ "$COVERAGE" = false ] && coverage=
           set +e
-          swift test --enable-code-coverage --xunit-output swift-package-results.xml 2>&1 | tee swift-package-tests.log
+          swift test $coverage --xunit-output swift-package-results.xml 2>&1 | tee swift-package-tests.log
           statuses=("${PIPESTATUS[@]}")
           set -e
           # Preserve the test's own failure if the receipt writer also fails.
@@ -217,6 +226,7 @@ jobs:
 
       # Same run as above; fails only if a target drops below coverage-baseline.json.
       - name: Check coverage ratchet
+        if: env.COVERAGE == 'true'
         run: scripts/coverage.sh --skip-tests --check
 
       # These availability-gated tests must run on macOS 26, with a constrained cooperative pool.
@@ -225,11 +235,13 @@ jobs:
         shell: bash {0}
         run: |
           set -euo pipefail
-          BIN_PATH=$(env -u COPILOT_CONNECTION_TOKEN GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all swift build -c debug -j 2 --show-bin-path)
-          python3 scripts/ci/run_icon_hold_probe.py "$BIN_PATH" 2>&1 | tee icon-hold-tests.log
+          # `.build/debug` is SwiftPM's link to the products `swift test` just built.
+          python3 scripts/ci/run_icon_hold_probe.py .build/debug 2>&1 | tee icon-hold-tests.log
           python3 scripts/ci/check_icon_hold_execution.py icon-hold-tests.log
 
       - name: Test bundled Framebriar package
+        # Its own tests can only change with the vendored copy; the daily and manual runs take them regardless.
+        if: needs.changes.outputs.framebriar == 'true'
         run: swift test --package-path Vendor/Framebriar
 
       - name: Upload original package test receipts
@@ -296,7 +308,7 @@ jobs:
   release-build:
     name: Release build
     needs: changes
-    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.release == 'true'
+    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.release == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.full == 'true')
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -326,7 +338,7 @@ jobs:
   ui-tests:
     name: ${{ matrix.name }}
     needs: [changes, build]
-    if: needs.changes.outputs.ui == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))
+    if: needs.changes.outputs.ui == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.full == 'true')
     runs-on: macos-26
     # Shards are balanced by measured time (scripts/ci/ui_scope.py pack; the full matrix from ui_shards.py).
     # Keep per-test hang deadlines and retry reporting unchanged.
@@ -457,7 +469,7 @@ jobs:
   hosted-tests:
     name: Hosted unit tests (${{ matrix.shard }}/2)
     needs: [changes, build]
-    if: needs.changes.outputs.unit == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))
+    if: needs.changes.outputs.unit == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.full == 'true')
     runs-on: macos-26
     # Predicted 7 setup + 12 per shard (9.5 measured test minutes, launch and result bundle). The test step's own
     # deadline is 22 minutes, so verification, uploads and the 2-minute runtime observation always run inside the
@@ -576,7 +588,7 @@ jobs:
   ipad-tests:
     name: iPad ${{ matrix.name }}
     needs: [changes, build]
-    if: needs.changes.outputs.ipad == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))
+    if: needs.changes.outputs.ipad == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.full == 'true')
     runs-on: macos-26
     # Setup (simulator creation and boot included) + the test step's deadline + verification and upload.
     timeout-minutes: ${{ matrix.job-minutes }}

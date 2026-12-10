@@ -6,6 +6,11 @@ The app links the local `ClubhouseTransport` Swift package, so the transport isn
 
 These run in CI (`.github/workflows/ci.yml`) and need no physical device or signing identity.
 
+Pull requests run the package tests and the Debug build. The Release build (for release-sensitive changes) and the
+package coverage ratchet run on pushes to `main`, the daily run, manual runs and `ci:full`; check them locally with
+`scripts/coverage.sh --check` before landing a change that could move them. The vendored Framebriar tests run when
+`Vendor/Framebriar` changes, and in the daily and manual runs.
+
 ```sh
 swift test                                   # ClubhouseTransportTests, CompanionDomainTests
 swift test --package-path Vendor/Framebriar  # vendored Framebriar SDK
