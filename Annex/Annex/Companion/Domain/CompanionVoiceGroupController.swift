@@ -27,6 +27,8 @@ import ClubhouseTransport
     /// A stale pull that failed is retried after this, doubling up to `staleRetryMaximum`.
     static let staleRetryInitial: Duration = .seconds(1)
     static let staleRetryMaximum: Duration = .seconds(8)
+    /// A control the primary hasn't answered in this long counts as failed: the queue moves on and the phone resyncs.
+    static let controlTimeout: Duration = .seconds(10)
 
     /// The Add sheet (consent first).
     enum Sheet: Equatable {
@@ -68,6 +70,18 @@ import ClubhouseTransport
     private let clock: AnnexClock
     private let isEnabled: @MainActor () -> Bool
 
+    /// Resumes its waiter once: with the work's outcome, or false at the time limit, whichever comes first.
+    @MainActor private final class FirstAnswer {
+        // ARC-only: a continuation and a cancellable timer, both finished before release.
+        nonisolated deinit {}
+        var continuation: CheckedContinuation<Bool, Never>?
+        var timer: Task<Void, Never>?
+        func finish(_ value: Bool) {
+            timer?.cancel(); timer = nil
+            continuation?.resume(returning: value); continuation = nil
+        }
+    }
+
     private final class LegMedia {
         nonisolated deinit {}
         let legID: String
@@ -89,8 +103,16 @@ import ClubhouseTransport
     @ObservationIgnored private var pendingBound: CompanionGroupCallSnapshot?
     /// Controls go to the primary one at a time, in the order they were made.
     @ObservationIgnored private var controlChain: Task<Void, Never>?
-    /// The leg whose turn the person interrupted: no drained is sent for it until the floor moves on.
-    @ObservationIgnored private var interruptedLegID: String?
+    /// An `add` is waiting for its answer; Cancel or the toggle mark it abandoned (the answer still decides).
+    @ObservationIgnored private var addInFlight = false
+    @ObservationIgnored private var addAbandoned = false
+    /// The current floor turn: `legID#seq` from when that leg became audible.
+    @ObservationIgnored private var floorTurn: (legID: String, key: String)?
+    /// The floor turn the person interrupted, with that leg's transcript entries at the time: no drained is ever
+    /// sent for it. New words from that leg start a new turn even if the floor was never seen free in between.
+    @ObservationIgnored private var interruptedTurn: (key: String, entryIDs: Set<String>)?
+    /// The floor turn drained was already sent for.
+    @ObservationIgnored private var drainedTurnKey: String?
     /// Each notice's anchor: the last transcript entry present when it was first seen (nil: before every entry).
     @ObservationIgnored private var noticeAnchors: [String: String?] = [:]
     /// Fences every await: bumped whenever the group is torn down, so a late answer can't revive anything.
@@ -119,6 +141,12 @@ import ClubhouseTransport
     // MARK: State for the call screen
 
     var isGroup: Bool { callID != nil }
+
+    /// Whether the call screen draws the group layout. A group with only the primary present draws as the normal
+    /// 1:1 call (display only; on the wire it stays a group, and Add works again).
+    var showsGroupLayout: Bool {
+        isGroup && participants.contains { !$0.isPrimary && $0.status.isPresent }
+    }
 
     /// The participants as drawn: the primary's view, with an added leg this phone couldn't carry shown ended.
     var participants: [CompanionGroupParticipant] {
@@ -246,46 +274,57 @@ import ClubhouseTransport
         peer.setMicrophoneEnabled(false)
         peer.setRemoteAudioEnabled(false)
         joiningPeer = peer
+        addInFlight = true
+        addAbandoned = false
+        defer { if current == generation { addInFlight = false } }
         let started: CompanionGroupCallStarted
         do {
             let offer = try await peer.makeOffer(iceRestart: false)
-            // Whoever cleared `joiningPeer` (Cancel, the toggle, teardown) already closed it.
-            guard current == generation, joiningPeer === peer else { return }
+            // Abandoned before anything was sent: nothing to wait for; the 1:1 call is untouched.
+            guard current == generation, !addAbandoned else { return }
             started = try await transport.add(primaryHostID: host, consentID: consent.id, offerSDP: offer)
         } catch {
             // All-or-nothing: the 1:1 call continues exactly as it was; the consent is used up.
-            guard current == generation, joiningPeer === peer else { return }
-            joiningPeer = nil
-            peer.close()
-            sheet = .failed(Self.message(error))
+            guard current == generation else { return }
+            if joiningPeer === peer { joiningPeer = nil; peer.close() }
+            if !addAbandoned { sheet = .failed(Self.message(error)) }
             return
         }
-        guard current == generation, joiningPeer === peer, isEnabled() else {
-            // Cancelled, turned off or torn down while the primary answered: nothing of the add remains here, and
-            // the primary is told to end the leg it just made (best effort; the call itself is untouched).
-            if joiningPeer === peer { joiningPeer = nil; peer.close(); sheet = nil }
-            abandon(started, host: host)
+        let adopted = started.legs.contains(where: \.adopted)
+        let newLeg = started.legs.first(where: { !$0.adopted })
+        guard current == generation else {
+            // The call was released while the primary answered: make sure the primary ends what it just made.
+            if adopted { sendNow(.endAll, host: host, callID: started.callID) }
             return
         }
+        let ours = joiningPeer === peer
         joiningPeer = nil
-        guard voice.phase.holdsMicrophone,
-              let newLeg = started.legs.first(where: { !$0.adopted }), let answer = newLeg.answerSDP, !newLeg.failed,
+        guard adopted else {
+            // Not upgraded: the 1:1 call continues exactly as it was.
+            if ours { peer.close() }
+            if !addAbandoned { sheet = .failed(CompanionGroupCallError.failed.message) }
+            return
+        }
+        // `add` is atomic and it succeeded: from here the call IS a group (same call id, this host the primary),
+        // even if the person cancelled or turned group calls off meanwhile. Its snapshots keep the call's state.
+        upgrade(callID: started.callID, host: host)
+        guard voice.phase.holdsMicrophone else {
+            // The call is ending anyway: end the whole group.
+            if ours { peer.close() }
+            endAll()
+            return
+        }
+        let wanted = ours && !addAbandoned && isEnabled()
+        guard wanted, let newLeg, let answer = newLeg.answerSDP, !newLeg.failed,
               consent.participants.contains(where: { $0.hostID == newLeg.hostID }), started.legs.count <= CompanionGroupCall.maximumParticipants else {
-            peer.close()
-            if started.legs.contains(where: \.adopted), voice.phase.holdsMicrophone {
-                // The primary upgraded but the new leg can't run here: the group stays, with that leg ended.
-                upgrade(callID: started.callID, host: host)
-                if let newLeg = started.legs.first(where: { !$0.adopted }) {
-                    legProblems[newLeg.id] = CompanionGroupCallError.failed.message
-                    send(.endLeg(legID: newLeg.id))
-                }
-                sheet = nil
-                Task { await pull() }
-            } else {
-                // Not upgraded here (or the call is ending): the primary may still hold the new leg.
-                abandon(started, host: host)
-                sheet = .failed(CompanionGroupCallError.failed.message)
+            // Abandoned, or the new leg can't run here: the group goes on with only the primary (drawn as 1:1).
+            if ours { peer.close() }
+            if let newLeg {
+                if wanted { legProblems[newLeg.id] = CompanionGroupCallError.failed.message }
+                send(.endLeg(legID: newLeg.id))
             }
+            sheet = wanted ? .failed(CompanionGroupCallError.failed.message) : nil
+            Task { await pull() }
             return
         }
         upgrade(callID: started.callID, host: host)
@@ -309,18 +348,14 @@ import ClubhouseTransport
     }
 
     /// Cancel on the sheet. A listed consent can't be used after this (the primary's expires unused). While
-    /// Adding…, the new leg's peer closes now; if the primary answers anyway, its new leg is ended.
+    /// Adding…, the new leg's peer closes now and the add is abandoned: `add` is atomic, so its answer still
+    /// decides. Failed: the call stays 1:1. Ok: the call becomes a group and the new leg is ended.
     func cancelSheet() {
         pendingConsent = nil
         sheet = nil
         selectedHostID = nil
+        if addInFlight { addAbandoned = true }
         if let peer = joiningPeer { joiningPeer = nil; peer.close() }
-    }
-
-    /// An `add` answer this phone won't use: end every new (not adopted) leg the primary made for it.
-    private func abandon(_ started: CompanionGroupCallStarted, host: String) {
-        guard started.legs.contains(where: \.adopted) else { return }
-        for leg in started.legs where !leg.adopted { send(.endLeg(legID: leg.id), host: host, callID: started.callID) }
     }
 
     private func upgrade(callID: String, host: String) {
@@ -366,9 +401,12 @@ import ClubhouseTransport
 
     /// The person barged in: the primary cancels the audible reply and frees the floor (no auto-advance).
     func interrupt() {
-        guard isGroup, let audible = snapshot?.audibleID else { return }
+        guard isGroup, snapshot?.audibleID != nil else { return }
         drainDetector?.cancel(); drainTurn = nil
-        interruptedLegID = audible
+        if let turn = floorTurn {
+            let spoken = snapshot?.transcript.filter { $0.participantID == turn.legID }.map(\.id) ?? []
+            interruptedTurn = (turn.key, Set(spoken))
+        }
         send(.interrupt)
     }
 
@@ -387,7 +425,7 @@ import ClubhouseTransport
 
     /// End all: every leg's capture, playback and session stop, and the one call (and CallKit call) ends.
     func endAll() {
-        if isGroup, !endAllSent { endAllSent = true; send(.endAll) }
+        if isGroup, !endAllSent, let host = primaryHostID, let callID { endAllSent = true; sendNow(.endAll, host: host, callID: callID) }
         voice.end()
         // `voice.end()` releases the call, which tears the group down; a call already gone tears it down here.
         callReleased()
@@ -398,17 +436,39 @@ import ClubhouseTransport
         send(control, host: host, callID: callID)
     }
 
-    /// One ordered queue: each control waits for the one before it. A refused or failed control resyncs from a
-    /// full snapshot, so the call screen never shows a state the primary didn't take.
+    /// One ordered queue: each control waits for the one before it, at most `controlTimeout` each. A refused,
+    /// failed or unanswered control resyncs from a full snapshot (outside the queue), so the call screen never
+    /// shows a state the primary didn't take and a stuck answer never blocks the rest. Teardown starts a fresh queue.
     private func send(_ control: CompanionGroupCallControl, host: String, callID: String) {
-        let transport = transport, previous = controlChain, current = generation
+        let transport = transport, clock = clock, previous = controlChain, current = generation
         controlChain = Task { [weak self] in
             await previous?.value
-            do {
+            let answered = await Self.answered(within: Self.controlTimeout, clock: clock) {
                 try await transport.control(primaryHostID: host, callID: callID, control)
-            } catch {
-                guard let self, current == self.generation, self.callID == callID else { return }
-                await self.pull()
+            }
+            guard !answered, let self, current == self.generation, self.callID == callID else { return }
+            Task { await self.pull() }
+        }
+    }
+
+    /// Outside the queue, never waiting on it: teardown's `end_all`. Best effort.
+    private func sendNow(_ control: CompanionGroupCallControl, host: String, callID: String) {
+        let transport = transport
+        Task { try? await transport.control(primaryHostID: host, callID: callID, control) }
+    }
+
+    /// Whether `work` finished without error before `limit`. Returns at the limit even if `work` never answers.
+    private static func answered(within limit: Duration, clock: AnnexClock,
+                                 _ work: @escaping @MainActor () async throws -> Void) async -> Bool {
+        let once = FirstAnswer()
+        return await withCheckedContinuation { continuation in
+            once.continuation = continuation
+            once.timer = Task { @MainActor in
+                do { try await clock.sleep(limit) } catch { return }
+                once.finish(false)
+            }
+            Task { @MainActor in
+                do { try await work(); once.finish(true) } catch { once.finish(false) }
             }
         }
     }
@@ -558,22 +618,28 @@ import ClubhouseTransport
 
     /// Arms the drain detector when a leg takes the floor; words from it restart the quiet window.
     private func trackFloor(previous: CompanionGroupCallSnapshot?, next: CompanionGroupCallSnapshot) {
-        // An interrupted turn never drains: wait until the floor is freed or moves to another leg.
-        if let interrupted = interruptedLegID {
-            if next.audibleID == interrupted { return }
-            interruptedLegID = nil
+        // A turn starts when a leg becomes audible; it lasts while that leg stays audible.
+        if next.audibleID != floorTurn?.legID { floorTurn = next.audibleID.map { ($0, "\($0)#\(next.seq)") } }
+        // Only the interrupted turn never drains; a later turn of the same leg does.
+        if let interrupted = interruptedTurn {
+            if let turn = floorTurn, turn.key == interrupted.key {
+                let newWords = next.transcript.contains { $0.participantID == turn.legID && !interrupted.entryIDs.contains($0.id) }
+                guard newWords else { return }
+                floorTurn = (turn.legID, "\(turn.legID)#\(next.seq)")
+            }
+            interruptedTurn = nil
         }
-        guard let audible = next.audibleID else {
+        guard let turn = floorTurn else {
             if drainTurn != nil { drainDetector?.cancel(); drainTurn = nil }
             return
         }
-        if drainTurn?.legID != audible {
-            let key = "\(audible)#\(next.seq)"
-            drainTurn = (audible, key)
-            drainDetector?.arm(sessionID: key)
-        } else if let previous, let turn = drainTurn {
-            let before = previous.transcript.filter { $0.participantID == audible }
-            let after = next.transcript.filter { $0.participantID == audible }
+        if drainedTurnKey == turn.key { return }
+        if drainTurn?.key != turn.key {
+            drainTurn = turn
+            drainDetector?.arm(sessionID: turn.key)
+        } else if let previous {
+            let before = previous.transcript.filter { $0.participantID == turn.legID }
+            let after = next.transcript.filter { $0.participantID == turn.legID }
             if before != after { drainDetector?.noteTranscriptDelta(sessionID: turn.key) }
         }
     }
@@ -586,8 +652,10 @@ import ClubhouseTransport
     }
 
     private func floorTurnDrained(_ key: String) {
-        guard let turn = drainTurn, turn.key == key, snapshot?.audibleID == turn.legID, interruptedLegID != turn.legID else { return }
+        guard let turn = drainTurn, turn.key == key, snapshot?.audibleID == turn.legID,
+              interruptedTurn?.key != key, drainedTurnKey != key else { return }
         drainTurn = nil
+        drainedTurnKey = key
         send(.drained(legID: turn.legID))
     }
 
@@ -602,15 +670,21 @@ import ClubhouseTransport
             do { try await clock.sleep(CompanionGroupCall.snapshotStale) } catch { return }
             var backoff = Self.staleRetryInitial
             while true {
-                guard let self, current == self.generation, self.isGroup else { return }
-                self.isDegraded = true
-                self.holdRoutes()
-                await self.pull()
-                if Task.isCancelled { return }
+                // Held strongly only for one attempt, never through the backoff sleep.
+                guard await self?.staleAttempt(current) == true, !Task.isCancelled else { return }
                 do { try await clock.sleep(backoff) } catch { return }
                 backoff = min(backoff * 2, Self.staleRetryMaximum)
             }
         }
+    }
+
+    /// One degraded attempt: hold the added legs and pull. False once the group it was for is gone.
+    private func staleAttempt(_ current: Int) async -> Bool {
+        guard current == generation, isGroup else { return false }
+        isDegraded = true
+        holdRoutes()
+        await pull()
+        return true
     }
 
     // MARK: Lifecycle
@@ -626,6 +700,7 @@ import ClubhouseTransport
     func shutdown() {
         cancelSheet()
         callReleased()
+        controlChain?.cancel(); controlChain = nil
         voice.onGroupMicrophoneChanged = nil
         voice.onGroupReleased = nil
         voice.onGroupReconnected = nil
@@ -634,15 +709,21 @@ import ClubhouseTransport
 
     /// The 1:1 call that carries the group was released (any reason). Everything the group owns goes, once.
     private func callReleased() {
-        guard isGroup || !legs.isEmpty || sheet != nil || pendingConsent != nil || joiningPeer != nil else { return }
-        // A call the phone dropped (CallKit End, failure, unpair): the primary ends the group too.
-        if isGroup, !endAllSent { endAllSent = true; send(.endAll) }
+        guard isGroup || !legs.isEmpty || sheet != nil || pendingConsent != nil || joiningPeer != nil || addInFlight else { return }
+        // A call the phone dropped (CallKit End, failure, unpair): the primary ends the group too, never waiting on
+        // a stuck control. The old queue is dropped; the next call starts a fresh one.
+        if isGroup, !endAllSent, let host = primaryHostID, let callID { endAllSent = true; sendNow(.endAll, host: host, callID: callID) }
+        controlChain?.cancel(); controlChain = nil
         generation += 1
+        addInFlight = false
+        addAbandoned = false
         for legID in Array(legs.keys) { releaseLeg(legID) }
         joiningPeer?.close(); joiningPeer = nil
         staleTask?.cancel(); staleTask = nil
         drainDetector?.reset(); drainTurn = nil
-        interruptedLegID = nil
+        floorTurn = nil
+        interruptedTurn = nil
+        drainedTurnKey = nil
         pendingBound = nil
         routesHeld = false
         pendingConsent = nil

@@ -106,7 +106,7 @@ import ClubhouseTransport
     func hosts(primaryHostID: String, sessionID: String) async throws -> CompanionGroupCallHosts {
         hostsRequests.append((primaryHostID, sessionID))
         if let hostsFailure { throw hostsFailure }
-        let inCall = Set(legs.filter { $0.phase.isPresent }.map(\.candidate.hostID))
+        let inCall = Set(legs.filter { state == .active && $0.phase.isPresent }.map(\.candidate.hostID))
         return .init(eligible: hostsFixture.eligible.filter { !inCall.contains($0.hostID) },
                      unavailable: hostsFixture.unavailable + hostsFixture.eligible.filter { inCall.contains($0.hostID) }
                         .map { .init(hostID: $0.hostID, label: $0.label, reason: .alreadyInCall) })
@@ -116,9 +116,9 @@ import ClubhouseTransport
         prepares.append((sessionID, hostID))
         if let prepareFailure { throw prepareFailure }
         guard let candidate = hostsFixture.eligible.first(where: { $0.hostID == hostID }) else { throw CompanionGroupCallError.unknownHost }
-        guard legs.filter({ $0.phase.isPresent && !$0.primary }).isEmpty else { throw CompanionGroupCallError.tooMany }
+        guard state != .active || legs.filter({ $0.phase.isPresent && !$0.primary }).isEmpty else { throw CompanionGroupCallError.tooMany }
         consentCount += 1
-        let existing = legs.first(where: \.primary)?.candidate ?? primaryCandidate(primaryHostID)
+        let existing = (state == .active ? legs.first(where: \.primary)?.candidate : nil) ?? primaryCandidate(primaryHostID)
         let request = CompanionGroupCallConsentRequest(id: "consent-\(consentCount)", participants: [existing, candidate],
                                                        capSeconds: CompanionGroupCall.defaultCapSeconds,
                                                        upgradeOf: callID == nil ? sessionID : nil)
@@ -133,8 +133,11 @@ import ClubhouseTransport
         if holdAdd { await withCheckedContinuation { heldAdd = $0 } }
         if let addFailure { throw addFailure }
         guard offerSDP.hasPrefix("v=0") else { throw CompanionGroupCallError.badMedia }
-        if callID == nil {
+        // A new call (the last one ended, or another session): a fresh group.
+        if callID == nil || state != .active || callID != consent.session {
             callID = consent.session
+            endReason = nil
+            transcript = []
             self.primaryHostID = primaryHostID
             state = .active
             var primary = Leg(id: "\(consent.session)-1", candidate: consent.request.participants[0], primary: true)

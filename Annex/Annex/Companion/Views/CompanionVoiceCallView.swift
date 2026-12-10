@@ -229,8 +229,8 @@ struct CompanionVoiceCallView: View {
                 case .failed(let failure): finished(failure.message, failure: failure)
                 case .ended(let reason): finished(reason.message, failure: nil, canRetry: reason == .lostConnection)
                 default:
-                    // Group calls (#5189): the same call, upgraded in place, draws as a group.
-                    if let group, group.isGroup {
+                    // Group calls (#5189): the same call, upgraded in place, draws as a group while it has an added participant.
+                    if let group, group.showsGroupLayout {
                         CompanionVoiceGroupCallContent(group: group, voice: voice, store: store, openChat: openChat)
                     } else {
                         call
