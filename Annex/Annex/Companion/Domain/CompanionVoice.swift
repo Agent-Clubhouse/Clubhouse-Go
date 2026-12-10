@@ -373,7 +373,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private(set) var route: CompanionVoiceRoute = .receiver
     /// In memory only; cleared on every end. Consecutive turns join and pure backchannel is left out.
     private var transcript = CompanionVoiceTranscript(maximumUtterances: CompanionVoiceController.maximumLines)
-    var lines: [CompanionVoiceLine] { transcript.lines }
+    /// Group calls (#5189): once `add` returned ok, the group snapshot's transcript is the call's ONLY transcript
+    /// (it carries the earlier 1:1 turns), whatever layout draws it. Late 1:1 transcript events are ignored.
+    private(set) var groupLines: [CompanionVoiceLine]?
+    var lines: [CompanionVoiceLine] { groupLines ?? transcript.lines }
     private(set) var attention: [CompanionVoiceAttention] = []
     private(set) var rateLimitedUntil: Date?
 
@@ -570,6 +573,11 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     func clearAttention(_ item: CompanionVoiceAttention) { attention.removeAll { $0 == item } }
 
     /// Group calls (#5189): route this call's own peer as the group's snapshot says. Nil returns to the 1:1 route.
+    func setGroupTranscript(_ lines: [CompanionVoiceLine]?) {
+        guard lines != groupLines else { return }
+        groupLines = lines
+    }
+
     func setGroupRoute(_ route: CompanionGroupLegRoute?) {
         guard route != groupRoute else { return }
         groupRoute = route
@@ -1080,6 +1088,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     // MARK: Transcript
 
     private func appendTranscript(speaker: CompanionVoiceSpeaker, text: String, itemID: String?, isFinal: Bool) {
+        guard groupLines == nil else { return }
         transcript.append(speaker: speaker, text: text, itemID: itemID, isFinal: isFinal)
     }
 
@@ -1127,6 +1136,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         isOnHold = false
         isMuted = false
         groupRoute = nil
+        groupLines = nil
         // A group's other legs end with the call that carries them (one call, one CallKit call).
         onGroupReleased?()
     }

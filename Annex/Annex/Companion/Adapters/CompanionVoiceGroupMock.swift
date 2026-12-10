@@ -133,8 +133,10 @@ import ClubhouseTransport
         if holdAdd { await withCheckedContinuation { heldAdd = $0 } }
         if let addFailure { throw addFailure }
         guard offerSDP.hasPrefix("v=0") else { throw CompanionGroupCallError.badMedia }
-        // A new call (the last one ended, or another session): a fresh group.
-        if callID == nil || state != .active || callID != consent.session {
+        // A new call (the last one ended, or another session): a fresh group. Like the desktop, only that first
+        // add answers the adopted 1:1 leg; adding to the existing group answers just the new leg.
+        let upgrading = callID == nil || state != .active || callID != consent.session
+        if upgrading {
             callID = consent.session
             endReason = nil
             transcript = []
@@ -155,8 +157,9 @@ import ClubhouseTransport
         legs.append(leg)
         seq += 1
         if demo { runDemo(legID: leg.id) }
-        return .init(callID: callID, legs: [
-            .init(id: legs[0].id, hostID: legs[0].candidate.hostID, answerSDP: nil, failed: false, adopted: true),
+        let adoptedLeg: [CompanionGroupCallStarted.Leg] = upgrading
+            ? [.init(id: legs[0].id, hostID: legs[0].candidate.hostID, answerSDP: nil, failed: false, adopted: true)] : []
+        return .init(callID: callID, legs: adoptedLeg + [
             .init(id: leg.id, hostID: newCandidate.hostID, answerSDP: newLegFails ? nil : "v=0 mock-group-answer-\(legs.count)",
                   failed: newLegFails, adopted: false),
         ])

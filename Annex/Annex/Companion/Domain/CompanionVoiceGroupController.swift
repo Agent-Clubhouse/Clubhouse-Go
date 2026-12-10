@@ -111,6 +111,10 @@ import ClubhouseTransport
     /// The floor turn the person interrupted, with that leg's transcript entries at the time: no drained is ever
     /// sent for it. New words from that leg start a new turn even if the floor was never seen free in between.
     @ObservationIgnored private var interruptedTurn: (key: String, entryIDs: Set<String>)?
+    /// New legs of an abandoned add: drawn ended (no problem text) until a snapshot no longer has them present.
+    @ObservationIgnored private var abandonedLegIDs: Set<String> = []
+    /// A stable line number per transcript entry id, for the 1:1 layout's lines.
+    @ObservationIgnored private var lineNumbers: [String: Int] = [:]
     /// The floor turn drained was already sent for.
     @ObservationIgnored private var drainedTurnKey: String?
     /// Each notice's anchor: the last transcript entry present when it was first seen (nil: before every entry).
@@ -152,7 +156,9 @@ import ClubhouseTransport
     var participants: [CompanionGroupParticipant] {
         (snapshot?.participants ?? []).map { participant in
             var participant = participant
-            if legProblems[participant.id] != nil, participant.status.isPresent { participant.status = .ended }
+            if legProblems[participant.id] != nil || abandonedLegIDs.contains(participant.id), participant.status.isPresent {
+                participant.status = .ended
+            }
             return participant
         }
     }
@@ -299,9 +305,12 @@ import ClubhouseTransport
         }
         let ours = joiningPeer === peer
         joiningPeer = nil
-        guard adopted else {
-            // Not upgraded: the 1:1 call continues exactly as it was.
+        // The first add upgrades (its answer names the adopted 1:1 leg); adding to a group that already exists
+        // answers only the new leg, for this call id.
+        guard adopted || (isGroup && started.callID == callID) else {
+            // Not upgraded: the 1:1 call continues exactly as it was. Any leg the answer names is ended (best effort).
             if ours { peer.close() }
+            for leg in started.legs where !leg.adopted { sendNow(.endLeg(legID: leg.id), host: host, callID: started.callID) }
             if !addAbandoned { sheet = .failed(CompanionGroupCallError.failed.message) }
             return
         }
@@ -320,14 +329,14 @@ import ClubhouseTransport
             // Abandoned, or the new leg can't run here: the group goes on with only the primary (drawn as 1:1).
             if ours { peer.close() }
             if let newLeg {
-                if wanted { legProblems[newLeg.id] = CompanionGroupCallError.failed.message }
+                // Shown ended at once, so the layout never flashes it while end_leg is on its way.
+                if wanted { legProblems[newLeg.id] = CompanionGroupCallError.failed.message } else { abandonedLegIDs.insert(newLeg.id) }
                 send(.endLeg(legID: newLeg.id))
             }
             sheet = wanted ? .failed(CompanionGroupCallError.failed.message) : nil
             Task { await pull() }
             return
         }
-        upgrade(callID: started.callID, host: host)
         let media = LegMedia(legID: newLeg.id, peer: peer)
         legs[newLeg.id] = media
         legProblems[newLeg.id] = nil
@@ -363,6 +372,8 @@ import ClubhouseTransport
         // In place: same call id, same CallKit call; this host is the primary.
         self.callID = callID
         primaryHostID = host
+        // From the ok on, only the group transcript counts: hold what's shown until its first snapshot.
+        voice.setGroupTranscript(voice.lines)
         armStale()
     }
 
@@ -543,6 +554,8 @@ import ClubhouseTransport
         }
         noticeAnchors = noticeAnchors.filter { id, _ in next.notices.contains { $0.id == id } }
         snapshot = next
+        abandonedLegIDs = abandonedLegIDs.filter { id in next.participants.contains { $0.id == id && $0.status.isPresent } }
+        publishTranscript(next.transcript)
         isDegraded = false
         armStale()
         for participant in next.participants where !participant.isPrimary && !participant.status.isPresent {
@@ -554,6 +567,17 @@ import ClubhouseTransport
         }
         trackFloor(previous: previous, next: next)
         applyRoutes()
+    }
+
+    /// The group transcript is the call's only transcript: the 1:1 layout (only the primary present) draws it too.
+    private func publishTranscript(_ entries: [CompanionGroupTranscriptEntry]) {
+        let lines = entries.map { entry -> CompanionVoiceLine in
+            let number = lineNumbers[entry.id] ?? (lineNumbers.count + 1)
+            lineNumbers[entry.id] = number
+            return CompanionVoiceLine(id: number, speaker: entry.participantID == nil ? .person : .voice,
+                                      itemID: entry.id, text: entry.text, isFinal: entry.isFinal)
+        }
+        voice.setGroupTranscript(lines)
     }
 
     private func endedByPrimary(_ reason: CompanionGroupCallEndReason) {
@@ -735,6 +759,9 @@ import ClubhouseTransport
         isDegraded = false
         legProblems = [:]
         noticeAnchors = [:]
+        lineNumbers = [:]
+        abandonedLegIDs = []
+        voice.setGroupTranscript(nil)
         endAllSent = false
     }
 
