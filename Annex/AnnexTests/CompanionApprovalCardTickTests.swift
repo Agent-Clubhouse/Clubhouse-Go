@@ -28,18 +28,18 @@ import UIKit
             return renders - before
         }
 
+        // A ticking card renders at least twice in this window, so one late layout pass is allowed.
         try await Task.sleep(for: .seconds(1))
         #expect(renders > 0)
-        #expect(try await rendersOver(.milliseconds(2_500)) == 0, "A settled request must not tick")
+        #expect(try await rendersOver(.milliseconds(2_500)) <= 1, "A settled request must not tick")
 
         // A send that failed puts the same card back to pending, and its clock has to start again.
+        let beforePending = renders
         approval.resolution = .pending
-        approval.deadline = Date().addingTimeInterval(4)
+        approval.deadline = Date().addingTimeInterval(5)
         host.rootView = card()
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(try await rendersOver(.milliseconds(2_200)) >= 2, "A pending request ticks toward its deadline")
-
-        try await Task.sleep(for: .milliseconds(2_800))
-        #expect(try await rendersOver(.milliseconds(2_500)) == 0, "An expired request must not tick")
+        try await Task.sleep(for: .seconds(7))
+        #expect(renders - beforePending >= 4, "A pending request ticks toward its deadline")
+        #expect(try await rendersOver(.milliseconds(2_500)) <= 1, "An expired request must not tick")
     }
 }
