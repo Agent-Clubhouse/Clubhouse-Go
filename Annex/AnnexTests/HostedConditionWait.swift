@@ -7,44 +7,89 @@ import XCTest
 /// ~45 s for one 45-wait Unicode test, and to minutes across the bundle (#975). These helpers keep the same contract:
 /// each condition must become true at least once within the timeout (it latches, like a fulfilled expectation), and
 /// a timeout records a test failure and returns rather than throwing.
+///
+/// Checks run as main-queue timer callbacks, not as resumptions of the waiting task. A wait that polled with a 10 ms
+/// `Task.sleep` failed on a hosted shard (run 48469095350); suspected cause: late `Task.sleep` resumes on loaded
+/// runners spending the budget, after which the old loop failed at the deadline without checking the condition
+/// again. A callback checks the real state whenever the main queue is free, and the condition is always checked
+/// once more at or after the deadline before a failure is recorded. A condition that turns true only after the
+/// deadline still passes if the main thread was blocked across the deadline; that is accepted.
 extension XCTestCase {
     @MainActor func waitForCondition(timeout: TimeInterval, _ description: String = "condition",
                                      file: StaticString = #filePath, line: UInt = #line,
                                      _ condition: @MainActor () -> Bool) async {
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(Int(timeout * 1000)))
-        while !condition() {
-            guard await pause(file: file, line: line) else { return }
-            guard ContinuousClock.now < deadline else {
-                XCTFail("Asynchronous wait failed: exceeded timeout of \(timeout) seconds, with unmet \(description)",
-                        file: file, line: line)
-                return
-            }
+        if condition() { return }
+        let outcome = await withoutActuallyEscaping(condition) { condition in
+            await MainQueueConditionPoll.run(timeout: timeout) { condition() }
+        }
+        switch outcome {
+        case .met: return
+        case .cancelled: XCTFail("Condition wait cancelled before its condition held", file: file, line: line)
+        case .timedOut:
+            XCTFail("Asynchronous wait failed: exceeded timeout of \(timeout) seconds, with unmet \(description)",
+                    file: file, line: line)
         }
     }
 
     @MainActor func waitForConditions(timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line,
                                       all conditions: [@MainActor () -> Bool]) async {
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(Int(timeout * 1000)))
         var met = Array(repeating: false, count: conditions.count)
-        while true {
+        let latch = { @MainActor () -> Bool in
             for index in conditions.indices where !met[index] && conditions[index]() { met[index] = true }
-            if !met.contains(false) { return }
-            if ContinuousClock.now >= deadline { break }
-            guard await pause(file: file, line: line) else { return }
+            return !met.contains(false)
         }
-        let unmet = met.indices.filter { !met[$0] }.map(String.init).joined(separator: ", ")
-        XCTFail("Asynchronous wait failed: exceeded timeout of \(timeout) seconds, with unmet conditions at index \(unmet)",
-                file: file, line: line)
+        if latch() { return }
+        switch await MainQueueConditionPoll.run(timeout: timeout, latch) {
+        case .met: return
+        case .cancelled: XCTFail("Condition wait cancelled before its conditions held", file: file, line: line)
+        case .timedOut:
+            let unmet = met.indices.filter { !met[$0] }.map(String.init).joined(separator: ", ")
+            XCTFail("Asynchronous wait failed: exceeded timeout of \(timeout) seconds, with unmet conditions at index \(unmet)",
+                    file: file, line: line)
+        }
     }
+}
 
-    /// One 10 ms polling pause; false (after recording a failure) when the test's task was cancelled.
-    @MainActor private func pause(file: StaticString, line: UInt) async -> Bool {
-        do {
-            try await Task.sleep(for: .milliseconds(10)) // Condition polling only; never repeats an action.
-            return true
-        } catch {
-            XCTFail("Condition wait cancelled before its condition held", file: file, line: line)
-            return false
+/// Polls a main-actor condition until it holds, the deadline passes, or the waiting task is cancelled. A one-shot
+/// main-queue timer is rescheduled 10 ms after each check, so a slow check never queues the next one behind it.
+/// The condition is released before `run` returns, so a non-escaping closure may be passed through
+/// `withoutActuallyEscaping`.
+@MainActor private final class MainQueueConditionPoll {
+    enum Outcome { case met, timedOut, cancelled }
+    private var condition: (@MainActor () -> Bool)?
+    private var outcome = Outcome.cancelled
+
+    private init(_ condition: @escaping @MainActor () -> Bool) { self.condition = condition }
+
+    static func run(timeout: TimeInterval, _ condition: @escaping @MainActor () -> Bool) async -> Outcome {
+        let poll = MainQueueConditionPoll(condition)
+        defer { poll.condition = nil }
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(Int(timeout * 1000)))
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                timer.setCancelHandler { done.resume() }
+                timer.setEventHandler {
+                    MainActor.assumeIsolated {
+                        guard let condition = poll.condition else { timer.cancel(); return }
+                        if condition() {
+                            poll.outcome = .met
+                        } else if ContinuousClock.now >= deadline {
+                            poll.outcome = .timedOut
+                        } else {
+                            timer.schedule(deadline: .now() + .milliseconds(10), repeating: .never, leeway: .milliseconds(2))
+                            return
+                        }
+                        poll.condition = nil
+                        timer.cancel()
+                    }
+                }
+                timer.schedule(deadline: .now() + .milliseconds(10), repeating: .never, leeway: .milliseconds(2))
+                timer.activate()
+            }
+        } onCancel: {
+            timer.cancel()
         }
+        return poll.outcome
     }
 }
