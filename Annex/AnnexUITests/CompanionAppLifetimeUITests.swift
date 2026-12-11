@@ -18,14 +18,36 @@ import XCTest
         let app = launchApp(["--companion-root-ui-testing"])
         let home = app.buttons["Pair a computer"]
         XCTAssertTrue(home.waitForExistence(timeout: 10))
-        for _ in 0..<2 {
-            XCTAssertTrue(scrollTo(home, in: app, maxSwipes: 3))
-            home.tap()
-            let sheet = app.navigationBars["Pair a computer"]
-            XCTAssertTrue(sheet.waitForExistence(timeout: 10))
-            sheet.buttons["Cancel"].tap()
-            XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
-        }
+        let scanner = app.staticTexts["Point at the code on your computer"]
+        // The camera comes first. "Pair manually" is the way to the form, which still cancels.
+        XCTAssertTrue(scrollTo(home, in: app, maxSwipes: 3))
+        home.tap()
+        XCTAssertTrue(scanner.waitForExistence(timeout: 10))
+        let sheet = app.navigationBars["Pair a computer"]
+        XCTAssertFalse(sheet.exists)
+        waitAndTap(app.buttons["Pair manually"], until: sheet, timeout: 10)
+        sheet.buttons["Cancel"].tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        // Reopening starts on the camera again, and closing it closes pairing.
+        XCTAssertTrue(scrollTo(home, in: app, maxSwipes: 3))
+        home.tap()
+        XCTAssertTrue(scanner.waitForExistence(timeout: 10))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(scanner.waitForNonExistence(timeout: 5))
+    }
+
+    func testWelcomePairOpensTheCamera() {
+        let app = launchApp(["-companion.welcomeDone", "NO"])
+        // An unsigned build has no Keychain and says so before anything else.
+        let restoreAlert = app.alerts["Could not restore computers"]
+        if restoreAlert.waitForExistence(timeout: 5) { restoreAlert.buttons["OK"].tap() }
+        let pair = app.buttons["Pair your computer"]
+        XCTAssertTrue(pair.waitForExistence(timeout: 15))
+        XCTAssertTrue(scrollTo(pair, in: app, maxSwipes: 3))
+        let scanner = app.staticTexts["Point at the code on your computer"]
+        waitAndTap(pair, until: scanner, timeout: 10)
+        XCTAssertTrue(app.buttons["Pair manually"].exists)
+        XCTAssertFalse(app.navigationBars["Pair a computer"].exists)
     }
 
     func testRootSettingsActionCanOpenCloseAndReopen() {

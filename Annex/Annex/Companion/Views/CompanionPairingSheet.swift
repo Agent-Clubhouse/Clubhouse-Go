@@ -5,7 +5,10 @@ import ClubhouseTransport
 
 struct CompanionPairingSheet: View {
     let runtime: CompanionRuntime
-    @State private var scanning = false
+    /// Pairing starts on the camera; the form is the way in for anyone who can't scan (#871).
+    @State private var scanning = true
+    /// The form has been shown, so closing the camera returns to it instead of closing pairing.
+    @State private var usedForm = false
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var port = ""
@@ -24,7 +27,13 @@ struct CompanionPairingSheet: View {
     @FocusState private var focused: Field?
     private enum Field { case address, pin }
 
-    init(runtime: CompanionRuntime) { self.runtime = runtime }
+    init(runtime: CompanionRuntime) {
+        self.runtime = runtime
+        #if DEBUG
+        // The manual-pairing fixture fills the form's fields.
+        if ProcessInfo.processInfo.environment["CLUBHOUSE_COMPANION_MANUAL_TEST"] == "1" { _scanning = State(initialValue: false) }
+        #endif
+    }
 
     var body: some View {
         NavigationStack {
@@ -32,14 +41,16 @@ struct CompanionPairingSheet: View {
                 CompanionInvitationView(runtime: runtime, invitation: invitation,
                                         onScanAgain: { runtime.cancelInvitation(); scanning = true }, onCancel: { runtime.cancelInvitation(); dismiss() }, onPaired: { dismiss() })
                     .id(invitation.id)
+            } else if scanning {
+                CompanionQRScannerView(onFound: { link in runtime.receiveInvitation(link, origin: .camera); scanning = false },
+                                       onManual: { scanning = false },
+                                       onCancel: { if usedForm { scanning = false } else { dismiss() } })
+                    .toolbar(.hidden, for: .navigationBar)
             } else {
-                manualPairing
+                manualPairing.onAppear { usedForm = true }
             }
         }
         .companionTelemetryScreen(.pairing)
-        .fullScreenCover(isPresented: $scanning) {
-            CompanionQRScannerView(onFound: { link in runtime.receiveInvitation(link, origin: .camera); scanning = false }, onCancel: { scanning = false })
-        }
     }
 
     /// Nearby or typed address, then fingerprints and the PIN.
