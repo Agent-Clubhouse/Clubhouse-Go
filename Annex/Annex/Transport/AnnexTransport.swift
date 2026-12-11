@@ -787,6 +787,9 @@ public actor AnnexTransport: AnnexTransporting {
             }
         }
         if let error = error as? URLError {
+            // Pinned IO normalizes ambiguous TLS/cancellation errors only when
+            // this request's delegate accepted the pin and a network cause is known.
+            // Anything still ambiguous here must remain terminal.
             switch error.code {
             case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
                  .serverCertificateNotYetValid, .clientCertificateRejected, .clientCertificateRequired,
