@@ -284,11 +284,38 @@ nonisolated enum CompanionVoiceSystemCallAction: Equatable, Sendable {
     case end
 }
 
+/// Who the system call UI names (lock screen, in-call UI, Dynamic Island): the agent being called, by the same
+/// display name the chat header shows, and on a group call the others present. Never a computer, person, device or id.
+nonisolated enum CompanionVoiceCallIdentity {
+    /// Shown when the agent's name is blank.
+    static let fallbackName = "Dispatcher"
+
+    /// "Navi" on a 1:1 call; "Navi + Atlas" with one other; "Navi + 2 others" with more.
+    static func callerName(primary: String, others: [String]) -> String {
+        let primary = clean(primary) ?? fallbackName
+        let others = others.compactMap(clean)
+        switch others.count {
+        case 0: return primary
+        case 1: return "\(primary) + \(others[0])"
+        default: return "\(primary) + \(others.count) others"
+        }
+    }
+
+    /// One line, trimmed; nil when blank.
+    private static func clean(_ name: String) -> String? {
+        let line = name.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return line.isEmpty ? nil : line
+    }
+}
+
 /// The system call UI for outgoing calls (#1040). Optional: without one, or when it refuses a start, the call runs
-/// on the in-app-only path exactly as before. It shows a generic name only; nothing about the computer or agent.
+/// on the in-app-only path exactly as before. It names the agent being called (`CompanionVoiceCallIdentity`); never
+/// the computer.
 protocol CompanionVoiceSystemCall: AnyObject {
     /// Each action returns whether the call handled it; the adapter fulfils or fails the system's action with it.
     @MainActor var onAction: (@MainActor (CompanionVoiceSystemCallAction) -> Bool)? { get set }
+    /// The name the system call UI shows. Set before `startCall`, and again whenever it changes during the call.
+    @MainActor func updateCallerName(_ name: String)
     /// Starts one outgoing system call; `prepareAudio` arrives before it returns true. False when unavailable or
     /// refused: the caller falls back to the in-app path.
     @MainActor func startCall() async -> Bool
@@ -304,6 +331,7 @@ protocol CompanionVoiceSystemCall: AnyObject {
 }
 
 extension CompanionVoiceSystemCall {
+    @MainActor func updateCallerName(_ name: String) {}
     @MainActor func startRefused(_ reason: CompanionSystemCallFallback, error: Error?) {}
 }
 
@@ -367,6 +395,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     private(set) var hostID: String?
     private(set) var hostName: String = ""
     private(set) var targetName: String = "Dispatcher"
+    /// Group calls (#5189): the other participants present, as the group layout names them. Empty on a 1:1 call.
+    private(set) var groupOtherNames: [String] = []
+    /// What the system call UI names: the agent called, plus the others present on a group call.
+    var systemCallerName: String { CompanionVoiceCallIdentity.callerName(primary: targetName, others: groupOtherNames) }
     private(set) var sessionID: String?
     private(set) var expiresAt: Date?
     private(set) var isStandby = false
@@ -586,6 +618,27 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         groupLines = lines
     }
 
+    /// The agent was renamed during the call: the call screen and the system call UI follow the chat header.
+    /// A rename while the disclosure is up is kept too: the system call starts after it, with the name stored here.
+    func updateTargetName(_ name: String) {
+        guard phase.holdsMicrophone || phase == .disclosure,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name != targetName else { return }
+        targetName = name
+        reportCallerName()
+    }
+
+    /// Group calls (#5189): the others present changed (added, left, ended); the system call UI names them.
+    func setGroupOtherNames(_ names: [String]) {
+        guard names != groupOtherNames else { return }
+        groupOtherNames = names
+        reportCallerName()
+    }
+
+    private func reportCallerName() {
+        guard usesSystemCall, phase.holdsMicrophone else { return }
+        systemCall?.updateCallerName(systemCallerName)
+    }
+
     func setGroupRoute(_ route: CompanionGroupLegRoute?) {
         guard route != groupRoute else { return }
         groupRoute = route
@@ -677,6 +730,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     private func reset(hostID: String, hostName: String, targetName: String) {
         self.hostID = hostID; self.hostName = hostName; self.targetName = targetName
+        groupOtherNames = []
         sessionID = nil; expiresAt = nil; isStandby = false; isMuted = false; isInterrupted = false
         mutedByPerson = false; mutedForRouteLoss = false
         drainDetector?.reset()
@@ -703,6 +757,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         if let systemCall {
             // The system's start action configures the session (`prepareAudio`); activation arrives later.
             usesSystemCall = true
+            systemCall.updateCallerName(systemCallerName)
             let started = await systemCall.startCall()
             guard current == attempt, phase == .connecting else { return }
             usesSystemCall = started
