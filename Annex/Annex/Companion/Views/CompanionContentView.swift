@@ -404,7 +404,7 @@ private struct CompanionContentPage: View {
             guard !saving, shareArtifact == nil else { return }
             // A cover (the player's own full screen, a system sheet) also fires onDisappear. Tearing media
             // down here blanked the player and rebuilt it at 0, paused, with a re-fetch (#1032).
-            // Mounted-player dismantle explicitly clears matching playback; isolated deinit is a fallback.
+            // Mounted-player dismantle explicitly clears matching playback; the owner's deinit is a fallback.
             guard player == nil else { return }
             loadID = UUID(); loadedSource = nil; pdf = nil; clearPlayback()
         }
@@ -520,7 +520,7 @@ extension EnvironmentValues {
     }
 }
 
-/// SwiftUI may retain State and defer isolated deinit after removal. Dismantling this player mount
+/// SwiftUI may retain State and defer its deinit after removal. Dismantling this player mount
 /// explicitly clears matching playback, including branch/source replacement as well as dismissal.
 /// Ordinary covers preserve the mount; native AVKit full-screen handoff remains device-unverified.
 struct CompanionMediaRemovalGuard: UIViewRepresentable {
@@ -547,7 +547,7 @@ final class CompanionMediaRemovalView: UIView {
 }
 
 /// One preview page's media: its AVPlayer and protected temporary file. Cleared on reload, error or
-/// source change or matching mounted-player dismantle, with isolated deinit as a fallback.
+/// source change or matching mounted-player dismantle, with deinit as a fallback.
 final class CompanionMediaPlayback {
     private(set) var player: AVPlayer?
     private(set) var file: URL?
@@ -556,11 +556,20 @@ final class CompanionMediaPlayback {
     func adopt(file: URL) { self.file = file }
     func adopt(player: AVPlayer, for owner: AnyHashable) { self.player = player; self.owner = owner }
     func clear() {
-        player?.pause(); player?.replaceCurrentItem(with: nil); player = nil; owner = nil
-        if let file { try? FileManager.default.removeItem(at: file) }
-        file = nil
+        Self.release(player, file)
+        player = nil; owner = nil; file = nil
     }
-    isolated deinit { clear() }
+    private static func release(_ player: AVPlayer?, _ file: URL?) {
+        player?.pause(); player?.replaceCurrentItem(with: nil)
+        if let file { try? FileManager.default.removeItem(at: file) }
+    }
+    // Never isolated deinit: iOS 26.0 aborts releasing one inside a task-local scope (#1129).
+    nonisolated deinit {
+        Task { @MainActor [player, file, owner] in
+            Self.release(player, file)
+            withExtendedLifetime(owner) {}
+        }
+    }
 }
 
 /// A desktop PDF shown from bounded bytes in memory; saving or sharing requires an explicit action.

@@ -42,9 +42,12 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
         var csp = ""
         var served = false
         var retiredRuleIdentifiers: [String] = []
-        isolated deinit {
-            // The configuration retains this scheme handler at least as long as its WKWebView.
-            for identifier in retiredRuleIdentifiers { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in } }
+        // The configuration retains this scheme handler at least as long as its WKWebView.
+        // Never isolated deinit: iOS 26.0 aborts releasing one inside a task-local scope (#1129).
+        nonisolated deinit {
+            Task { @MainActor [retiredRuleIdentifiers] in
+                for identifier in retiredRuleIdentifiers { WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in } }
+            }
         }
         func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
             guard !served, let url, urlSchemeTask.request.url == url, urlSchemeTask.request.httpMethod == "GET", let data,

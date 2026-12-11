@@ -26,9 +26,20 @@
       "reason": "UIView retains the page's CompanionMediaPlayback owner and the exact AVPlayer shown by this mount, plus a Bool removal marker. Both references require MainActor destruction, as does the UIKit superclass. Constructor receives those owners directly with no closures, tasks or callback captures. Dismantle clears only the matching current player on MainActor; synthesized isolated teardown is retained, with no ARC-only exemption."
     },
     "CompanionMediaPlayback": {
-      "policy": "main_actor",
+      "policy": "main_actor_task",
       "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
-      "reason": "Preview page owner of an AVPlayer and its protected temporary media file (#1032). Matching mounted-player dismantle explicitly pauses the player, clears its item and deletes its file on MainActor; isolated deinit retains cleanup as a fallback. Keep isolated teardown."
+      "reason": "Preview page owner of an AVPlayer and its protected temporary media file (#1032). Matching mounted-player dismantle explicitly pauses the player, clears its item and deletes its file on MainActor. The deinit fallback must not be isolated: iOS 26.0 aborts releasing an isolated-deinit class inside a task-local scope with no current task (#1129). A nonisolated deinit moves the player, file URL and owner key into a real MainActor Task, which pauses the player, clears its item, deletes the file and releases all three there. The task captures no self. Exact fields and deinit body are gated.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "file": "URL ?",
+          "owner": "AnyHashable ?",
+          "player": "AVPlayer ?"
+        },
+        "storageMacros": []
+      },
+      "deinit": "nonisolated deinit { Task { @ MainActor [ player , file , owner ] in Self . release ( player , file ) withExtendedLifetime ( owner ) { } } }"
     },
     "CompanionStore": {
       "policy": "arc_only",
@@ -1281,9 +1292,25 @@
       }
     },
     "CompanionHTMLSandbox.Document": {
-      "policy": "main_actor",
+      "policy": "main_actor_task",
       "source": "Annex/Annex/Companion/Views/CompanionHTMLSandboxView.swift",
-      "reason": "WKURLSchemeHandler lifetime is owned by WebKit configuration. Retain synthesized MainActor teardown for this NSObject delegate; URL, Data, CSP and served Bool storage do not justify weakening the SDK delegate affinity. Retired compiled-rule identifier strings remain owned until this configuration-retained handler is destroyed; its isolated deinit removes only those owned compiled lists through the MainActor WebKit store."
+      "reason": "WKURLSchemeHandler lifetime is owned by WebKit configuration. Stored state is values only: URL, Data, CSP, served Bool and retired compiled-rule identifier Strings; no view, callback or UI owner. The deinit must not be isolated: WebKit releases this handler from view teardown, where iOS 26.0 aborts an isolated deinit (#1129). A nonisolated deinit moves only the identifiers into a real MainActor Task, which removes those owned compiled lists through the MainActor WebKit store. The identifiers remain owned until the configuration-retained handler is destroyed. Exact fields and deinit body are gated.",
+      "surface": {
+        "bases": [
+          "NSObject",
+          "WKURLSchemeHandler"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "csp": "String",
+          "data": "Data ?",
+          "retiredRuleIdentifiers": "[ String ]",
+          "served": "Bool",
+          "url": "URL ?"
+        },
+        "storageMacros": []
+      },
+      "deinit": "nonisolated deinit { Task { @ MainActor [ retiredRuleIdentifiers ] in for identifier in retiredRuleIdentifiers { WKContentRuleListStore . default ( ) . removeContentRuleList ( forIdentifier : identifier ) { _ in } } } }"
     },
     "CompanionHTMLSandbox.Coordinator": {
       "policy": "main_actor",
