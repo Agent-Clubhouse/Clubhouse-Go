@@ -1232,8 +1232,10 @@ import Observation
         }
         guard fullReviewFailures[target]?[approval.id] == nil else { return false }
         guard approval.isIncomplete else { return true }
-        return fullReviews[target]?[approval.id]?.reference == approval.eventReference
-            && conversation(for: target).sessionID == approval.eventReference?.sessionID
+        // A full review is bound to the request's session and sequence; without them there is nothing to review here (#512).
+        guard let reference = approval.eventReference else { return false }
+        return fullReviews[target]?[approval.id]?.reference == reference
+            && conversation(for: target).sessionID == reference.sessionID
     }
     private func clearFullReviews(_ target: CompanionTarget) {
         fullReviews[target] = nil; fetchedReviews[target] = nil; fullReviewFailures[target] = nil; fullFetchFailures[target] = nil
