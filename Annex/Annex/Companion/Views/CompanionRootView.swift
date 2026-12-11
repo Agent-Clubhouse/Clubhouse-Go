@@ -313,7 +313,7 @@ struct CompanionRootView: View {
         let isPushed = !(navigation.paths[.home] ?? []).isEmpty
         return CompanionHomeView(store: store, preferences: preferences, onPair: pair, onSettings: settings,
                                  onNewAgent: newAgent, isPreview: isPreview, onInteraction: { navigation.interact() },
-                                 isVisible: navigation.tab == .home, isPushed: isPushed)
+                                 isVisible: navigation.tab == .home, isPushed: isPushed, path: navigation.paths[.home] ?? [])
     }
 
     private func stack<Content: View>(_ which: CompanionTab, readOnly: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
@@ -386,7 +386,7 @@ struct CompanionRootView: View {
     }
 
     private func open(_ target: CompanionTarget) {
-        navigation.open(target, hosts: store.hosts)
+        navigation.open(target, hosts: store.hosts, projects: store.projectEntries)
         mirrorSelection()
         preferences.lastHostID = target.hostID
     }
@@ -545,6 +545,7 @@ struct CompanionHomeView: View {
     var onInteraction: () -> Void = {}
     var isVisible = true
     var isPushed = false
+    var path: [CompanionRoute] = []
     #if DEBUG
     var hostedProjectMenu: ((CompanionLinkedProjectStateMenuItems) -> Void)? = nil
     #endif
@@ -661,10 +662,7 @@ struct CompanionHomeView: View {
             CompanionHomeBuildProbe.visibility?(visible)
             #endif
         }
-        .onChange(of: isPushed, initial: true) { wasPushed, pushed in
-            // Project pages already expose this inline; Back must not replay it as a Home alert.
-            if wasPushed && !pushed { store.dismissNotice(.projectState) }
-        }
+        .onChange(of: path) { previous, next in store.homeStackChanged(from: previous, to: next) }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .background { hold = nil; holdGeneration &+= 1 }
             #if DEBUG
@@ -994,6 +992,7 @@ struct CompanionHomeView: View {
                     CompanionAgentListRow(agent: item.agent, hostTag: multipleHosts ? item.hostName : nil, detail: item.detail)
                 }
                 .accessibilityIdentifier("agent-\(item.agent.id.hostID)-\(item.agent.id.agentID)")
+                .modifier(CompanionAgentMenu(target: item.agent.id))
 
                 .listRowBackground(CompanionCardBackground())
             }
@@ -1603,6 +1602,7 @@ private struct CompanionDispatcherRowContent: View, Equatable {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("dispatcher-row-\(host.id)")
+            .modifier(CompanionAgentMenu(target: agent.id))
         } else {
             HStack(spacing: 12) {
                 ProgressView().frame(width: 32, height: 32)
@@ -2150,6 +2150,7 @@ struct CompanionSearchView: View {
                                   detail: store.projectName(for: agent.id), parentLine: parentLine)
         }
         .accessibilityIdentifier(identifier)
+        .modifier(CompanionAgentMenu(target: agent.id))
         .opacity(host?.connection.canOperate == false ? 0.5 : 1)
         .listRowBackground(CompanionCardBackground())
     }
