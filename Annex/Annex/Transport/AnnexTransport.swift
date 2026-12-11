@@ -120,7 +120,7 @@ public actor AnnexTransport: AnnexTransporting {
               capabilities?.epoch == taken.epoch else { return nil }
         return taken.value
     }
-        public func supportsShellReattach() async -> Bool? {
+    public func supportsShellReattach() async -> Bool? {
         guard state == .connected, let capabilities else { return nil }
         return capabilities.supportsShellReattach
     }

@@ -168,6 +168,8 @@ nonisolated public protocol AnnexTransporting: Sendable {
     /// The capability document this connection read just before opening its WebSocket, handed out once per
     /// connection so the first catalog refresh needn't read it again. Nil once taken, after the connection
     /// changed, or when the desktop's control epoch has moved since; the caller then reads it itself.
+    /// Accepted window: a capability change that keeps the epoch, made between that pre-socket read and the first
+    /// refresh, is missed by that refresh and shows on the next pass.
     func takeConnectCapabilities() async -> AnnexJSON?
 }
 
