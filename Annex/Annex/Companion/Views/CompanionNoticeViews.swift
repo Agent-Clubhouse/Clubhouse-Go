@@ -42,9 +42,22 @@ extension View {
     /// The one way a show-once notice is drawn: an alert with its title, its words and OK. OK, or any other dismissal,
     /// takes it down.
     func companionNoticeAlert(_ title: String, _ key: CompanionNotice.Key, store: CompanionStore, when shows: Bool = true) -> some View {
-        alert(title, isPresented: Binding(get: { shows && store.notices[key] != nil }, set: { if !$0 { store.dismissNotice(key) } })) {
+        modifier(CompanionNoticeAlert(title: title, key: key, store: store, shows: shows))
+    }
+}
+
+private struct CompanionNoticeAlert: ViewModifier {
+    let title: String
+    let key: CompanionNotice.Key
+    let store: CompanionStore
+    let shows: Bool
+
+    func body(content: Content) -> some View {
+        // Read here, in body, so a notice appearing or going re-evaluates the alert wherever it is attached.
+        let text = store.notices[key]
+        content.alert(title, isPresented: Binding(get: { shows && text != nil }, set: { if !$0 { store.dismissNotice(key) } })) {
             Button("OK", role: .cancel) { }
-        } message: { Text(store.notices[key] ?? "") }
+        } message: { Text(text ?? "") }
     }
 }
 

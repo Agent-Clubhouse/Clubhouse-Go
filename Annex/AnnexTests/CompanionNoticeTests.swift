@@ -135,7 +135,7 @@ import SwiftUI
         let card = CompanionNoticeCard(text, tone: tone, dismissLabel: "Dismiss notice", identifier: "card") { dismissed = true }
         let size = UIHostingController(rootView: card).sizeThatFits(in: CGSize(width: 320, height: 800))
         XCTAssertGreaterThan(size.height, 44, "Room for the words and a tappable Dismiss", file: file, line: line)
-        XCTAssertLessThanOrEqual(size.width, 320, file: file, line: line)
+        XCTAssertLessThanOrEqual(size.width, 320.5, "Fits the width, give or take pixel rounding", file: file, line: line)
         card.dismiss()
         XCTAssertTrue(dismissed, file: file, line: line)
     }

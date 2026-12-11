@@ -1472,7 +1472,7 @@ import Observation
         dismissDecisionNotice(hostID: notice.hostID, action: notice.action, target: notice.target)
     }
     private func dismissDecisionNotice(hostID: String, action: CompanionDecisionNotice.Action, target: CompanionTarget? = nil) {
-        notices[.notSent(.init(hostID: hostID, target: target, action: action))] = nil
+        notices[.notSent(CompanionDecisionNotice.ID(hostID: hostID, target: target, action: action))] = nil
     }
     private func recordDecisionNotice(_ action: CompanionDecisionNotice.Action, hostID: String, target: CompanionTarget? = nil,
                                       label: String, detail: String = "was blocked while reconnecting. Answer again.",
@@ -1481,7 +1481,7 @@ import Observation
             epoch: hosts.first { $0.id == hostID }?.controlEpoch, sessionID: target.flatMap { conversations[$0]?.sessionID },
             label: label, detail: detail)
         dismissDecisionNotice(notice)
-        notices.set(.init(notice), for: .notSent(notice.id))
+        notices.set(CompanionNotice(notice), for: .notSent(notice.id))
     }
     private func blockDecisionWhileReconnecting(_ action: CompanionDecisionNotice.Action, hostID: String,
                                                 target: CompanionTarget? = nil, label: String) -> Bool {
@@ -2619,7 +2619,7 @@ import Observation
     }
     private func applyEvent(_ event: CompanionEvent) {
         switch event {
-        case .helperStartWarning(let warning): notices.set(.init(warning), for: .helperStartWarning)
+        case .helperStartWarning(let warning): notices.set(CompanionNotice(warning), for: .helperStartWarning)
         case .hosts(let incoming):
             hasReceivedHostReport = true
             reconcileAccessDefaults(in: incoming)
