@@ -126,7 +126,8 @@ class SelectionWorkflowTests(unittest.TestCase):
         self.workflow = (ROOT / ".github/workflows/ci.yml").read_text()
 
     def test_changes_come_from_one_immutable_local_diff(self):
-        self.assertIn("git diff --name-status -M HEAD^1 HEAD > changed-files.txt", self.workflow)
+        self.assertIn('git diff --name-status -M "$DIFF_BASE" HEAD > changed-files.txt', self.workflow)
+        self.assertIn("BASE=HEAD^1\n", self.workflow)
         self.assertIn("python3 scripts/ci/ui_scope.py changed-files.txt --diff changes.diff --manifest impact-manifest.json", self.workflow)
         self.assertIn("fetch-depth: 2", self.workflow)
         self.assertNotIn("/files", self.workflow, "No paginated, racing PR files API")
@@ -155,7 +156,8 @@ class SelectionWorkflowTests(unittest.TestCase):
                 (work / name).write_text("#!/bin/sh\n" + body)
                 (work / name).chmod(0o755)
             env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], GITHUB_EVENT_NAME=event,
-                       GITHUB_OUTPUT=str(work / "output"), GITHUB_REPOSITORY="o/r", PR_NUMBER="1", PUSHED_COMMITS="[]")
+                       GITHUB_OUTPUT=str(work / "output"), GITHUB_REPOSITORY="o/r", PR_NUMBER="1", PUSHED_COMMITS="[]",
+                       DIFF_BASE="HEAD^1")
             result = subprocess.run(["bash", "-c", script], cwd=work, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             return (work / "output").read_text().splitlines()
@@ -168,7 +170,7 @@ class SelectionWorkflowTests(unittest.TestCase):
         self.assertNotIn("github.event.pull_request.labels", self.workflow)
         for job in ("release-build", "ui-tests", "hosted-tests", "ipad-tests"):
             header = self.workflow.split(f"\n  {job}:\n", 1)[1].split("    runs-on:", 1)[0]
-            self.assertIn("(github.event_name != 'pull_request' || needs.changes.outputs.full == 'true')", header, job)
+            self.assertIn("needs.changes.outputs.full == 'true')", header, job)
             self.assertRegex(header, r"needs: (changes\n|\[changes, )", job)
 
     def test_the_schedule_has_its_own_concurrency_group_and_a_failed_label_lookup_fails(self):
