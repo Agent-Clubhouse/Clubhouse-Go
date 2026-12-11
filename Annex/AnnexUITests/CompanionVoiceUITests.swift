@@ -94,17 +94,18 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         XCTAssertFalse(app.staticTexts["The build agent is on step 3 of 5. Tests are next."].exists, "No live transcript after the call")
     }
 
-    func testHideKeepsTheCallAndTheReturnBarBringsItBack() {
+    func testMinimizeKeepsTheCallAndTheReturnBarBringsItBack() {
         let app = launch(["--voice-mock-accepted"])
         element(app, "voice-mic").tap()
         XCTAssertTrue(waitFor(element(app, "voice-call-status"), NSPredicate(format: "label CONTAINS 'Live'"), timeout: 10))
+        XCTAssertEqual(element(app, "voice-minimize").label, "Minimize", "The control says the call goes on (#1046)")
         element(app, "voice-minimize").tap()
         let back = element(app, "voice-return")
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         requireTarget(back)
         back.tap()
         XCTAssertTrue(waitFor(element(app, "voice-call-status"), NSPredicate(format: "label CONTAINS 'Live'"), timeout: 5))
-        // Hide again, then End from the capsule: the call ends once and nothing is presented over the app (#1070).
+        // Minimize again, then End from the capsule: the call ends once and nothing is presented over the app (#1070).
         element(app, "voice-minimize").tap()
         let end = element(app, "voice-return-end")
         XCTAssertTrue(end.waitForExistence(timeout: 5))
@@ -116,7 +117,7 @@ final class CompanionVoiceUITests: ReliableUITestCase {
         XCTAssertTrue(element(app, "voice-mic").isHittable, "Still on the previous view")
     }
 
-    /// Leaving the call screen never ends the call: Hide, move around the app, then return to the SAME session.
+    /// Leaving the call screen never ends the call: Minimize, move around the app, then return to the SAME session.
     func testNavigatingAwayAndReturningKeepsTheSameSession() {
         let app = launch(["--voice-mock-accepted"])
         element(app, "voice-mic").tap()
