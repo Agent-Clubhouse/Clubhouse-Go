@@ -207,8 +207,31 @@ struct CompanionVoiceGroupCallContent: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var confirmingEnd: CompanionGroupParticipant?
+    /// The call view's own size: the faces scale with it (Agent-Clubhouse/Clubhouse#5639).
+    @State private var viewSize: CGSize = .zero
 
     private var landscape: Bool { verticalSizeClass == .compact }
+    private var faceSide: CGFloat { Self.faceSide(in: viewSize, landscape: landscape) }
+
+    /// Each Dispatcher's face side, from the call view's size only, never from the transcript or text.
+    static func faceSide(in container: CGSize, landscape: Bool) -> CGFloat {
+        guard container.width > 0, container.height > 0 else { return 56 }
+        let side = landscape ? min(container.height * 0.2, container.width * 0.1) : min(container.width * 0.2, container.height * 0.1)
+        return min(landscape ? 72 : 96, max(landscape ? 44 : 56, side)).rounded()
+    }
+
+    /// The participants' area in portrait: room for both faces and their controls, never more than half the view.
+    static func participantsHeight(in container: CGSize, faceSide: CGFloat, accessibilityText: Bool) -> CGFloat {
+        let wanted = max(accessibilityText ? 320 : 280, faceSide * 2 + (accessibilityText ? 280 : 200))
+        return container.height > 0 ? min(wanted, max(accessibilityText ? 320 : 280, container.height * 0.5)) : wanted
+    }
+
+    /// The participant's Dispatcher as this phone knows it from that computer's own catalog: every participant's
+    /// computer is paired with this phone, so its picture is shown the same way as this computer's. Nil falls back
+    /// to the default face (initials or emoji).
+    static func dispatcher(for participant: CompanionGroupParticipant, in hosts: [CompanionHost]) -> CompanionAgent? {
+        hosts.first { $0.id == participant.hostID }?.dispatcherAgent
+    }
     private var compactControls: Bool { landscape || dynamicTypeSize.isAccessibilitySize }
 
     var body: some View {
@@ -218,13 +241,16 @@ struct CompanionVoiceGroupCallContent: View {
                 VStack(spacing: 10) {
                     header
                     ForEach(group.participants) { participant in
-                        CompanionVoiceGroupLegChip(group: group, participant: participant) { confirmingEnd = participant }
+                        CompanionVoiceGroupLegChip(group: group, participant: participant,
+                                                   agent: Self.dispatcher(for: participant, in: store.hosts),
+                                                   faceSide: faceSide) { confirmingEnd = participant }
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
             }
             .frame(maxWidth: landscape ? 360 : .infinity)
-            .frame(maxHeight: landscape ? .infinity : (dynamicTypeSize.isAccessibilitySize ? 320 : 280))
+            .frame(maxHeight: landscape ? .infinity
+                   : Self.participantsHeight(in: viewSize, faceSide: faceSide, accessibilityText: dynamicTypeSize.isAccessibilitySize))
             .scrollBounceBehavior(.basedOnSize)
             VStack(spacing: 0) {
                 Divider()
@@ -234,6 +260,7 @@ struct CompanionVoiceGroupCallContent: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
         .confirmationDialog(endTitle, isPresented: Binding(get: { confirmingEnd != nil }, set: { if !$0 { confirmingEnd = nil } }),
                             titleVisibility: .visible, presenting: confirmingEnd) { participant in
             Button(group.endingEndsCall(participant.id) ? "End call" : "End \(participant.label)", role: .destructive) {
@@ -303,6 +330,9 @@ struct CompanionVoiceGroupCallContent: View {
 struct CompanionVoiceGroupLegChip: View {
     @Bindable var group: CompanionGroupCallController
     let participant: CompanionGroupParticipant
+    /// That computer's Dispatcher, for its picture. Nil shows the default face.
+    var agent: CompanionAgent? = nil
+    var faceSide: CGFloat = 56
     let askEnd: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -334,8 +364,8 @@ struct CompanionVoiceGroupLegChip: View {
     }
 
     private var summary: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: icon).foregroundStyle(isFloorHolder ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+        HStack(alignment: .center, spacing: 12) {
+            face
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(participant.label).font(.headline)
@@ -359,6 +389,23 @@ struct CompanionVoiceGroupLegChip: View {
                     .accessibilityHidden(true)
             }
         }
+    }
+
+    /// The Dispatcher's picture, the same face the 1:1 call uses, with the status as a small badge. The one being
+    /// heard is ringed, as its chip is outlined.
+    private var face: some View {
+        CompanionVoiceFace(agent: agent, name: participant.label, size: faceSide)
+            .overlay { Circle().strokeBorder(.tint, lineWidth: isFloorHolder ? 3 : 0) }
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: icon)
+                    .font(.system(size: max(11, faceSide * 0.18), weight: .semibold))
+                    .foregroundStyle(isFloorHolder ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .padding(max(3, faceSide * 0.06))
+                    .background(.background, in: .circle)
+                    .accessibilityHidden(true)
+            }
+            .frame(width: faceSide, height: faceSide)
+            .companionLayoutProbe("voice-group-face-\(participant.hostID)")
     }
 
     @ViewBuilder private var actions: some View {
