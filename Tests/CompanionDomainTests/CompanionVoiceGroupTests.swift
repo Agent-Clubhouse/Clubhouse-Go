@@ -154,7 +154,7 @@ import Testing
         #expect(hosts.eligible.map(\.hostID) == ["mock-host-b"])
         #expect(hosts.unavailable.contains { $0.hostID == "mock-host-c" && $0.reason == .providerNeedsDataChannel })
         #expect(hosts.unavailable.contains { $0.hostID == "mock-host-d" && $0.reason == .hostOffline })
-        #expect(CompanionGroupCallUnavailableReason.providerNeedsDataChannel.message == "Can't join from phone yet")
+        #expect(CompanionGroupCallUnavailableReason.providerNeedsDataChannel.message == "Can't join from this device yet")
         h.group.select("mock-host-c")
         #expect(h.group.selectedHostID == nil)
         h.group.select("mock-host-d")

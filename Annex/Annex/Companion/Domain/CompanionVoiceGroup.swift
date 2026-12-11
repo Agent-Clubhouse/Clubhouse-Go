@@ -169,7 +169,7 @@ nonisolated enum CompanionGroupCallError: Error, Equatable, Sendable {
         case .groupCallsOff: "Group calls are off on that computer."
         case .voiceCallsOff: "Calls from paired devices are off on that computer."
         case .voiceNotConfigured: "Voice isn't set up on that computer."
-        case .providerNeedsDataChannel: "That Dispatcher's voice service can't join from a phone yet."
+        case .providerNeedsDataChannel: "That Dispatcher's voice service can't join from this device yet."
         case .hostOutdated: "Update Clubhouse on that computer to add it to a call."
         case .notUpgradable: "This call can't add another Dispatcher."
         }
@@ -229,7 +229,7 @@ nonisolated struct CompanionGroupCallCandidate: Equatable, Sendable, Identifiabl
     /// A phone can carry this leg today (false when it needs a data channel). Read from the host, never inferred.
     let phoneJoinable: Bool
 
-    static let cantJoinFromPhoneText = "Can't join from phone yet"
+    static let cantJoinFromPhoneText = "Can't join from this device yet"
 
     /// The privacy disclosure the consent sheet must show is all there: who runs the voice, who hears the audio, and
     /// which voice. Without it the destination can't be confirmed.

@@ -282,7 +282,7 @@ import ClubhouseTransport
     static func streamLine(_ index: Int) -> String {
         index == streamLineCount - 1 ? "Stream done."
             : "Line \(index + 1): the build agent finished another long step and is now checking every test target, "
-            + "the release notes and the archive, so this reply wraps across several lines on a phone."
+            + "the release notes and the archive, so this reply wraps across several lines on an iPhone."
     }
 
     private static func streamReplies(controller: CompanionVoiceController?, hostID: String, session: String) async {

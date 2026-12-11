@@ -116,7 +116,7 @@ struct CompanionVoiceGroupAddSheet: View {
             }
             Section {
                 if hosts.eligible.isEmpty {
-                    Text("No other Dispatcher can join from this phone right now. Your call continues as it is.")
+                    Text("No other Dispatcher can join from this device right now. Your call continues as it is.")
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("voice-group-none-eligible")
                 }
@@ -340,7 +340,7 @@ struct CompanionVoiceGroupLegChip: View {
                 HStack(spacing: 6) {
                     Text(participant.label).font(.headline)
                     if participant.isPrimary {
-                        Text("Host").font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2)
+                        Text("Primary").font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2)
                             .background(.quaternary, in: .capsule)
                     }
                 }
@@ -404,7 +404,7 @@ struct CompanionVoiceGroupLegChip: View {
     }
 
     private var accessibilityText: String {
-        var parts = [participant.label, participant.isPrimary ? "host" : nil, participant.providerLabel, "\(participant.voiceLabel) voice", statusText]
+        var parts = [participant.label, participant.isPrimary ? "primary" : nil, participant.providerLabel, "\(participant.voiceLabel) voice", statusText]
         if participant.queued > 0 { parts.append(participant.queued == 1 ? "1 reply waiting" : "\(participant.queued) replies waiting") }
         if let problem = group.legProblems[participant.id] { parts.append(problem) }
         return parts.compactMap { $0 }.joined(separator: ", ")

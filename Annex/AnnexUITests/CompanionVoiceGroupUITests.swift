@@ -67,7 +67,7 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         XCTAssertTrue(atlas.waitForExistence(timeout: 5))
         let azure = element(app, "voice-group-unavailable-mock-host-c")
         XCTAssertTrue(azure.exists)
-        XCTAssertTrue(azure.label.contains("Can't join from phone yet"))
+        XCTAssertTrue(azure.label.contains("Can't join from this device yet"))
         XCTAssertFalse(app.buttons["voice-group-next"].isEnabled, "nothing picked yet")
         atlas.tap()
         element(app, "voice-group-next").tap()

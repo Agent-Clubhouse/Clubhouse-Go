@@ -48,7 +48,7 @@ import ClubhouseTransport
                 hostID: "mock-host-c", label: "Orion", providerID: "azure-voice-live", providerLabel: "Azure Voice Live (mock)",
                 audioRecipient: "Microsoft Azure", voice: "ava", voiceLabel: "Ava", activePerMinute: nil),
         ],
-        unavailable: [.init(hostID: "mock-host-d", label: "Lab Mac", reason: .hostOffline)])
+        unavailable: [.init(hostID: "mock-host-d", label: "Lab computer", reason: .hostOffline)])
 
     /// Mock only: production reads `phoneJoinable` from the host and never infers it from a provider id.
     static func inferred(hostID: String, label: String, providerID: String, providerLabel: String, audioRecipient: String,

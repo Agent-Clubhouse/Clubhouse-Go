@@ -85,7 +85,7 @@ struct CompanionDiagnosticsView: View {
             } header: {
                 Text("Call start receipts")
             } footer: {
-                Text("How each voice call's start went with the system call screen since the app opened. Only fixed steps, reasons and error codes. Kept on this phone in memory, never exported or sent.")
+                Text("How each voice call's start went with the system call screen since the app opened. Only fixed steps, reasons and error codes. Kept on this device in memory, never exported or sent.")
             }
         }
         .navigationTitle("Diagnostics")
