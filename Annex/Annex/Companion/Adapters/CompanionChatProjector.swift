@@ -245,6 +245,11 @@ struct CompanionChatProjector {
             let name = data["name"]?.string ?? "Subagent"
             let status = data["status"]?.string ?? "working"
             upsert(.notice(id: "subagent-\(data["subagentId"]?.string ?? String(sequence))", text: "\(name) · \(status)"))
+        case "notice" where data["code"]?.string == "voice_call_summary" && data["voiceCall"]?["callId"]?.string?.isEmpty == false:
+            // The desktop's card for a voice call: its summary replaces the pending card where it stands (#1033).
+            let card = data["voiceCall"]
+            upsert(.voiceCall(.init(callID: card?["callId"]?.string ?? "", title: card?["title"]?.string ?? data["message"]?.string ?? "Voice call",
+                                    state: card?["state"]?.string ?? "pending", summary: card?["summary"]?.string)))
         case "error", "notice":
             if let message = data["message"]?.string { upsert(.notice(id: "event-\(session)-\(sequence)", text: message)) }
             // Only a fatal error the runtime won't retry stops the agent; others are notices.
