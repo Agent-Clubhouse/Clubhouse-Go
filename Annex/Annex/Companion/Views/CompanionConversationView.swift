@@ -735,6 +735,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     @State private var nextAssistantMessageID: String?
     @State private var readingScrollPosition = ScrollPosition(edge: .bottom)
     @State private var openingWindowStartID: String?
+    /// How many entries from `openingWindowStartID` to lay out; nil reaches the newest.
+    @State private var windowEndLimit: Int?
     @ScaledMetric(relativeTo: .body) private var navigationClearance: CGFloat = 40
     @State private var endHeightLimit: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -775,6 +777,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         _atLatest = State(initialValue: opening.followsLatest)
         _shownEntries = State(initialValue: opening.shownEntries)
         _openingWindowStartID = State(initialValue: opening.entryID)
+        _windowEndLimit = State(initialValue: opening.entryID == nil ? nil : opening.windowLimit)
         _readingScrollPosition = State(initialValue: ScrollPosition(edge: opening.entryID == nil ? .bottom : .top))
     }
 
@@ -797,6 +800,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
 
     private var showsLatestControl: Bool {
         guard !conversation.items.isEmpty else { return false }
+        if !followLatest && readingViewport.hasLaterEntries { return true }
         // The paused semantic choice can present Latest before layout, without saving or cancelling restoration.
         guard let metrics = readingViewport.metrics else { return !followLatest }
         return !atLatest && CompanionReadingPosition(followsLatest: followLatest).showsLatestButton(metrics)
@@ -810,10 +814,11 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         let viewport = readingViewport
         let renderScope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)
         let renderPresentation = renderIntent.beginFrame(scope: renderScope, receipt: renderedSnapshots)
-        let window = openingWindowStartID.flatMap { CompanionTimelineWindow(rows: rows, startingAt: $0, deferred: renderPresentation, intent: renderIntent) }
+        let window = openingWindowStartID.flatMap { CompanionTimelineWindow(rows: rows, startingAt: $0, limit: windowEndLimit ?? .max, deferred: renderPresentation, intent: renderIntent) }
             ?? CompanionTimelineWindow(rows: rows, limit: shownEntries, retaining: followLatest ? nil : readingBookmark.position.entryID, deferred: renderPresentation, intent: renderIntent)
         let renderInputs = renderIntent.endFrame()
         let entries = window.entries
+        viewport.hasLaterEntries = window.laterCount > 0
         let stops = CompanionAssistantNavigation.targets(in: entries)
         #if DEBUG
         let _ = traceOpening(.body, firstEntryID: entries.first?.id)
@@ -937,7 +942,12 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 updateNextAssistantMessage(in: stops)
                 CompanionChatPerformance.viewport(target: target, messageCount: conversation.items.count, frames: readingViewport.frames,
                     offset: metrics.normalizedOffset, height: max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset))
-                atLatest = metrics.isAtTrueBottom
+                atLatest = metrics.isAtTrueBottom && !readingViewport.hasLaterEntries
+                // Within a screen of a bounded window's end, add the next page below. The reading position stays put.
+                if readingViewport.hasLaterEntries, !readingViewport.isRestoring,
+                   metrics.maximumOffset - metrics.normalizedOffset <= metrics.containerHeight {
+                    windowEndLimit = entries.count + CompanionTimelineWindow.pageSize
+                }
                 guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
                 if readingViewport.isScrollingToTop {
                     guard metrics.normalizedOffset <= 1 else { return }
@@ -1021,6 +1031,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             CompanionReadingRestoreProbe.positionController?(target, { offset in
                 readingScrollPosition.scrollTo(y: offset)
             })
+            CompanionReadingRestoreProbe.latestController?(target, { jump(to: nil, forward: true, proxy: proxy) })
         }
         .accessibilityValue("Following: \(followLatest ? 1 : 0); pauses: \(followPauseCount); decelerated: \(followSawDeceleration ? 1 : 0)", isEnabled: tracesFollow)
         #endif
@@ -1067,6 +1078,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                     // A replacement generation removed this boundary. Never resurrect its old cursor later.
                     // Keep the mounted reader's position. A handles a missing entry using its saved offset.
                     openingWindowStartID = nil
+                    windowEndLimit = nil
                 }
             }
             if readingBookmark.hasMounted { shownEntries = max(shownEntries, readingBookmark.position.shownEntries) }
@@ -1107,28 +1119,33 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         }
         .onChange(of: followLatest) { _, follows in readingBookmark.position.followsLatest = follows }
         .onChange(of: shownEntries) { _, count in readingBookmark.position.shownEntries = count }
+        // A window that reaches the newest entry stays open to it, as an unbounded one does.
+        .onChange(of: windowEndLimit != nil && !viewport.hasLaterEntries, initial: true) { _, complete in
+            if complete { windowEndLimit = nil }
+        }
         .task(id: decisionChatJump?.id) {
             guard !Task.isCancelled, let request = decisionChatJump else { return }
-            let allEntries = CompanionTimelineWindow(rows: store.timelineRows(for: target), limit: .max).entries
-            guard let entry = CompanionTimelineEntry.jumpTarget(for: request.itemID, in: allEntries),
-                  let index = allEntries.firstIndex(where: { $0.id == entry.id }),
-                  !Task.isCancelled, beginDecisionChatJump(request.id) else { return }
+            guard let entryID = CompanionTimelineWindow.jumpEntryID(for: request.itemID, in: store.timelineRows(for: target)) else {
+                // A loaded history without the item can't show it. Left pending, it would replay on a later mount.
+                if conversation.isLoaded && beginDecisionChatJump(request.id) { finishDecisionChatJump(request.id) }
+                return
+            }
+            guard beginDecisionChatJump(request.id) else { return }
             defer { finishDecisionChatJump(request.id) }
             #if DEBUG
             traceOpening(.jump, firstEntryID: entries.first?.id)
             #endif
             setFollowing(false, reason: .messageJump)
-            let requestedShownEntries = max(shownEntries, allEntries.count - index)
-            let saved = CompanionReadingPosition(followsLatest: false, entryID: entry.id,
-                offset: readingBookmark.position.offset, shownEntries: requestedShownEntries)
+            let saved = CompanionReadingPosition(followsLatest: false, entryID: entryID,
+                offset: readingBookmark.position.offset, shownEntries: shownEntries)
             readingBookmark.position = saved
             readingViewport.isRestoring = true
             readingViewport.restoreOffset = nil
-            if let start = openingWindowStartID,
-               let current = allEntries.firstIndex(where: { $0.id == start }), index < current {
-                openingWindowStartID = entry.id
+            // A target outside the laid-out rows opens one page from it, not everything from there to the newest.
+            if !entries.contains(where: { $0.id == entryID }) {
+                openingWindowStartID = entryID
+                windowEndLimit = CompanionTimelineWindow.pageSize
             }
-            shownEntries = requestedShownEntries
             let restoration = CompanionReadingRestoration(revision: conversation.historyRevision,
                 startedAt: ProcessInfo.processInfo.systemUptime)
             readingViewport.restoration = restoration
@@ -1162,6 +1179,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         if let start = openingWindowStartID {
             // A stale/oldest boundary has no predecessor: fall back to the normal widened window.
             openingWindowStartID = CompanionTimelineWindow.precedingStart(in: rows, before: start)
+            // The earlier page goes on top; a bounded window keeps its end.
+            windowEndLimit = windowEndLimit.map { $0 + CompanionTimelineWindow.pageSize }
         }
         shownEntries += CompanionTimelineWindow.pageSize
     }
@@ -1295,6 +1314,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             else {
                 setFollowing(true, reason: .latest)
                 openingWindowStartID = nil
+                windowEndLimit = nil
                 readingBookmark.position.followsLatest = true
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("latest", anchor: .bottom) }
             }
@@ -1321,7 +1341,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
 
     private func setFollowing(_ follows: Bool, reason: FollowReason) {
         if reason == .bottom {
-            guard !readingViewport.isScrollingToTop, !readingViewport.preserveBookmarkUntilUserAction, !readingViewport.isRestoring,
+            guard !readingViewport.hasLaterEntries, !readingViewport.isScrollingToTop, !readingViewport.preserveBookmarkUntilUserAction, !readingViewport.isRestoring,
                   readingViewport.restoration == nil || readingViewport.restoration?.outcome != nil else { return }
         } else if reason != .restore && reason != .mount {
             cancelNativeScrollToTop()
@@ -1513,6 +1533,8 @@ private struct CompanionReadingFrames: PreferenceKey {
     static var beforeHistoryResume: ((UUID) async -> Void)?
     /// Let hosted fixtures pair synthetic UIKit moves with the same SwiftUI command production restoration uses.
     static var positionController: ((CompanionTarget, @escaping (Double) -> Void) -> Void)?
+    /// The Latest control's action, for hosted tests.
+    static var latestController: ((CompanionTarget, @escaping () -> Void) -> Void)?
 }
 #endif
 
