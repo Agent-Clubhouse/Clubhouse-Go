@@ -420,7 +420,7 @@ extension CompanionStore {
 
     /// Needs you, as the desktop lists it: questions, permission requests, failed tools and errored agents on
     /// connected desktops, and helper and Clubhouse grant requests from desktops that send them, oldest first. An
-    /// approval about to time out goes first. An offline desktop's agents are left to its reconnect card.
+    /// offline desktop's agents are left to its reconnect card.
     func attentionItems(now: Date = Date()) -> [CompanionAttentionItem] {
         attentionItems(now: now, decisions: nil)
     }
