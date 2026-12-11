@@ -208,7 +208,7 @@ import UniformTypeIdentifiers
             while !input.isReadyForMoreMediaData {
                 try Task.checkCancellation(); waits += 1
                 guard waits < 500, writer.status == .writing else { throw CompanionContentError.unavailable("Synthetic video encoder was unavailable.") }
-                try await Task.sleep(for: .milliseconds(10))
+                try await AnnexClock.live.sleep(.milliseconds(10))
             }
             guard adaptor.append(pixel, withPresentationTime: CMTime(value: Int64(frame), timescale: 2)) else {
                 throw CompanionContentError.unavailable("Synthetic video frame could not be generated.")

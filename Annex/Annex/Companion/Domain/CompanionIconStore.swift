@@ -193,7 +193,7 @@ actor CompanionIconStore {
             let id = job.id, maximumBytes = limits.imageBytes
             running += 1
             jobs[key]?.task = Task {
-                let started = ContinuousClock.now
+                let started = ContinuousClock.now // measurement only
                 let result: Result<Response, Error>
                 do { result = .success(try await fetch(key, maximumBytes)) } catch { result = .failure(error) }
                 complete(key, id: id, result: result, cancelled: Task.isCancelled,

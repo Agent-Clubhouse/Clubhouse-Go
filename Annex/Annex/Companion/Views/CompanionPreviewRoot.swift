@@ -116,7 +116,7 @@ struct CompanionPreviewRoot: View {
                                 "agent": store.agent(for: CompanionPreviewService.dispatcherTarget) != nil])
                             return
                         }
-                        do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
+                        do { try await AnnexClock.live.sleep(.milliseconds(20)) } catch { return }
                     }
                 }
             }
