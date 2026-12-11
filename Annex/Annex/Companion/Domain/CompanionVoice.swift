@@ -4,7 +4,7 @@ import Observation
 import ClubhouseTransport
 #endif
 
-// Voice prototype (#1024). The phone owns mic, speaker and one WebRTC peer connection straight to the voice
+// Voice calls (#1024). The phone owns mic, speaker and one WebRTC peer connection straight to the voice
 // service. The paired computer keeps the provider key and brokers each session: only SDP crosses the paired
 // Annex connection. Voice never answers approvals; it can only raise the normal tap-only approval UI.
 
@@ -435,7 +435,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     /// The after-call card. Reads the computer's summary for a finalized call; unavailable in shipped builds.
     let afterCall: CompanionVoiceAfterCall
-    /// Experimental voice choices. Read once when a call starts, so a change never affects a call in progress.
+    /// Voice choices. Read once when a call starts, so a change never affects a call in progress.
     let settings: CompanionVoiceSettingsModel
     /// The voice this call uses, fixed at its start (resumes keep it).
     private(set) var callVoiceID: String?

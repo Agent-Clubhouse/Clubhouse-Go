@@ -4,7 +4,7 @@ import Foundation
 import ClubhouseTransport
 #endif
 
-// DEBUG-only fakes for the voice prototype (#1024): the whole call flow, every broker error and the
+// DEBUG-only fakes for voice calls (#1024): the whole call flow, every broker error and the
 // network-switch path run in unit tests and the simulator with no computer, key or real audio.
 
 /// Scripted broker. Each call pops the next scripted result; an empty script succeeds.
