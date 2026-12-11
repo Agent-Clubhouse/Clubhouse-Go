@@ -4,10 +4,13 @@ import SwiftUI
 import ClubhouseTransport
 
 /// #1127: after opening an agent from the Dispatcher's "needs you" banner, the app lagged until you went back to the
-/// Dispatcher. The open chat's transcript body read the Store's hosts (each row's send, retry and approval
-/// availability, the rich-content hint and the header's recovery check), so every catalog update — another agent's
-/// status or activity — rebuilt the whole transcript, about 110 ms of main-thread work for a 400-message chat.
-/// Mounts the real root with the waiting agent's chat open and counts real transcript and row bodies.
+/// Dispatcher. Two reads of the Store's hosts made every catalog update — another agent's status or activity — redo
+/// the open chat, about 100 ms of main-thread work per update for a 400-message chat:
+/// - each row's builder closure read hosts (send, retry and approval availability), so the transcript's ForEach re-ran
+///   every row builder, re-parsing every message's file and link references;
+/// - the content-previews modifier read hosts (rich content, computer name), so it handed every row's content links a
+///   new presenter, and each re-ran its reference filtering.
+/// Mounts the real root with the waiting agent's chat open and counts real transcript, row-builder and link bodies.
 @MainActor final class CompanionNeedsYouLagTests: XCTestCase {
     func testAnotherAgentsCatalogChangesDoNoTranscriptWorkInTheOpenChat() async throws {
         let waiting = CompanionPreviewService.target
@@ -29,6 +32,11 @@ import ClubhouseTransport
             if target == waiting { counts[kind == .body ? "parent" : "timeline", default: 0] += 1 }
         }
         CompanionConversationBuildProbe.recordMessage = { _ in counts["rows", default: 0] += 1 }
+        let oldLinks = CompanionConversationBuildProbe.recordContentLinks
+        let oldAction = CompanionTranscriptActionProbe.record
+        CompanionConversationBuildProbe.recordContentLinks = { counts["links", default: 0] += 1 }
+        // Fires from each message row's builder closure, which the transcript's ForEach re-runs on its own.
+        CompanionTranscriptActionProbe.record = { target, _, _ in if target == waiting { counts["rowBuilders", default: 0] += 1 } }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
@@ -38,6 +46,8 @@ import ClubhouseTransport
         defer {
             CompanionConversationBuildProbe.record = oldBody
             CompanionConversationBuildProbe.recordMessage = oldMessage
+            CompanionConversationBuildProbe.recordContentLinks = oldLinks
+            CompanionTranscriptActionProbe.record = oldAction
             window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible()
             store.shutdown(); defaults.removePersistentDomain(forName: suite)
         }
@@ -55,6 +65,8 @@ import ClubhouseTransport
         try await settle()
         XCTAssertGreaterThan(counts["timeline", default: 0], 0, "The waiting agent's transcript must be mounted")
         XCTAssertGreaterThan(counts["rows", default: 0], 0, "Its rows must be mounted")
+        XCTAssertGreaterThan(counts["rowBuilders", default: 0], 0, "Its row builders must have run")
+        XCTAssertGreaterThan(counts["links", default: 0], 0, "Its content links must be mounted")
 
         let cedar = CompanionTarget(hostID: waiting.hostID, projectID: "clubhouse", agentID: "cedar")
         func changeCedar(_ update: Int) {
@@ -75,6 +87,8 @@ import ClubhouseTransport
         print("NEEDS_YOU_LAG_COUNTS phase=other-agent \(counts.sorted { $0.key < $1.key })")
         XCTAssertEqual(counts["timeline", default: 0], 0, "Another agent's status or activity must not rebuild the open transcript")
         XCTAssertEqual(counts["rows", default: 0], 0, "Another agent's status or activity must not rebuild the open chat's rows")
+        XCTAssertEqual(counts["rowBuilders", default: 0], 0, "Another agent's status or activity must not re-run the open chat's row builders")
+        XCTAssertEqual(counts["links", default: 0], 0, "Another agent's status or activity must not re-run every row's content links")
 
         // What the rows do show from hosts still reaches them: this desktop turning rich content on re-renders.
         counts = [:]
@@ -83,6 +97,7 @@ import ClubhouseTransport
         try await settle()
         print("NEEDS_YOU_LAG_COUNTS phase=own-host \(counts.sorted { $0.key < $1.key })")
         XCTAssertGreaterThan(counts["timeline", default: 0], 0, "A change the rows show must still rebuild the transcript")
+        XCTAssertGreaterThan(counts["links", default: 0], 0, "Content links must still follow this desktop's rich content setting")
     }
 }
 

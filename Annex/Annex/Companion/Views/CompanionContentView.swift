@@ -40,7 +40,12 @@ extension View {
     /// Presents previews from here, once, rather than from timeline rows. Streaming updates re-create
     /// and fold rows, and a sheet owned by a row closed or got stuck with it (#134).
     func companionContentPreviews(store: CompanionStore, target: CompanionTarget, contentRoots: CompanionContentRoots? = nil, sessionID: String? = nil, renderOnly: Bool = false) -> some View {
-        modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID, renderOnly: renderOnly))
+        // Read here, in the caller's body, so the modifier holds plain values: another agent's catalog change no longer
+        // re-runs it and hands every row's content links a new presenter (#1127).
+        modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID, renderOnly: renderOnly,
+                                          richContentAvailable: store.richContentAvailable(for: target),
+                                          computerName: store.host(for: target)?.name ?? "Computer",
+                                          contentPermissionScope: store.host(for: target)?.contentPermissionScope))
     }
 }
 
@@ -51,6 +56,10 @@ private struct CompanionContentPreviews: ViewModifier {
     let archiveRoots: CompanionContentRoots?
     let archiveSessionID: String?
     let renderOnly: Bool
+    /// This chat's desktop's values, compared rather than observed (#1127).
+    let richContentAvailable: Bool
+    let computerName: String
+    let contentPermissionScope: String?
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
@@ -114,8 +123,7 @@ private struct CompanionContentPreviews: ViewModifier {
             if renderOnly { return image.local?.data }
             return await store.imageData(image, target: target)
         }
-        let computerName: String = store.host(for: target)?.name ?? "Computer"
-        return CompanionContentPresenter(richContentAvailable: store.richContentAvailable(for: target),
+        return CompanionContentPresenter(richContentAvailable: richContentAvailable,
             contentRoots: roots, open: open,
             fileStats: store.confirmedFilePaths(in: scope), statScope: scope,
             statRevision: store.fileStatRevision(in: scope), requestStats: requestStats,
@@ -140,7 +148,7 @@ private struct CompanionContentPreviews: ViewModifier {
                 }
             }
             #endif
-            .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
+            .onChange(of: richContentAvailable) { _, _ in invalidateDetails() }
             .onChange(of: roots) { _, _ in invalidateDetails() }
             .companionHTMLThumbnailScope(scope.map(AnyHashable.init), state: $htmlState)
             .onChange(of: scope) { previous, current in
@@ -162,7 +170,7 @@ private struct CompanionContentPreviews: ViewModifier {
                 }
             }
             .onChange(of: target) { _, _ in invalidateDetails() }
-            .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
+            .onChange(of: contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 detailsEpoch = UUID(); details.removeAll(); htmlState.reset()
             }
@@ -205,6 +213,9 @@ struct CompanionContentLinks: View {
     let references: [CompanionContentReference]
     @Environment(\.companionContentPresenter) private var presenter
     var body: some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordContentLinks?()
+        #endif
         if let presenter {
             let offered = CompanionContentReference.offered(references, richContentAvailable: presenter.richContentAvailable,
                                                                           roots: presenter.contentRoots)
