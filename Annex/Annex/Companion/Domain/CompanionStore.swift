@@ -2047,6 +2047,19 @@ import Observation
 
     /// A Clear chat or Forget everything waiting on the person. Shown as its own confirmation.
     var dispatcherResetPrompt: CompanionDispatcherResetPrompt?
+    /// Changes when the person leaves a screen that asks for a reset. A destructive confirmation appears only
+    /// right after their own tap, on the screen and the connection they tapped it on (#921).
+    @ObservationIgnored private var dispatcherResetVisit = UUID()
+    private func dispatcherResetStillWanted(hostID: String) -> () -> Bool {
+        let visit = dispatcherResetVisit, epoch = hosts.first { $0.id == hostID }?.controlEpoch
+        return { [unowned self] in
+            !isShutDown && dispatcherResetVisit == visit && hosts.first { $0.id == hostID }?.controlEpoch == epoch
+        }
+    }
+    func leaveDispatcherReset() {
+        dispatcherResetVisit = UUID()
+        dispatcherResetPrompt = nil
+    }
     /// Hosts with a reset on its way to the desktop.
     private(set) var dispatcherResetting: Set<String> = []
     /// What the last reset did, or why it didn't, per host.
@@ -2122,8 +2135,10 @@ import Observation
         dispatcherRecoveryPreparing.insert(target)
         dispatcherResetNotices[target.hostID] = nil
         defer { dispatcherRecoveryPreparing.remove(target) }
+        let stillWanted = dispatcherResetStillWanted(hostID: target.hostID)
         do {
             let settings = try await service.dispatcherSettings(hostID: target.hostID)
+            guard stillWanted() else { return }
             guard !isShutDown, isDispatcher(target), settings.agentID == target.agentID,
                   canOperate(target), !pendingCommands.contains(target),
                   !dispatcherResetting.contains(target.hostID),
@@ -2241,9 +2256,11 @@ import Observation
     func askDispatcherReset(_ reset: CompanionDispatcherReset, hostID: String) async {
         guard !dispatcherResetting.contains(hostID) else { return }
         dispatcherResetNotices[hostID] = nil
+        let stillWanted = dispatcherResetStillWanted(hostID: hostID)
         do {
             try requireDispatcherConnection(hostID)
             let settings = try await service.dispatcherSettings(hostID: hostID)
+            guard stillWanted() else { return }
             // A provider/recovery action may have taken ownership during this read.
             try requireDispatcherConnection(hostID)
             guard let prompt = CompanionDispatcherResetPrompt(reset, settings: settings, hostID: hostID) else {
@@ -2259,6 +2276,7 @@ import Observation
         let hostID = prompt.hostID
         guard !dispatcherResetting.contains(hostID) else { return }
         let asked = dispatcherSettings(hostID: hostID)
+        let stillWanted = dispatcherResetStillWanted(hostID: hostID)
         do {
             try requireDispatcherConnection(hostID)
             if dispatcherResetPrompt?.id == prompt.id { dispatcherResetPrompt = nil }
@@ -2270,7 +2288,7 @@ import Observation
             dispatcherResetNotices[hostID] = outcome.message
         } catch CompanionDispatcherSettingsError.stale(let fresh) {
             let changed = CompanionDispatcherResetPrompt.changes(prompt.reset, from: asked, to: fresh)
-            if let again = CompanionDispatcherResetPrompt(prompt.reset, settings: fresh, hostID: hostID, changed: changed) {
+            if stillWanted(), let again = CompanionDispatcherResetPrompt(prompt.reset, settings: fresh, hostID: hostID, changed: changed) {
                 dispatcherResetPrompt = again
             } else { dispatcherResetNotices[hostID] = changed }
         } catch { dispatcherResetNotices[hostID] = error.localizedDescription }
@@ -2803,6 +2821,61 @@ import Observation
             }
             decisionNotices[hostID] = pending.isEmpty ? nil : pending
         }
+    }
+
+    /// "Forget computer": drops what this device was still holding to send to that computer (typed drafts, picked
+    /// images and sends not yet confirmed), with the errors and locks that went with them. Only the explicit Forget
+    /// calls this: a computer that merely drops out of a report, and "End session pairing", keep their drafts.
+    func discardUnsent(hostID: String) {
+        func keeping<Value>(_ values: [CompanionTarget: Value]) -> [CompanionTarget: Value] {
+            values.filter { $0.key.hostID != hostID }
+        }
+        func keeping(_ targets: Set<CompanionTarget>) -> Set<CompanionTarget> { targets.filter { $0.hostID != hostID } }
+
+        // Uploaded-image ids are keyed by the phone's own image ids, so collect those before their owners go.
+        var imageIDs = Set(attachmentDrafts.filter { $0.key.hostID == hostID }.values.flatMap { $0.map(\.id) })
+        for target in conversations.keys where target.hostID == hostID {
+            for case .message(let message) in conversations[target]?.items ?? [] { imageIDs.formUnion(message.images.map(\.id)) }
+        }
+        uploadedAttachmentIDs = uploadedAttachmentIDs.filter { !imageIDs.contains($0.key) }
+        sendRequests = sendRequests.filter { $0.value.target.hostID != hostID }
+
+        drafts = keeping(drafts)
+        flushDrafts()
+        attachmentDrafts = keeping(attachmentDrafts)
+
+        operationErrors = keeping(operationErrors)
+        wrongMachines = keeping(wrongMachines)
+        imagesRefused = keeping(imagesRefused)
+        dispatcherErrors[hostID] = nil
+        appUpdateErrors[hostID] = nil
+        appUpdateCheckErrors[hostID] = nil
+        let slotPrefixes = ["\(hostID):", "start:\(hostID):", "dispose:\(hostID):"]
+        func isThisHost(_ slot: String) -> Bool { slotPrefixes.contains { slot.hasPrefix($0) } }
+        helperRequestErrors = helperRequestErrors.filter { !isThisHost($0.key) }
+        grantRequestErrors = grantRequestErrors.filter { !isThisHost($0.key) }
+
+        // Removing a command's lease also stops a send still in flight from putting its draft back.
+        pendingCommandOwners = keeping(pendingCommandOwners)
+        approvalResponseOwners = keeping(approvalResponseOwners)
+        settingsMutationOwners = keeping(settingsMutationOwners)
+        providerV2Flows = keeping(providerV2Flows)
+        sleepRequests = keeping(sleepRequests)
+        sleepRefreshes = keeping(sleepRefreshes)
+        confirmedSleepCommands = keeping(confirmedSleepCommands)
+        retiredSleepConfirmations = keeping(retiredSleepConfirmations)
+        dispatcherRecoveryPreparing = keeping(dispatcherRecoveryPreparing)
+        dispatcherRecoveryUnknown = keeping(dispatcherRecoveryUnknown)
+        helperRequestsInFlight = helperRequestsInFlight.filter { !isThisHost($0) }
+        consumedHelperRequests = consumedHelperRequests.filter { !isThisHost($0) }
+        grantRequestsInFlight = grantRequestsInFlight.filter { !isThisHost($0) }
+        grantAnswerAttempts = grantAnswerAttempts.filter { !isThisHost($0.key) }
+        appUpdateInFlight.remove(hostID)
+        appUpdateChecksInFlight.remove(hostID)
+        appUpdateCheckAttempts[hostID] = nil
+        appUpdateChecksAlreadyRunning[hostID] = nil
+        dispatcherSwitching.remove(hostID)
+        dispatcherResetting.remove(hostID)
     }
 
     /// Compare listed identities once per host. Status broadcasts never scan every cached conversation,
