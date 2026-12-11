@@ -380,7 +380,6 @@ nonisolated enum CompanionGroupCallControl: Equatable, Sendable {
     case address(legID: String)
     case mute(legID: String)
     case unmute(legID: String)
-    case interrupt
     case drained(legID: String)
     case mediaLost(legID: String)
     case endLeg(legID: String)
@@ -391,7 +390,6 @@ nonisolated enum CompanionGroupCallControl: Equatable, Sendable {
         case .address: "address"
         case .mute: "mute"
         case .unmute: "unmute"
-        case .interrupt: "interrupt"
         case .drained: "drained"
         case .mediaLost: "media_lost"
         case .endLeg: "end_leg"
@@ -402,7 +400,7 @@ nonisolated enum CompanionGroupCallControl: Equatable, Sendable {
     var legID: String? {
         switch self {
         case .address(let id), .mute(let id), .unmute(let id), .drained(let id), .mediaLost(let id), .endLeg(let id): id
-        case .interrupt, .endAll: nil
+        case .endAll: nil
         }
     }
 }
