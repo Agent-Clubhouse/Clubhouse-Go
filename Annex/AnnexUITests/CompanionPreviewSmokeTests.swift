@@ -650,16 +650,45 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
         func openVisibleLog(until expected: XCUIElement) {
             let transcript = app.scrollViews.containing(.button, identifier: "companion-content-link").firstMatch
             XCTAssertTrue(transcript.waitForExistence(timeout: 5))
-            let approval = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Approval needed: ")).firstMatch
-            let composer = app.descendants(matching: .any).matching(identifier: "companion-composer").firstMatch
-            func usableViewport() -> CGRect {
-                let bounds = transcript.frame.intersection(app.frame)
+            // One accessibility snapshot per look: the viewport's chrome and the candidate link come from the same tree.
+            // A query per piece took a snapshot each, which on a hosted runner made this loop cost minutes (#1093).
+            struct Look { var viewport: CGRect; var candidate: CGRect? }
+            func look() -> Look {
+                let root: XCUIElementSnapshot
+                do { root = try app.snapshot() } catch {
+                    XCTFail("The app must give an accessibility snapshot: \(error)")
+                    return Look(viewport: .zero, candidate: nil)
+                }
+                var elements: [XCUIElementSnapshot] = []
+                func collect(_ element: XCUIElementSnapshot) {
+                    elements.append(element)
+                    element.children.forEach(collect)
+                }
+                collect(root)
+                func isLog(_ element: XCUIElementSnapshot) -> Bool {
+                    element.elementType == .button && element.identifier == "companion-content-link" && element.label == "build/test-log.txt"
+                }
+                func holdsLink(_ element: XCUIElementSnapshot) -> Bool {
+                    element.children.contains { ($0.elementType == .button && $0.identifier == "companion-content-link") || holdsLink($0) }
+                }
+                let transcriptFrame = elements.first { $0.elementType == .scrollView && holdsLink($0) }?.frame
+                let composerFrame = elements.first { $0.identifier == "companion-composer" }?.frame
+                guard let transcriptFrame, let composerFrame else {
+                    XCTFail("The transcript and composer must be on screen (transcript \(String(describing: transcriptFrame)), composer \(String(describing: composerFrame)))")
+                    return Look(viewport: .zero, candidate: nil)
+                }
+                let approvalFrame = elements.first { $0.label.hasPrefix("Approval needed: ") }?.frame
+                let latestFrame = elements.first {
+                    $0.elementType == .button && $0.identifier == "companion-latest" && ($0.value as? String) == "Reading earlier messages"
+                }?.frame
+                let bounds = transcriptFrame.intersection(root.frame)
                 let top = bounds.minY + 12
-                var bottom = min(bounds.maxY, composer.frame.minY, approval.exists ? approval.frame.minY : composer.frame.minY) - 12
-                let latest = app.pausedChatNavigation
-                if latest.exists { bottom = min(bottom, latest.frame.minY - 12) }
-                return CGRect(x: bounds.minX, y: top, width: bounds.width, height: max(0, bottom - top))
+                var bottom = min(bounds.maxY, composerFrame.minY, approvalFrame?.minY ?? composerFrame.minY) - 12
+                if let latestFrame { bottom = min(bottom, latestFrame.minY - 12) }
+                let viewport = CGRect(x: bounds.minX, y: top, width: bounds.width, height: max(0, bottom - top))
+                return Look(viewport: viewport, candidate: elements.first(where: isLog)?.frame)
             }
+            func usableViewport() -> CGRect { look().viewport }
             var viewport = usableViewport()
             XCTAssertGreaterThan(viewport.height, 100)
             // Stop following the live bottom with a real reading gesture; updates keep streaming.
@@ -673,10 +702,12 @@ final class CompanionPreviewSmokeTests: ReliableUITestCase {
             // Use the same current unobscured region for revealing and checking the whole link.
             for _ in 0..<40 {
                 checkTimeLeft("bringing the streaming log inside its usable viewport")
-                viewport = usableViewport()
+                let seen = look()
+                viewport = seen.viewport
                 XCTAssertGreaterThan(viewport.height, 100)
-                if candidate.exists && viewport.contains(candidate.frame) && candidate.isHittable { break }
-                let above = candidate.exists && candidate.frame.minY < viewport.minY
+                // Only a link the snapshot already places inside the viewport costs a live hittability query.
+                if let frame = seen.candidate, viewport.contains(frame), candidate.isHittable { break }
+                let above = seen.candidate.map { $0.minY < viewport.minY } ?? false
                 let start = app.coordinate(withNormalizedOffset: .zero)
                     .withOffset(CGVector(dx: viewport.midX, dy: viewport.midY))
                 let distance = viewport.height * 0.3 * (above ? 1 : -1)
