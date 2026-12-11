@@ -11,7 +11,8 @@ Every change that builds into the app runs, before merge:
   draft/Unicode/paste data-integrity areas,
   even over budget;
 - for a hub or an unknown product file, the BROAD tier: smoke plus one representative journey per area. This is an
-  explicit escalation, not the full suite; add the `ci:full` label (then push or re-run) for every lane.
+  explicit escalation, not the full suite; add the `ci:full` label (then push, or Re-run all jobs — not Re-run failed
+  jobs) for every lane.
 The hosted unit bundle runs for any product or hosted-test change. The Release build runs only for release-sensitive
 diffs (project, settings, scheme, entitlements, privacy manifest, Info.plist, dependencies, assets, the app entry, or
 an added, removed or edited #if/#else/#endif region in Swift) and for unknown build or workflow inputs, which
@@ -42,10 +43,12 @@ UI_TARGET, UNIT_TARGET = "ClubhouseGoUITests", "ClubhouseGoTests"
 PR_SHARD_TARGET_MINUTES = 20.0     # pull requests and pushes
 FULL_SHARD_TARGET_MINUTES = 30.0   # scheduled, ci:full and manual runs (fewer setups on the shared runners)
 SHARD_TEST_MINUTES = 35.0          # plan-time guard: no shard may plan more (the test step's deadline less the reserve)
-# The hosted bundle runs in its own job (the "Hosted unit tests" job), never inside a UI shard. Measured in 71 jobs
-# (Nov 22-30): 227 XCTest cases p90 15.3 minutes plus about 1.6 of Swift Testing.
-HOSTED_MINUTES = 17.0
-HOSTED_RESERVE_MINUTES = 5.0  # recent hosted p95 18.43m; 22m step deadline
+# The hosted bundle runs in its own two jobs (the "Hosted unit tests" shards), never inside a UI shard. Serially it
+# measured 19-24 minutes on main in Dec 7-9 (341 XCTest cases, 17-18 minutes, then 2.3 of Swift Testing) against a
+# 22-minute step (#975); scripts/ci/hosted_shards.py balances it to about 9.5 test minutes a shard, plus launch and
+# result-bundle time.
+HOSTED_MINUTES = 12.0  # per shard
+HOSTED_RESERVE_MINUTES = 5.0  # 22m step deadline
 # Measured per test job: runner and Xcode setup, artifact unpack, simulator boot and the time to the first test.
 JOB_SETUP_MINUTES = 7.0
 # What a test step's planned minutes must leave below its deadline, for retries and variance.

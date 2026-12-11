@@ -1,5 +1,7 @@
 import XCTest
 import SwiftUI
+import AVFoundation
+import WebKit
 import ClubhouseTransport
 @testable import ClubhouseGo
 
@@ -164,6 +166,64 @@ private enum DeinitTestLocal { @TaskLocal static var marker = 0 }
         XCTAssertEqual(broker.starts.count, 1)
         XCTAssertTrue(peer.closed && !peer.microphoneEnabled)
         XCTAssertFalse(audio.active || path.running)
+    }
+
+    /// #1129: both were isolated deinits, which abort on iOS 26.0 when released like this.
+    func testMediaPlaybackReleasedWithoutACurrentTaskStopsPlayingAndDeletesItsFile() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("deinit-media-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await CompanionMediaSyntheticFixtures.steadyH264(frames: 120, to: file)
+        let player = AVPlayer(url: file)
+        var playback: CompanionMediaPlayback? = CompanionMediaPlayback()
+        playback?.adopt(file: file)
+        playback?.adopt(player: player, for: "fixture")
+        weak var released = playback
+        player.play()
+        let advanced = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(10)) { player.currentTime().seconds > 0 }
+        XCTAssertTrue(advanced, "The player is playing before its owner is released")
+        XCTAssertNotEqual(player.rate, 0)
+        await withCheckedContinuation { done in
+            DispatchQueue.main.async {
+                XCTAssertFalse(withUnsafeCurrentTask { $0 != nil })
+                DeinitTestLocal.$marker.withValue(1) { playback = nil }
+                done.resume()
+            }
+        }
+        XCTAssertNil(released)
+        let stopped = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+            player.rate == 0 && player.currentItem == nil && !FileManager.default.fileExists(atPath: file.path)
+        }
+        XCTAssertTrue(stopped, "rate=\(player.rate) hasItem=\(player.currentItem != nil) fileExists=\(FileManager.default.fileExists(atPath: file.path))")
+    }
+
+    func testHTMLSchemeHandlerReleasedWithoutACurrentTaskRemovesItsRetiredRuleLists() async throws {
+        let rules: WKContentRuleListStore = WKContentRuleListStore.default()
+        let identifier = "deinit-rules-\(UUID().uuidString)"
+        _ = try await rules.compileContentRuleList(forIdentifier: identifier,
+            encodedContentRuleList: #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#)
+        func stored() async -> Bool {
+            let identifiers: [String]? = await rules.availableIdentifiers()
+            return identifiers?.contains(identifier) == true
+        }
+        let compiled = await stored()
+        XCTAssertTrue(compiled)
+        var document: CompanionHTMLSandbox.Document? = CompanionHTMLSandbox.Document()
+        document?.retiredRuleIdentifiers = [identifier]
+        weak var released = document
+        await withCheckedContinuation { done in
+            DispatchQueue.main.async {
+                XCTAssertFalse(withUnsafeCurrentTask { $0 != nil })
+                DeinitTestLocal.$marker.withValue(1) { document = nil }
+                done.resume()
+            }
+        }
+        XCTAssertNil(released)
+        var remaining = true
+        for _ in 0..<250 where remaining {
+            try await Task.sleep(for: .milliseconds(20))
+            remaining = await stored()
+        }
+        XCTAssertFalse(remaining, "The retired compiled rule list is removed")
     }
 
     @inline(never) private static func releaseHolders(includeProviderFlow: Bool = false) {

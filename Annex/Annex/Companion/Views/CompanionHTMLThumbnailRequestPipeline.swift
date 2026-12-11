@@ -22,6 +22,7 @@ import SwiftUI
         // A superseded task can still hold this key's lease while its cancelled read unwinds. Returning nil
         // here would strand the visible card: once that lease is abandoned nothing requests it again.
         // Wait, bounded, for the lease to resolve, then reuse its result or take the lease.
+        // Polled on ContinuousClock: a released lease has no callback.
         let waitStarted = ContinuousClock.now
         while lease == nil {
             guard waitStarted.duration(to: .now) < .seconds(20) else { return nil }

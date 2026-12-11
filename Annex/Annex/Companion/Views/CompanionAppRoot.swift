@@ -387,8 +387,16 @@ import ClubhouseTransport
             #if DEBUG
             launchKeychainDiagnostic?.restored()
             #endif
-            for registration in restored {
-                await service.register(await answeringRoute(for: registration), observedBefore: restoreSnapshot)
+            // Each computer probes its routes and connects on its own: one slow or unreachable computer no longer
+            // holds up the ones after it (#1097). Each registers against the snapshot taken before the registry read,
+            // so a re-pair during the restore still makes its registration stale.
+            await withTaskGroup(of: Void.self) { group in
+                for registration in restored {
+                    group.addTask { @MainActor [weak self] in
+                        guard let self else { return }
+                        await self.service.register(await self.answeringRoute(for: registration), observedBefore: restoreSnapshot)
+                    }
+                }
             }
         } catch {
             #if DEBUG
@@ -432,31 +440,48 @@ import ClubhouseTransport
     /// the app away from home goes straight to Tailscale instead of waiting out the home address.
     private func answeringRoute(for registration: AnnexTransportRegistry.Registration) async -> AnnexTransportRegistry.Registration {
         let routes = await registry.routes(for: registration.host.hostID)
+        #if DEBUG
+        let probe = CompanionSceneTestSupport.probeRoute ?? { try await AnnexTrustProbe.inspect(endpoint: $0) }
+        #else
+        let probe: @Sendable (AnnexEndpoint) async throws -> AnnexCertificatePin = { try await AnnexTrustProbe.inspect(endpoint: $0) }
+        #endif
         guard !Task.isCancelled, routes.count > 1,
-              let best = await AnnexRediscovery.firstAnswering(registration.host, routes: routes, probe: { try await AnnexTrustProbe.inspect(endpoint: $0) }),
+              let best = await AnnexRediscovery.firstAnswering(registration.host, routes: routes, probe: probe),
               !Task.isCancelled, !best.sameAddress(as: registration.host.endpoint) else { return registration }
         return (try? await registry.relocate(hostID: registration.host.hostID, to: best)) ?? registration
     }
     /// Back in the foreground, maybe on another network: move each desktop to a route that answers.
     // The optional resolver is call-scoped for deterministic route-race tests; production
     // uses the existing pinned route probe and never stores an injected callback.
-    func switchToAnsweringRoutes(resolveRoute: ((AnnexTransportRegistry.Registration) async -> AnnexTransportRegistry.Registration)? = nil) async -> Set<String> {
-        var moved: Set<String> = []
-        for registration in await registry.all() {
-            guard !Task.isCancelled else { return moved }
-            let best = if let resolveRoute { await resolveRoute(registration) } else { await answeringRoute(for: registration) }
-            guard !Task.isCancelled else { return moved }
-            let current = await registry.all().first { $0.host.hostID == best.host.hostID }
-            guard !Task.isCancelled else { return moved }
-            // Route resolution suspends: a newer pairing/relocation may now own this host.
-            guard current?.transportID == best.transportID else { continue }
-            // A cancelled earlier relocation may have committed its new route only in the registry.
-            // The exact transport identity changes with that route; presence alone is insufficient.
-            guard !service.hasRegistration(best) else { continue }
-            await service.register(best)
-            moved.insert(best.host.hostID)
+    func switchToAnsweringRoutes(resolveRoute: (@MainActor (AnnexTransportRegistry.Registration) async -> AnnexTransportRegistry.Registration)? = nil) async -> Set<String> {
+        // Every computer's routes resolve side by side; each still commits only its own current registration (#1097).
+        let registrations = await registry.all()
+        return await withTaskGroup(of: String?.self) { group in
+            for registration in registrations {
+                group.addTask { @MainActor [weak self] in
+                    await self?.switchToAnsweringRoute(registration, resolveRoute: resolveRoute)
+                }
+            }
+            var moved: Set<String> = []
+            for await id in group { if let id { moved.insert(id) } }
+            return moved
         }
-        return moved
+    }
+    /// The host this moved to a new registration, or nil when it stays.
+    private func switchToAnsweringRoute(_ registration: AnnexTransportRegistry.Registration,
+                                        resolveRoute: (@MainActor (AnnexTransportRegistry.Registration) async -> AnnexTransportRegistry.Registration)?) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        let best = if let resolveRoute { await resolveRoute(registration) } else { await answeringRoute(for: registration) }
+        guard !Task.isCancelled else { return nil }
+        let current = await registry.all().first { $0.host.hostID == best.host.hostID }
+        guard !Task.isCancelled else { return nil }
+        // Route resolution suspends: a newer pairing/relocation may now own this host.
+        guard current?.transportID == best.transportID else { return nil }
+        // A cancelled earlier relocation may have committed its new route only in the registry.
+        // The exact transport identity changes with that route; presence alone is insufficient.
+        guard !service.hasRegistration(best) else { return nil }
+        await service.register(best)
+        return best.host.hostID
     }
     /// `name` is the desktop's, shown on this phone. The desktop is told this phone's own name.
     func pair(host: TrustedAnnexHost, pin: String, name: String?, remember: Bool) async throws {
@@ -554,7 +579,7 @@ import ClubhouseTransport
         defer { discovery.stop() }
         var tried: Set<AnnexEndpoint> = []
         for _ in 0..<16 {
-            try? await Task.sleep(for: .milliseconds(500))
+            try? await Task.sleep(for: .milliseconds(500)) // poll: moving to AnnexDiscovery.states() changes the window (#854)
             let fresh = discovery.discovered.filter { !tried.contains($0.endpoint) }
             tried.formUnion(fresh.map(\.endpoint))
             guard !fresh.isEmpty, let endpoint = await AnnexRediscovery.locate(host, in: fresh, probe: {
@@ -727,7 +752,7 @@ struct CompanionAppRoot: View {
                 while !Task.isCancelled {
                     await feedback.tick()
                     runtime.appTelemetry?.tick()
-                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                    do { try await AnnexClock.live.sleep(.seconds(15)) } catch { return }
                 }
             }
             // A recreated root must apply its current phase to the surviving runtime,

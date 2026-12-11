@@ -87,7 +87,9 @@ struct CompanionHeaderPrincipalWidth: ViewModifier {
 /// Toolbar hosts have separate SwiftUI coordinate roots. Measure the side reservations in the actual bar;
 /// the caller balances their fixed origins without moving the identity outside the native title's hit area.
 struct CompanionToolbarIdentityCenter: UIViewRepresentable {
-    let correct: (CGRect, CGFloat) -> Void
+    /// Every sample inside the bar. `settled` is false during a navigation transition and shortly after it: such a
+    /// frame may move the layout, but must not be remembered (#1126). A settled sample follows.
+    let correct: (CGRect, CGFloat, _ settled: Bool) -> Void
     /// Every settled sample, in or out of the bar, for the #554 overflow check. Not called during a navigation
     /// transition, when items slide across the bar's edges by design.
     var observe: ((CGRect, CGFloat) -> Void)? = nil
@@ -111,9 +113,12 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
     }
 
     final class Anchor: UIView {
-        var correct: ((CGRect, CGFloat) -> Void)?
+        var correct: ((CGRect, CGFloat, Bool) -> Void)?
         var observe: ((CGRect, CGFloat) -> Void)?
         private var sampleQueued = false
+        /// UIKit can still be sliding the items after the transition coordinator has gone.
+        private var movingUntil = ContinuousClock.now
+        private var followUpQueued = false
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -137,16 +142,30 @@ struct CompanionToolbarIdentityCenter: UIViewRepresentable {
                 while let view = ancestor {
                     if let bar = view as? UINavigationBar {
                         let frame = convert(bounds, to: bar)
-                        if bar.bounds.width > 0, (bar.delegate as? UINavigationController)?.transitionCoordinator == nil {
+                        let transitioning = (bar.delegate as? UINavigationController)?.transitionCoordinator != nil
+                        if bar.bounds.width > 0, !transitioning {
                             observe?(frame, bar.bounds.width)
                         }
+                        if transitioning { movingUntil = .now.advanced(by: .milliseconds(500)) }
+                        let settled = ContinuousClock.now >= movingUntil
+                        // Moving an item doesn't lay this view out again, so ask for the settled frame.
+                        if !settled { requestFollowUp() }
                         guard bar.bounds.width > 0, frame.minX >= -0.5,
                               frame.maxX <= bar.bounds.width + 0.5 else { return }
-                        correct?(frame, bar.bounds.width)
+                        correct?(frame, bar.bounds.width, settled)
                         return
                     }
                     ancestor = view.superview
                 }
+            }
+        }
+
+        private func requestFollowUp() {
+            guard !followUpQueued else { return }
+            followUpQueued = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.followUpQueued = false
+                self?.requestSample()
             }
         }
     }

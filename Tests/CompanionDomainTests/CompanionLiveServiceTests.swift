@@ -107,6 +107,14 @@ private actor LiveTestTransport: AnnexTransporting {
                 await withCheckedContinuation { agentsGate = $0 }
                 return .array(rows)
             }
+            if let agentsReadDelay {
+                // A read in flight returns the catalog as it was when the read started.
+                let rows = catalogAgents
+                agentsInFlight += 1
+                try? await Task.sleep(for: agentsReadDelay)
+                agentsInFlight -= 1
+                return .array(rows)
+            }
             return .array(catalogAgents)
         case .agentState:
             agentStateReads += 1
@@ -143,6 +151,9 @@ private actor LiveTestTransport: AnnexTransporting {
     private(set) var agentsWaiting = false
     /// Holds the next agent-list reads with the rows the catalog had when each began.
     func holdAgentsReads() { holdAgents = true }
+    private var agentsReadDelay: Duration?
+    private(set) var agentsInFlight = 0
+    func setAgentsReadDelay(_ delay: Duration?) { agentsReadDelay = delay }
     func releaseAgentsReads() { holdAgents = false; agentsWaiting = false; agentsGate?.resume(); agentsGate = nil }
     func execute(_ command: AnnexCommand) throws -> AnnexCommandReceipt {
         executedIDs.append(command.commandID)
@@ -261,38 +272,145 @@ private actor LiveTestTransport: AnnexTransporting {
         #expect(store.needsYouCount == 0)
     }
 
-    /// Working helpers send status continuously. Each status event used to re-read every project's agents, so the
-    /// passes ran back to back and the event queue overflowed. A burst now costs one leading and one trailing pass
-    /// per interval, and the status itself shows without waiting for either.
-    @Test func aBurstOfStatusEventsRefreshesTheCatalogOncePerInterval() async throws {
+    /// Working helpers send status continuously. Each patched status event used to cost a full catalog pass (every
+    /// project's agents) every few seconds (#1014, #1094). The status shows from the patch alone; a stream of them
+    /// over several safety intervals costs at most one pass per interval.
+    @Test func aStreamOfPatchedStatusEventsReadsAgentsAtMostOncePerSafetyInterval() async throws {
         let transport = LiveTestTransport()
         await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("running")]))
         let (service, store) = try await setup(transport)
         defer { store.stop(); service.remove(hostID: target.hostID) }
-        service.statusRefreshInterval = .seconds(1)
+        let interval = Duration.milliseconds(400)
+        service.statusRefreshInterval = interval
         try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target) != nil }
         let before = await transport.agentsReads
         let started = ContinuousClock.now
-        for index in 0..<200 {
+        var events = 0
+        while ContinuousClock.now - started < interval * 5 || events < 20 {
+            let status = events.isMultiple(of: 2) ? "idle" : "running"
+            // The desktop's catalog says what its events say, so a safety pass reads the same status.
+            await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string(status)]))
             await transport.emit(.message(.init(type: "agent:status", payload: .object([
-                "id": .string("agent"), "status": .string(index.isMultiple(of: 2) ? "running" : "idle")]))))
-            try await Task.sleep(for: .milliseconds(2))
+                "id": .string("agent"), "status": .string(status)]))))
+            try await waitUntil { store.agent(for: target)?.status == (status == "idle" ? .idle : .working) }
+            events += 1
+            try await Task.sleep(for: .milliseconds(5))
         }
-        let burst = ContinuousClock.now - started
-        let intervals = Int((burst / .seconds(1)).rounded(.up))
-        try await Task.sleep(for: .milliseconds(1_300))
+        let elapsed = ContinuousClock.now - started
         let reads = await transport.agentsReads - before
-        print("STATUS_BURST_AGENT_READS events=200 burst=\(burst) reads=\(reads)")
-        #expect(await transport.subscriptionCount == 1, "The burst never overflowed the event stream")
-        #expect(reads >= 1)
-        #expect(reads <= intervals + 2, "At most one leading pass and one per interval: \(reads) in \(burst)")
-        #expect(store.agent(for: target)?.status == .working, "The trailing pass reads the catalog's status")
+        let intervals = Int((elapsed / interval).rounded(.up))
+        print("STATUS_STREAM_AGENT_READS events=\(events) elapsed=\(elapsed) interval=\(interval) reads=\(reads)")
+        #expect(await transport.subscriptionCount == 1, "The stream never overflowed the event stream")
+        #expect(reads >= 1, "The safety refresh still runs while status keeps changing")
+        #expect(reads <= intervals, "At most one pass per safety interval: \(reads) in \(elapsed)")
+    }
+
+    /// At the default safety interval a stream of patched status events reads no agents at all for seconds, while a
+    /// structural event and a status the cache can't patch (an agent it doesn't list) each still read at once.
+    @Test func patchedStatusWaitsForTheSafetyIntervalButStructuralEventsRefreshAtOnce() async throws {
+        let transport = LiveTestTransport()
+        await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("running")]))
+        let (service, store) = try await setup(transport)
+        defer { store.stop(); service.remove(hostID: target.hostID) }
+        #expect(service.statusRefreshInterval >= .seconds(30), "A slow safety cadence by default")
+        try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target) != nil }
+        try await Task.sleep(for: .milliseconds(50))
+        let before = await transport.agentsReads
+        let started = ContinuousClock.now
+        var events = 0
+        while ContinuousClock.now - started < .seconds(2) || events < 20 {
+            let status = events.isMultiple(of: 2) ? "idle" : "running"
+            // The desktop's catalog says what its events say, so a safety pass reads the same status.
+            await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string(status)]))
+            await transport.emit(.message(.init(type: "agent:status", payload: .object([
+                "id": .string("agent"), "status": .string(status)]))))
+            try await waitUntil { store.agent(for: target)?.status == (status == "idle" ? .idle : .working) }
+            events += 1
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(ContinuousClock.now - started < service.statusRefreshInterval, "The stream fit inside one interval")
+        try await Task.sleep(for: .milliseconds(100))
+        print("STATUS_STREAM_DEFAULT_AGENT_READS events=\(events) reads=\(await transport.agentsReads - before)")
+        #expect(await transport.agentsReads == before, "\(events) patched status events read no agents")
+
+        await transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
+        try await waitUntil { await transport.agentsReads > before }
+        let afterStructural = await transport.agentsReads
+        try await Task.sleep(for: .milliseconds(50))
+        await transport.emit(.message(.init(type: "agent:status", payload: .object([
+            "id": .string("unlisted"), "status": .string("running")]))))
+        try await waitUntil { await transport.agentsReads > afterStructural }
+    }
+
+    /// The safety interval counts from the last full pass of any kind: a structural pass while a safety refresh is
+    /// pending cancels it, and the next one is due one interval after the structural pass.
+    @Test func aStructuralPassResetsTheSafetyInterval() async throws {
+        let transport = LiveTestTransport()
+        await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("running")]))
+        let (service, store) = try await setup(transport)
+        defer { store.stop(); service.remove(hostID: target.hostID) }
+        let interval = Duration.milliseconds(800)
+        service.statusRefreshInterval = interval
+        try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target) != nil }
+        let connectedAt = ContinuousClock.now
+        try await Task.sleep(for: .milliseconds(300))
+        // Pending: a safety refresh due one interval after the connect's pass.
+        await transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("agent"), "status": .string("idle")]))))
+        try await waitUntil { store.agent(for: target)?.status == .idle }
+        let beforeStructural = await transport.agentsReads
+        // The structural pass begins after this, so its next safety refresh is due no sooner than one interval on.
+        let structuralSentAt = ContinuousClock.now
+        await transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
+        try await waitUntil { await transport.agentsReads > beforeStructural }
+        let afterStructural = await transport.agentsReads
+        await transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("agent"), "status": .string("running")]))))
+        try await waitUntil { store.agent(for: target)?.status == .working }
+        // Past the cancelled refresh's due time, still short of one interval after the structural pass.
+        let quietUntil = structuralSentAt + interval * 0.9
+        try #require(quietUntil > connectedAt + interval, "The fixture's timing covers the cancelled refresh's due time")
+        try await Task.sleep(until: quietUntil, clock: .continuous)
+        #expect(await transport.agentsReads == afterStructural, "The structural pass cancelled the pending safety refresh")
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await transport.agentsReads == afterStructural, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        let safetyAt = ContinuousClock.now
+        #expect(await transport.agentsReads == afterStructural + 1, "The next safety refresh ran")
+        #expect(safetyAt - structuralSentAt >= interval, "Due one interval after the structural pass: \(safetyAt - structuralSentAt)")
+    }
+
+    /// Moving between lifecycle phases (awake, sleeping, waking, error, creating) changes row fields only a catalog
+    /// read carries (execution mode while running, whether a session exists), so a patched status that does refreshes
+    /// at once. Running and idle back and forth, and a running agent's changing detail, keep the safety cadence.
+    @Test(arguments: [("running", "sleeping", true), ("sleeping", "running", true), ("sleeping", "idle", true),
+                      ("running", "error", true), ("sleeping", "creating", true),
+                      ("waking", "running", true), ("error", "running", true), ("creating", "running", true),
+                      ("sleeping", "waking", true),
+                      ("running", "idle", false), ("idle", "running", false), ("sleeping", "sleeping", false),
+                      ("running", "running", false)])
+    func aLifecycleChangeRefreshesAtOnce(from: String, to: String, refreshes: Bool) async throws {
+        let transport = LiveTestTransport()
+        await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string(from)]))
+        let (service, store) = try await setup(transport)
+        defer { store.stop(); service.remove(hostID: target.hostID) }
+        try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target) != nil }
+        try await Task.sleep(for: .milliseconds(50))
+        let before = await transport.agentsReads
+        var payload: [String: AnnexJSON] = ["id": .string("agent"), "status": .string(to)]
+        // A running agent's detail keeps changing as it works; that alone stays on the safety cadence.
+        if from == to { payload["detailedStatus"] = .object(["state": .string("idle"), "message": .string("Thinking")]) }
+        await transport.emit(.message(.init(type: "agent:status", payload: .object(payload))))
+        if refreshes {
+            try await waitUntil { await transport.agentsReads > before }
+        } else {
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(await transport.agentsReads == before, "\(from) to \(to) waits for the safety refresh")
+        }
     }
 
     /// Status-only events update rows without a catalog read. For random status sequences across several agents,
     /// the rows they leave must equal what a full catalog refresh then reads: no drift between the two paths.
-    @Test(arguments: [1, 2, 3, 4, 5, 6, 7, 8] as [UInt64])
-    func statusOnlyUpdatesMatchAFullRefresh(seed: UInt64) async throws {
+    /// Slow reads keep lifecycle passes in flight past the last event, as a loaded CI runner does.
+    @Test(arguments: [1, 2, 3, 4, 5, 6, 7, 8] as [UInt64], [0, 20])
+    func statusOnlyUpdatesMatchAFullRefresh(seed: UInt64, readMilliseconds: Int) async throws {
         var rng = SeededGenerator(seed: seed)
         let ids = ["a0", "a1", "a2", "a3"]
         let rawStatuses = ["running", "idle", "sleeping", "waking", "error", "stopped", "spawning"]
@@ -316,6 +434,7 @@ private actor LiveTestTransport: AnnexTransporting {
         // No trailing pass during the sequence: only the leading one, which reads the first change.
         service.statusRefreshInterval = .seconds(600)
         try await waitUntil { store.hosts.first?.connection == .connected && store.hosts.first?.allAgents.count == ids.count + 1 }
+        if readMilliseconds > 0 { await transport.setAgentsReadDelay(.milliseconds(readMilliseconds)) }
         var expected: [String: CompanionAgentStatus] = [:]
         for _ in 0..<24 {
             let id = ids.randomElement(using: &rng)!, status = rawStatuses.randomElement(using: &rng)!
@@ -329,7 +448,17 @@ private actor LiveTestTransport: AnnexTransporting {
             expected[id] = CompanionChatProjector.status(status, detailed: detail)
             try await Task.sleep(for: .milliseconds(3))
         }
-        try await waitForEventsToApply(transport, store)
+        try await waitForEventsToApply(transport, store, catalog: ids.map { rows[$0]! } + [row("fence", "running", nil)])
+        if readMilliseconds > 0 {
+            // Let every pass the sequence started finish and apply: none may put back an older row.
+            var quiet = 0, lastReads = -1
+            try await waitUntil {
+                let reads = await transport.agentsReads, busy = await transport.agentsInFlight > 0
+                quiet = !busy && reads == lastReads ? quiet + 1 : 0
+                lastReads = reads
+                return quiet >= 3 * readMilliseconds / 5
+            }
+        }
         let updated = try #require(store.hosts.first)
         for (id, status) in expected {
             #expect(updated.allAgents.first { $0.id.agentID == id }?.status == status, "seed \(seed) \(id)")
@@ -346,10 +475,11 @@ private actor LiveTestTransport: AnnexTransporting {
         await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("running")]))
         let (service, store) = try await setup(transport)
         defer { store.stop(); service.remove(hostID: target.hostID) }
+        service.statusRefreshInterval = .seconds(600)
         try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target)?.status == .working }
         await transport.holdAgentsReads()
-        // The leading refresh starts and holds, with the catalog still saying plain running.
-        await transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("agent"), "status": .string("running")]))))
+        // A structural event's refresh starts and holds, with the catalog still saying plain running.
+        await transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
         try await waitUntil { await transport.agentsWaiting }
         await transport.emit(.message(.init(type: "agent:status", payload: .object([
             "id": .string("agent"), "status": .string("running"),
@@ -383,9 +513,11 @@ private actor LiveTestTransport: AnnexTransporting {
             "agentId": .string("agent"), "status": .string("running"),
             "detailedStatus": .object(["state": .string("needs_permission"), "message": .string("Allow?")])]))))
         try await waitUntil { store.agent(for: target)?.status == .approval }
+        #expect(await transport.agentsReads <= reads + 1, "The agentId alias and the detail patched without new reads")
+        // Going to sleep is a lifecycle change: it shows from the patch and also refreshes the row at once.
+        await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("sleeping")]))
         await transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("agent"), "status": .string("sleeping")]))))
         try await waitUntil { store.agent(for: target)?.isSleepingOnDesktop == true }
-        #expect(await transport.agentsReads <= reads + 1, "The agentId alias and later events patched without new reads")
     }
 
     /// A quick agent's row comes from the retained quick catalog, which a refresh re-merges; its status patch lands there too.
@@ -465,7 +597,7 @@ private actor LiveTestTransport: AnnexTransporting {
             }
             try await Task.sleep(for: .milliseconds(3))
         }
-        try await waitForEventsToApply(transport, store)
+        try await waitForEventsToApply(transport, store, catalog: durable.map { rows[$0]! } + [row("fence", "running", nil)])
         let updated = try #require(store.hosts.first)
         await transport.releaseAgentsReads()
         try await waitUntil { await transport.agentsWaiting == false }
@@ -486,7 +618,11 @@ private actor LiveTestTransport: AnnexTransporting {
     /// Events apply in wire order, so once this last one shows, every event before it has. Statuses alone can't say
     /// so: two events in a row may mean the same status with a different detail or time. The catalog's `fence` row
     /// still says idle, so only the event can show it running.
-    private func waitForEventsToApply(_ transport: LiveTestTransport, _ store: CompanionStore) async throws {
+    /// `catalog` is what the fixture serves from now on, with the fence running: the catalog says so before the event
+    /// is sent, as a desktop's would. A pass that starts after the event (a lifecycle change's, #1094) then reads
+    /// running too, instead of putting back a stale idle that the wait below can miss under load and never see again.
+    private func waitForEventsToApply(_ transport: LiveTestTransport, _ store: CompanionStore, catalog: [AnnexJSON]) async throws {
+        await transport.setCatalogAgents(catalog)
         await transport.emit(.message(.init(type: "agent:status", payload: .object([
             "id": .string("fence"), "status": .string("running")]))))
         // `row` gives the fence a fixed last activity, which this event leaves alone.
@@ -526,8 +662,10 @@ private actor LiveTestTransport: AnnexTransporting {
             "status": .string("running")]))))
         try await waitUntil { store.agent(for: quick)?.status == .working }
         try await Task.sleep(for: .milliseconds(50))
+        service.statusRefreshInterval = .seconds(600)
         await transport.holdAgentsReads()
-        await transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("agent"), "status": .string("running")]))))
+        // A structural event's refresh starts and holds.
+        await transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
         try await waitUntil { await transport.agentsWaiting }
         await transport.emit(.message(.init(type: "agent:status", payload: .object([
             "id": .string("quick-1"), "status": .string("running"), "detailedStatus": .object(["state": .string("tool_error")])]))))

@@ -15,10 +15,7 @@ import XCTest
         XCTAssertEqual(action.label, "Run xcodebuild")
         XCTAssertFalse(app.staticTexts["Needs permission to use Bash"].exists)
         let tool = app.staticTexts["attention-tool-agent:preview-studio:clubhouse:river"]
-        let countdown = app.descendants(matching: .any).matching(identifier: "companion-approval-countdown").firstMatch
-        XCTAssertTrue(tool.exists && countdown.exists)
-        XCTAssertLessThan(abs(tool.frame.midY - countdown.frame.midY), 6)
-        XCTAssertLessThan(countdown.frame.minX - tool.frame.maxX, 40)
+        XCTAssertTrue(tool.exists)
         XCTAssertTrue(app.buttons["Deny"].exists && app.buttons["Allow once"].exists)
         assertMinimumTarget(app.buttons["Deny"], "Deny")
         assertMinimumTarget(app.buttons["Allow once"], "Allow once")

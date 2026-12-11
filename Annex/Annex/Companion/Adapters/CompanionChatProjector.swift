@@ -207,7 +207,7 @@ struct CompanionChatProjector {
                                    title: data["title"]?.string.flatMap { $0.isEmpty ? nil : $0 },
                                    detail: detail.isEmpty ? Self.inputSummary(data["rawInput"]) : detail, options: options,
                                    toolCallID: data["toolCallId"]?.string, eventReference: CompanionEventReference(event: event),
-                                   requestedAt: time)))
+                                   requestedAt: time, sourceTruncated: (data["truncated"] ?? event["truncated"]) != nil)))
             status = .approval
         case "permission_resolved":
             guard let requestID = data["requestId"]?.string,

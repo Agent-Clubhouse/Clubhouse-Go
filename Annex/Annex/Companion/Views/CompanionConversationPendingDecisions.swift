@@ -7,7 +7,6 @@ struct CompanionConversationPendingDecisions: View {
     let maximumHeight: CGFloat
     let compactHeight: Bool
     let showInChat: (String) -> Void
-    @State private var expiryBoundary = Date.distantPast
     @State private var selectedID: String?
     @State private var review: CompanionComposerApprovalReviewSelection?
     /// The full rows' height at the offered width, measured while tight AX rows apply.
@@ -21,13 +20,8 @@ struct CompanionConversationPendingDecisions: View {
     @Environment(\.companionPalette) private var palette
 
     var body: some View {
-        // Native Menu identity/content must not be rebuilt by a per-second expiry tick.
-        let queue = CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems, at: max(.now, expiryBoundary))
-        let nextDeadline = queue.compactMap { decision -> Date? in
-            guard case .approval(let approval) = decision, approval.resolution == .pending else { return nil }
-            return approval.deadline
-        }.min()
-        // Keep the task and sheet host mounted when the final pending request leaves the queue.
+        let queue = CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems)
+        // Keep the sheet host mounted when the final pending request leaves the queue.
         return VStack(spacing: 0) {
             if let decision = CompanionPendingDecision.selected(in: queue, id: selectedID),
                let index = queue.firstIndex(of: decision) {
@@ -75,17 +69,6 @@ struct CompanionConversationPendingDecisions: View {
         }
         .onChange(of: [naturalRowsHeight, maximumHeight, captionLineHeight], initial: true) { updateReviewOnly() }
         .onChange(of: usesTightAccessibilityRows) { updateReviewOnly() }
-        .task(id: nextDeadline) {
-            guard let nextDeadline else { return }
-            let delay = nextDeadline.timeIntervalSinceNow
-            if delay > 0 {
-                do { try await Task.sleep(for: .seconds(delay)) }
-                catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            // One update at the next actual expiry; no per-second polling or retained task handle.
-            expiryBoundary = max(.now, nextDeadline)
-        }
         .sheet(isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } })) {
             CompanionComposerApprovalReviewSheet(store: store, target: target, selection: $review)
         }
@@ -249,7 +232,7 @@ struct CompanionConversationPendingDecisions: View {
             .accessibilityIdentifier("companion-review-approval")
     }
 
-    /// Resolve at activation, not menu-open: expiry, replacement and selection can change while it is open.
+    /// Resolve at activation, not menu-open: the request and the selection can change while it is open.
     static func currentSelection(_ presentation: CompanionDecisionPresentation, in store: CompanionStore,
                                  selectedID: String?) -> CompanionPendingDecision? {
         guard let current = store.currentDecision(for: presentation),
@@ -262,7 +245,7 @@ struct CompanionConversationPendingDecisions: View {
         guard Self.currentSelection(presentation, in: store, selectedID: selectedID) == decision,
               canRespond(.approve), case .approval(let approval) = decision,
               !option.allows || store.canApprove(approval, target: target) else { return }
-        // Store keeps the existing option/capability/submitting/confirmation and expiry guards.
+        // Store keeps the existing option/capability/submitting/confirmation guards.
         await store.respond(presentation, option: option)
     }
     private func openReview(_ decision: CompanionPendingDecision, presentation: CompanionDecisionPresentation) {

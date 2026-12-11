@@ -20,6 +20,19 @@ public nonisolated struct AnnexClock: Sendable {
     public static let live = AnnexClock(now: { Date() }, sleep: { @concurrent in try await Task.sleep(for: $0) })
 }
 
+extension AnnexClock {
+    /// The delayed main-actor action behind debounces, throttles and deadlines: runs `action` after `delay` unless the
+    /// returned task is cancelled first. Cancel and replace the task to debounce; keep the pending one to throttle.
+    @MainActor @discardableResult
+    public func after(_ delay: Duration, perform action: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        Task {
+            do { try Task.checkCancellation(); try await sleep(delay) } catch { return }
+            guard !Task.isCancelled else { return }
+            await action()
+        }
+    }
+}
+
 /// A clock that only moves when `advance(by:)` is called. Sleepers wake in deadline order once time
 /// passes their deadline; a cancelled sleeper throws `CancellationError` like `Task.sleep`.
 public nonisolated final class AnnexManualClock: @unchecked Sendable {

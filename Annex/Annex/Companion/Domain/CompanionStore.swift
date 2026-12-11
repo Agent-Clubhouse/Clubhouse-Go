@@ -38,11 +38,20 @@ import Observation
     }
     /// Images picked for each agent's next message. Kept for this session only, not across launches.
     var attachmentDrafts: [CompanionTarget: [CompanionImageAttachment]] = [:]
-    @ObservationIgnored private(set) var conversations: [CompanionTarget: CompanionConversation] = [:] {
-        didSet { synchronizeConversationStates(); refreshFileStatContexts() }
+    @ObservationIgnored private(set) var conversations = CompanionConversations() {
+        didSet {
+            let written = conversations.soleWrite
+            conversations.forgetWrites()
+            let targets = written.map { [$0] }
+                ?? Array(Set(conversations.keys).union(conversationStates.keys).union(fileStatContexts.keys))
+            for target in targets {
+                synchronizeConversationState(for: target)
+                refreshFileStatContext(for: target)
+            }
+        }
     }
     @ObservationIgnored private var conversationStates: [CompanionTarget: CompanionConversationState] = [:]
-    @ObservationIgnored private var textOnlyConversationUpdate: (target: CompanionTarget, update: CompanionConversationState.TextUpdate)?
+    @ObservationIgnored private var narrowConversationUpdate: (target: CompanionTarget, update: CompanionConversationState.NarrowUpdate)?
 
     func conversationState(for target: CompanionTarget) -> CompanionConversationState {
         if let state = conversationStates[target] { return state }
@@ -53,10 +62,10 @@ import Observation
 
     func conversationChrome(for target: CompanionTarget) -> CompanionConversationChrome { conversationState(for: target).chrome }
 
-    private func synchronizeConversationStates() {
-        for (target, state) in conversationStates {
-            state.replace(with: conversations[target], textUpdate: target == textOnlyConversationUpdate?.target ? textOnlyConversationUpdate?.update : nil)
-        }
+    private func synchronizeConversationState(for target: CompanionTarget) {
+        CompanionStreamWork.record?(.conversationSync)
+        conversationStates[target]?.replace(with: conversations[target],
+            update: target == narrowConversationUpdate?.target ? narrowConversationUpdate?.update : nil)
     }
     /// Home needs only decision values, not transcript text/sequence revisions. Update this
     /// projection at decision replacement/upsert/removal boundaries, never for stream chunks.
@@ -169,7 +178,6 @@ import Observation
     @ObservationIgnored private let service: any CompanionService
     @ObservationIgnored private let draftPersistence: (any CompanionDraftPersistence)?
     @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
-    @ObservationIgnored private var draftSaveGeneration: UInt64 = 0
     @ObservationIgnored private var draftsNeedSaving = false
     @ObservationIgnored private var draftEditTarget: CompanionTarget?
     @ObservationIgnored private var didRestoreDrafts = false
@@ -195,7 +203,11 @@ import Observation
     private var imagesRefused: [CompanionTarget: String] = [:]
     /// Each agent's current conversation content hints, from its latest chat snapshot. Archives own theirs.
     private var contentRoots: [CompanionTarget: CompanionContentRoots] = [:] {
-        didSet { refreshFileStatContexts() }
+        didSet {
+            for target in Set(oldValue.keys).union(contentRoots.keys) where oldValue[target] != contentRoots[target] {
+                refreshFileStatContext(for: target)
+            }
+        }
     }
     /// Stable metadata projection: streaming text never republishes the preview environment.
     private(set) var fileStatContexts: [CompanionTarget: CompanionFileStatContext] = [:]
@@ -265,17 +277,7 @@ import Observation
         guard draftPersistence != nil else { return }
         draftsNeedSaving = true
         draftSaveTask?.cancel()
-        draftSaveGeneration &+= 1
-        let generation = draftSaveGeneration
-        let clock = clock
-        draftSaveTask = Task { [weak self] in
-            do {
-                try Task.checkCancellation()
-                try await clock.sleep(.milliseconds(500))
-            } catch { return }
-            guard !Task.isCancelled, let self, self.draftSaveGeneration == generation else { return }
-            self.flushDrafts()
-        }
+        draftSaveTask = clock.after(.milliseconds(500)) { [weak self] in self?.flushDrafts() }
     }
 
     /// Synchronous durability boundary: backgrounding, leaving a chat, sending, or stopping.
@@ -283,7 +285,6 @@ import Observation
     func flushDrafts() {
         draftSaveTask?.cancel()
         draftSaveTask = nil
-        draftSaveGeneration &+= 1
         guard draftsNeedSaving else { return }
         draftsNeedSaving = false
         draftPersistence?.save(drafts)
@@ -426,16 +427,17 @@ import Observation
         guard host(for: target)?.canStatFiles == true, richContentAvailable(for: target) else { return [] }
         return try await service.statFiles(paths, target: target)
     }
-    private func refreshFileStatContexts() {
-        let next = conversations.mapValues { CompanionFileStatContext(sessionID: $0.sessionID, loaded: $0.isLoaded) }
-        var contexts = next
-        for target in contexts.keys where contexts[target]?.loaded == true {
-            contexts[target]?.roots = contentRoots[target] ?? .init()
-        }
-        guard contexts != fileStatContexts else { return }
-        let changed = Set(fileStatContexts.keys).union(contexts.keys).filter { fileStatContexts[$0] != contexts[$0] }
-        for scope in Array(fileStatWork.keys) where changed.contains(scope.target) { retireFileStatScope(scope) }
-        fileStatContexts = contexts
+    private func fileStatContext(for target: CompanionTarget) -> CompanionFileStatContext? {
+        guard let conversation = conversations[target] else { return nil }
+        var context = CompanionFileStatContext(sessionID: conversation.sessionID, loaded: conversation.isLoaded)
+        if context.loaded { context.roots = contentRoots[target] ?? .init() }
+        return context
+    }
+    private func refreshFileStatContext(for target: CompanionTarget) {
+        let context = fileStatContext(for: target)
+        guard context != fileStatContexts[target] else { return }
+        for scope in Array(fileStatWork.keys) where scope.target == target { retireFileStatScope(scope) }
+        fileStatContexts[target] = context
     }
     private func reconcileFileStatHosts(previous: [CompanionHost]) {
         guard !isShutDown else { return }
@@ -568,7 +570,13 @@ import Observation
             guard let new = next[old.id] else { return true }
             switch (old, new) {
             case (.message(let before), .message(let after)):
-                if !after.text.hasPrefix(before.text) || !before.images.allSatisfy({ after.images.contains($0) }) { return true }
+                // A streamed chunk carries the append witness, so only an unwitnessed rewrite reads both texts.
+                var extends = before.streamRevision.isExtended(by: after.streamRevision)
+                if !extends {
+                    CompanionStreamWork.record?(.scannedBytes(before.streamRevision.byteCount))
+                    extends = after.text.hasPrefix(before.text)
+                }
+                if !extends || !before.images.allSatisfy({ after.images.contains($0) }) { return true }
             default: break
             }
         }
@@ -1131,7 +1139,7 @@ import Observation
         if blockDecisionWhileReconnecting(action, hostID: target.hostID, target: target,
                                           label: "\(option.label) for \(agent(for: target)?.displayName ?? target.agentID)") { return .notSent(.reconnecting) }
         guard agent(for: target)?.capabilities.contains(.approve) == true,
-              !approval.isExpired(at: Date()), approval.resolution == .pending, approval.options.contains(option),
+              approval.resolution == .pending, approval.options.contains(option),
               option.isAnswerable(persistentApprovals: canAnswerPersistentApprovals(target)) else {
             return approvalResponseNotSent(.unavailable, approval: approval, option: option, target: target)
         }
@@ -1204,7 +1212,7 @@ import Observation
     }
 
     func canApprove(_ approval: CompanionApproval, target: CompanionTarget) -> Bool {
-        guard canOperate(target), approval.resolution == .pending, !approval.isExpired(at: Date()) else { return false }
+        guard canOperate(target), approval.resolution == .pending else { return false }
         if let reference = approval.eventReference {
             guard let item = conversation(for: target).items.first(where: { $0.id == "approval:\(approval.id)" }),
                   case .approval(let current) = item, current.resolution == .pending,
@@ -1212,8 +1220,10 @@ import Observation
         }
         guard fullReviewFailures[target]?[approval.id] == nil else { return false }
         guard approval.isIncomplete else { return true }
-        return fullReviews[target]?[approval.id]?.reference == approval.eventReference
-            && conversation(for: target).sessionID == approval.eventReference?.sessionID
+        // A full review is bound to the request's session and sequence; without them there is nothing to review here (#512).
+        guard let reference = approval.eventReference else { return false }
+        return fullReviews[target]?[approval.id]?.reference == reference
+            && conversation(for: target).sessionID == reference.sessionID
     }
     private func clearFullReviews(_ target: CompanionTarget) {
         fullReviews[target] = nil; fetchedReviews[target] = nil; fullReviewFailures[target] = nil; fullFetchFailures[target] = nil
@@ -2554,11 +2564,11 @@ import Observation
     func apply(_ event: CompanionEvent) {
         guard !isShutDown else { return }
         switch event {
-        case .textDelta(let target, let id, _, _): textOnlyConversationUpdate = (target, .delta(id))
-        case .streamFinished(let target, let id, _): textOnlyConversationUpdate = (target, .finished(id))
+        case .textDelta(let target, let id, _, _): narrowConversationUpdate = (target, .delta(id))
+        case .streamFinished(let target, let id, _): narrowConversationUpdate = (target, .finished(id))
         default: break
         }
-        defer { textOnlyConversationUpdate = nil }
+        defer { narrowConversationUpdate = nil }
         AnnexTelemetry.shared.measurePerformance(.storeApply) {
             let assistant: (CompanionTarget, String)? = switch event {
             case .upsert(let target, .message(let message), _) where message.role == .assistant: (target, message.id)
@@ -2746,8 +2756,8 @@ import Observation
         case .upsert(let target, let item, let sequence):
             guard accept(sequence, for: target) else { return }
             let replacedMessage: Bool
-            if case .message = item {
-                replacedMessage = Self.replacesFileStatContent(conversation(for: target).items.filter { $0.id == item.id }, with: [item])
+            if case .message(let message) = item {
+                replacedMessage = Self.replacesFileStatContent(conversation(for: target).messages(withID: message.id), with: [item])
             } else { replacedMessage = false }
             upsert(item, target: target)
             if replacedMessage { advanceFileStats(for: target) }
@@ -2895,10 +2905,16 @@ import Observation
         // Assistant text cannot reconcile optimistic user sends or carry phone-local images. Mutate in place,
         // avoiding a full-array copy and scans of unrelated history for every chunk.
         if case .message(let message) = incoming, message.role == .assistant {
+            // Replacing or appending an assistant message leaves the activity line and decisions as they were.
+            if conversation(for: target).lastRole(ofMessage: message.id).map({ $0 == .assistant }) != false {
+                narrowConversationUpdate = (target, .reply(message.id, streaming: message.isStreaming))
+            }
             conversations[target, default: .init()].upsertAssistant(message)
+            narrowConversationUpdate = nil
             return
         }
         var items = conversation(for: target).items
+        CompanionStreamWork.record?(.historyItemsRead(items.count))
         let item = Self.carryingLocalImages([incoming], from: items)[0]
         if case .message(let incoming) = item, incoming.role == .user, incoming.clientCommandID == nil {
             items.removeAll { existing in

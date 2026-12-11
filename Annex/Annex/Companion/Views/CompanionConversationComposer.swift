@@ -348,7 +348,7 @@ struct CompanionConversationComposer: View {
         // Quick refreshes finish before the indicator would appear, so they don't flash.
         .task(id: conversation.isLoading) {
             guard conversation.isLoading else { showRefreshing = false; return }
-            guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+            guard (try? await AnnexClock.live.sleep(.milliseconds(300))) != nil else { return }
             showRefreshing = true
         }
         .layoutValue(key: CompanionComposerFlexibleHeight.self, value: !matches.isEmpty || fitsGrantFooter)
@@ -921,9 +921,9 @@ struct CompanionComposerApprovalReviewSheet: View {
         return currentApproval.map(CompanionPendingDecision.approval)
     }
 
-    func queuePosition(at date: Date) -> String? {
+    var queuePosition: String? {
         guard let approval = currentApproval else { return nil }
-        return CompanionChatActivity.queuePosition(of: approval, in: store.conversationChrome(for: target).decisionItems, at: date)
+        return CompanionChatActivity.queuePosition(of: approval, in: store.conversationChrome(for: target).decisionItems)
     }
 
     var canRespond: Bool {
@@ -952,7 +952,6 @@ struct CompanionComposerApprovalReviewSheet: View {
     var body: some View {
         NavigationStack {
             GeometryReader { viewport in
-            TimelineView(.periodic(from: .now, by: 1)) { context in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         CompanionDecisionNoticesView(store: store, notices: store.decisionNotices(for: target))
@@ -960,7 +959,7 @@ struct CompanionComposerApprovalReviewSheet: View {
                             let presentation = store.decisionPresentation(decision, target: target)
                             switch decision {
                             case .approval(let approval):
-                            CompanionApprovalCard(approval: approval, queuePosition: queuePosition(at: context.date),
+                            CompanionApprovalCard(approval: approval, queuePosition: queuePosition,
                                 canRespond: canRespond, persistentApprovals: store.canAnswerPersistentApprovals(target),
                                 respond: { option in Task {
                                     if selection?.presentation != nil { await respond(presentation, option: option) }
@@ -991,7 +990,6 @@ struct CompanionComposerApprovalReviewSheet: View {
                     .frame(width: viewport.size.width, alignment: .leading)
                 }
                 .accessibilityIdentifier("companion-approval-review-scroll")
-            }
             }
             // The card's Allow and full-event review use the same store.canApprove gate as the transcript.
             .companionContentPreviews(store: store, target: target)

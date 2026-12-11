@@ -286,7 +286,7 @@ import Testing
 
     @Test func pinnedDecisionQueueIsChronologicalBoundedAndKeepsSubmitting() {
         var second = approval; second.id = "second"; second.resolution = .submitting
-        var expired = approval; expired.id = "expired"; expired.deadline = .distantPast
+        var expired = approval; expired.id = "expired"; expired.resolution = .expired
         var cancelled = approval; cancelled.id = "cancelled"; cancelled.resolution = .cancelled
         var answered = question; answered.id = "answered"; answered.resolution = .answered
         let items: [CompanionTimelineItem] = [.approval(approval), .question(question), .approval(second),

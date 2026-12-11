@@ -6,6 +6,18 @@ The app links the local `ClubhouseTransport` Swift package, so the transport isn
 
 These run in CI (`.github/workflows/ci.yml`) and need no physical device or signing identity.
 
+Pull requests and merge-queue groups run the package tests and the Debug build; `CI result` is the one required check.
+A merge group plans from the files between the commit it was queued on and its head, and runs nothing beyond that fast
+gate. A pull request that is not a draft also runs the two hosted unit test shards (marking it ready starts a new run),
+about 32 more macOS runner-minutes per push that changes the app. There they are advisory: `CI result` waits for them and
+then warns instead of failing, so read a red shard before approving or merging. Under `ci:full`, and on pushes to
+`main`, the daily run and manual runs, they gate.
+
+The Release build (for release-sensitive changes) and the package coverage ratchet run on pushes to `main`, the daily
+run, manual runs and `ci:full` (then push, or Re-run all jobs — not Re-run failed jobs); check them locally with
+`scripts/coverage.sh --check` before landing a change that could move them. UI and iPad tests run in those runs too. The
+vendored Framebriar tests run when `Vendor/Framebriar` changes, and in the daily and manual runs.
+
 ```sh
 swift test                                   # ClubhouseTransportTests, CompanionDomainTests
 swift test --package-path Vendor/Framebriar  # vendored Framebriar SDK

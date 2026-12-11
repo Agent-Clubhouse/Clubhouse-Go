@@ -396,7 +396,8 @@ import ClubhouseTransport
     @Test func expiredPermissionCannotBeApproved() async {
         let service = TestCompanionService()
         let store = makeStore(service: service)
-        let approval = CompanionApproval(id: "permission", toolName: "Shell", summary: "run command", deadline: Date(timeIntervalSince1970: 1), options: [.init(id: "allow", label: "Allow once", kind: .allowOnce)])
+        let approval = CompanionApproval(id: "permission", toolName: "Shell", summary: "run command", resolution: .expired, options: [.init(id: "allow", label: "Allow once", kind: .allowOnce)])
+        store.apply(.upsert(target, .approval(approval), sequence: 1))
         await store.respond(approval, option: .init(id: "allow", label: "Allow once", kind: .allowOnce), target: target)
         #expect(service.responses.isEmpty)
     }

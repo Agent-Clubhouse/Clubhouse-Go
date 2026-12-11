@@ -25,6 +25,8 @@ public actor AnnexTransport: AnnexTransporting {
     private var serverClient: AnnexPeerClientInfo?
     public func desktopClientInfo() async -> AnnexPeerClientInfo? { capabilities?.client ?? serverClient }
     private var capabilities: AnnexCapabilities?
+    /// The capability document `run` read for the connection of `generation`; see `takeConnectCapabilities`.
+    private var connectCapabilities: (generation: UUID, epoch: String, value: AnnexJSON)?
     private var fullEventReviews: [String: FullEventReview] = [:]
     private struct FullEventReview { let agent: String; let session: String; let request: String; let epoch: String; let generation: UUID }
     private var cursor = AnnexReplayCursor()
@@ -36,7 +38,10 @@ public actor AnnexTransport: AnnexTransporting {
     private var awaitingInitialReplay = false
     private var initialReplayDeadline: Task<Void, Never>?
     private var terminalInputBatches: [String: UUID] = [:]
+    /// One command is on the wire per computer. Later ones wait their turn in arrival order (#858).
     private var commandBusy = false
+    private var commandQueue: [(id: UUID, turn: CheckedContinuation<Void, any Error>)] = []
+    var waitingCommandCount: Int { commandQueue.count }
     private struct CommandRecord {
         let digest: String
         let admittedAt: Date
@@ -112,6 +117,12 @@ public actor AnnexTransport: AnnexTransporting {
         envelope.type.hasPrefix("pty:") || (envelope.type == "error" && envelope.payload?["op"]?.string?.hasPrefix("pty:") == true)
     }
 
+    public func takeConnectCapabilities() async -> AnnexJSON? {
+        defer { connectCapabilities = nil }
+        guard let taken = connectCapabilities, taken.generation == generation, socket != nil,
+              capabilities?.epoch == taken.epoch else { return nil }
+        return taken.value
+    }
     public func supportsShellReattach() async -> Bool? {
         guard state == .connected, let capabilities else { return nil }
         return capabilities.supportsShellReattach
@@ -177,6 +188,9 @@ public actor AnnexTransport: AnnexTransporting {
         telemetryBinding = nil
         connectionDiagnostic?.fail(.cancelled); connectionDiagnostic?.end(); connectionDiagnostic = nil
         generation = UUID()
+        // Commands still waiting were never sent, and must not follow a later connection.
+        let waiting = commandQueue; commandQueue.removeAll()
+        for command in waiting { command.turn.resume(throwing: AnnexTransportError.commandNotSent) }
         loop?.cancel(); loop = nil
         let oldSocket = socket; socket = nil
         socketControlEpoch = nil
@@ -403,6 +417,15 @@ public actor AnnexTransport: AnnexTransporting {
             // The desktop caps the whole JSON body at 1 MiB of UTF-8, including keys and escaping.
             // Check the exact bytes that will be sent, before reserving a command or doing any IO.
             guard data.count <= 1_048_576 else { throw AnnexTransportError.commandTooLarge }
+            let key = CommandKey(epoch: command.epoch, id: command.commandID)
+            // Everything below is checked after the wait, against the connection that will carry the command.
+            do { try await waitForCommandTurn() }
+            catch {
+                // An earlier attempt may have reached the computer, even though this one did not.
+                guard commands[key] == nil else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+                throw error
+            }
+            defer { finishCommandTurn() }
             let now = clock.now()
             if let capabilities, capabilities.epoch != command.epoch {
                 throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
@@ -413,17 +436,12 @@ public actor AnnexTransport: AnnexTransporting {
             }
             commands = commands.filter { $0.value.expiresAt > now }
             let digest = AnnexCertificatePin.digest(data)
-            let key = CommandKey(epoch: command.epoch, id: command.commandID)
             if let recorded = commands[key] {
                 guard recorded.digest == digest else { throw AnnexTransportError.duplicateCommandConflict }
                 if let receipt = recorded.receipt { return receipt }
                 guard recorded.recoveryAllowed else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
-                guard !commandBusy else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
-                commandBusy = true
-                defer { commandBusy = false }
                 return try await lookupCommandReceipt(command)
             }
-            guard !commandBusy else { throw AnnexTransportError.commandInFlight }
             guard let capabilities, capabilities.controlAvailable == true, capabilities.epoch == command.epoch, capabilities.commands.contains(command.type) else {
                 throw AnnexTransportError.unsupportedCapability(command.type)
             }
@@ -449,10 +467,7 @@ public actor AnnexTransport: AnnexTransporting {
                     throw AnnexTransportError.rejected(status: 409, code: "incomplete_representation", message: "Fetch and review this pending request again on this device before allowing it.")
                 }
             }
-            // Reserve before the first await so concurrent commands cannot overtake.
             let requestedGeneration = generation
-            commandBusy = true
-            defer { commandBusy = false }
             let receiptProtocol = capabilities.supportsCommandReceipts
             var request = try await authorizedRequest(path: ["api", "v1", "mobile", "commands"],
                 query: receiptProtocol ? [.init(name: "receiptVersion", value: "1")] : [])
@@ -499,6 +514,9 @@ public actor AnnexTransport: AnnexTransporting {
     /// Queries only the original command. A missing local record can never turn this into a POST.
     public func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt {
         let data = try command.encoded()
+        do { try await waitForCommandTurn() }
+        catch { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+        defer { finishCommandTurn() }
         guard data.count <= 1_048_576, let capabilities, capabilities.supportsCommandReceipts,
               capabilities.controlAvailable == true, capabilities.epoch == command.epoch else {
             throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
@@ -516,13 +534,33 @@ public actor AnnexTransport: AnnexTransporting {
             if let receipt = recorded.receipt { return receipt }
             guard recorded.recoveryAllowed else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
         } else {
-            guard !commandBusy, makeCommandRoom() else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
+            guard makeCommandRoom() else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
             commands[key] = CommandRecord(digest: digest, admittedAt: now, expiresAt: command.createdAt.addingTimeInterval(ttl), receipt: nil)
         }
-        guard !commandBusy else { throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID) }
-        commandBusy = true
-        defer { commandBusy = false }
         return try await lookupCommandReceipt(command)
+    }
+
+    /// Takes the command turn, waiting behind earlier commands. Cancellation or a disconnect leaves the queue unsent.
+    private func waitForCommandTurn() async throws {
+        try Task.checkCancellation()
+        guard commandBusy else { commandBusy = true; return }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (turn: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled { turn.resume(throwing: CancellationError()) }
+                else { commandQueue.append((id, turn)) }
+            }
+        } onCancel: { Task { await self.leaveCommandQueue(id) } }
+    }
+
+    private func leaveCommandQueue(_ id: UUID) {
+        guard let index = commandQueue.firstIndex(where: { $0.id == id }) else { return }
+        commandQueue.remove(at: index).turn.resume(throwing: CancellationError())
+    }
+
+    private func finishCommandTurn() {
+        if commandQueue.isEmpty { commandBusy = false }
+        else { commandQueue.removeFirst().turn.resume() }
     }
 
     /// Final receipts are a cache. Unresolved commands retain their original digest and recovery lifetime.
@@ -697,7 +735,11 @@ public actor AnnexTransport: AnnexTransporting {
                 guard let publicKey = identity["publicKey"]?.string,
                       try AnnexPairingIdentity.fingerprint(publicKeyBase64: publicKey) == host.hostID,
                       identity["fingerprint"]?.string?.lowercased() == host.hostID else { throw AnnexTransportError.identityMismatch }
-                do { _ = try await read(.capabilities) }
+                connectCapabilities = nil
+                do {
+                    let document = try await read(.capabilities)
+                    if let epoch = capabilities?.epoch { connectCapabilities = (current, epoch, document) }
+                }
                 catch AnnexTransportError.rejected(status: 404, code: _, message: _) { capabilities = nil }
                 let controlEpoch = capabilities?.epoch
                 socketControlEpoch = controlEpoch
@@ -805,6 +847,9 @@ public actor AnnexTransport: AnnexTransporting {
             }
         }
         if let error = error as? URLError {
+            // Pinned IO normalizes ambiguous TLS/cancellation errors only when
+            // this request's delegate accepted the pin and a network cause is known.
+            // Anything still ambiguous here must remain terminal.
             switch error.code {
             case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
                  .serverCertificateNotYetValid, .clientCertificateRejected, .clientCertificateRequired,

@@ -221,10 +221,27 @@ struct CompanionImageThumbnail: View {
         return image.companionAnimationOmitted ? CompanionAnimationPolicy.omittedDescription : nil
     }
 
+    /// The image-size policy the other image decoders already apply: positive pixel dimensions within 64 megapixels.
+    nonisolated static let maximumPixels = 64 * 1024 * 1024
+
+    /// Whether `width` × `height` is within `maximumPixels`, checked without overflow.
+    nonisolated static func dimensionsAllowed(width: Int, height: Int, maximumPixels: Int = maximumPixels) -> Bool {
+        width > 0 && height > 0 && width <= maximumPixels / height
+    }
+
     nonisolated static func decode(_ data: Data, maxPixelSize: Int) -> UIImage? {
+        decode(data, maxPixelSize: maxPixelSize, maximumPixels: maximumPixels)
+    }
+
+    nonisolated static func decode(_ data: Data, maxPixelSize: Int, maximumPixels: Int) -> UIImage? {
         // Animated GIFs keep their frames (#1031); everything else stays a single downsampled frame.
         if let animated = CompanionAnimatedImage.decode(data, maxPixelSize: maxPixelSize) { return animated }
+        // Read the declared size first and decode only images within the size policy.
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              dimensionsAllowed(width: width, height: height, maximumPixels: maximumPixels),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,

@@ -555,10 +555,23 @@ import UIKit
         XCTAssertEqual(scroll.contentOffset.y + scroll.adjustedContentInset.top, 0, accuracy: 1,
                        "A same-turn follow command must not cancel native top")
         XCTAssertFalse(bookmark.position.followsLatest)
+        let firstChunkHeight = scroll.contentSize.height
         store.apply(.upsert(target, .message(.init(id: "reading-helper", role: .assistant,
             text: String(repeating: "The next chunk must leave the top alone. ", count: 120),
             isStreaming: true, subagentID: "preview-helper")), sequence: nil))
         try await Task.sleep(for: .milliseconds(300))
+        // Replacing the streaming row re-measures it: on a slow runner the content height can still read the
+        // pre-chunk value here (#990). Jumping to that stale bottom leaves the transcript above the true bottom once
+        // the row lands, so following can never resume. Wait until UIKit, SwiftUI geometry and the frame preference
+        // agree on the larger chunk for two consecutive frames before asserting the top or computing the bottom.
+        var settledHeight: CGFloat?
+        try await waitUntil(in: window, observedScroll: scroll, bookmark: bookmark) {
+            let height = scroll.contentSize.height
+            defer { settledHeight = height }
+            guard height > firstChunkHeight, settledHeight == height,
+                  let metrics = bookmark.viewport.metrics, let frameHeight = bookmark.viewport.frameContentHeight else { return false }
+            return abs(metrics.contentHeight - height) < 1 && abs(frameHeight - height) < 1
+        }
         XCTAssertEqual(scroll.contentOffset.y + scroll.adjustedContentInset.top, 0, accuracy: 1)
         XCTAssertFalse(bookmark.position.followsLatest)
         XCTAssertFalse(bookmark.viewport.isScrollingToTop)

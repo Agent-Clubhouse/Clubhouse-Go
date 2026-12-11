@@ -32,6 +32,7 @@
                 Transport/AnnexZIPListing.swift,
                 Transport/AnnexFullEvent.swift,
                 Transport/AnnexFullEventIO.swift,
+                Transport/AnnexConnectionFailure.swift,
                 Transport/AnnexHelperRouting.swift,
                 Transport/AnnexDispatcherSettings.swift,
                 Transport/AnnexProviderControl.swift,
@@ -533,6 +534,13 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 2.0.0;
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-Xfrontend",
+					"-warn-long-function-bodies=2500",
+					"-Xfrontend",
+					"-warn-long-expression-type-checking=2500",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.Agent-Clubhouse.Go";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -570,6 +578,13 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 2.0.0;
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-Xfrontend",
+					"-warn-long-function-bodies=2500",
+					"-Xfrontend",
+					"-warn-long-expression-type-checking=2500",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.Agent-Clubhouse.Go";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;

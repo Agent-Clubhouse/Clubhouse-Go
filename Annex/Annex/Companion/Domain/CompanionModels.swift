@@ -757,15 +757,16 @@ struct CompanionApproval: Identifiable, Sendable, Equatable {
     /// The request's own title ("Run `npm test`"), when the desktop sends one.
     var title: String?
     var detail: String?
-    var deadline: Date?
     var resolution: Resolution = .pending
     var options: [CompanionApprovalOption] = []
     /// The pending permission can arrive separately from an in-progress tool update.
     var toolCallID: String? = nil
     var eventReference: CompanionEventReference?
     var requestedAt: Date? = nil
-    var isIncomplete: Bool { eventReference?.truncation != nil || summary.hasPrefix("Incomplete input:") }
-    func isExpired(at date: Date) -> Bool { deadline.map { $0 <= date } ?? false }
+    /// The desktop marked the request's payload as cut. Kept apart from `eventReference`, which an event without a
+    /// session or sequence can't have, so a cut request never reads as complete (#512).
+    var sourceTruncated = false
+    var isIncomplete: Bool { sourceTruncated || eventReference?.truncation != nil || summary.hasPrefix("Incomplete input:") }
 }
 
 struct CompanionApprovalOption: Identifiable, Sendable, Equatable {
@@ -878,6 +879,19 @@ struct CompanionConversation: Equatable, Sendable {
                 messageIndices[message.id] = (first, index)
             }
         }
+    }
+
+    /// Every message with this id, without reading unrelated history.
+    func messages(withID id: String) -> [CompanionTimelineItem] {
+        guard let found = messageIndices[id] else { return [] }
+        CompanionStreamWork.record?(.historyItemsRead(found.last - found.first + 1))
+        if found.first == found.last { return [items[found.first]] }
+        return items[found.first...found.last].filter { if case .message(let message) = $0 { message.id == id } else { false } }
+    }
+    /// The role of the message `upsertAssistant` would replace.
+    func lastRole(ofMessage id: String) -> CompanionMessage.Role? {
+        guard let index = messageIndices[id]?.last, case .message(let message) = items[index] else { return nil }
+        return message.role
     }
 
     mutating func appendTextDelta(messageID: String, text: String) {

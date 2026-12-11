@@ -10,6 +10,9 @@ import UIKit
         var visible = true
         var selected = 0
         var revision = 0
+        /// A real input of the Equatable conversation view (#975): changing it re-evaluates that view's body
+        /// without remounting it, now that streamed chunks no longer do (#926).
+        var parentInput = 0
         var jump: CompanionDecisionChatJump?
     }
     private struct Host: View {
@@ -17,7 +20,9 @@ import UIKit
         let agents: [CompanionAgent]
         @Bindable var navigation: Navigation
         private var chat: CompanionConversationView {
-            var view = CompanionConversationView(store: store, agent: agents[navigation.selected], isVisible: navigation.visible)
+            var agent = agents[navigation.selected]
+            if navigation.parentInput > 0 { agent.subtitle = "Parent input \(navigation.parentInput)" }
+            var view = CompanionConversationView(store: store, agent: agent, isVisible: navigation.visible)
             view.debugReadingJump = navigation.jump
             return view
         }
@@ -67,13 +72,39 @@ import UIKit
                                       offset: 0, shownEntries: 300)
             bookmark.hasMounted = true
         }
-        func wait(_ condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-            while !condition(), ContinuousClock.now < deadline {
-                window.layoutIfNeeded()
-                try await Task.sleep(for: .milliseconds(20))
+        /// The reading scenario ends with a streaming helper reply. Since #959 its parsed snapshot is published by the
+        /// off-main worker after arrival; that layout change below the anchor re-saves the unchanged bookmark. Save-count
+        /// contracts about handoff and idle finish the reply first, so they observe only the saves they specify.
+        func finishStreamingTail(_ index: Int = 0) {
+            let target = agents[index].id
+            store.apply(.upsert(target, .message(.init(id: "reading-helper", role: .assistant,
+                text: "Preview helper streamed update.", subagentID: "preview-helper")), sequence: nil))
+            #expect(!store.conversation(for: target).items.contains {
+                if case .message(let message) = $0 { return message.isStreaming }
+                return false
+            }, "No streaming row may publish a deferred render receipt during the measured opening")
+        }
+        /// Checks from main-queue callbacks (shared with the XCTest condition waits, #975) instead of 20 ms
+        /// `Task.sleep` resumes. The 5 s hosted miss on run 48508309764 has no known cause yet (the old loop also
+        /// checked after its last sleep), so each wait prints when it ended, how many checks ran and the longest gap
+        /// between them, to separate check pacing from product state on the next hosted failure.
+        func wait(line: Int = #line, detail: () -> String = { "" }, _ condition: () -> Bool) async throws {
+            let started = ContinuousClock.now
+            let pace = ReadingWaitPace(started)
+            window.layoutIfNeeded()
+            var outcome = MainQueueConditionPoll.Outcome.met
+            if !condition() {
+                outcome = await withoutActuallyEscaping(condition) { condition in
+                    await MainQueueConditionPoll.run(timeout: 5) {
+                        pace.check()
+                        window.layoutIfNeeded()
+                        return condition()
+                    }
+                }
             }
-            #expect(condition(), "A bounded mount/restore wait must fail if the product does not reach its state")
+            let ms = { (duration: Duration) in Int(duration / .milliseconds(1)) }
+            print("READING_WAIT line=\(line) outcome=\(outcome) afterMS=\(ms(ContinuousClock.now - started)) checks=\(pace.checks) maxGapMS=\(ms(pace.maximumGap)) \(detail())")
+            #expect(outcome == .met, "A bounded mount/restore wait must fail if the product does not reach its state")
         }
         func settle() async throws {
             window.layoutIfNeeded()
@@ -103,7 +134,9 @@ import UIKit
         // Ask through the real delegate without running UIKit's animation: the one-shot adapter must repair it.
         #expect(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) == true)
         #expect(viewport.isScrollingToTop)
-        try await f.wait { !viewport.isScrollingToTop && abs(viewport.metrics?.normalizedOffset ?? -1) <= 1 }
+        try await f.wait(detail: { "scrollingToTop=\(viewport.isScrollingToTop) offset=\(viewport.metrics?.normalizedOffset ?? -1)" }) {
+            !viewport.isScrollingToTop && abs(viewport.metrics?.normalizedOffset ?? -1) <= 1
+        }
         let after = try #require(samples.last { $0.phase == .geometry })
         let nativeAfter = scroll.contentOffset.y + scroll.adjustedContentInset.top
         print("NATIVE_TOP_POSITION before=\(requestedBefore)/\(nativeBefore) after=\(String(describing: after.pointY))/\(nativeAfter) top=\(after.requestedTop) bottom=\(after.requestedBottom) user=\(after.positionedByUser)")
@@ -168,6 +201,8 @@ import UIKit
         let beforeChunks = seedCounts[target, default: 0]
         let parentBefore = parentBodies
         for _ in 0..<20 {
+            // Streamed chunks alone no longer re-evaluate the parent (#926), so change a parent input with each one.
+            f.navigation.parentInput += 1
             f.store.apply(.textDelta(target, messageID: "reading-helper", text: " streamed", sequence: nil))
             try await f.settle()
         }
@@ -417,10 +452,63 @@ import UIKit
     }
 
 
+    @Test func aMissingShowInChatItemIsConsumedAndDoesNotReplayOnTheNextMount() async throws {
+        let f = try await Fixture()
+        defer { f.navigation.jump = nil; f.close() }
+        f.finishStreamingTail()
+        var samples: [CompanionReadingOpeningProbe.Sample] = []
+        CompanionReadingOpeningProbe.record = { samples.append($0) }
+        f.mount()
+        try await f.wait { samples.contains { $0.phase == .body } }
+        f.navigation.jump = CompanionDecisionChatJump(itemID: "message:arrives-late")
+        try await f.settle()
+        f.navigation.visible = false
+        try await f.wait { samples.contains { $0.phase == .unmounted } }
+        f.store.apply(.upsert(f.agents[0].id, .message(.init(id: "arrives-late", role: .assistant, text: "Late.")), sequence: nil))
+        let priorMount = try #require(samples.last { $0.phase == .body }?.mountID)
+        f.navigation.visible = true
+        try await f.wait { samples.contains { $0.phase == .body && $0.mountID != priorMount } }
+        for _ in 0..<3 { try await f.settle() }
+        #expect(samples.filter { $0.phase == .jump }.isEmpty)
+    }
+
+    @Test func showInChatToAnOldItemLaysOutOnePageAndAddsTheRestOnScroll() async throws {
+        let f = try await Fixture()
+        defer { f.navigation.jump = nil; f.close() }
+        f.finishStreamingTail()
+        var samples: [CompanionReadingOpeningProbe.Sample] = []
+        CompanionReadingOpeningProbe.record = { samples.append($0) }
+        var latest: (() -> Void)?
+        CompanionReadingRestoreProbe.latestController = { _, jump in latest = jump }
+        defer { CompanionReadingRestoreProbe.latestController = nil }
+        f.mount()
+        let viewport = f.store.readingBookmark(for: f.agents[0].id).viewport
+        try await f.wait { samples.contains { $0.phase == .geometry } }
+        f.navigation.jump = CompanionDecisionChatJump(itemID: "message:reading-5")
+        try await f.wait { viewport.restoration?.outcome == .arrived && viewport.frames["message:reading-5"] != nil }
+        #expect(viewport.hasLaterEntries, "182 rows follow the target; one page is laid out")
+        #expect(viewport.frames["message:reading-180"] == nil)
+        let scroll = try #require(transcript(f.window))
+        scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom),
+                                animated: false)
+        try await f.wait { !viewport.hasLaterEntries && viewport.frames["message:reading-180"] != nil }
+        #expect(samples.last { $0.phase == .body }?.followsLatest == false,
+                "The end of a bounded window is not the latest")
+        // From a bounded window again, Latest reaches the newest entry and follows.
+        f.navigation.jump = CompanionDecisionChatJump(itemID: "message:reading-2")
+        try await f.wait { viewport.hasLaterEntries && viewport.restoration?.outcome == .arrived }
+        // Bound first: calling the macro result directly crashes the 26.0 type checker.
+        let jumpToLatest = try #require(latest)
+        jumpToLatest()
+        try await f.wait { !viewport.hasLaterEntries && viewport.metrics?.isAtTrueBottom == true }
+        #expect(samples.last { $0.phase == .body }?.followsLatest == true)
+    }
+
     @Test func exactTopOpeningArrivesWithoutANumericCorrection() async throws {
         let f = try await Fixture()
         defer { f.close() }
         f.pause(distance: 40)
+        f.finishStreamingTail()
         var samples: [CompanionReadingOpeningProbe.Sample] = []
         CompanionReadingOpeningProbe.record = { samples.append($0) }
         f.mount()
@@ -453,6 +541,39 @@ import UIKit
         #expect(samples.filter { $0.phase == .saved }.count == 1,
                 "Only the original arrival save is allowed; the marker handoff adds none")
         #expect(viewport.restoration?.attempts == 0)
+    }
+
+    /// #959: a streaming tail's parsed snapshot published after arrival re-saves, but never moves the bookmark or viewport.
+    @Test func streamingTailReceiptAfterArrivalKeepsTheSavedBookmark() async throws {
+        let f = try await Fixture()
+        defer { f.close(); CompanionConversationBuildProbe.recordRenderReceipt = nil }
+        f.pause(distance: 40)
+        let target = f.agents[0].id
+        let bookmark = f.store.readingBookmark(for: target)
+        let viewport = bookmark.viewport
+        var saved: [CompanionReadingPosition] = []
+        CompanionReadingOpeningProbe.record = { if $0.target == target && $0.phase == .saved { saved.append(bookmark.position) } }
+        var receipts = 0
+        CompanionConversationBuildProbe.recordRenderReceipt = { if $0 == target && $1["message:reading-helper"] != nil { receipts += 1 } }
+        f.mount()
+        try await f.wait { viewport.restoration?.outcome == .arrived && receipts > 0 }
+        try await f.settle()
+        let arrival = try #require(saved.first)
+        #expect(arrival.entryID == "message:reading-90" && !arrival.followsLatest)
+        #expect(abs(arrival.distanceFromEntry - 40) <= 0.5, "Arrival saves the seeded bookmark, not a moved one")
+        let offset = try #require(viewport.metrics?.normalizedOffset)
+        // Force a receipt strictly after arrival: grow the tail below the anchor and require its layout re-save.
+        let savesBefore = saved.count, receiptsBefore = receipts
+        f.store.apply(.textDelta(target, messageID: "reading-helper", text: "\n\nA second paragraph.", sequence: nil))
+        try await f.wait { receipts > receiptsBefore && saved.count > savesBefore }
+        try await f.settle()
+        #expect(saved.count > savesBefore, "The post-arrival receipt must be observed through a real re-save")
+        for position in saved.dropFirst() {
+            #expect(position.entryID == arrival.entryID && position.followsLatest == arrival.followsLatest)
+            #expect(abs(position.distanceFromEntry - arrival.distanceFromEntry) <= 0.5)
+            #expect(abs(position.offset - arrival.offset) <= 0.5)
+        }
+        #expect(abs((viewport.metrics?.normalizedOffset ?? -.infinity) - offset) <= 1, "Tail growth below the anchor cannot move the viewport")
     }
 
     /// #569 can still trim on an open reload; bookmark-first remounts themselves must retain their boundary.
@@ -564,6 +685,7 @@ import UIKit
         let f = try await Fixture()
         defer { f.close() }
         f.pause(distance: 40)
+        f.finishStreamingTail()
         var samples: [CompanionReadingOpeningProbe.Sample] = []
         CompanionReadingOpeningProbe.record = { samples.append($0) }
         var drivePhase: ((ScrollPhase) -> Void)?
@@ -612,4 +734,16 @@ import UIKit
         #expect(f.store.readingBookmark(for: f.agents[0].id).viewport.metrics == nil)
     }
 
+}
+
+/// Check count and the longest gap between checks of one fixture wait.
+@MainActor private final class ReadingWaitPace {
+    private(set) var checks = 0
+    private(set) var maximumGap = Duration.zero
+    private var last: ContinuousClock.Instant
+    init(_ started: ContinuousClock.Instant) { last = started }
+    func check() {
+        let now = ContinuousClock.now
+        checks += 1; maximumGap = max(maximumGap, now - last); last = now
+    }
 }

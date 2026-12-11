@@ -200,8 +200,11 @@ final class CompanionAnimatedImageUIView: UIView {
     private var link: CADisplayLink?
     private var resumedAt: CFTimeInterval = 0
     private var elapsed: CFTimeInterval = 0
+    /// Observation seam reads the image actually installed by the display-link callback; nil in the app.
+    var displayedFrame: ((UIImage) -> Void)?
     private(set) var frameIndex = 0
     var isPlaying: Bool { link != nil }
+    var animationStartedAt: CFTimeInterval? { link == nil ? nil : resumedAt }
     var isFinished: Bool { finished }
 
     init(frame: CGRect, notifications: NotificationCenter) {
@@ -267,8 +270,12 @@ final class CompanionAnimatedImageUIView: UIView {
         }
         if mayPlay, link == nil {
             let link = CADisplayLink(target: CompanionAnimatedImageTarget(view: self), selector: #selector(CompanionAnimatedImageTarget.tick))
-            let shortest = zip(schedule, [0] + schedule).map { $0 - $1 }.filter { $0 > 0 }.min() ?? CompanionAnimatedImage.defaultDelay
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: Float(min(30, max(8, 1 / shortest))))
+            // Typed steps: as one expression this took seconds to type-check.
+            let starts: [Double] = [0] + schedule
+            let delays: [Double] = zip(schedule, starts).map { (end: Double, start: Double) -> Double in end - start }
+            let shortest: Double = delays.filter { (delay: Double) -> Bool in delay > 0 }.min() ?? CompanionAnimatedImage.defaultDelay
+            let rate: Double = min(30, max(8, 1 / shortest))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: Float(rate))
             resumedAt = CACurrentMediaTime()
             link.add(to: .main, forMode: .common)
             self.link = link
@@ -300,6 +307,7 @@ final class CompanionAnimatedImageUIView: UIView {
         guard index != frameIndex else { return }
         frameIndex = index
         imageView.image = frames[index]
+        if let installed = imageView.image { displayedFrame?(installed) }
     }
 }
 

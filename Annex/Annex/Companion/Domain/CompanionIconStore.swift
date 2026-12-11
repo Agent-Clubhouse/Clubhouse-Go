@@ -42,7 +42,9 @@ actor CompanionIconStore {
             self.status = status; self.contentType = contentType; self.data = data; self.version = version
         }
     }
-    typealias Fetcher = @Sendable (CompanionIconReference, Int) async throws -> Response
+    /// `@concurrent` like `AnnexClock.sleep` (#1019): a bare async type is nonisolated(nonsending) in the app target,
+    /// so a closure inferred differently could be stored without a conversion thunk.
+    typealias Fetcher = @concurrent @Sendable (CompanionIconReference, Int) async throws -> Response
     struct Statistics: Sendable {
         var hits = 0, misses = 0, failures = 0, evictions = 0, totalBytes = 0
     }
@@ -191,7 +193,7 @@ actor CompanionIconStore {
             let id = job.id, maximumBytes = limits.imageBytes
             running += 1
             jobs[key]?.task = Task {
-                let started = ContinuousClock.now
+                let started = ContinuousClock.now // measurement only
                 let result: Result<Response, Error>
                 do { result = .success(try await fetch(key, maximumBytes)) } catch { result = .failure(error) }
                 complete(key, id: id, result: result, cancelled: Task.isCancelled,

@@ -104,7 +104,7 @@ struct FramebriarShakePreview: View {
                     if wireSummary != next { wireSummary = next }
                     let nextCapture = presenter.fixtureCaptureState
                     if captureState != nextCapture { captureState = nextCapture }
-                    do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                    do { try await AnnexClock.live.sleep(.milliseconds(200)) } catch { return }
                 }
             }
         }

@@ -128,7 +128,7 @@ struct CompanionTerminalScreenView: View {
         .sensoryFeedback(.success, trigger: copied) { _, now in now }
         .task(id: copied) {
             guard copied else { return }
-            try? await Task.sleep(for: .seconds(1.5)); copied = false
+            try? await AnnexClock.live.sleep(.seconds(1.5)); copied = false
         }
         .sheet(isPresented: $showLinks, onDismiss: linksDismissed) {
             if let session {
@@ -294,7 +294,7 @@ struct CompanionTerminalPane: View {
     func show(attempts: Int = 8) {
         guard !isEditing, attempts > 0 else { return }
         if view?.window == nil || view?.becomeFirstResponder() != true {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.show(attempts: attempts - 1) }
+            AnnexClock.live.after(.milliseconds(150)) { [weak self] in self?.show(attempts: attempts - 1) }
         }
     }
     func editingChanged(_ editing: Bool) { isEditing = editing }
@@ -420,11 +420,11 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate {
     var onEditingChanged: ((Bool) -> Void)?
     private let textView = UITextView(usingTextLayoutManager: false)
     private let keyInput: CompanionTerminalKeyInput
-    private var renderScheduled = false
+    private var renderTask: Task<Void, Never>?
     private var lastRender = Date.distantPast
     private var followsOutput = true
     private var measuredSize = CGSize.zero
-    private var resizeWork: DispatchWorkItem?
+    private var resizeWork: Task<Void, Never>?
     private var fontSize: CGFloat = 13
     private static let inset = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
 
@@ -479,9 +479,7 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate {
         measuredSize = bounds.size
         // Rotation and the keyboard animate the size; send the size it settles at.
         resizeWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.fitToSize() }
-        resizeWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+        resizeWork = AnnexClock.live.after(.milliseconds(150)) { [weak self] in self?.fitToSize() }
         if !session.scope.resizesPTY { fitToSize() }
     }
 
@@ -510,13 +508,11 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate {
 
     /// Output can arrive hundreds of times a second; the screen redraws at most 30 times.
     func setNeedsRender() {
-        guard !renderScheduled else { return }
-        renderScheduled = true
+        guard renderTask == nil else { return }
         let delay = max(0, 1.0 / 30 - Date().timeIntervalSince(lastRender))
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self else { return }
-            self.renderScheduled = false
-            self.render()
+        renderTask = AnnexClock.live.after(.seconds(delay)) { [weak self] in
+            self?.renderTask = nil
+            self?.render()
         }
     }
 

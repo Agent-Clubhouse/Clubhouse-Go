@@ -473,7 +473,7 @@ import ClubhouseTransport
         arguments.contains("--companion-preview-pinned-late") ? 75 : 20
     }
     /// The synthetic pinned approval; launch arguments select the broader-only or incomplete variants.
-    nonisolated static func pinnedApproval(id: String, title: String, arguments: [String], now: Date = .now) -> CompanionApproval {
+    nonisolated static func pinnedApproval(id: String, title: String, arguments: [String]) -> CompanionApproval {
         var options: [CompanionApprovalOption] = [
             .init(id: "allow", label: "Allow once", kind: .allowOnce),
             .init(id: "always", label: "Always allow", kind: .allowAlways, scope: "preview:*"),
@@ -487,7 +487,7 @@ import ClubhouseTransport
         let summary = arguments.contains("--companion-preview-pinned-incomplete")
             ? "Incomplete input: synthetic request needs full review."
             : "Synthetic request for \(title). Full context stays in chat."
-        return .init(id: id, toolName: "Bash", summary: summary, title: title, deadline: now.addingTimeInterval(600), options: options)
+        return .init(id: id, toolName: "Bash", summary: summary, title: title, options: options)
     }
     #endif
     /// A running test command whose output grows, while read-only lookups start after it and fold into
@@ -495,7 +495,7 @@ import ClubhouseTransport
     private func streamToolUpdates() async {
         var step = 0
         while true {
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await AnnexClock.live.sleep(.milliseconds(400))
             step += 1
             #if DEBUG
             if Self.showsPinnedDecisions, let previous = pinnedDecisionStep {
@@ -767,6 +767,11 @@ import ClubhouseTransport
             if dispatcherRecoveryFixture {
                 return .init(items: Self.dispatcherHistory, sessionID: "synthetic-visible-chat-session")
             }
+            if ProcessInfo.processInfo.arguments.contains("--companion-preview-long-list-items") {
+                return .init(items: Self.dispatcherHistory + [
+                    .message(.init(id: "dispatcher-long-list-items", role: .assistant, text: Self.longListItemsReply))
+                ])
+            }
             #endif
             return .init(items: Self.dispatcherHistory + (showsLongReply ? [
                 .message(.init(id: "dispatcher-long-reply", role: .assistant, text: Self.longReply))
@@ -788,13 +793,19 @@ import ClubhouseTransport
             ], capabilities: [.chat, .answer])
         }
         if showsReadingScenario {
-            var history = CompanionHistory(items: (1...180).map { .message(.init(id: "reading-\($0)", role: .assistant,
-                text: "Reading marker \($0).\n\nA stable preview paragraph for testing history, keyboard and streaming position.")) } + [
-                    .tool(.init(id: "reading-failure", name: "Preview command", summary: "swift test", output: (1...12).map { "Failure output line \($0)" }.joined(separator: "\n") + "\nPreview error: build failed", state: .failed, exitCode: 2)),
-                    .message(.init(id: "reading-helper", role: .assistant, text: "Preview helper streamed update.", isStreaming: true, subagentID: "preview-helper"))
-                ] + (streamsUpdates && showsLongReply ? [
-                    .message(.init(id: "reading-live", role: .assistant, text: String(repeating: "Streaming preview reply. ", count: 100), isStreaming: true))
-                ] : []))
+            var items: [CompanionTimelineItem] = (1...180).map { (marker: Int) -> CompanionTimelineItem in
+                let text: String = "Reading marker \(marker).\n\nA stable preview paragraph for testing history, keyboard and streaming position."
+                return CompanionTimelineItem.message(CompanionMessage(id: "reading-\(marker)", role: .assistant, text: text))
+            }
+            let outputLines: [String] = (1...12).map { (line: Int) -> String in "Failure output line \(line)" }
+            let failureOutput: String = outputLines.joined(separator: "\n") + "\nPreview error: build failed"
+            items.append(.tool(.init(id: "reading-failure", name: "Preview command", summary: "swift test", output: failureOutput, state: .failed, exitCode: 2)))
+            items.append(.message(.init(id: "reading-helper", role: .assistant, text: "Preview helper streamed update.", isStreaming: true, subagentID: "preview-helper")))
+            if streamsUpdates && showsLongReply {
+                let liveText = String(repeating: "Streaming preview reply. ", count: 100)
+                items.append(.message(.init(id: "reading-live", role: .assistant, text: liveText, isStreaming: true)))
+            }
+            var history = CompanionHistory(items: items)
             #if DEBUG
             // Separate archive-activation proof only; recording fixtures and normal preview keep their original history.
             if ProcessInfo.processInfo.arguments.contains("--companion-reading-equality-archive") {
@@ -807,41 +818,46 @@ import ClubhouseTransport
             #endif
             return history
         }
-        return .init(items: [
-            .notice(id: "preview", text: "Preview conversation · no desktop commands are sent"),
-            .message(.init(id: "user-1", role: .user, text: "Make it easy to continue a desktop agent from my phone. Focus on the conversation and the moments that need me.", timestamp: Date().addingTimeInterval(-180), source: "mission")),
-            .message(.init(id: "agent-1", role: .assistant, text: "I’ve mapped out the companion experience. Each desktop keeps its own projects and agents, so you can move between them without losing your place.\n\nThe first pass puts **conversation, progress, and approvals** together. I’m checking the reconnect behavior next.", timestamp: Date().addingTimeInterval(-150))),
-            // Read-only lookups fold into "Explored 2 files, 1 search"; the test run stays on its own, as on the desktop.
-            .tool(.init(id: "tool-1", name: "Read file", summary: "Conversation.swift", output: "Read 246 lines from `Sources/Companion/Conversation.swift`.", state: .completed,
-                        kind: .read, location: "Sources/Companion/Conversation.swift")),
-            .tool(.init(id: "tool-1-search", name: "Search for reconnect", summary: "reconnect", output: "12 matches in 4 files", state: .completed, kind: .search)),
-            .tool(.init(id: "tool-1-read", name: "Read file", summary: "Reconnect.swift", output: "Read 88 lines.", state: .completed,
-                        kind: .read, location: "Sources/Companion/Reconnect.swift")),
-            .tool(.init(id: "tool-2", name: "swift test --filter ConversationTests", summary: "", output: "8 tests passed. No failures.\nLog: `/Users/river/clubhouse/.build/test.log` (`/tmp/scratch.txt` stays unlinked)", state: .completed,
-                        kind: .execute, hasChanges: true)),
-            .message(.init(id: "agent-2", role: .assistant, text: "The draft now stays with its agent while the desktop reconnects. A missed event triggers a history refresh before another command can be sent.\n\n```swift\nlet target = ConversationTarget(\n    host: studio,\n    project: clubhouse,\n    agent: river\n)\n```", timestamp: Date().addingTimeInterval(-60))),
-            .message(.init(id: "agent-3", role: .assistant, text: Self.statusReply, timestamp: Date().addingTimeInterval(-30))),
-        ] + (showsDispatcher ? [Self.relayedTask, Self.senderPreview] : []) + (showsLongBlocks ? [
-            .message(.init(id: "agent-4", role: .assistant, text: Self.longTableReply, timestamp: Date().addingTimeInterval(-20))),
-            .message(.init(id: "agent-5", role: .assistant, text: Self.longCodeReply, timestamp: Date().addingTimeInterval(-15)))
-        ] : []) + (showsLongReply ? [
-            .message(.init(id: "agent-6", role: .assistant, text: Self.longReply, timestamp: Date().addingTimeInterval(-10)))
-        ] : []) + (target == Self.target ? [
-            .message(.init(id: "sample-html-reports", role: .assistant,
-                text: "Sample reports: `a-cdn-chart.html`, `b-web-font-image.html`, `c-inline-report.html`, `d-agent-dashboard.html`."))
-        ] : []) + [
-            // Two waiting approvals show "1 of 2"; "Always allow" is a secondary action, confirmed first.
-            .approval(.init(id: "approval-1", toolName: "Bash", summary: "Build the iOS application to verify the updated conversation layout.", title: "Run xcodebuild",
-                            detail: "xcodebuild -scheme ClubhouseGo -sdk iphonesimulator build", deadline: Date().addingTimeInterval(600), options: [
-                .init(id: "allow-once", label: "Allow once", kind: .allowOnce),
-                .init(id: "allow-always", label: "Always allow", kind: .allowAlways, scope: "xcodebuild:*"),
-                .init(id: "reject-once", label: "Deny", kind: .rejectOnce)
-            ])),
-            .approval(.init(id: "approval-2", toolName: "Write", summary: "Docs/Companion.md", title: "Edit Docs/Companion.md", deadline: Date().addingTimeInterval(600), options: [
-                .init(id: "allow-once-2", label: "Allow once", kind: .allowOnce),
-                .init(id: "reject-once-2", label: "Deny", kind: .rejectOnce)
-            ]))
-        ], contentRoots: .init(paths: ["/Users/river/clubhouse"]))
+        var items: [CompanionTimelineItem] = []
+        items.append(.notice(id: "preview", text: "Preview conversation · no desktop commands are sent"))
+        items.append(.message(.init(id: "user-1", role: .user, text: "Make it easy to continue a desktop agent from my phone. Focus on the conversation and the moments that need me.", timestamp: Date().addingTimeInterval(-180), source: "mission")))
+        items.append(.message(.init(id: "agent-1", role: .assistant, text: "I’ve mapped out the companion experience. Each desktop keeps its own projects and agents, so you can move between them without losing your place.\n\nThe first pass puts **conversation, progress, and approvals** together. I’m checking the reconnect behavior next.", timestamp: Date().addingTimeInterval(-150))))
+        // Read-only lookups fold into "Explored 2 files, 1 search"; the test run stays on its own, as on the desktop.
+        items.append(.tool(.init(id: "tool-1", name: "Read file", summary: "Conversation.swift", output: "Read 246 lines from `Sources/Companion/Conversation.swift`.", state: .completed,
+                    kind: .read, location: "Sources/Companion/Conversation.swift")))
+        items.append(.tool(.init(id: "tool-1-search", name: "Search for reconnect", summary: "reconnect", output: "12 matches in 4 files", state: .completed, kind: .search)))
+        items.append(.tool(.init(id: "tool-1-read", name: "Read file", summary: "Reconnect.swift", output: "Read 88 lines.", state: .completed,
+                    kind: .read, location: "Sources/Companion/Reconnect.swift")))
+        items.append(.tool(.init(id: "tool-2", name: "swift test --filter ConversationTests", summary: "", output: "8 tests passed. No failures.\nLog: `/Users/river/clubhouse/.build/test.log` (`/tmp/scratch.txt` stays unlinked)", state: .completed,
+                    kind: .execute, hasChanges: true)))
+        items.append(.message(.init(id: "agent-2", role: .assistant, text: "The draft now stays with its agent while the desktop reconnects. A missed event triggers a history refresh before another command can be sent.\n\n```swift\nlet target = ConversationTarget(\n    host: studio,\n    project: clubhouse,\n    agent: river\n)\n```", timestamp: Date().addingTimeInterval(-60))))
+        items.append(.message(.init(id: "agent-3", role: .assistant, text: Self.statusReply, timestamp: Date().addingTimeInterval(-30))))
+        if showsDispatcher { items += [Self.relayedTask, Self.senderPreview] }
+        if showsLongBlocks {
+            items.append(.message(.init(id: "agent-4", role: .assistant, text: Self.longTableReply, timestamp: Date().addingTimeInterval(-20))))
+            items.append(.message(.init(id: "agent-5", role: .assistant, text: Self.longCodeReply, timestamp: Date().addingTimeInterval(-15))))
+        }
+        if showsLongReply {
+            items.append(.message(.init(id: "agent-6", role: .assistant, text: Self.longReply, timestamp: Date().addingTimeInterval(-10))))
+        }
+        if target == Self.target {
+            items.append(.message(.init(id: "sample-html-reports", role: .assistant,
+                text: "Sample reports: `a-cdn-chart.html`, `b-web-font-image.html`, `c-inline-report.html`, `d-agent-dashboard.html`.")))
+        }
+        // Two waiting approvals show "1 of 2"; "Always allow" is a secondary action, confirmed first.
+        let buildOptions: [CompanionApprovalOption] = [
+            .init(id: "allow-once", label: "Allow once", kind: .allowOnce),
+            .init(id: "allow-always", label: "Always allow", kind: .allowAlways, scope: "xcodebuild:*"),
+            .init(id: "reject-once", label: "Deny", kind: .rejectOnce)
+        ]
+        items.append(.approval(.init(id: "approval-1", toolName: "Bash", summary: "Build the iOS application to verify the updated conversation layout.", title: "Run xcodebuild",
+            detail: "xcodebuild -scheme ClubhouseGo -sdk iphonesimulator build", options: buildOptions)))
+        let editOptions: [CompanionApprovalOption] = [
+            .init(id: "allow-once-2", label: "Allow once", kind: .allowOnce),
+            .init(id: "reject-once-2", label: "Deny", kind: .rejectOnce)
+        ]
+        items.append(.approval(.init(id: "approval-2", toolName: "Write", summary: "Docs/Companion.md", title: "Edit Docs/Companion.md", options: editOptions)))
+        return CompanionHistory(items: items, contentRoots: CompanionContentRoots(paths: ["/Users/river/clubhouse"]))
     }
     /// Exercises block Markdown: a heading, a GFM table with aligned columns, and a task list.
     static let statusReply = """
@@ -887,6 +903,24 @@ import ClubhouseTransport
         ```
         """
     }()
+    #if DEBUG
+    /// Short and long list items between wrapping paragraphs: the shape whose long items were cut to one line (#1086).
+    static let longListItemsReply = """
+    The next preview build is ready and has been reviewed independently. It includes the earlier changes plus these:
+
+    - Done.
+    - Lock Screen calls.
+    - A call screen with one-tap hang-up.
+    - Clearer messages when a computer can't take calls from the phone at all.
+
+    **Two separate yes-or-no questions:**
+
+    1. Install it on the large phone only, and keep the other phone exactly as it is?
+    2. Do a short test call to check the Lock Screen controls and the new call screen?
+
+    I'd say yes to the install, and then you could simply try a call yourself.
+    """
+    #endif
     /// About 10,000 words: a hundred plain paragraphs, one unbroken paragraph of 1,500 words, headings, a long list,
     /// and the large table and code block from `longTableReply` and `longCodeReply`. It starts and ends with a line the UI test finds (#188).
     static let longReply: String = {
@@ -923,7 +957,7 @@ import ClubhouseTransport
     /// The desktop's advertised limits, so the attach button shows. Uploads are kept on the phone; the send then fails as above.
     static let attachments = CompanionAttachmentLimits(imageTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"], maxImageBytes: 3_932_160, maxCount: 10)
     func upload(_ image: CompanionImageAttachment, target: CompanionTarget) async throws -> String {
-        try await Task.sleep(for: .milliseconds(200))
+        try await AnnexClock.live.sleep(.milliseconds(200))
         return "preview-\(image.id)"
     }
     private func recordPreviewRead(_ route: String) {
@@ -939,7 +973,7 @@ import ClubhouseTransport
         #if DEBUG && canImport(UIKit)
         if CompanionContentAcceptanceFixture.enabled {
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
-                while !CompanionContentAcceptanceFixture.statReleased { try await Task.sleep(for: .milliseconds(20)) }
+                while !CompanionContentAcceptanceFixture.statReleased { try await AnnexClock.live.sleep(.milliseconds(20)) }
                 return Set(paths.filter { $0 == "sample.md" ||
                     (ProcessInfo.processInfo.arguments.contains("--companion-preview-bare-file-stat") && $0 == CompanionContentAcceptanceFixture.barePath) })
             }
@@ -984,7 +1018,7 @@ import ClubhouseTransport
         if target == Self.target, let source = CompanionHTMLSamplePages.sources[sampleName] {
             return .init(kind: "text", name: sampleName, mimeType: "text/html", size: source.utf8.count, text: source)
         }
-        try await Task.sleep(for: .milliseconds(300))
+        try await AnnexClock.live.sleep(.milliseconds(300))
         let name = (path as NSString).lastPathComponent
         return .init(kind: "text", name: name, mimeType: "text/plain", text: "// \(name) · sample preview\nstruct Conversation {\n    var target: ConversationTarget\n    var draft = \"\"\n}")
     }
@@ -996,7 +1030,7 @@ import ClubhouseTransport
             return CompanionContentAcceptanceFixture.resolve(href)
         }
         #endif
-        try await Task.sleep(for: .milliseconds(200))
+        try await AnnexClock.live.sleep(.milliseconds(200))
         let name = ((href.components(separatedBy: "#").first ?? href).removingPercentEncoding ?? href) as NSString
         return .file(path: "/Users/river/clubhouse/" + (name as String), name: name.lastPathComponent, kind: "text", size: nil)
     }
@@ -1250,7 +1284,7 @@ import ClubhouseTransport
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-app-update-check-running") {
             throw CompanionAppUpdateCheckRunning(message: "A desktop update check is already running.")
         }
-        try await Task.sleep(for: .seconds(3))
+        try await AnnexClock.live.sleep(.seconds(3))
         let version = update.availableVersion ?? "1.1.0"
         for (state, progress, delay) in [(AnnexAppUpdate.State.downloading, 0.0, 4), (.downloading, 50.0, 1), (.ready, 100.0, 0)] {
             sentHosts[index].appUpdate = .init(state: state, currentVersion: update.currentVersion,
@@ -1258,7 +1292,7 @@ import ClubhouseTransport
             sentHosts[index].appUpdateRevision = UUID()
             sentHosts[index].appUpdateEventRevision = UUID()
             continuation?.yield(.hosts(sentHosts))
-            if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+            if delay > 0 { try await AnnexClock.live.sleep(.seconds(delay)) }
         }
     }
     func cancelAppUpdate(hostID: String, requestID: String, clientCommandID: String) async throws {
@@ -1518,7 +1552,7 @@ import ClubhouseTransport
     static let savedAccess = CompanionSavedAccess(value: .ask, editable: .sleeping, choices: accessChoices, startsAt: .ask, defaultLevel: .ask)
     /// The project root's changes: one of each status, with a long line to scroll sideways.
     func changes(for project: CompanionProjectTarget) async throws -> CompanionChanges {
-        try await Task.sleep(for: .milliseconds(200))
+        try await AnnexClock.live.sleep(.milliseconds(200))
         return .init(isRepository: true, branch: "main", files: [
             .init(path: "Sources/Companion/Conversation.swift", code: "M", staged: false),
             .init(path: "Sources/Companion/ProjectPage.swift", code: "??", staged: false),
@@ -1527,17 +1561,18 @@ import ClubhouseTransport
         ], ahead: 2)
     }
     func diff(of file: CompanionChangedFile, in project: CompanionProjectTarget) async throws -> CompanionFileDiff {
-        try await Task.sleep(for: .milliseconds(200))
+        try await AnnexClock.live.sleep(.milliseconds(200))
         switch file.status {
         case .added: return .make(path: file.path, original: "", modified: "struct ProjectPage {\n    var finished: [Run]\n}\n")
         case .deleted: return .make(path: file.path, original: "# Old notes\n\nNothing to keep.\n", modified: nil)
         case .modified, .renamed:
-            let base = (1...12).map { "    // line \($0)" }
+            let base: [String] = (1...12).map { (line: Int) -> String in "    // line \(line)" }
             var edited = base
             edited[5] = "    // line 6, edited to explain why a reconnect refreshes the conversation before another command can be sent to the desktop"
             edited.insert("    let target: ConversationTarget", at: 1)
-            return .make(path: file.path, original: (["struct Conversation {"] + base + ["}"]).joined(separator: "\n"),
-                         modified: (["struct Conversation {"] + edited + ["}"]).joined(separator: "\n"))
+            let originalLines: [String] = ["struct Conversation {"] + base + ["}"]
+            let modifiedLines: [String] = ["struct Conversation {"] + edited + ["}"]
+            return .make(path: file.path, original: originalLines.joined(separator: "\n"), modified: modifiedLines.joined(separator: "\n"))
         }
     }
     #if DEBUG && canImport(UIKit)

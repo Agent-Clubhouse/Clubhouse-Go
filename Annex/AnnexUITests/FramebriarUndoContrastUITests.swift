@@ -72,7 +72,14 @@ import Vision
         XCTAssertEqual(sendOn.surface, composerCancel.surface, accuracy: 0.03, "\(mode): Send and Cancel surface")
         expectSame(undoOn, sendOn, "Undo and Send")
 
-        expectSame(undoOff, sendOff, "disabled Undo and disabled Send", minimumContrast: 3)
+        // secondaryLabel is translucent. Compare its effective opacity over each local glass
+        // surface, rather than the composited ink: the composer can have scrolled content
+        // behind its bar while the editor has a solid canvas behind it.
+        expectSame(undoOff, sendOff, "disabled Undo and disabled Send", minimumContrast: 3, compareInk: false)
+        let undoOpacity = undoOff.opacity(relativeTo: undoOn)
+        let sendOpacity = sendOff.opacity(relativeTo: sendOn)
+        print("FRAMEBRIAR_BAR \(mode) disabled opacity Undo=\(undoOpacity) Send=\(sendOpacity)")
+        XCTAssertEqual(undoOpacity, sendOpacity, accuracy: 0.05, "\(mode): disabled Undo and Send foreground opacity")
         for (name, off, on) in [("Undo", undoOff, undoOn), ("Send", sendOff, sendOn)] {
             XCTAssertLessThan(off.contrast, on.contrast * 0.6, "\(mode): disabled \(name) looks disabled")
             XCTAssertEqual(off.textHeight, on.textHeight, accuracy: 3, "\(mode): disabled \(name) keeps its size")
@@ -80,9 +87,9 @@ import Vision
         }
     }
 
-    private func expectSame(_ a: Glyphs, _ b: Glyphs, _ what: String, minimumContrast: Double = 4.5) {
+    private func expectSame(_ a: Glyphs, _ b: Glyphs, _ what: String, minimumContrast: Double = 4.5, compareInk: Bool = true) {
         XCTAssertGreaterThanOrEqual(min(a.contrast, b.contrast), minimumContrast, "\(mode): \(what) are legible")
-        XCTAssertEqual(a.ink, b.ink, accuracy: 0.05, "\(mode): \(what) text color")
+        if compareInk { XCTAssertEqual(a.ink, b.ink, accuracy: 0.05, "\(mode): \(what) text color") }
         XCTAssertEqual(a.saturation, b.saturation, accuracy: 20, "\(mode): \(what) hue")
         XCTAssertEqual(a.textHeight, b.textHeight, accuracy: 3, "\(mode): \(what) text size")
         XCTAssertEqual(a.stroke, b.stroke, accuracy: 0.6, "\(mode): \(what) weight")
@@ -110,11 +117,39 @@ import Vision
     private struct Glyphs {
         var surface = 0.0, ink = 0.0, contrast = 0.0, stroke = 0.0, textHeight = 0.0, saturation = 0.0
         var targetHeight = 0.0
+
+        /// UIKit composites these neutral label colors in encoded sRGB, not linear luminance.
+        /// Recover the fraction of the enabled foreground present in the disabled glyph.
+        /// Using the disabled surface accounts for content moving beneath the glass bar.
+        func opacity(relativeTo enabled: Glyphs) -> Double {
+            func encoded(_ value: Double) -> Double {
+                value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1 / 2.4) - 0.055
+            }
+            return (encoded(ink) - encoded(surface)) / (encoded(enabled.ink) - encoded(surface))
+        }
     }
 
-    /// One retained screenshot per state. Only the OCR-identified word is sampled, so a capsule edge or a
-    /// neighboring button can't supply its contrast.
+    private enum SamplingError: Error { case unreadableWord(String) }
+
+    /// A fresh simulator can display a system notification over the toolbar (observed with the
+    /// Apple Intelligence ready banner). Allow up to ten captures for every word to be visible.
+    /// Retain every capture, and retry only missing OCR words: styling assertions are never retried.
     private func measure(_ buttons: [(String, XCUIElement)], in app: XCUIApplication, dark: Bool, state: String) throws -> [String: Glyphs] {
+        var missingWord = ""
+        for attempt in 1...10 {
+            do {
+                return try measureCapture(buttons, in: app, dark: dark, state: "\(state)-capture-\(attempt)")
+            } catch SamplingError.unreadableWord(let word) {
+                print("FRAMEBRIAR_BAR \(mode) \(state) capture=\(attempt) missing OCR word=\(word)")
+                missingWord = word
+            }
+        }
+        XCTFail("\(mode): \(missingWord) must be optically readable within the ten-capture budget")
+        throw SamplingError.unreadableWord(missingWord)
+    }
+
+    /// Only the OCR-identified word is sampled, so capsule edges and neighboring buttons cannot supply ink.
+    private func measureCapture(_ buttons: [(String, XCUIElement)], in app: XCUIApplication, dark: Bool, state: String) throws -> [String: Glyphs] {
         Thread.sleep(forTimeInterval: 1) // Glass bar buttons animate between states.
         let shot = app.screenshot()
         let attachment = XCTAttachment(screenshot: shot)
@@ -142,8 +177,9 @@ import Vision
         let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate
         request.recognitionLanguages = ["en-US"]; request.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: button).perform([request])
-        let text = try XCTUnwrap(request.results?.first { $0.topCandidates(1).first?.string.lowercased() == word.lowercased() },
-                                 "\(mode): \(word) must be optically readable")
+        guard let text = request.results?.first(where: { $0.topCandidates(1).first?.string.lowercased() == word.lowercased() }) else {
+            throw SamplingError.unreadableWord(word)
+        }
         let box = text.boundingBox
         let word = CGRect(x: box.minX * CGFloat(button.width), y: (1 - box.maxY) * CGFloat(button.height),
                           width: box.width * CGFloat(button.width), height: box.height * CGFloat(button.height))
