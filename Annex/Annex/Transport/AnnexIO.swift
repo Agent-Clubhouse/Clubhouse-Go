@@ -18,6 +18,7 @@ nonisolated final class AnnexWebSocketOwnerLease: @unchecked Sendable {
 /// and a forged certificate common name cannot replace the approved host.
 nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     let host: TrustedAnnexHost
+    let connectionFailure = AnnexConnectionFailure()
     let clientIdentity: AnnexClientIdentity?
     let diagnostic: AnnexDiagnosticSpan?
     private let operationDiagnostic: AnnexDiagnosticSpan?
@@ -73,6 +74,7 @@ nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDele
         if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodClientCertificate {
             guard challenge.protectionSpace.host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) == host.endpoint.host,
                   challenge.protectionSpace.port == Int(host.endpoint.port), let clientIdentity else {
+                connectionFailure.record(.rejected)
                 trace.fail(.authentication)
                 return (.cancelAuthenticationChallenge, nil)
             }
@@ -84,13 +86,22 @@ nonisolated final class AnnexPinnedSessionDelegate: NSObject, URLSessionTaskDele
               challenge.protectionSpace.port == Int(host.endpoint.port),
               let trust = challenge.protectionSpace.serverTrust,
               let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
-              let leaf = chain.first,
-              host.certificatePin.matches(certificateDER: SecCertificateCopyData(leaf) as Data) else {
+              let leaf = chain.first else {
+            connectionFailure.record(.rejected)
+            trace.fail(.trust)
+            return (.cancelAuthenticationChallenge, nil)
+        }
+        guard acceptsServerCertificate(SecCertificateCopyData(leaf) as Data) else {
             trace.fail(.trust)
             return (.cancelAuthenticationChallenge, nil)
         }
         trace.event(.authenticated)
         return (.useCredential, URLCredential(trust: trust))
+    }
+    /// Called only after extracting server trust for this delegate's exact endpoint.
+    func acceptsServerCertificate(_ certificateDER: Data) -> Bool {
+        let matches = host.certificatePin.matches(certificateDER: certificateDER)
+        return connectionFailure.record(matches ? .accepted : .mismatch) == .accepted
     }
     /// Even same-host redirects can transform a POST into a GET. All redirect
     /// responses are surfaced to the caller; credentials never follow redirects.
@@ -173,40 +184,44 @@ nonisolated public final class PinnedAnnexIO: AnnexIO, Sendable {
             // Body size, not on-the-wire bytes: a GET records zero even when sent.
             diagnostic?.number(.requestBytes, Double(request.httpBody?.count ?? 0))
             let delegate = AnnexPinnedSessionDelegate(host: host, clientIdentity: clientIdentity, diagnostic: diagnostic, telemetry: telemetry, operationDiagnostic: operationDiagnostic)
-            let body: Data
-            let http: HTTPURLResponse
-            if fullEvent {
-                (body, http) = try await AnnexFullEventDownload(trust: delegate, maximumBytes: limit).perform(request)
-            } else {
-                let (bytes, response) = try await session.bytes(for: request, delegate: delegate)
-                guard let response = response as? HTTPURLResponse else { throw AnnexTransportError.malformedResponse }
-                http = response
-                guard response.expectedContentLength <= limit else { throw AnnexTransportError.responseTooLarge }
-                var received = Data()
-                for try await byte in bytes {
-                    try Task.checkCancellation()
-                    guard received.count < limit else { throw AnnexTransportError.responseTooLarge }
-                    received.append(byte)
+            do {
+                let body: Data
+                let http: HTTPURLResponse
+                if fullEvent {
+                    (body, http) = try await AnnexFullEventDownload(trust: delegate, maximumBytes: limit).perform(request)
+                } else {
+                    let (bytes, response) = try await session.bytes(for: request, delegate: delegate)
+                    guard let response = response as? HTTPURLResponse else { throw AnnexTransportError.malformedResponse }
+                    http = response
+                    guard response.expectedContentLength <= limit else { throw AnnexTransportError.responseTooLarge }
+                    var received = Data()
+                    for try await byte in bytes {
+                        try Task.checkCancellation()
+                        guard received.count < limit else { throw AnnexTransportError.responseTooLarge }
+                        received.append(byte)
+                    }
+                    body = received
                 }
-                body = received
+                try Task.checkCancellation()
+                diagnostic?.number(.statusCode, Double(http.statusCode))
+                diagnostic?.number(.responseBytes, Double(body.count))
+                if let parent = http.value(forHTTPHeaderField: "traceparent"),
+                   let context = AnnexTraceContext(traceparent: parent, tracestate: http.value(forHTTPHeaderField: "tracestate")),
+                   context.belongsToRequest(request.value(forHTTPHeaderField: "traceparent")) {
+                    let received = telemetry.begin(.response, parent: diagnostic, remoteParent: context)
+                    received.number(.statusCode, Double(http.statusCode)); received.end()
+                }
+                if http.statusCode >= 400 { diagnostic?.fail(http.statusCode >= 500 ? .server : http.statusCode == 401 ? .authentication : http.statusCode == 403 ? .forbidden : .rejected) }
+                let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }.map { max(0, $0) }
+                var result = AnnexHTTPResponse(status: http.statusCode, data: body, retryAfter: retryAfter, contentType: http.value(forHTTPHeaderField: "Content-Type"), etag: http.value(forHTTPHeaderField: "ETag"))
+                result.outputSequence = http.value(forHTTPHeaderField: "x-clubhouse-output-seq").flatMap(Int64.init)
+                result.ptyColumns = http.value(forHTTPHeaderField: "x-clubhouse-pty-cols").flatMap(Int.init)
+                result.ptyRows = http.value(forHTTPHeaderField: "x-clubhouse-pty-rows").flatMap(Int.init)
+                if clientIdentity != nil { result.serverClient = AnnexPeerClientInfo.header(http.value(forHTTPHeaderField: "X-Clubhouse-Server")) }
+                return result
+            } catch {
+                throw delegate.connectionFailure.classify(error)
             }
-            try Task.checkCancellation()
-            diagnostic?.number(.statusCode, Double(http.statusCode))
-            diagnostic?.number(.responseBytes, Double(body.count))
-            if let parent = http.value(forHTTPHeaderField: "traceparent"),
-               let context = AnnexTraceContext(traceparent: parent, tracestate: http.value(forHTTPHeaderField: "tracestate")),
-               context.belongsToRequest(request.value(forHTTPHeaderField: "traceparent")) {
-                let received = telemetry.begin(.response, parent: diagnostic, remoteParent: context)
-                received.number(.statusCode, Double(http.statusCode)); received.end()
-            }
-            if http.statusCode >= 400 { diagnostic?.fail(http.statusCode >= 500 ? .server : http.statusCode == 401 ? .authentication : http.statusCode == 403 ? .forbidden : .rejected) }
-            let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }.map { max(0, $0) }
-            var result = AnnexHTTPResponse(status: http.statusCode, data: body, retryAfter: retryAfter, contentType: http.value(forHTTPHeaderField: "Content-Type"), etag: http.value(forHTTPHeaderField: "ETag"))
-            result.outputSequence = http.value(forHTTPHeaderField: "x-clubhouse-output-seq").flatMap(Int64.init)
-            result.ptyColumns = http.value(forHTTPHeaderField: "x-clubhouse-pty-cols").flatMap(Int.init)
-            result.ptyRows = http.value(forHTTPHeaderField: "x-clubhouse-pty-rows").flatMap(Int.init)
-            if clientIdentity != nil { result.serverClient = AnnexPeerClientInfo.header(http.value(forHTTPHeaderField: "X-Clubhouse-Server")) }
-            return result
 
         }
     }
@@ -248,6 +263,7 @@ nonisolated private final class URLSessionAnnexWebSocket: AnnexWebSocket, Sendab
             @unknown default: throw AnnexTransportError.malformedResponse
             }
         } catch {
+            let error = delegate.connectionFailure.classify(error)
             // URLSession enforces maximumMessageSize before returning a message and
             // sends close 1009. On Darwin its receive error is POSIX EMSGSIZE.
             if task.closeCode.rawValue == 4401, task.closeReason.flatMap({ String(data: $0, encoding: .utf8) }) == "peer_not_paired" {
@@ -265,7 +281,8 @@ nonisolated private final class URLSessionAnnexWebSocket: AnnexWebSocket, Sendab
     }
     func send(_ data: Data) async throws {
         guard let text = String(data: data, encoding: .utf8) else { throw AnnexTransportError.malformedResponse }
-        try await task.send(.string(text))
+        do { try await task.send(.string(text)) }
+        catch { throw delegate.connectionFailure.classify(error) }
     }
     func ping() async throws {
         // Counted, not one span per ping: only failed or slow pings reach the ring.
@@ -279,16 +296,20 @@ nonisolated private final class URLSessionAnnexWebSocket: AnnexWebSocket, Sendab
                 } catch { }
             }
             defer { deadline.cancel() }
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    completion.install(continuation)
-                    task.sendPing { error in
-                        completion.resolve(error.map { .failure($0) } ?? .success(()))
+            do {
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { continuation in
+                        completion.install(continuation)
+                        task.sendPing { error in
+                            completion.resolve(error.map { .failure($0) } ?? .success(()))
+                        }
                     }
+                } onCancel: {
+                    completion.resolve(.failure(CancellationError()))
+                    close()
                 }
-            } onCancel: {
-                completion.resolve(.failure(CancellationError()))
-                close()
+            } catch {
+                throw delegate.connectionFailure.classify(error)
             }
 
         }
