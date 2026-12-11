@@ -2815,8 +2815,6 @@ import Observation
         }
     }
 
-    /// Compare listed identities once per host. Status broadcasts never scan every cached conversation,
-    /// and a conversation opened before its agent is listed cannot be mistaken for a deletion.
     /// "Forget computer": drops what this device was still holding to send to that computer (typed drafts, picked
     /// images and sends not yet confirmed), with the errors and locks that went with them. Only the explicit Forget
     /// calls this: a computer that merely drops out of a report, and "End session pairing", keep their drafts.
@@ -2872,6 +2870,8 @@ import Observation
         dispatcherResetting.remove(hostID)
     }
 
+    /// Compare listed identities once per host. Status broadcasts never scan every cached conversation,
+    /// and a conversation opened before its agent is listed cannot be mistaken for a deletion.
     private func clearRemovedChats(in incoming: [CompanionHost]) {
         let byID = Dictionary(uniqueKeysWithValues: incoming.map { ($0.id, $0) })
         let removedHosts = Set(hosts.map(\.id)).subtracting(byID.keys)

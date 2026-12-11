@@ -56,7 +56,8 @@ import Testing
 
         store.discardUnsent(hostID: forgotten)
 
-        #expect(store.drafts == [target(kept): "Draft for \(kept)"])
+        // The other computer's send is still in flight, so its field stays cleared (an empty entry, never persisted).
+        #expect(store.drafts == [target(kept): "Draft for \(kept)", target(kept, "asleep"): ""])
         #expect(Set(store.attachmentDrafts.keys) == [target(kept)])
         #expect(store.operationErrors == [target(kept): "Problem on \(kept)"])
         #expect(store.pendingCommands == [target(kept, "asleep")], "The other computer's send keeps its lock")
