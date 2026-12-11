@@ -72,7 +72,7 @@ private actor CommandSizeIO: AnnexIO {
         expected.resolution = oversized ? .pending : .uncertain
         #expect(current == expected, "The entire question and its stable identity survive; the card keeps its local selections")
         #expect(store.conversation(for: target).requiresResync == !oversized)
-        #expect(store.operationErrors[target] == (oversized ? "This command is too large to send. Nothing was sent."
+        #expect(store.notices[.operation(target)] == (oversized ? "This command is too large to send. Nothing was sent."
             : "The computer may have received this command, but its reply was lost."))
         #expect(!store.pendingCommands.contains(target))
         for _ in 0..<10 { await Task.yield() }

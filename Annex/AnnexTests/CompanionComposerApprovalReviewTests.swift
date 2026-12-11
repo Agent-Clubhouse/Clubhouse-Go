@@ -198,9 +198,9 @@ import ClubhouseTransport
         await sheet.respond(to: approval.id, option: option)
         XCTAssertEqual(fixture.service.commands, ["respond"])
         XCTAssertEqual(sheet.currentApproval?.resolution, .pending, "A definite refusal restores the actual request")
-        let error = try XCTUnwrap(fixture.store.operationErrors[fixture.target])
+        let error = try XCTUnwrap(fixture.store.notices[.operation(fixture.target)])
         sheet.close()
-        XCTAssertEqual(fixture.store.operationErrors[fixture.target], error, "Closing review does not erase the error")
+        XCTAssertEqual(fixture.store.notices[.operation(fixture.target)], error, "Closing review does not erase the error")
     }
 
     /// The review sheet answers through the same store.canApprove gate as the transcript (#345).

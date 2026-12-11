@@ -475,7 +475,7 @@ private actor DurableTransport: AnnexTransporting {
         let (_, store) = try await setup(transport)
         defer { store.stop() }
         #expect(!(await store.create(.init(project: project, name: "brave-otter", color: "indigo", clientCommandID: "c1"))))
-        #expect(store.createError == "Branch brave-otter/standby already exists")
+        #expect(store.notices[.create] == "Branch brave-otter/standby already exists")
         #expect(store.uncertainCreateRequest == nil && store.justCreated == nil)
     }
 

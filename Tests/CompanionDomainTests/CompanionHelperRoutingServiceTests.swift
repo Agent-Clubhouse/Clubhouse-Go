@@ -72,11 +72,11 @@ import Testing
                 try await h.waitUntil { h.host?.helperRequests.isEmpty == true }
                 await h.transport.releaseCommand()
                 await answer.value
-                #expect(h.store.helperRequestNotice == receipt.error?.message, "The sentence survives a snapshot that removed its card")
+                #expect(h.store.notices[.helperRequestRefused] == receipt.error?.message, "The sentence survives a snapshot that removed its card")
             } else {
                 await h.transport.enqueue(.receipt(receipt))
                 await h.store.answer(request, approve: true)
-                #expect(h.store.helperRequestNotice == receipt.error?.message)
+                #expect(h.store.notices[.helperRequestRefused] == receipt.error?.message)
                 await h.transport.emit(h.snapshotEvent(["helperRequests": .array([])]))
             }
             try await h.waitUntil { h.host?.helperRequests.isEmpty == true }

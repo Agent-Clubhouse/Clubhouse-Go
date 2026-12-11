@@ -137,14 +137,8 @@ struct CompanionHelperStartAlerts: ViewModifier {
     @Bindable var store: CompanionStore
     func body(content: Content) -> some View {
         content
-            .alert("Helper couldn't start", isPresented: Binding(get: { store.helperRequestNotice != nil }, set: { if !$0 { store.helperRequestNotice = nil } })) {
-                Button("OK", role: .cancel) { }
-            } message: { Text(store.helperRequestNotice ?? "") }
-            .alert("Helper start warning", isPresented: Binding(get: { store.helperStartWarning != nil }, set: { if !$0 { store.helperStartWarning = nil } })) {
-                Button("OK", role: .cancel) { }
-            } message: {
-                Text(store.helperStartWarning.map { "At approval: \($0.message)\n\($0.knownAtText)" } ?? "")
-            }
+            .companionNoticeAlert("Helper couldn't start", .helperRequestRefused, store: store)
+            .companionNoticeAlert("Helper start warning", .helperStartWarning, store: store)
     }
 }
 

@@ -424,7 +424,7 @@ import Testing
         #expect(again.message.hasPrefix("This changed since you were asked."))
         var sent = await harness.transport.executed
         #expect(sent.count == 1, "A stale reset is never retried")
-        #expect(harness.store.dispatcherResetNotices[hostID] == nil)
+        #expect(harness.store.notices[.dispatcherReset(hostID: hostID)] == nil)
 
         await harness.transport.enqueue(.completed(.object(["cleared": .string("now")])))
         await harness.store.confirmDispatcherReset(again)
@@ -432,7 +432,7 @@ import Testing
         #expect(sent.map(\.kind) == [.clearDispatcherChat(expectedState: "clear-1"), .clearDispatcherChat(expectedState: "clear-2")])
         #expect(Set(sent.map(\.commandID)).count == 2, "The second confirmation is a new command")
         #expect(harness.store.dispatcherResetPrompt == nil)
-        #expect(harness.store.dispatcherResetNotices[hostID] == "Its conversation started over.")
+        #expect(harness.store.notices[.dispatcherReset(hostID: hostID)] == "Its conversation started over.")
     }
 
     @Test func forgetEverythingSendsItsOwnConfirmationAndCancelSendsNothing() async throws {
@@ -453,7 +453,7 @@ import Testing
         await harness.transport.enqueue(.completed(try result("commands/dispatcher.forgetEverything.json", "accepted")))
         await harness.store.confirmDispatcherReset(prompt)
         #expect(await harness.transport.executed.map(\.kind) == [.forgetDispatcherEverything(expectedState: "forget-1")])
-        #expect(harness.store.dispatcherResetNotices[hostID] == "Its memory was cleared.")
+        #expect(harness.store.notices[.dispatcherReset(hostID: hostID)] == "Its memory was cleared.")
     }
 
     @Test func aStaleForgetEverythingSaysItsMemoryChanged() async throws {
@@ -482,7 +482,7 @@ import Testing
         await harness.transport.enqueue(.rejected(code: "dispatcher_off", message: "The Dispatcher is turned off."))
         await harness.store.confirmDispatcherReset(prompt)
         #expect(harness.store.dispatcherResetPrompt == nil, "Only a stale confirmation asks again")
-        #expect(harness.store.dispatcherResetNotices[hostID] == "The Dispatcher is turned off on the computer. Turn it on first.")
+        #expect(harness.store.notices[.dispatcherReset(hostID: hostID)] == "The Dispatcher is turned off on the computer. Turn it on first.")
         #expect(await harness.transport.executed.count == 1)
     }
 

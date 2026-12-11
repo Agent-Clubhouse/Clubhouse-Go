@@ -270,14 +270,14 @@ import ClubhouseTransport
         defer { store.stop() }
         let project = CompanionRoute.project(.init(hostID: "mac", projectID: "p"))
         let agent = CompanionRoute.agent(.init(hostID: "mac", projectID: "p", agentID: "a"))
-        store.projectStateError = "The computer refused."
+        store.notices[.projectState] = "The computer refused."
         store.homeStackChanged(from: [], to: [agent])
         store.homeStackChanged(from: [agent], to: [])
-        #expect(store.projectStateError == "The computer refused.", "Only the chat was shown, so Home still has to say it")
+        #expect(store.notices[.projectState] == "The computer refused.", "Only the chat was shown, so Home still has to say it")
         store.homeStackChanged(from: [project, agent], to: [project])
-        #expect(store.projectStateError != nil, "The project page is still showing it")
+        #expect(store.notices[.projectState] != nil, "The project page is still showing it")
         store.homeStackChanged(from: [project], to: [])
-        #expect(store.projectStateError == nil, "The project page showed it")
+        #expect(store.notices[.projectState] == nil, "The project page showed it")
     }
 
     @Test func aCachedDesktopWithoutARestoredPairingCannotLeaveAPhantomTab() throws {

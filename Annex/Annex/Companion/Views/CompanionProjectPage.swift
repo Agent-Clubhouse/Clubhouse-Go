@@ -144,10 +144,10 @@ struct CompanionProjectPage: View {
                     .accessibilityIdentifier("project-offline-\(member.host.id)-\(member.project.id)")
                 }
             } header: { Text("Agents") } footer: {
-                if let error = finishedActionError ?? store.finishedError {
-                    Text(error).foregroundStyle(Color(palette.warning)).accessibilityIdentifier("finished-error")
+                if let error = finishedActionError ?? store.notices[.finished] {
+                    CompanionNoticeLabel(error, style: .warning).accessibilityIdentifier("finished-error")
                 }
-                if let error = store.projectStateError { Text(error).foregroundStyle(Color(palette.warning)) }
+                CompanionNoticeLabel.at(.projectState, in: store, style: .warning)
             }
         }
         .companionListStyle()
@@ -227,7 +227,7 @@ struct CompanionProjectPage: View {
         finishedActionError = nil
         Task {
             await store.dismissFinished(run.target)
-            finishedActionError = store.finishedError
+            finishedActionError = store.notices[.finished]
         }
     }
 
@@ -237,7 +237,7 @@ struct CompanionProjectPage: View {
             var firstError: String?
             for project in projects {
                 await store.clearFinished(in: project)
-                if firstError == nil { firstError = store.finishedError }
+                if firstError == nil { firstError = store.notices[.finished] }
             }
             finishedActionError = firstError
         }

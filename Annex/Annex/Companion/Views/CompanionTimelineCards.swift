@@ -736,6 +736,9 @@ struct CompanionApprovalActions: View {
     let persistentApprovals: Bool
     let respond: (CompanionApprovalOption) -> Void
     @State private var confirming: CompanionApprovalOption?
+    /// The bordered styles pad a label by about 7 points above and below. Inside the label, so the tap target grows
+    /// with it; with room for a sheet that scales its content, every decision button renders at least 44 points tall.
+    private static let minimumLabelHeight: CGFloat = 32
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -762,12 +765,12 @@ struct CompanionApprovalActions: View {
         ForEach(primaryOptions) { option in
             if option.kind == .allowOnce {
                 Button { respond(option) } label: {
-                    Label(option.label, systemImage: "checkmark")
+                    Label(option.label, systemImage: "checkmark").frame(minHeight: Self.minimumLabelHeight)
                 }
                 .buttonStyle(.borderedProminent).companionProminentLabel().disabled(!canAllow)
             } else {
                 Button(role: .destructive) { respond(option) } label: {
-                    Label(option.label, systemImage: "xmark")
+                    Label(option.label, systemImage: "xmark").frame(minHeight: Self.minimumLabelHeight)
                 }
                 .buttonStyle(.bordered)
             }
@@ -791,6 +794,7 @@ struct CompanionApprovalActions: View {
                             Text(option.label)
                             if let scope = option.scope { Text(scope).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1) }
                         }
+                        .frame(minHeight: Self.minimumLabelHeight)
                     }
                     .buttonStyle(.bordered).font(.subheadline).disabled(option.allows && !canAllow)
                     .accessibilityIdentifier("companion-approval-option-\(option.id)")

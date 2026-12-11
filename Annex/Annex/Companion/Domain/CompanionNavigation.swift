@@ -254,7 +254,7 @@ extension CompanionStore {
     /// A project page shows a failed project change itself, so leaving one clears it rather than replaying it as a
     /// Home alert. A failure that arrives under any other page stays, and Home shows it on return.
     func homeStackChanged(from previous: [CompanionRoute], to next: [CompanionRoute]) {
-        if previous.contains(where: \.isProject) && !next.contains(where: \.isProject) { projectStateError = nil }
+        if previous.contains(where: \.isProject) && !next.contains(where: \.isProject) { dismissNotice(.projectState) }
     }
 
     /// The same connected-agent, helper-request and grant-request rule as Needs you, restricted to Dispatchers.

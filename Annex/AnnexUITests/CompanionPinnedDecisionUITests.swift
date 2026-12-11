@@ -324,8 +324,7 @@ import Vision
             let decision = viewport.buttons[label]
             XCTAssertTrue(scrollTo(decision, in: app, maxSwipes: 8))
             XCTAssertTrue(decision.isEnabled && decision.isHittable)
-            // Full-card Review buttons have a pre-existing smaller standard-size target.
-            // This regression checks reachability here; >=44pt is asserted on the compact tray above.
+            assertMinimumTarget(decision, "Full-card Review \(label)")
         }
         waitAndTap(close, untilGone: close, attempts: 1)
         XCTAssertEqual(composer.value as? String, "Keep this draft")

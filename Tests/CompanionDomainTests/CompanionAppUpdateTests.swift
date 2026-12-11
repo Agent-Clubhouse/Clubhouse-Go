@@ -177,7 +177,7 @@ private actor UpdateDesktop: AnnexTransporting {
         try await wait { store.hosts.first?.appUpdateRevision != revision }
         #expect(!store.isAlreadyCheckingAppUpdate(hostID: Self.id))
         #expect(store.hosts.first?.appUpdate == none)
-        #expect(store.appUpdateCheckErrors.isEmpty)
+        #expect(!store.notices.contains { if case .appUpdateCheck = $0 { true } else { false } })
         #expect(await desktop.sent.count == 1, "A fresh unchanged snapshot only restores an explicit action")
         await store.checkAppUpdate(hostID: Self.id)
         #expect(await desktop.sent.count == 2)
@@ -302,7 +302,7 @@ private actor UpdateDesktop: AnnexTransporting {
         await checking.value
         #expect(store.hosts.first?.appUpdate?.state == .ready)
         #expect(store.hosts.first?.appUpdate?.downloadProgress == 100)
-        #expect(store.appUpdateChecksInFlight.isEmpty && store.appUpdateCheckErrors.isEmpty)
+        #expect(store.appUpdateChecksInFlight.isEmpty && !store.notices.contains { if case .appUpdateCheck = $0 { true } else { false } })
     }
 
     @Test func checkLostReplyRetriesTheSameIDButItsOldReceiptCannotRollBackNewerLiveState() async throws {
@@ -314,7 +314,7 @@ private actor UpdateDesktop: AnnexTransporting {
         await desktop.setCheckResult(old)
         await desktop.setLostReply(true)
         await store.checkAppUpdate(hostID: Self.id)
-        #expect(store.appUpdateCheckErrors[Self.id] != nil)
+        #expect(store.notices[.appUpdateCheck(hostID: Self.id)] != nil)
         try await desktop.checkFrame(3)
         try await wait { store.hosts.first?.appUpdate?.downloadProgress == 50 }
         await desktop.setLostReply(false)
@@ -323,7 +323,7 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect(sent.count == 2 && sent[0] == sent[1])
         #expect(store.hosts.first?.appUpdate?.state == .downloading)
         #expect(store.hosts.first?.appUpdate?.downloadProgress == 50)
-        #expect(store.appUpdateCheckErrors.isEmpty)
+        #expect(!store.notices.contains { if case .appUpdateCheck = $0 { true } else { false } })
         // A new subscriber immediately snapshots authoritative service state, even if
         // the store has not consumed its queued events. Check before a fresh receipt
         // can conceal a stale rollback.
@@ -356,7 +356,7 @@ private actor UpdateDesktop: AnnexTransporting {
         await desktop.setFailure("update_check_running")
         await store.checkAppUpdate(hostID: Self.id)
         #expect(store.isAlreadyCheckingAppUpdate(hostID: Self.id))
-        #expect(store.appUpdateCheckErrors[Self.id]?.isEmpty == false)
+        #expect(store.notices[.appUpdateCheck(hostID: Self.id)]?.isEmpty == false)
         await store.checkAppUpdate(hostID: Self.id)
         #expect(await desktop.sent.count == 1)
         try await desktop.checkFrame(1)
@@ -369,9 +369,9 @@ private actor UpdateDesktop: AnnexTransporting {
                 $0["response"]?["body"]?["error"]?["code"]?.string == code
             }?["response"]?["body"]?["error"]?["message"]?.string)
             if code == "command_conflict" {
-                #expect(store.appUpdateCheckErrors[Self.id]?.contains("different command") == true)
+                #expect(store.notices[.appUpdateCheck(hostID: Self.id)]?.contains("different command") == true)
             } else {
-                #expect(store.appUpdateCheckErrors[Self.id] == expected)
+                #expect(store.notices[.appUpdateCheck(hostID: Self.id)] == expected)
             }
         }
         #expect(await desktop.sent.count == 3)
@@ -383,11 +383,11 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect(store.hosts.first?.canUpdateApp == true && store.hosts.first?.canCheckAppUpdate == false)
         await store.checkAppUpdate(hostID: Self.id)
         // Observe the synchronous refusal before another actor hop admits host publications.
-        #expect(store.appUpdateCheckErrors[Self.id]?.contains("cannot check") == true)
+        #expect(store.notices[.appUpdateCheck(hostID: Self.id)]?.contains("cannot check") == true)
         #expect(await desktop.sent.isEmpty)
         store.shutdown()
         #expect(store.hosts.first?.canCheckAppUpdate == false)
-        #expect(store.appUpdateCheckErrors.isEmpty && store.appUpdateChecksInFlight.isEmpty)
+        #expect(!store.notices.contains { if case .appUpdateCheck = $0 { true } else { false } } && store.appUpdateChecksInFlight.isEmpty)
     }
 
     @Test func checkDoesNotReplayAfterReconnectAndANewEpochRetiresItsLostReply() async throws {
@@ -403,7 +403,7 @@ private actor UpdateDesktop: AnnexTransporting {
         await service.reconnect(hostID: Self.id)
         try await wait { store.hosts.first?.connection == .connected && store.hosts.first?.controlEpoch == "new-epoch" }
         #expect(await desktop.sent.count == 1)
-        #expect(store.appUpdateCheckErrors.isEmpty)
+        #expect(!store.notices.contains { if case .appUpdateCheck = $0 { true } else { false } })
         await #expect(throws: CompanionServiceError.self) {
             try await service.checkAppUpdate(hostID: Self.id, clientCommandID: old.commandID)
         }
@@ -488,7 +488,7 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect(request.update?.workingAgents.first?.name == "planner")
         await store.answer(request, with: .allowOnce)
         #expect(await desktop.sent.isEmpty)
-        #expect(store.grantRequestErrors[request.slot]?.contains("Choose") == true)
+        #expect(store.notices[.grantAnswer(slot: request.slot)]?.contains("Choose") == true)
         await desktop.setLostReply(true)
         await store.answer(request, with: .allowOnce, updateMode: .whenIdle)
         await store.answer(request, with: .allowOnce, updateMode: .whenIdle)
@@ -555,7 +555,7 @@ private actor UpdateDesktop: AnnexTransporting {
             let recorded = try #require(ContractFixtures.cases("commands/app.update.request.json").first {
                 $0["response"]?["body"]?["error"]?["code"]?.string == code
             })
-            #expect(store.appUpdateErrors[Self.id] == recorded["response"]?["body"]?["error"]?["message"]?.string)
+            #expect(store.notices[.appUpdate(hostID: Self.id)] == recorded["response"]?["body"]?["error"]?["message"]?.string)
             // A refused command reconnects. Observe that new cycle, not the preceding connected snapshot.
             try await wait { await desktop.capabilitiesArePaused && store.hosts.first?.connection == .synchronizing }
             await desktop.releaseCapabilities()
@@ -672,17 +672,17 @@ private actor UpdateDesktop: AnnexTransporting {
         }
         await desktop.setLostReply(true)
         await perform()
-        #expect(store.appUpdateErrors[Self.id] != nil)
+        #expect(store.notices[.appUpdate(hostID: Self.id)] != nil)
         await desktop.pauseReceipts()
         let retry = Task { await perform() }
         try await wait { await desktop.receiptIsPaused }
         let prior = store.hosts
         store.shutdown()
-        #expect(store.appUpdateInFlight.isEmpty && store.appUpdateErrors.isEmpty)
+        #expect(store.appUpdateInFlight.isEmpty && !store.notices.contains { if case .appUpdate = $0 { true } else { false } })
         await service.shutdown()
         await desktop.releaseReceipt()
         await retry.value
-        #expect(store.appUpdateErrors.isEmpty)
+        #expect(!store.notices.contains { if case .appUpdate = $0 { true } else { false } })
         #expect(store.hosts.first?.appUpdate == nil)
         store.start()
         store.apply(.hosts(prior))
@@ -705,7 +705,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let request = try #require(store.hosts.first?.grantRequests.first)
         await desktop.setLostReply(true)
         await store.answer(request, with: .allowOnce, updateMode: .whenIdle)
-        #expect(store.grantRequestErrors[request.slot] != nil)
+        #expect(store.notices[.grantAnswer(slot: request.slot)] != nil)
         await desktop.pauseReceipts()
         let retry = Task { await store.answer(request, with: .allowOnce, updateMode: .whenIdle) }
         try await wait { await desktop.receiptIsPaused }
@@ -714,8 +714,8 @@ private actor UpdateDesktop: AnnexTransporting {
         await desktop.setLostReply(lostReply)
         await desktop.releaseReceipt()
         await retry.value
-        #expect(store.grantRequestsInFlight.isEmpty && store.grantRequestErrors.isEmpty)
-        #expect(store.grantRequestNotice == nil)
+        #expect(store.grantRequestsInFlight.isEmpty && !store.notices.contains { if case .grantAnswer = $0 { true } else { false } })
+        #expect(store.notices[.grantRequestGone] == nil)
         #expect(store.hosts.first?.grantRequests.isEmpty == true)
         #expect(!store.canAnswer(request))
         await store.answer(request, with: .allowOnce, updateMode: .now)
@@ -767,7 +767,7 @@ private actor UpdateDesktop: AnnexTransporting {
         }
         await desktop.setLostReply(true)
         await perform()
-        #expect(store.appUpdateErrors[Self.id]?.contains("reply was lost") == true)
+        #expect(store.notices[.appUpdate(hostID: Self.id)]?.contains("reply was lost") == true)
         // The unchanged status can still belong to the previous connection.
         await desktop.pauseCapabilities()
         await service.reconnect(hostID: Self.id)
@@ -783,7 +783,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let recovered = await desktop.sent
         try #require(recovered.count == 2)
         #expect(recovered[0] == recovered[1], "An explicit retry recovers the original command's receipt")
-        #expect(store.appUpdateErrors[Self.id] == nil)
+        #expect(store.notices[.appUpdate(hostID: Self.id)] == nil)
         await desktop.setLostReply(true)
         await perform()
         let previousAttempt = try #require(await desktop.sent.last)
@@ -792,7 +792,7 @@ private actor UpdateDesktop: AnnexTransporting {
         await service.reconnect(hostID: Self.id)
         try await wait { store.hosts.first?.connection == .connected && store.hosts.first?.controlEpoch == "new-epoch" }
         #expect(await desktop.sent.count == 3, "A new epoch never replays old attempts")
-        #expect(store.appUpdateErrors[Self.id] == nil)
+        #expect(store.notices[.appUpdate(hostID: Self.id)] == nil)
         try await desktop.change(value)
         try await wait { store.hosts.first?.appUpdate == expected }
         await perform()
@@ -819,8 +819,8 @@ private actor UpdateDesktop: AnnexTransporting {
         }
         await desktop.setLostReply(true)
         await perform()
-        #expect(store.appUpdateErrors[Self.id]?.contains("reply was lost") == true)
-        let originalError = store.appUpdateErrors[Self.id]
+        #expect(store.notices[.appUpdate(hostID: Self.id)]?.contains("reply was lost") == true)
+        let originalError = store.notices[.appUpdate(hostID: Self.id)]
         await desktop.pauseCapabilities()
         await service.reconnect(hostID: Self.id)
         try await wait {
@@ -830,20 +830,20 @@ private actor UpdateDesktop: AnnexTransporting {
         await desktop.setLostReply(false)
         await perform()
         #expect(await desktop.sent.count == 1)
-        #expect(store.appUpdateErrors[Self.id] == originalError)
+        #expect(store.notices[.appUpdate(hostID: Self.id)] == originalError)
         let notice = try #require(store.attentionDecisionNotices.first)
         #expect(notice.message.contains("Not sent") && notice.message.contains("reconnecting"),
                 "The banner must explain why the queued tap did not send")
         await desktop.releaseCapabilities()
         try await wait { store.hosts.first?.connection == .connected }
-        #expect(store.appUpdateErrors[Self.id] == originalError)
+        #expect(store.notices[.appUpdate(hostID: Self.id)] == originalError)
         #expect(store.attentionDecisionNotices == [notice])
         #expect(await desktop.sent.count == 1, "Becoming ready must not replay the blocked retry")
         await perform()
         let sent = await desktop.sent
         try #require(sent.count == 2)
         #expect(sent[0] == sent[1], "A blocked retry must not discard the unknown command")
-        #expect(store.appUpdateErrors[Self.id] == nil)
+        #expect(store.notices[.appUpdate(hostID: Self.id)] == nil)
         #expect(store.attentionDecisionNotices.isEmpty)
     }
 
@@ -856,8 +856,8 @@ private actor UpdateDesktop: AnnexTransporting {
         let request = try #require(store.hosts.first?.grantRequests.first)
         await desktop.setLostReply(true)
         await store.answer(request, with: .allowOnce, updateMode: mode)
-        #expect(store.grantRequestErrors[request.slot]?.contains("reply was lost") == true)
-        let originalError = store.grantRequestErrors[request.slot]
+        #expect(store.notices[.grantAnswer(slot: request.slot)]?.contains("reply was lost") == true)
+        let originalError = store.notices[.grantAnswer(slot: request.slot)]
         await desktop.pauseCapabilities()
         await service.reconnect(hostID: Self.id)
         try await wait {
@@ -867,19 +867,19 @@ private actor UpdateDesktop: AnnexTransporting {
         await desktop.setLostReply(false)
         await store.answer(request, with: .allowOnce, updateMode: mode)
         #expect(await desktop.sent.count == 1)
-        #expect(store.grantRequestErrors[request.slot] == originalError)
+        #expect(store.notices[.grantAnswer(slot: request.slot)] == originalError)
         let notice = try #require(store.decisionNotices(for: request).first)
         #expect(notice.message.contains("Not sent") && notice.message.contains(request.agentName))
         await desktop.releaseCapabilities()
         try await wait { store.hosts.first?.connection == .connected }
-        #expect(store.grantRequestErrors[request.slot] == originalError)
+        #expect(store.notices[.grantAnswer(slot: request.slot)] == originalError)
         #expect(store.decisionNotices(for: request) == [notice])
         #expect(await desktop.sent.count == 1, "Becoming ready must not answer an approval")
         await store.answer(request, with: .allowOnce, updateMode: mode)
         let sent = await desktop.sent
         try #require(sent.count == 2)
         #expect(sent[0] == sent[1])
-        #expect(store.grantRequestErrors[request.slot] == nil)
+        #expect(store.notices[.grantAnswer(slot: request.slot)] == nil)
         #expect(store.decisionNotices(for: request).isEmpty)
     }
 
@@ -928,7 +928,7 @@ private actor UpdateDesktop: AnnexTransporting {
         #expect(notice.message.contains("reconnecting"))
         await desktop.releaseReceipt()
         await active.value
-        #expect(store.appUpdateErrors[Self.id]?.contains("reply was lost") == true)
+        #expect(store.notices[.appUpdate(hostID: Self.id)]?.contains("reply was lost") == true)
         #expect(await desktop.sent.count == 1)
         #expect(store.attentionDecisionNotices == [notice],
                 "The earlier unknown command's completion did not send or resolve the later blocked tap")
@@ -980,7 +980,7 @@ private actor UpdateDesktop: AnnexTransporting {
             #expect(store.attentionDecisionNotices.first?.message.contains("reconnecting") == true)
             store.apply(.hosts([original]))
             #expect(!store.attentionDecisionNotices.isEmpty)
-            #expect(store.appUpdateErrors[Self.id] == nil)
+            #expect(store.notices[.appUpdate(hostID: Self.id)] == nil)
             for notice in store.attentionDecisionNotices { store.dismissDecisionNotice(notice) }
         }
         var host = original
@@ -994,20 +994,20 @@ private actor UpdateDesktop: AnnexTransporting {
         await perform()
         let statusNotice = try #require(store.attentionDecisionNotices.first)
         #expect(statusNotice.message != capabilityNotice.message)
-        #expect(store.appUpdateErrors[Self.id] == nil)
+        #expect(store.notices[.appUpdate(hostID: Self.id)] == nil)
         #expect(await desktop.sent.isEmpty)
         store.apply(.hosts([original]))
         await desktop.pauseReceipts()
         let active = Task { await perform() }
         try await wait { await desktop.receiptIsPaused }
-        #expect(store.appUpdateErrors[Self.id] == nil, "An operable tap must not report a guard error")
+        #expect(store.notices[.appUpdate(hostID: Self.id)] == nil, "An operable tap must not report a guard error")
         #expect(store.attentionDecisionNotices.isEmpty)
         await perform()
         #expect(store.attentionDecisionNotices.first?.message.contains("in progress") == true)
         await desktop.releaseReceipt()
         await active.value
         #expect(await desktop.sent.count == 1, "An in-flight action must not send a duplicate")
-        #expect(store.appUpdateErrors[Self.id] == nil)
+        #expect(store.notices[.appUpdate(hostID: Self.id)] == nil)
         #expect(store.attentionDecisionNotices.isEmpty)
     }
 
@@ -1100,13 +1100,13 @@ private actor UpdateDesktop: AnnexTransporting {
             await desktop.setLostReply(true)
             if cancel { await store.cancelAppUpdate(hostID: Self.id) }
             else { await store.requestAppUpdate(hostID: Self.id) }
-            #expect(store.appUpdateErrors[Self.id] != nil)
+            #expect(store.notices[.appUpdate(hostID: Self.id)] != nil)
             try await desktop.change(pending)
             try await wait { store.hosts.first?.appUpdate?.request?.state == .pendingApproval }
             let expected = try value.decode(AnnexAppUpdate.self)
             try await desktop.change(value)
             try await wait { store.hosts.first?.appUpdate == expected }
-            #expect(store.appUpdateErrors[Self.id] == nil, "Authoritative outcomes resolve the lost receipt")
+            #expect(store.notices[.appUpdate(hostID: Self.id)] == nil, "Authoritative outcomes resolve the lost receipt")
             #expect(await desktop.sent.count == 1, "Reconciliation must never dispatch another command")
             if !cancel {
                 await desktop.setLostReply(false)
@@ -1144,7 +1144,7 @@ private actor UpdateDesktop: AnnexTransporting {
         let host = try #require(await reconnected.value)
         timeout.cancel()
         try await wait { store.hosts.first == host }
-        #expect(store.appUpdateErrors[Self.id] != nil)
+        #expect(store.notices[.appUpdate(hostID: Self.id)] != nil)
         await desktop.setLostReply(false)
         await store.requestAppUpdate(hostID: Self.id)
         let sent = await desktop.sent
@@ -1165,7 +1165,7 @@ private actor UpdateDesktop: AnnexTransporting {
         await store.requestAppUpdate(hostID: Self.id)
         try await desktop.change(.object(["state": .string("none"), "currentVersion": .string(version), "downloadProgress": .integer(0)]))
         try await wait { store.hosts.first?.appUpdate?.currentVersion == version }
-        #expect(store.appUpdateErrors[Self.id] == nil)
+        #expect(store.notices[.appUpdate(hostID: Self.id)] == nil)
         #expect(await desktop.sent.count == 1)
         try await desktop.change(ready)
         try await wait { store.hosts.first?.appUpdate?.canRequest == true }
