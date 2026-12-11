@@ -61,9 +61,7 @@ struct CompanionDispatcherRecoveryView: View {
                         .disabled(!recovery.canStartNewChat)
                         .accessibilityIdentifier("dispatcher-recovery-new-chat")
                         if store.dispatcherRecoveryPreparing.contains(target) { ProgressView("Reading confirmation…") }
-                        if let notice = store.dispatcherResetNotices[target.hostID] {
-                            Text(notice).accessibilityIdentifier("dispatcher-recovery-result")
-                        }
+                        CompanionNoticeLabel.at(.dispatcherReset(hostID: target.hostID), in: store, style: .plain, identifier: "dispatcher-recovery-result")
                     } footer: {
                         Text("Starts only the visible conversation over after confirmation. Memory, agents, connections, Actions and settings stay. It does not restart the controller.")
                     }
@@ -71,7 +69,7 @@ struct CompanionDispatcherRecoveryView: View {
                         Text(CompanionDispatcherRecovery.controllerUnavailable)
                             .accessibilityIdentifier("dispatcher-recovery-host-required")
                     }
-                    if let error = store.operationErrors[target] { Text(error).accessibilityIdentifier("dispatcher-recovery-error") }
+                    CompanionNoticeLabel.at(.operation(target), in: store, style: .plain, identifier: "dispatcher-recovery-error")
                 } else {
                     ContentUnavailableView("Dispatcher changed", systemImage: "arrow.clockwise",
                         description: Text("Close this sheet and select the Dispatcher on the intended computer again."))
@@ -80,6 +78,7 @@ struct CompanionDispatcherRecoveryView: View {
             .navigationTitle("Dispatcher recovery")
             .navigationBarTitleDisplayMode(.inline)
             .companionSheetChrome(kind: .readOnly)
+            .onDisappear { store.leaveDispatcherReset() }
             .alert(chatPrompt?.title ?? "", isPresented: Binding(get: { chatPrompt != nil }, set: { if !$0 { store.dispatcherChatPrompt = nil } }), presenting: chatPrompt) { prompt in
                 Button(prompt.button, role: .destructive) {
                     if let claim = store.claimDispatcherChatAction(prompt) {

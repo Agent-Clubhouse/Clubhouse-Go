@@ -110,17 +110,17 @@ import Testing
         await harness.store.cancel(harness.target)
 
         let other = CompanionTarget(hostID: Self.otherID, projectID: "studio-project", agentID: "agent")
-        #expect(harness.store.operationErrors[harness.target] == "Builder is on Studio Mac. Open it there to continue.")
+        #expect(harness.store.notices[.operation(harness.target)] == "Builder is on Studio Mac. Open it there to continue.")
         #expect(harness.store.otherMachineTarget(for: harness.target) == other)
         harness.store.openOnOtherMachine(from: harness.target)
         #expect(harness.store.selection == other)
-        #expect(harness.store.operationErrors[harness.target] == nil)
+        #expect(harness.store.notices[.operation(harness.target)] == nil)
         #expect(harness.store.otherMachineTarget(for: harness.target) == nil)
 
         // Any other failure drops the offer.
         await harness.transport.enqueue(.rejected(code: "busy", message: "Try later"))
         await harness.store.cancel(harness.target)
-        #expect(harness.store.operationErrors[harness.target] == "Try later")
+        #expect(harness.store.notices[.operation(harness.target)] == "Try later")
         #expect(harness.store.otherMachineTarget(for: harness.target) == nil)
     }
 
