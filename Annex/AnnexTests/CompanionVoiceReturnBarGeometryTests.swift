@@ -101,7 +101,7 @@ import SwiftUI
     private func approvals(_ prefix: String) -> [CompanionTimelineItem] {
         (1...2).map { index in
             .approval(.init(id: "\(prefix)-\(index)", toolName: "Bash", summary: "Run xcodebuild for the \(prefix) check \(index)",
-                            title: "Run xcodebuild \(index)", deadline: .now.addingTimeInterval(600),
+                            title: "Run xcodebuild \(index)",
                             options: [.init(id: "allow-\(index)", label: "Allow once", kind: .allowOnce),
                                       .init(id: "deny-\(index)", label: "Deny", kind: .rejectOnce)]))
         }
