@@ -187,6 +187,9 @@ struct CompanionHost: Identifiable, Sendable, Equatable {
     /// Clubhouse permission requests waiting on the user, oldest first, from the desktop's snapshot. A Manage devices
     /// call that names this device is never listed: only the desktop or another device can answer it.
     var grantRequests: [CompanionGrantRequest] = []
+    /// Dispatcher helpers' waiting permission requests, from `agentState` when the desktop advertises
+    /// `agentState.dispatcherHelpers`; empty otherwise. Kept out of `projects`, so helpers never list as agents.
+    var dispatcherHelperPermissions: [CompanionDispatcherHelperPermission] = []
     var controlEpoch: String?
     var canUpdateApp = false
     var canCheckAppUpdate = false
@@ -1112,6 +1115,8 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
     /// `grant.answer`: answers a Clubhouse grant request. A retry with the same `clientCommandID` replays the desktop's receipt.
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, clientCommandID: String) async throws
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, updateMode: AnnexUpdateMode?, clientCommandID: String) async throws
+    /// Allow or deny a Dispatcher helper's permission request. A gone request throws `CompanionGrantRequestError.gone`.
+    func answerDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission, allow: Bool) async throws
     func requestAppUpdate(hostID: String, clientCommandID: String) async throws
     func checkAppUpdate(hostID: String, clientCommandID: String) async throws
     func cancelAppUpdate(hostID: String, requestID: String, clientCommandID: String) async throws
@@ -1165,6 +1170,9 @@ enum CompanionAttachmentError: Error, LocalizedError, Equatable, Sendable {
         try await respond(to: approvalID, optionID: optionID, target: target, clientCommandID: clientCommandID)
     }
 
+    func answerDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission, allow: Bool) async throws {
+        throw CompanionServiceError.unavailable(CompanionDispatcherHelperPermission.updateDesktop)
+    }
     func sleepAndWait(_ target: CompanionTarget, clientCommandID: String) async throws { throw CompanionServiceError.unavailable("Update the computer to confirm Sleep.") }
     func providerV2WitnessIsCurrent(_ witness: CompanionProviderV2Preview, starting: Bool) -> Bool { false }
     func providerPreviewV2(_ target: CompanionTarget, provider: String) async throws -> CompanionProviderV2Preview { throw CompanionServiceError.unavailable("This computer does not offer verified provider Apply v2.") }

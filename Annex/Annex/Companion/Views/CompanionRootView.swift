@@ -1750,7 +1750,8 @@ struct CompanionNeedsYouView: View {
             }
         }
         .task(id: items.map(\.id)) {
-            for item in items where !store.conversation(for: item.agent.id).isLoaded { await store.load(item.agent.id) }
+            // A Dispatcher helper has no chat to load.
+            for item in items where item.dispatcherHelperPermission == nil && !store.conversation(for: item.agent.id).isLoaded { await store.load(item.agent.id) }
         }
         .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store)
     }
@@ -1829,7 +1830,7 @@ struct CompanionAttentionCard: View {
                 Text(tool).accessibilityIdentifier("attention-tool-\(item.id)")
                     .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
             }
-            if case .approval(let approval) = item.kind, let detail = approval.detail, !detail.isEmpty {
+            if let approval = Self.approval(of: item), let detail = approval.detail, !detail.isEmpty {
                 Text(detail).font(.caption.monospaced()).lineLimit(4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10).background(Color(palette.raisedCard), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1878,9 +1879,62 @@ struct CompanionAttentionCard: View {
             CompanionHelperRequestActions(request: request, store: store)
         case .grantRequest(let request):
             CompanionGrantRequestActions(request: request, store: store)
+        case .dispatcherHelperPermission(let permission):
+            CompanionDispatcherHelperPermissionActions(permission: permission, store: store)
         default:
             NavigationLink(value: item.agent.id) { Text(item.kind == .failure ? "Open chat" : "Answer in chat") }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
+        }
+    }
+}
+
+extension CompanionAttentionCard {
+    /// The request whose arguments the card shows: an agent's approval, or a Dispatcher helper's.
+    static func approval(of item: CompanionAttentionItem) -> CompanionApproval? {
+        switch item.kind {
+        case .approval(let approval): approval
+        case .dispatcherHelperPermission(let permission): permission.approval
+        default: nil
+        }
+    }
+}
+
+/// Deny and Allow for a Dispatcher helper's permission request, sent with `permission-response`. A cut request is
+/// deny-only (#512): helpers have no full-review route.
+struct CompanionDispatcherHelperPermissionActions: View {
+    let permission: CompanionDispatcherHelperPermission
+    @Bindable var store: CompanionStore
+    @Environment(\.companionPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let busy = store.dispatcherHelperPermissionsInFlight.contains(permission.slot)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        VStack(alignment: .leading, spacing: 8) {
+            layout {
+                Button { Task { await store.answer(permission, allow: false) } } label: {
+                    Text(permission.denyLabel).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("helper-permission-deny")
+                if permission.canAllow {
+                    Button { Task { await store.answer(permission, allow: true) } } label: {
+                        Text(busy ? "Sending…" : permission.allowLabel).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).companionProminentLabel()
+                    .accessibilityIdentifier("helper-permission-allow")
+                }
+            }
+            .buttonBorderShape(.capsule).controlSize(.large)
+            .disabled(!store.canAnswer(permission))
+            if !permission.canAllow {
+                Text(CompanionDispatcherHelperPermission.denyOnlyReason).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("helper-permission-deny-only")
+            }
+            CompanionNoticeLabel.at(.helperAnswer(slot: permission.slot), in: store, style: .caption, identifier: "helper-permission-error")
         }
     }
 }

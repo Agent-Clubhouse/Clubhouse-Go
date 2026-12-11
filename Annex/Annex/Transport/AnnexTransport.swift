@@ -658,6 +658,33 @@ public actor AnnexTransport: AnnexTransporting {
         }
     }
 
+    /// `POST /api/v1/agents/:agentId/permission-response` with `{requestId, decision}`. Refusals keep their codes:
+    /// 404 `request_not_found`, 409 `incomplete_representation`; 403 reads as `forbidden`.
+    public func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws {
+        try await telemetry.measure(.permission) {
+            guard let capabilities, capabilities.controlAvailable == true, capabilities.supportsDispatcherHelpers else {
+                throw AnnexTransportError.unsupportedCapability("dispatcherHelpers")
+            }
+            guard !agentID.isEmpty, !requestID.isEmpty, requestID.utf16.count <= 256 else { throw AnnexTransportError.invalidEndpoint }
+            let requestedGeneration = generation
+            let epoch = capabilities.epoch
+            let body: AnnexJSON = .object(["requestId": .string(requestID), "decision": .string(allow ? "allow" : "deny")])
+            let data = try JSONEncoder().encode(body)
+            var request = try await authorizedRequest(path: ["api", "v1", "agents", agentID, "permission-response"])
+            guard generation == requestedGeneration, self.capabilities?.epoch == epoch else { throw AnnexTransportError.disconnected }
+            try Task.checkCancellation()
+            request.httpMethod = "POST"; request.httpBody = data
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let response: AnnexHTTPResponse
+            do { response = try await io.perform(request) }
+            catch let failure as URLError where [.cannotFindHost, .cannotConnectToHost, .notConnectedToInternet].contains(failure.code) {
+                // Same proven pre-connection failures as mobile commands; other errors remain ambiguous.
+                throw AnnexTransportError.commandNotSent
+            }
+            guard (200...299).contains(response.status) else { throw AnnexHTTPValidation.error(response) }
+        }
+    }
+
     /// Explicit self-revocation only; no caller-selected path or target identity.
     /// Unknown outcomes retain local credentials so the UI can explain recovery.
     public func revokeSessionPairing() async throws {
