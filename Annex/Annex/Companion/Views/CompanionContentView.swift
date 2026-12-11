@@ -6,9 +6,18 @@ import WebKit
 import UniformTypeIdentifiers
 
 /// Opens desktop previews for a conversation or archived session.
-/// Equal when what rows show is equal. The actions are the same conversation's, rebuilt with each modifier pass; comparing
-/// only the values keeps that pass (another agent's catalog change re-runs it) from re-running every row's links (#1127).
+/// Equal when what rows show is equal and the actions are the same conversation's, rebuilt with each modifier pass.
+/// `actionSource` names everything the actions capture, so a live and a render-only presenter never compare equal.
+/// Comparing values keeps that pass (another agent's catalog change re-runs it) from re-running every row's links (#1127).
 struct CompanionContentPresenter: Equatable {
+    /// What the actions act for: target, archive snapshot and whether they may fetch.
+    struct ActionSource: Hashable {
+        var target: CompanionTarget?
+        var archiveRoots: CompanionContentRoots?
+        var archiveSessionID: String?
+        var renderOnly = false
+    }
+    var actionSource = ActionSource()
     var richContentAvailable: Bool
     /// The displayed conversation's own snapshot hints, including negotiated any-path support.
     var contentRoots = CompanionContentRoots()
@@ -27,7 +36,7 @@ struct CompanionContentPresenter: Equatable {
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.richContentAvailable == rhs.richContentAvailable && lhs.contentRoots == rhs.contentRoots
+        lhs.actionSource == rhs.actionSource && lhs.richContentAvailable == rhs.richContentAvailable && lhs.contentRoots == rhs.contentRoots
             && lhs.fileStats == rhs.fileStats && lhs.statScope == rhs.statScope && lhs.statRevision == rhs.statRevision
             && lhs.details == rhs.details && lhs.htmlReady == rhs.htmlReady && lhs.htmlRevision == rhs.htmlRevision
             && lhs.computerName == rhs.computerName
@@ -124,7 +133,9 @@ private struct CompanionContentPreviews: ViewModifier {
             return await store.imageData(image, target: target)
         }
         let computerName: String = store.host(for: target)?.name ?? "Computer"
-        return CompanionContentPresenter(richContentAvailable: store.richContentAvailable(for: target),
+        let source = CompanionContentPresenter.ActionSource(target: target, archiveRoots: archiveRoots,
+                                                            archiveSessionID: archiveSessionID, renderOnly: renderOnly)
+        return CompanionContentPresenter(actionSource: source, richContentAvailable: store.richContentAvailable(for: target),
             contentRoots: roots, open: open,
             fileStats: store.confirmedFilePaths(in: scope), statScope: scope,
             statRevision: store.fileStatRevision(in: scope), requestStats: requestStats,
