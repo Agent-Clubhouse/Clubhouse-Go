@@ -8,7 +8,7 @@ enum CompanionVoiceSetting {
     /// The stored key keeps its original name, so a choice made while Voice was experimental carries over.
     static let key = "companion.voice.prototype"
     /// The switch's label, in one place: it matches the desktop's wording.
-    static let label = "Voice calls"
+    static let label = "Voice"
     /// On unless the person turned it off. Only an explicitly stored value overrides this.
     static let defaultValue = true
     /// A stored `true` or `false` is kept as it is; a phone that never touched the switch has nothing stored, which
@@ -120,7 +120,7 @@ struct CompanionVoiceSettingsSection: View {
         } header: {
             Text("Voice")
         } footer: {
-            Text("Adds a call button to your Dispatcher. Your computer keeps the voice service key and starts each call; audio goes from this device straight to the voice service. Approvals still need a tap.")
+            Text("Talk with your Dispatcher by voice. Calls start from the waveform button beside Send. The microphone is used only during a call. Your computer keeps the voice service key and starts each call; audio goes from this device straight to the voice service. Approvals still need a tap.")
         }
     }
 }
