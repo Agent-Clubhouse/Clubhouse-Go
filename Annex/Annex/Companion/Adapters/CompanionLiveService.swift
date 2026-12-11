@@ -2407,13 +2407,14 @@ import ClubhouseTransport
     /// The lifecycle fields a status event carries, as a catalog row names them.
     nonisolated static let statusFields = ["status", "detailedStatus", "lastActivityAt"]
 
-    /// Whether a status change moves the agent across a lifecycle boundary: into or out of sleep, into an error, or
-    /// starting. Those change row fields only a catalog read carries (`executionMode` while running, `hasSession`),
-    /// so they refresh at once; running and idle and their details keep the safety cadence.
+    /// Whether a status change moves the agent between lifecycle phases. Running and idle are one phase (awake);
+    /// every other raw status, and none, is its own: sleeping, waking, error, creating. Crossing between phases
+    /// changes row fields only a catalog read carries (`executionMode`, null until running; `hasSession`), so it
+    /// refreshes at once. Running and idle back and forth, and detail changes, keep the safety cadence.
     nonisolated static func crossesLifecycle(from previous: String?, to next: String?) -> Bool {
         guard let next else { return false }
-        if next == "error" || next == "creating" { return true }
-        return (previous == "sleeping") != (next == "sleeping")
+        func phase(_ status: String?) -> String? { status == "running" || status == "idle" ? "awake" : status }
+        return phase(previous) != phase(next)
     }
     /// The raw status the cached catalog row (or the Dispatcher's record) holds for an agent.
     private func cachedStatus(agentID: String, hostID: String) -> String? {
