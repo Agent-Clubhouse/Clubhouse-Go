@@ -186,6 +186,8 @@ class ReliableUITestCase: XCTestCase {
                   file: StaticString = #filePath, line: UInt = #line) {
         let end = app.buttons["End shell"]
         waitAndTap(app.buttons["terminal-done"], until: end, timeout: timeout, "Done asks before ending a running shell", file: file, line: line)
+        // The dialog's button exists before it has finished presenting.
+        XCTAssertTrue(waitFor(end, NSPredicate(format: "isHittable == true"), timeout: timeout), "End shell can be tapped", file: file, line: line)
         waitAndTap(end, untilGone: output, timeout: timeout, "End shell closes the terminal", file: file, line: line)
     }
 
