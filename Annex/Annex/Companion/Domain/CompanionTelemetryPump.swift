@@ -51,7 +51,7 @@ import ClubhouseTransport
 
     init(exporter: AnnexOTLPExporter, backgroundTasks: (any CompanionBackgroundTasking)?,
          records: @escaping @Sendable () -> [AnnexDiagnosticRecord] = { AnnexTelemetry.shared.snapshot().records },
-         sleep: @escaping @concurrent @Sendable (Duration) async throws -> Void = { @concurrent in try await Task.sleep(for: $0) }) {
+         sleep: @escaping @concurrent @Sendable (Duration) async throws -> Void = AnnexClock.live.sleep) {
         self.exporter = exporter; self.backgroundTasks = backgroundTasks; self.records = records; self.sleep = sleep
     }
 

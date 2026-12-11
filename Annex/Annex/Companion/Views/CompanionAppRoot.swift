@@ -326,7 +326,7 @@ import ClubhouseTransport
         defer { discovery.stop() }
         var tried: Set<AnnexEndpoint> = []
         for _ in 0..<16 {
-            try? await Task.sleep(for: .milliseconds(500))
+            try? await Task.sleep(for: .milliseconds(500)) // poll: moving to AnnexDiscovery.states() changes the window (#854)
             let fresh = discovery.discovered.filter { !tried.contains($0.endpoint) }
             tried.formUnion(fresh.map(\.endpoint))
             guard !fresh.isEmpty, let endpoint = await AnnexRediscovery.locate(host, in: fresh, probe: {
@@ -341,6 +341,8 @@ import ClubhouseTransport
     }
     func forget(hostID: String) async throws {
         try await registry.remove(hostID: hostID)
+        // Before the service reports the computer gone, while its unsent messages can still be found.
+        store.discardUnsent(hostID: hostID)
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
         service.remove(hostID: hostID)
@@ -477,7 +479,7 @@ struct CompanionAppRoot: View {
                 while !Task.isCancelled {
                     await feedback.tick()
                     runtime.appTelemetry?.tick()
-                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                    do { try await AnnexClock.live.sleep(.seconds(15)) } catch { return }
                 }
             }
             // A recreated root must apply its current phase to the surviving runtime,
@@ -565,7 +567,7 @@ struct CompanionSettingsSheet: View {
                     }
                 }
             }
-        } message: { Text("This removes access from this device. Computer trust remains until you disconnect this device in computer settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
+        } message: { Text("This removes access from this device. Unsent messages and attachments for it are discarded. Computer trust remains until you disconnect this device in computer settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
         .confirmationDialog("End this session pairing?", isPresented: Binding(get: { hostToEnd != nil }, set: { if !$0 { hostToEnd = nil } }), titleVisibility: .visible) {
             if let host = hostToEnd {
                 Button("End session pairing", role: .destructive) {
