@@ -206,12 +206,12 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         var host = store.hosts[0]
         host.connection = .connected
         store.apply(.hosts([host]))
-        #expect(store.grantRequestErrors[request.slot] == nil)
+        #expect(store.notices[.grantAnswer(slot: request.slot)] == nil)
         #expect(!store.decisionNotices(for: request).isEmpty)
         #expect(service.answers.isEmpty, "Readiness must not send a previously blocked answer")
         await store.answer(request, with: .allowOnce)
         #expect(service.answers.count == 1)
-        #expect(store.grantRequestErrors[request.slot] == nil)
+        #expect(store.notices[.grantAnswer(slot: request.slot)] == nil)
         #expect(store.decisionNotices(for: request).isEmpty)
     }
 
@@ -220,7 +220,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         let (store, service) = makeStore([request])
         service.failures = [CompanionServiceError.uncertain("The computer may have received this command, but its reply was lost.")]
         await store.answer(request, with: .allowLasting)
-        let originalError = try #require(store.grantRequestErrors[request.slot])
+        let originalError = try #require(store.notices[.grantAnswer(slot: request.slot)])
         var host = store.hosts[0]
         host.connection = .synchronizing
         store.apply(.hosts([host]))
@@ -230,7 +230,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         store.apply(.hosts([host]))
         #expect(store.canAnswer(request))
         #expect(store.hosts[0].grantRequests == [request])
-        #expect(store.grantRequestErrors[request.slot] == originalError,
+        #expect(store.notices[.grantAnswer(slot: request.slot)] == originalError,
                 "A blocked tap and readiness alone do not resolve the earlier unknown outcome")
         await store.answer(request, with: .allowLasting)
         #expect(service.answers.count == 2)
@@ -356,7 +356,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         let chatRow = try #require(store.grantRequests(for: request.agentTarget).first)
         await store.answer(chatRow, with: .allowOnce)
         #expect(service.answers.isEmpty && store.canAnswer(chatRow))
-        #expect(store.grantRequestErrors[chatRow.slot] == "Choose Restart now or When idle before allowing an update.")
+        #expect(store.notices[.grantAnswer(slot: chatRow.slot)] == "Choose Restart now or When idle before allowing an update.")
         await store.answer(chatRow, with: .allowOnce, updateMode: .whenIdle)
         #expect(service.answers.map(\.answer) == [.allowOnce] && service.updateModes == [.whenIdle])
         #expect(store.grantRequests(for: request.agentTarget).isEmpty)
@@ -367,10 +367,10 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         let (store, service) = makeStore([ask()])
         service.failures = [CompanionServiceError.uncertain("The computer may have received this command, but its reply was lost.")]
         await store.answer(ask(), with: .allowLasting)
-        #expect(store.grantRequestErrors[ask().slot]?.contains("reply was lost") == true && store.hosts[0].grantRequests.count == 1)
+        #expect(store.notices[.grantAnswer(slot: ask().slot)]?.contains("reply was lost") == true && store.hosts[0].grantRequests.count == 1)
         await store.answer(ask(), with: .allowLasting)
         #expect(service.answers.count == 2 && service.answers[0].commandID == service.answers[1].commandID, "The desktop replays its receipt")
-        #expect(store.hosts[0].grantRequests.isEmpty && store.grantRequestErrors[ask().slot] == nil)
+        #expect(store.hosts[0].grantRequests.isEmpty && store.notices[.grantAnswer(slot: ask().slot)] == nil)
     }
 
     @Test func aDifferentAnswerOrADefinitiveRefusalGetsANewCommandID() async {
@@ -387,7 +387,7 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         service.failures = [CompanionGrantRequestError.refused("Couldn’t save the permissions. Try again.")]
         await store.answer(ask(), with: .allowLasting)
         #expect(store.hosts[0].grantRequests.map(\.id) == ["grant_ask"] && store.canAnswer(ask()))
-        #expect(store.grantRequestErrors[ask().slot] == "Couldn’t save the permissions. Try again." && store.grantRequestNotice == nil)
+        #expect(store.notices[.grantAnswer(slot: ask().slot)] == "Couldn’t save the permissions. Try again." && store.notices[.grantRequestGone] == nil)
         #expect(store.grantRequests(for: agent("planner").id) == [ask()])
         #expect(store.attentionItems().compactMap(\.grantRequest) == [ask()])
     }
@@ -396,8 +396,8 @@ private func ask(_ id: String = "grant_ask", at seconds: TimeInterval = 60) -> C
         let (store, service) = makeStore([call()])
         service.failures = [CompanionGrantRequestError.gone(CompanionGrantRequestError.goneMessage)]
         await store.answer(call(), with: .decline)
-        #expect(store.hosts[0].grantRequests.isEmpty && store.grantRequestNotice == CompanionGrantRequestError.goneMessage)
-        #expect(store.grantRequestErrors.isEmpty)
+        #expect(store.hosts[0].grantRequests.isEmpty && store.notices[.grantRequestGone] == CompanionGrantRequestError.goneMessage)
+        #expect(!store.notices.contains { if case .grantAnswer = $0 { true } else { false } })
         #expect(store.grantRequests(for: agent("planner").id).isEmpty)
     }
 }
@@ -546,7 +546,7 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
         // A lasting Allow that couldn't be saved: nothing changed, the request still waits.
         transport.script("grant_answer_failed (the request still waits)")
         await store.answer(ask, with: .allowLasting)
-        #expect(ids(store).contains(Self.askID) && store.grantRequestErrors[ask.slot] == "Couldn’t save the permissions. Try again.")
+        #expect(ids(store).contains(Self.askID) && store.notices[.grantAnswer(slot: ask.slot)] == "Couldn’t save the permissions. Try again.")
         // Not offered (a phone that showed the wrong answer): the request still waits.
         transport.script("grant_answer_not_offered (allow_once on a grant)")
         await #expect(throws: CompanionGrantRequestError.refused("This request adds a lasting permission. Allow or decline it.")) {
@@ -556,7 +556,7 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
         // The current contract accepts declining a request about this device and drops the row.
         transport.script("accepted decline (names this device)")
         await store.answer(ask, with: .decline)
-        #expect(!ids(store).contains(Self.askID) && store.grantRequestErrors[ask.slot] == nil)
+        #expect(!ids(store).contains(Self.askID) && store.notices[.grantAnswer(slot: ask.slot)] == nil)
     }
 
     @Test func aLostReplyIsRetriedUnderTheSameCommandID() async throws {
@@ -564,7 +564,7 @@ private final class GrantTransport: AnnexTransporting, @unchecked Sendable {
         defer { store.stop(); service.remove(hostID: Self.hostID) }
         let ask = try #require(store.hosts.first?.grantRequests.first { $0.id == Self.askID })
         await store.answer(ask, with: .decline)   // Nothing scripted: the reply is lost.
-        #expect(store.grantRequestErrors[ask.slot] != nil && ids(store).contains(Self.askID))
+        #expect(store.notices[.grantAnswer(slot: ask.slot)] != nil && ids(store).contains(Self.askID))
         transport.script("accepted decline")
         await store.answer(ask, with: .decline)
         let sent = transport.sent

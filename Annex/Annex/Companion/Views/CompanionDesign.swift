@@ -287,7 +287,6 @@ struct CompanionAgentListRow: View {
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
-        .modifier(CompanionAgentMenu(target: agent.id))
     }
 
     private func metadata(host: String?, vertical: Bool = false) -> some View {

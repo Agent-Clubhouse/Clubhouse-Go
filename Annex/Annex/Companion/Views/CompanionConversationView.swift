@@ -211,21 +211,14 @@ struct CompanionConversationView: View, Equatable {
                 }
                 .font(.subheadline).padding(.horizontal)
             }
-            if let error = store.operationErrors[target] {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label(error, systemImage: "exclamationmark.circle").font(.subheadline)
-                            .accessibilityIdentifier("companion-operation-error")
-                        if let other = store.otherMachineTarget(for: target), let machine = store.host(for: other)?.name {
-                            Button("Open on \(machine)", systemImage: "arrow.up.right.square") { store.openOnOtherMachine(from: target) }
-                                .font(.subheadline.weight(.semibold))
-                        }
+            if let error = store.notices[.operation(target)] {
+                CompanionNoticeCard(text: error, style: .operationCard,
+                                    textIdentifier: "companion-operation-error", dismiss: { store.dismissError(for: target) }) {
+                    if let other = store.otherMachineTarget(for: target), let machine = store.host(for: other)?.name {
+                        Button("Open on \(machine)", systemImage: "arrow.up.right.square") { store.openOnOtherMachine(from: target) }
+                            .font(.subheadline.weight(.semibold))
                     }
-                    Spacer()
-                    Button("Dismiss", systemImage: "xmark") { store.dismissError(for: target) }.labelStyle(.iconOnly)
                 }
-                .padding().background(Color(palette.warning).opacity(0.12))
-                .accessibilityElement(children: .contain)
             }
             if showsAgentTerminal { CompanionAgentTerminalPane(store: store, target: target) }
             else {
@@ -411,9 +404,7 @@ struct CompanionConversationView: View, Equatable {
             Button("Cancel", role: .cancel) {}
         } message: { Text("The current turn will be interrupted. You can then send a new direction in the same conversation.") }
         .sheet(isPresented: $showDispatcherRecovery) { CompanionDispatcherRecoveryView(store: store, target: target) }
-        .alert("Request no longer waiting", isPresented: Binding(get: { store.grantRequestNotice != nil }, set: { if !$0 { store.grantRequestNotice = nil } })) {
-            Button("OK", role: .cancel) { }
-        } message: { Text(store.grantRequestNotice ?? "") }
+        .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store)
         .modifier(CompanionSleepConfirmation(store: store, target: target, isPresented: $confirmSleep))
         }
         // The transcript's viewport can end inside an overflowing glass footer. Draw one

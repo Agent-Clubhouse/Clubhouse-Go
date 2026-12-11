@@ -979,10 +979,7 @@ struct CompanionComposerApprovalReviewSheet: View {
                             Text("This approval is no longer available.")
                                 .accessibilityIdentifier("companion-approval-review-unavailable")
                         }
-                        if let error = store.operationErrors[target] {
-                            Label(error, systemImage: "exclamationmark.circle")
-                                .foregroundStyle(Color(palette.warning))
-                        }
+                        CompanionNoticeLabel.at(.operation(target), in: store, style: .composerWarning)
                     }
                     .padding()
                     // Keep keyboard-driven detent changes from proposing the error's

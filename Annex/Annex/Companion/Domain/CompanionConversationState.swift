@@ -88,12 +88,20 @@ nonisolated struct CompanionConversations: Sendable {
     @ObservationIgnored private var value: CompanionConversation?
     private var revision: UInt64 = 0
     private(set) var chrome: CompanionConversationChrome
+    /// The newest message time here, observed apart from the history: ordering a list by activity is not redone for
+    /// every streamed chunk, which keeps its message's time (#838).
+    private(set) var latestMessageAt: Date?
     /// A change to one message's text or streaming state, which leaves tools and decisions as they were.
     enum NarrowUpdate { case delta(String), finished(String), reply(String, streaming: Bool) }
 
     init(_ value: CompanionConversation?) {
         self.value = value
         chrome = .init(value ?? .init())
+        latestMessageAt = value.flatMap { Self.latestMessageTime(in: $0.items) }
+    }
+
+    private static func latestMessageTime(in items: [CompanionTimelineItem]) -> Date? {
+        items.compactMap { if case .message(let message) = $0 { message.timestamp } else { nil } }.max()
     }
 
     var snapshot: CompanionConversation { _ = revision; return value ?? .init() }
@@ -106,6 +114,7 @@ nonisolated struct CompanionConversations: Sendable {
            value.hasEarlierMessages == next.hasEarlierMessages, value.lastSequence == next.lastSequence,
            value.requiresResync == next.requiresResync, value.sessionID == next.sessionID { return }
         var nextChrome: CompanionConversationChrome
+        var nextLatest = latestMessageAt
         if let value, let next, value.itemsRevision == next.itemsRevision {
             // Sequence, load and error writes leave the history alone.
             nextChrome = .init(next, preservingItems: chrome)
@@ -119,14 +128,19 @@ nonisolated struct CompanionConversations: Sendable {
             case .finished(let id) where nextChrome.assistantStreams[id] == true: nextChrome.assistantStreams[id] = false
             case .reply(let id, let streaming):
                 if appended { nextChrome.latestAssistantID = id }
+                if case .message(let message)? = next.items.last(where: { if case .message(let message) = $0 { message.id == id } else { false } }) {
+                    nextLatest = [nextLatest, message.timestamp].compactMap { $0 }.max()
+                }
                 if nextChrome.assistantStreams[id] != streaming { nextChrome.assistantStreams[id] = streaming }
             default: break
             }
         } else {
             nextChrome = .init(next ?? .init())
+            nextLatest = next.flatMap { Self.latestMessageTime(in: $0.items) }
         }
         value = next
         if chrome != nextChrome { chrome = nextChrome }
+        if latestMessageAt != nextLatest { latestMessageAt = nextLatest }
         revision &+= 1
     }
 }
