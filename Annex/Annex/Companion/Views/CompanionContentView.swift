@@ -6,7 +6,9 @@ import WebKit
 import UniformTypeIdentifiers
 
 /// Opens desktop previews for a conversation or archived session.
-struct CompanionContentPresenter {
+/// Equal when what rows show is equal. The actions are the same conversation's, rebuilt with each modifier pass; comparing
+/// only the values keeps that pass (another agent's catalog change re-runs it) from re-running every row's links (#1127).
+struct CompanionContentPresenter: Equatable {
     var richContentAvailable: Bool
     /// The displayed conversation's own snapshot hints, including negotiated any-path support.
     var contentRoots = CompanionContentRoots()
@@ -23,6 +25,13 @@ struct CompanionContentPresenter {
     var htmlRevision = 0
     var computerName: String = "Computer"
     var loadImage: @MainActor (CompanionMessageImage) async -> Data? = { $0.local?.data }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.richContentAvailable == rhs.richContentAvailable && lhs.contentRoots == rhs.contentRoots
+            && lhs.fileStats == rhs.fileStats && lhs.statScope == rhs.statScope && lhs.statRevision == rhs.statRevision
+            && lhs.details == rhs.details && lhs.htmlReady == rhs.htmlReady && lhs.htmlRevision == rhs.htmlRevision
+            && lhs.computerName == rhs.computerName
+    }
 }
 
 private struct CompanionContentPresenterKey: EnvironmentKey {
@@ -40,15 +49,7 @@ extension View {
     /// Presents previews from here, once, rather than from timeline rows. Streaming updates re-create
     /// and fold rows, and a sheet owned by a row closed or got stuck with it (#134).
     func companionContentPreviews(store: CompanionStore, target: CompanionTarget, contentRoots: CompanionContentRoots? = nil, sessionID: String? = nil, renderOnly: Bool = false) -> some View {
-        // Everything that reads the Store's hosts is read here, in the caller's body, so the modifier holds plain values:
-        // another agent's catalog change no longer re-runs it and hands every row's content links a new presenter (#1127).
-        let scope = store.fileStatScope(for: target, roots: contentRoots, sessionID: sessionID)
-        return modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID, renderOnly: renderOnly,
-                                          richContentAvailable: store.richContentAvailable(for: target),
-                                          computerName: store.host(for: target)?.name ?? "Computer",
-                                          contentPermissionScope: store.host(for: target)?.contentPermissionScope,
-                                          scope: scope, fileStats: store.confirmedFilePaths(in: scope),
-                                          statRevision: store.fileStatRevision(in: scope)))
+        modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID, renderOnly: renderOnly))
     }
 }
 
@@ -59,13 +60,6 @@ private struct CompanionContentPreviews: ViewModifier {
     let archiveRoots: CompanionContentRoots?
     let archiveSessionID: String?
     let renderOnly: Bool
-    /// This chat's desktop's values, compared rather than observed (#1127).
-    let richContentAvailable: Bool
-    let computerName: String
-    let contentPermissionScope: String?
-    let scope: CompanionFileStatScope?
-    let fileStats: Set<String>
-    let statRevision: UInt64
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
@@ -129,15 +123,17 @@ private struct CompanionContentPreviews: ViewModifier {
             if renderOnly { return image.local?.data }
             return await store.imageData(image, target: target)
         }
-        return CompanionContentPresenter(richContentAvailable: richContentAvailable,
+        let computerName: String = store.host(for: target)?.name ?? "Computer"
+        return CompanionContentPresenter(richContentAvailable: store.richContentAvailable(for: target),
             contentRoots: roots, open: open,
-            fileStats: fileStats, statScope: scope,
-            statRevision: statRevision, requestStats: requestStats,
+            fileStats: store.confirmedFilePaths(in: scope), statScope: scope,
+            statRevision: store.fileStatRevision(in: scope), requestStats: requestStats,
             details: details, loadDetails: loadDetails, loadHTMLThumbnail: loadHTMLThumbnail,
             htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: computerName, loadImage: loadImage)
     }
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
+        let scope = store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID)
         // Chip tasks are keyed by this presenter's htmlRevision; their loads carry the same revision.
         let requestRevision = htmlState.revision
         content
@@ -153,7 +149,7 @@ private struct CompanionContentPreviews: ViewModifier {
                 }
             }
             #endif
-            .onChange(of: richContentAvailable) { _, _ in invalidateDetails() }
+            .onChange(of: store.richContentAvailable(for: target)) { _, _ in invalidateDetails() }
             .onChange(of: roots) { _, _ in invalidateDetails() }
             .companionHTMLThumbnailScope(scope.map(AnyHashable.init), state: $htmlState)
             .onChange(of: scope) { previous, current in
@@ -175,7 +171,7 @@ private struct CompanionContentPreviews: ViewModifier {
                 }
             }
             .onChange(of: target) { _, _ in invalidateDetails() }
-            .onChange(of: contentPermissionScope) { _, _ in invalidateDetails() }
+            .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 detailsEpoch = UUID(); details.removeAll(); htmlState.reset()
             }
@@ -455,7 +451,7 @@ private struct CompanionContentPage: View {
             guard !saving, shareArtifact == nil else { return }
             // A cover (the player's own full screen, a system sheet) also fires onDisappear. Tearing media
             // down here blanked the player and rebuilt it at 0, paused, with a re-fetch (#1032).
-            // Mounted-player dismantle explicitly clears matching playback; isolated deinit is a fallback.
+            // Mounted-player dismantle explicitly clears matching playback; the owner's deinit is a fallback.
             guard player == nil else { return }
             loadID = UUID(); loadedSource = nil; pdf = nil; clearPlayback()
         }
@@ -571,7 +567,7 @@ extension EnvironmentValues {
     }
 }
 
-/// SwiftUI may retain State and defer isolated deinit after removal. Dismantling this player mount
+/// SwiftUI may retain State and defer its deinit after removal. Dismantling this player mount
 /// explicitly clears matching playback, including branch/source replacement as well as dismissal.
 /// Ordinary covers preserve the mount; native AVKit full-screen handoff remains device-unverified.
 struct CompanionMediaRemovalGuard: UIViewRepresentable {
@@ -598,7 +594,7 @@ final class CompanionMediaRemovalView: UIView {
 }
 
 /// One preview page's media: its AVPlayer and protected temporary file. Cleared on reload, error or
-/// source change or matching mounted-player dismantle, with isolated deinit as a fallback.
+/// source change or matching mounted-player dismantle, with deinit as a fallback.
 final class CompanionMediaPlayback {
     private(set) var player: AVPlayer?
     private(set) var file: URL?
@@ -607,11 +603,20 @@ final class CompanionMediaPlayback {
     func adopt(file: URL) { self.file = file }
     func adopt(player: AVPlayer, for owner: AnyHashable) { self.player = player; self.owner = owner }
     func clear() {
-        player?.pause(); player?.replaceCurrentItem(with: nil); player = nil; owner = nil
-        if let file { try? FileManager.default.removeItem(at: file) }
-        file = nil
+        Self.release(player, file)
+        player = nil; owner = nil; file = nil
     }
-    isolated deinit { clear() }
+    private static func release(_ player: AVPlayer?, _ file: URL?) {
+        player?.pause(); player?.replaceCurrentItem(with: nil)
+        if let file { try? FileManager.default.removeItem(at: file) }
+    }
+    // Never isolated deinit: iOS 26.0 aborts releasing one inside a task-local scope (#1129).
+    nonisolated deinit {
+        Task { @MainActor [player, file, owner] in
+            Self.release(player, file)
+            withExtendedLifetime(owner) {}
+        }
+    }
 }
 
 /// A desktop PDF shown from bounded bytes in memory; saving or sharing requires an explicit action.
