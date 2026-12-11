@@ -186,9 +186,15 @@ class ReliableUITestCase: XCTestCase {
                   file: StaticString = #filePath, line: UInt = #line) {
         let end = app.buttons["End shell"]
         waitAndTap(app.buttons["terminal-done"], until: end, timeout: timeout, "Done asks before ending a running shell", file: file, line: line)
-        // The dialog's button exists before it has finished presenting.
-        XCTAssertTrue(waitFor(end, NSPredicate(format: "isHittable == true"), timeout: timeout), "End shell can be tapped", file: file, line: line)
-        waitAndTap(end, untilGone: output, timeout: timeout, "End shell closes the terminal", file: file, line: line)
+        // A compact iOS 26 popover reports its buttons as not hittable, so tap on existence
+        // and retry until the terminal closes, instead of waiting on isHittable.
+        for _ in 0..<3 {
+            checkTimeLeft("tapping \(end)", file: file, line: line)
+            if !output.exists { break }
+            if end.exists { end.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            if output.waitForNonExistence(timeout: timeout) { break }
+        }
+        XCTAssertFalse(output.exists, "End shell closes the terminal", file: file, line: line)
     }
 
     /// iPad's top tabs are buttons outside a UITabBar; the content then extends
