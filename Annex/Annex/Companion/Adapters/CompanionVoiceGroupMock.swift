@@ -90,6 +90,8 @@ import ClubhouseTransport
     private var endReason: CompanionGroupCallEndReason?
     private var legs: [Leg] = []
     private(set) var addressedID: String?
+    /// §17: the sticky pick, if any.
+    private(set) var pinnedID: String?
     private(set) var audibleID: String?
     private var transcript: [CompanionGroupTranscriptEntry] = []
     private var changed: [String] = []
@@ -183,12 +185,16 @@ import ClubhouseTransport
         if let failure = controlFailure { controlFailure = nil; throw failure }
         guard callID == self.callID, state == .active else { throw CompanionGroupCallError.notActive }
         switch control {
-        case .address(let id):
+        case .address(let id, let scope):
             addressedID = id
+            pinnedID = scope == .sticky ? id : nil
             if let audible = audibleID, audible != id { audibleID = nil }
+        case .auto:
+            pinnedID = nil
         case .mute(let id):
             update(id) { $0.muted = true }
             if audibleID == id { audibleID = nil }
+            if pinnedID == id { pinnedID = nil }
             if addressedID == id { addressedID = legs.first { $0.phase == .listening && !$0.muted }?.id ?? legs.first { $0.phase.isReachable && !$0.muted }?.id }
         case .unmute(let id):
             update(id) { $0.muted = false }
@@ -244,6 +250,7 @@ import ClubhouseTransport
         update(legID) { $0.phase = phase; $0.queued = 0 }
         if audibleID == legID { audibleID = nil }
         if addressedID == legID { addressedID = legs.first { $0.phase.isReachable }?.id }
+        if pinnedID == legID { pinnedID = nil }
         notice(.left, legID)
         push()
     }
@@ -304,7 +311,8 @@ import ClubhouseTransport
                                                     hearsMic: state == .active && ($0.phase.isReachable)) },
                      addressedID: state == .active ? addressedID : nil, audibleID: state == .active ? audibleID : nil,
                      transcript: delta ? transcript.filter { ids.contains($0.id) } : transcript, transcriptDelta: delta,
-                     notices: notices, remainingSeconds: state == .active ? CompanionGroupCall.defaultCapSeconds : 0)
+                     notices: notices, remainingSeconds: state == .active ? CompanionGroupCall.defaultCapSeconds : 0,
+                     pinnedID: state == .active ? pinnedID : nil)
     }
 
     private func push() {

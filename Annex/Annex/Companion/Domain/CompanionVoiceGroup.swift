@@ -332,6 +332,8 @@ nonisolated struct CompanionGroupCallSnapshot: Equatable, Sendable {
     var transcriptDelta: Bool = false
     let notices: [CompanionGroupCallNotice]
     let remainingSeconds: Int
+    /// §17: the participant kept answering each time (a sticky pick). Absent in auto and after a one-turn pick.
+    var pinnedID: String? = nil
 
     /// This push's transcript applied on top of what was already held (upsert by id, order kept, newest appended).
     func merged(onto base: CompanionGroupCallSnapshot?) -> CompanionGroupCallSnapshot {
@@ -375,9 +377,17 @@ nonisolated struct CompanionGroupCallStarted: Equatable, Sendable {
     let legs: [Leg]
 }
 
+/// §17: how long an address lasts. `turn` is one answer, then back to auto; `sticky` keeps asking that participant
+/// until a new pick, auto, or that participant is muted or leaves. The phone always sends it.
+nonisolated enum CompanionGroupAddressScope: String, Equatable, Sendable {
+    case turn, sticky
+}
+
 /// `group/{callId}/control` actions.
 nonisolated enum CompanionGroupCallControl: Equatable, Sendable {
-    case address(legID: String)
+    case address(legID: String, scope: CompanionGroupAddressScope)
+    /// §17: back to automatic turn-taking; ends any sticky pin. No legId, no scope.
+    case auto
     case mute(legID: String)
     case unmute(legID: String)
     case drained(legID: String)
@@ -388,6 +398,7 @@ nonisolated enum CompanionGroupCallControl: Equatable, Sendable {
     var action: String {
         switch self {
         case .address: "address"
+        case .auto: "auto"
         case .mute: "mute"
         case .unmute: "unmute"
         case .drained: "drained"
@@ -399,8 +410,16 @@ nonisolated enum CompanionGroupCallControl: Equatable, Sendable {
 
     var legID: String? {
         switch self {
-        case .address(let id), .mute(let id), .unmute(let id), .drained(let id), .mediaLost(let id), .endLeg(let id): id
-        case .endAll: nil
+        case .address(let id, _), .mute(let id), .unmute(let id), .drained(let id), .mediaLost(let id), .endLeg(let id): id
+        case .auto, .endAll: nil
+        }
+    }
+
+    /// Only `address` carries a scope (§17: a scope on any other action is refused).
+    var scope: CompanionGroupAddressScope? {
+        switch self {
+        case .address(_, let scope): scope
+        default: nil
         }
     }
 }
