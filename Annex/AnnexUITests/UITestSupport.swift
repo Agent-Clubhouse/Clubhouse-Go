@@ -395,8 +395,16 @@ class ReliableUITestCase: XCTestCase {
             checkTimeLeft("bringing transcript content into view")
             if row.exists && row.frame.minY > height * 0.23 && row.frame.maxY < height * 0.72 && row.isHittable { return true }
             let above = row.exists && row.frame.minY < height * 0.23
-            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.35 : 0.65))
-            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.65 : 0.35))
+            // The floating Latest button can cover the old 65%-of-window drag origin.
+            // Start and end inside the unobscured transcript so the scroll view receives the gesture.
+            let area = clearTranscriptArea(in: app)
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            func point(_ fraction: CGFloat) -> XCUICoordinate {
+                origin.withOffset(CGVector(dx: area.midX - app.frame.minX,
+                                           dy: area.minY + area.height * fraction - app.frame.minY))
+            }
+            let from = point(above ? 0.25 : 0.75)
+            let to = point(above ? 0.75 : 0.25)
             from.press(forDuration: 0.05, thenDragTo: to)
         }
         return row.exists && row.isHittable
