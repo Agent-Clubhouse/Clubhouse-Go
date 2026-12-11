@@ -23,18 +23,40 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCTAssertTrue(matched, file: file, line: line)
     }
 
-    private func scrollSettings(to target: XCUIElement, in app: XCUIApplication, up: Bool = true) {
+    /// Held drags until the row with `identifier` sits between the navigation bars and the keyboard. Each step reads
+    /// the bars, keyboard and row from one accessibility snapshot; a query per piece took a snapshot each, which on a
+    /// hosted runner cost most of the allowance (#1090). A row the snapshot already places in the band costs one live
+    /// hittability query. A visible row is dragged by its distance from the band's middle instead of a fixed step.
+    private func scrollSettings(to identifier: String, of type: XCUIElement.ElementType = .any, in app: XCUIApplication,
+                                up: Bool = true) {
+        let target = app.descendants(matching: type).matching(identifier: identifier).firstMatch
         for _ in 0..<20 {
-            let top = (app.navigationBars.allElementsBoundByIndex.map(\.frame.maxY).max() ?? 0) + 10
-            let keyboard = app.keyboards.firstMatch
+            let root: XCUIElementSnapshot
+            do { root = try app.snapshot() } catch {
+                XCTFail("The app must give an accessibility snapshot: \(error)")
+                return
+            }
+            var elements: [XCUIElementSnapshot] = []
+            func collect(_ element: XCUIElementSnapshot) {
+                elements.append(element)
+                element.children.forEach(collect)
+            }
+            collect(root)
+            let top = (elements.filter { $0.elementType == .navigationBar }.map(\.frame.maxY).max() ?? 0) + 10
+            let keyboard = elements.first { $0.elementType == .keyboard }?.frame
             // The keyboard's AX frame omits its prediction/accessory strip.
-            let bottom = keyboard.exists ? keyboard.frame.minY - 100 : app.frame.maxY - 10
-            if target.exists && target.isHittable && target.frame.minY >= top && target.frame.maxY <= bottom { return }
+            let bottom = keyboard.map { $0.minY - 100 } ?? root.frame.maxY - 10
+            let row = elements.first { $0.identifier == identifier && (type == .any || $0.elementType == type) }?.frame
+            if let row, row.minY >= top && row.maxY <= bottom && target.isHittable { return }
             XCTAssertGreaterThan(bottom - top, 80)
+            let middle = (top + bottom) / 2
+            let movingUp = row.map { $0.midY > middle } ?? up
+            // A visible row needs its distance to the middle (plus the touch slop); an unrealized one a long step.
+            let reach = bottom - top - 20
+            let distance = row.map { min(reach, max(40, abs($0.midY - middle) + 12)) } ?? reach * 0.6
             let origin = app.coordinate(withNormalizedOffset: .zero)
-            let start = origin.withOffset(CGVector(dx: app.frame.width * 0.5, dy: (top + bottom) / 2))
-            let movingUp = target.exists ? target.frame.midY > (top + bottom) / 2 : up
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: movingUp ? -120 : 120)),
+            let start = origin.withOffset(CGVector(dx: root.frame.width * 0.5, dy: middle + distance / 2 * (movingUp ? 1 : -1)))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: movingUp ? -distance : distance)),
                 withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         screenshot(app, "Settings scrolling failure")
@@ -54,22 +76,21 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         app.typeText(Self.unicodeDraft)
         requireBytes(name, draft)
 
-        let clear = element(app, "dispatcher-clear-chat")
-        scrollSettings(to: clear, in: app)
+        scrollSettings(to: "dispatcher-clear-chat", in: app)
         let behavior = element(app, "dispatcher-behavior-thorough")
         XCTAssertFalse(behavior.isHittable, "The lifecycle's Behavior section is offscreen")
-        scrollSettings(to: behavior, in: app, up: false)
-        scrollSettings(to: name, in: app)
+        scrollSettings(to: "dispatcher-behavior-thorough", in: app, up: false)
+        scrollSettings(to: "dispatcher-name", of: .textField, in: app)
         requireBytes(name, draft)
 
-        scrollSettings(to: behavior, in: app, up: false)
+        scrollSettings(to: "dispatcher-behavior-thorough", in: app, up: false)
         behavior.tap()
         XCTAssertTrue(behavior.wait(for: \.isSelected, toEqual: true, timeout: 5))
         let models = app.switches["dispatcher-models-by-hand"]
-        scrollSettings(to: models, in: app)
+        scrollSettings(to: "dispatcher-models-by-hand", of: .switch, in: app)
         models.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         XCTAssertTrue(waitFor(models, NSPredicate(format: "value == %@", "1"), timeout: 5))
-        scrollSettings(to: name, in: app)
+        scrollSettings(to: "dispatcher-name", of: .textField, in: app)
         requireBytes(name, draft)
         name.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5)).tap()
         app.keyboards.buttons["Done"].tap()
@@ -127,7 +148,7 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         XCUIDevice.shared.orientation = .portrait
         requireBytes(personality, draft)
         let save = app.buttons["dispatcher-personality-save"]
-        scrollSettings(to: save, in: app)
+        scrollSettings(to: "dispatcher-personality-save", of: .button, in: app)
         save.tap()
         XCTAssertTrue(save.waitForNonExistence(timeout: 5), "A successful save retires the pending personality draft")
         requireBytes(personality, draft)
