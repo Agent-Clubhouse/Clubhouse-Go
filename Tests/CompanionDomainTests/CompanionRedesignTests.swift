@@ -129,6 +129,7 @@ struct CompanionThemeTests {
         let items = store.attentionItems(now: now)
         #expect(items.map(\.agent.name) == ["unknown", "old", "mid", "new"])
         #expect(items.last?.kind == .approval(approval("a")))
+        #expect(items.first { $0.agent.name == "mid" }?.kind == .failure)
         #expect(store.needsYouCount == 4)
     }
 
@@ -183,8 +184,10 @@ struct CompanionThemeTests {
         let waiting = agent("waiting", .approval)
         let store = store([waiting])
         var expired = approval("old"); expired.resolution = .expired
-        store.apply(.timeline(waiting.id, items: [.approval(expired)], sequence: 1, reset: true))
+        let question = CompanionQuestion(id: "q", prompts: [.init(id: "p", text: "Which branch?", options: [], allowsMultiple: false, allowsFreeText: true)])
+        store.apply(.timeline(waiting.id, items: [.approval(expired), .question(question)], sequence: 1, reset: true))
         #expect(store.pinnedApproval(for: waiting.id) == nil)
+        #expect(store.attentionItems().first?.kind == .question(question))
     }
 
     @Test func needsYouAgentsListFirst() {
