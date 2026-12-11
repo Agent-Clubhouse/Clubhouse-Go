@@ -32,6 +32,14 @@ import Testing
     }
 }
 
+/// Holds deferred media releases until the test runs them.
+@MainActor private final class DeferredReleases {
+    private var work: [@MainActor () -> Void] = []
+    nonisolated deinit {}
+    func add(_ release: @escaping @MainActor () -> Void) { work.append(release) }
+    func runAll() { work.forEach { $0() } }
+}
+
 /// Lets fire-and-forget hang-up tasks run.
 @MainActor private func settle() async { for _ in 0..<5 { await Task.yield() } }
 
@@ -733,6 +741,81 @@ import Testing
         #expect(h.broker.starts.count == starts, "\(path): finalizing starts no session")
         #expect(h.broker.hangUps.count == hangUps, "\(path): nothing replayed")
         #expect(h.controller.phase == .idle)
+    }
+
+    /// End returns before the slow media release; the release then runs once, close before deactivate (#1079).
+    @Test func hangUpDefersTheReleaseAndStillReleasesOnceInOrder() async {
+        let h = VoiceHarness()
+        let deferred = DeferredReleases()
+        h.controller.deferRelease = deferred.add
+        await h.live()
+        let peer = h.peer
+        var order: [String] = []
+        peer.onClose = { order.append("close") }
+        h.audio.onDeactivate = { order.append("deactivate") }
+        h.controller.end()
+        #expect(h.controller.phase == .idle)
+        #expect(order.isEmpty && peer.closeCount == 0, "Nothing slow ran inside End")
+        #expect(!peer.microphoneEnabled && !peer.remoteAudioEnabled, "Silent at once")
+        deferred.runAll()
+        deferred.runAll()
+        #expect(order == ["close", "deactivate"])
+        #expect(peer.closeCount == 1)
+        h.controller.end()
+        deferred.runAll()
+        #expect(order == ["close", "deactivate"], "A second End releases nothing")
+    }
+
+    @Test func aWaitingReleaseRunsBeforeTheNextCallTakesTheAudio() async {
+        let h = VoiceHarness()
+        let deferred = DeferredReleases()
+        h.controller.deferRelease = deferred.add
+        await h.live()
+        let first = h.peer
+        h.controller.end()
+        await h.live()
+        #expect(first.closeCount == 1, "Flushed by the new call")
+        #expect(h.audio.active && h.audio.activations == 2 && h.audio.deactivations == 1)
+        // The old release firing late must not touch the new call.
+        deferred.runAll()
+        #expect(h.audio.active && h.audio.deactivations == 1 && h.peer.closeCount == 0 && first.closeCount == 1)
+        h.controller.end()
+        deferred.runAll()
+    }
+
+    @Test func shutdownAndTerminationReleaseWithoutWaiting() async {
+        for terminate in [true, false] {
+            let h = VoiceHarness()
+            let deferred = DeferredReleases()
+            h.controller.deferRelease = deferred.add
+            await h.live()
+            let peer = h.peer
+            if terminate { h.controller.terminate() } else { h.controller.shutdown() }
+            #expect(peer.closeCount == 1 && !h.audio.active, "No later turn is promised")
+            let released = h.audio.deactivations
+            deferred.runAll()
+            #expect(peer.closeCount == 1 && h.audio.deactivations == released)
+        }
+    }
+
+    @Test func theSystemCallPathReleasesItsAudioBeforeTheSystemEndAndClosesOnce() async {
+        let system = RecordingSystemCall()
+        let audio = CompanionMockVoiceAudio()
+        let peer = CompanionMockVoicePeer()
+        let deferred = DeferredReleases()
+        let controller = CompanionVoiceController(
+            broker: CompanionMockVoiceBroker(), makePeer: { peer }, audio: audio, pathMonitor: CompanionMockVoicePath(),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion), systemCall: system)
+        controller.deferRelease = deferred.add
+        await controller.start(hostID: "host-a", hostName: "Studio Mac", targetName: "Navi")
+        #expect(controller.phase == .live && controller.usesSystemCall)
+        var endsWhenAudioReleased: Int?
+        audio.onDeactivate = { endsWhenAudioReleased = system.ends.count }
+        controller.end()
+        #expect(endsWhenAudioReleased == 0 && system.ends.count == 1)
+        #expect(peer.closeCount == 0)
+        deferred.runAll()
+        #expect(peer.closeCount == 1 && audio.deactivations == 1, "The system path never deactivates a second time")
     }
 
     /// Mute, approvals, hide/navigation (no controller call at all), backgrounding, interruptions, route loss and
