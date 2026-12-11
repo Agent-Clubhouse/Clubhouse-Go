@@ -24,7 +24,9 @@ nonisolated enum CompanionVoiceEndReason: Equatable, Sendable {
     var message: String {
         switch self {
         case .hangup: "Call ended."
-        case .lifetimeCap: "The call reached its time limit."
+        // `lifetime_cap`: the desktop now ends a call after 5 minutes with no real activity (there is no time limit).
+        // Placeholder until the desktop's own end message is relayed; then use its exact words.
+        case .lifetimeCap: "The call ended after a few quiet minutes."
         case .revoked: "Voice was turned off on your computer."
         case .providerError: "The voice service had a problem. Try again in a moment."
         case .replaced: "This call moved to a newer session."

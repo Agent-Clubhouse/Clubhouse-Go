@@ -40,4 +40,8 @@ final class CompanionVoiceGroupCapTests: XCTestCase {
         XCTAssertEqual(snapshot.remainingSeconds, noCap, "still required and decoded as today")
         XCTAssertEqual(snapshot.endReason, .cap, "the 'cap' end reason is still handled")
     }
+
+    func testTheLifetimeEndNoLongerSpeaksOfATimeLimit() {
+        XCTAssertEqual(CompanionVoiceEndReason.lifetimeCap.message, "The call ended after a few quiet minutes.")
+    }
 }
