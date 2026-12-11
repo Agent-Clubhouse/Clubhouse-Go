@@ -115,6 +115,23 @@ final class FeedbackTriggersUITests: ReliableUITestCase {
         }
         var before = state()
         print("FEEDBACK_REVEAL title=\(title) before=\(before)")
+        // A sheet or pushed list can still be presenting: its frames move between samples and a drag that lands
+        // mid-transition is absorbed, which reads as no scroll progress (#1092). Before the first drag, wait for
+        // two equal samples about 0.3 s apart. The wait is bounded by the 5 s the navigation bar was given above
+        // and by the test's own deadline; an unsettled list after that proceeds exactly as before.
+        if !revealed(before) {
+            let settleBy = Date().addingTimeInterval(5)
+            let settleStart = Date()
+            var settled = false
+            while !settled && Date() < settleBy {
+                checkTimeLeft("letting the \(title) list settle")
+                RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+                let next = state()
+                settled = next == before
+                before = next
+            }
+            print("FEEDBACK_REVEAL title=\(title) settled=\(settled) after=\(String(format: "%.2f", Date().timeIntervalSince(settleStart))) s state=\(before)")
+        }
         for step in 0..<12 {
             checkTimeLeft("revealing the feedback row")
             if revealed(before) { return }
