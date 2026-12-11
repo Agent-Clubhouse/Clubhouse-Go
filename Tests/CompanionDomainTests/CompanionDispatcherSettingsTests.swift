@@ -80,7 +80,7 @@ import Testing
     /// #921: a confirmation read that returns after the person left, or onto another connection, asks nothing.
     @Test func aLateResetReadAsksNothing() async throws {
         let (store, service) = try await dispatcherStore()
-        defer { store.stop() }
+        defer { service.beforeDispatcherSettings = nil; store.stop() }
         service.beforeDispatcherSettings = { store.leaveDispatcherReset() }
         await store.askDispatcherReset(.forgetEverything, hostID: hostID)
         #expect(store.dispatcherResetPrompt == nil, "The screen was closed during the read")
@@ -95,7 +95,7 @@ import Testing
     @Test(arguments: ["left", "epoch", "shutdown"])
     func aStaleResetDoesNotAskAgainOnceItCannotBeConfirmed(change: String) async throws {
         let (store, service) = try await dispatcherStore()
-        defer { store.stop() }
+        defer { service.beforeDispatcherReset = nil; store.stop() }
         await store.askDispatcherReset(.forgetEverything, hostID: hostID)
         let prompt = try #require(store.dispatcherResetPrompt)
         service.beforeDispatcherReset = {
