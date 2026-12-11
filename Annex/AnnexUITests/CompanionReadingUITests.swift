@@ -26,6 +26,14 @@ import UIKit
         return CGRect(x: window.minX, y: top, width: window.width, height: max(0, bottom - top))
     }
 
+    /// Where the transcript's top content inset ends. A reading position is kept against this edge,
+    /// not the navigation bar: the top bar adds the 8 pt name-pill clearance only in regular height
+    /// (#970), so on an iPhone the navigation bar is 8 pt closer to it in landscape than in portrait.
+    private func readingTop(_ app: XCUIApplication) -> CGFloat {
+        let compactHeight = UIDevice.current.userInterfaceIdiom == .phone && app.frame.width > app.frame.height
+        return transcriptViewport(app).minY + (compactHeight ? 0 : 8)
+    }
+
     private struct ReadingRestoreFrames {
         let anchor: CGRect
         let viewport: CGRect
@@ -206,13 +214,13 @@ import UIKit
         let anchor = app.staticTexts[candidate.label]
         // Align the selected entry with a real drag so reflow in a preceding paragraph
         // cannot change the bookmark's within-entry offset across rotation.
-        dragTranscript(app, by: transcriptViewport(app).minY - anchor.frame.minY)
-        let distance = anchor.frame.minY - transcriptViewport(app).minY
+        dragTranscript(app, by: readingTop(app) - anchor.frame.minY)
+        let distance = anchor.frame.minY - readingTop(app)
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(waitFor(app, NSPredicate { _, _ in app.frame.width > app.frame.height }, timeout: 5))
         screenshot(app, "Scrolled-up reader after landscape rotation")
         XCTAssertTrue(anchor.exists && pixelContains(transcriptViewport(app), anchor.frame))
-        XCTAssertEqual(anchor.frame.minY - transcriptViewport(app).minY, distance, accuracy: 4)
+        XCTAssertEqual(anchor.frame.minY - readingTop(app), distance, accuracy: 4)
         XCTAssertTrue(app.pausedChatNavigation.exists, "Rotation cannot reclaim a reader's viewport")
     }
 
