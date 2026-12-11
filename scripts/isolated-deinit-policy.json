@@ -73,6 +73,7 @@
         "properties": {
           "accessDefaultGenerations": "[ String : UUID ]",
           "agentAccessDefaults": "[ CompanionTarget : CompanionPermissionLevel ]",
+          "announcedDecisions": "[ CompanionTarget : Set < String > ]",
           "appUpdateAttempts": "[ AppUpdateAttemptKey : AppUpdateAttempt ]",
           "appUpdateCheckAttempts": "[ String : ( epoch : String ? , commandID : String ) ]",
           "appUpdateCheckErrors": "[ String : String ]",
@@ -110,6 +111,7 @@
           "fullReviewFailures": "[ CompanionTarget : [ String : String ] ]",
           "fullReviews": "[ CompanionTarget : [ String : CompanionFullReview ] ]",
           "grantAnswerAttempts": "[ String : ( answer : CompanionGrantRequest . Answer , mode : AnnexUpdateMode ? , commandID : String ) ]",
+          "grantNoticeOwners": "CompanionNoticeOwners",
           "grantRequestErrors": "[ String : String ]",
           "grantRequestNotice": "String ?",
           "grantRequestsInFlight": "Set < String >",
@@ -904,7 +906,8 @@
           "preserveBookmarkUntilUserAction": "Bool",
           "previousMetrics": "CompanionScrollMetrics ?",
           "restoration": "CompanionReadingRestoration ?",
-          "restoreOffset": "Double ?"
+          "restoreOffset": "Double ?",
+          "scrollHold": "UUID ?"
         },
         "storageMacros": []
       }
