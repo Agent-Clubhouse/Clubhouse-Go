@@ -76,7 +76,6 @@ final class CompanionDispatcherUITests: ReliableUITestCase {
         app.typeText(Self.unicodeDraft)
         requireBytes(name, draft)
 
-        let clear = element(app, "dispatcher-clear-chat")
         scrollSettings(to: "dispatcher-clear-chat", in: app)
         let behavior = element(app, "dispatcher-behavior-thorough")
         XCTAssertFalse(behavior.isHittable, "The lifecycle's Behavior section is offscreen")
