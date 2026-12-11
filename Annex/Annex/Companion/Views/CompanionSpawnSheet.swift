@@ -183,7 +183,7 @@ struct CompanionSpawnSheet: View {
                         Label("\(host.connection.sentence(hostName: host.name)). Retry before starting an agent.", systemImage: "wifi.exclamationmark")
                             .font(.subheadline).foregroundStyle(Color(palette.warning))
                     }
-                    CompanionNoticeLabel.at(.spawn, in: store)
+                    CompanionNoticeLabel.at(.spawn, in: store, style: .sheetError)
                     if let request = store.uncertainSpawnRequest { uncertain(request) }
                     startButton
                     Text("The agent runs in this project on your computer. You can follow its progress and steer it from the conversation.")
@@ -473,7 +473,7 @@ struct CompanionSpawnSheet: View {
                         Label("\(host.connection.sentence(hostName: host.name)). Retry before creating an agent.", systemImage: "wifi.exclamationmark")
                             .font(.subheadline).foregroundStyle(Color(palette.warning))
                     }
-                    CompanionNoticeLabel.at(.create, in: store, identifier: "new-agent-error")
+                    CompanionNoticeLabel.at(.create, in: store, style: .sheetError, identifier: "new-agent-error")
                     if store.uncertainCreateRequest != nil { uncertainCreate }
                 }
             }

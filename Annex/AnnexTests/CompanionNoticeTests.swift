@@ -3,7 +3,8 @@ import SwiftUI
 @testable import ClubhouseGo
 
 /// One notice model and one presentation (#1131). One test per notice kind: each sets its notice the way the store
-/// does, draws it the way its place does, and checks it shows only while set, wraps, and goes when dismissed.
+/// does, draws it the way its place does, and checks it shows only while set, wraps, and goes when dismissed. The
+/// pixel tests draw each place's pre-#1131 code beside the shared view in that place's style: nothing visible changes.
 @MainActor final class CompanionNoticeTests: XCTestCase {
     private let target = CompanionTarget(hostID: "host", projectID: "project", agentID: "agent")
     private let long = String(repeating: "This computer didn't take that change. ", count: 6)
@@ -12,29 +13,32 @@ import SwiftUI
 
     func testOperationNoticeIsAnErrorCardTheChatDismisses() {
         let store = CompanionStore(service: CompanionPreviewService())
-        assertInline(.operation(target), tone: .error, store: store)
+        assertInline(.operation(target), style: .composerWarning, store: store)
         store.notices[.operation(target)] = "Couldn't send."
-        assertCard(text: "Couldn't send.", tone: CompanionNotice.Key.operation(target).tone)
+        assertCard(text: "Couldn't send.", style: .operationCard)
         store.dismissError(for: target)
         XCTAssertNil(store.notices[.operation(target)], "Dismiss takes the chat's notice down")
     }
-    func testHelperAnswerNotice() { assertInline(.helperAnswer(slot: "host:helper"), tone: .error) }
-    func testGrantAnswerNotice() { assertInline(.grantAnswer(slot: "host:grant"), tone: .error) }
-    func testAppUpdateNotice() { assertInline(.appUpdate(hostID: "host"), tone: .error) }
-    func testAppUpdateCheckNotice() { assertInline(.appUpdateCheck(hostID: "host"), tone: .error) }
-    func testDispatcherNotice() { assertInline(.dispatcher(hostID: "host"), tone: .error) }
-    func testDispatcherResetNoticeReadsAsAnOutcome() { assertInline(.dispatcherReset(hostID: "host"), tone: .outcome) }
-    func testSpawnNotice() { assertInline(.spawn, tone: .error) }
-    func testCreateNotice() { assertInline(.create, tone: .error) }
+    func testHelperAnswerNotice() { assertInline(.helperAnswer(slot: "host:helper"), style: .caption) }
+    func testGrantAnswerNotice() { assertInline(.grantAnswer(slot: "host:grant"), style: .caption) }
+    func testAppUpdateNotice() { assertInline(.appUpdate(hostID: "host"), style: .red) }
+    func testAppUpdateCheckNotice() { assertInline(.appUpdateCheck(hostID: "host"), style: .red) }
+    func testDispatcherNotice() {
+        for style in [CompanionNoticeStyle.caption, .red, .footnote] { assertInline(.dispatcher(hostID: "host"), style: style) }
+    }
+    func testDispatcherResetNoticeReadsAsAnOutcome() {
+        for style in [CompanionNoticeStyle.outcome, .plain] { assertInline(.dispatcherReset(hostID: "host"), style: style) }
+    }
+    func testSpawnNotice() { assertInline(.spawn, style: .sheetError) }
+    func testCreateNotice() { assertInline(.create, style: .sheetError) }
     func testProjectStateNoticeIsAWarningInlineAndAnAlertOnHome() async throws {
-        assertInline(.projectState, tone: .warning)
+        assertInline(.projectState, style: .warning)
         try await assertAlert(.projectState, title: "Couldn't change the project", text: "Reconnect to your computer to change this project.")
     }
-    func testFinishedNotice() { assertInline(.finished, tone: .warning) }
+    func testFinishedNotice() { assertInline(.finished, style: .warning) }
 
     func testFullReviewNoticesAreKeptPerApprovalAndClearedTogether() {
         let store = CompanionStore(service: CompanionPreviewService())
-        XCTAssertEqual(CompanionNotice.Key.fullReview(target, approvalID: "a").tone, .error)
         store.notices[.fullReview(target, approvalID: "a")] = "Review the full request before allowing it, or review it on the computer."
         store.notices[.fullReviewFetch(target, approvalID: "b")] = "The full request couldn't be read."
         XCTAssertNil(store.notices[.fullReview(target, approvalID: "b")], "One approval's notice never shows on another")
@@ -72,9 +76,8 @@ import SwiftUI
         XCTAssertEqual(store.decisionNotices(for: target).map(\.label), ["Allow second", "Allow third", "Allow first"],
                        "Recording a notice again moves it to the end, as appending to its computer's list did")
         XCTAssertEqual(store.attentionDecisionNotices.count, 0, "Needs you lists only the notices of known computers")
-        XCTAssertEqual(CompanionNotice.Key.notSent(decision("first").id).tone, .warning)
         XCTAssertEqual(store.notices.notice(.notSent(decision("second").id))?.text, "Not sent — Allow second was blocked while reconnecting. Answer again.")
-        assertCard(text: decision("second").message, tone: .warning)
+        assertCard(text: decision("second").message, style: .notSentCard)
         store.dismissDecisionNotice(decision("second"))
         XCTAssertEqual(store.decisionNotices(for: target).map(\.label), ["Allow third", "Allow first"])
     }
@@ -98,31 +101,67 @@ import SwiftUI
 
     // MARK: Presentation
 
-    func testEveryKeyHasOneTone() {
-        let keys: [(CompanionNotice.Key, CompanionNotice.Tone)] = [
-            (.operation(target), .error), (.helperAnswer(slot: "s"), .error), (.grantAnswer(slot: "s"), .error),
-            (.appUpdate(hostID: "h"), .error), (.appUpdateCheck(hostID: "h"), .error), (.dispatcher(hostID: "h"), .error),
-            (.dispatcherReset(hostID: "h"), .outcome), (.spawn, .error), (.create, .error), (.projectState, .warning),
-            (.finished, .warning), (.fullReview(target, approvalID: "a"), .error), (.fullReviewFetch(target, approvalID: "a"), .error),
-            (.helperRequestRefused, .error), (.helperStartWarning, .error), (.grantRequestGone, .error),
-        ]
-        for (key, tone) in keys { XCTAssertEqual(key.tone, tone, "\(key)") }
+    // MARK: Nothing visible changes
+
+    /// Each place's notice, drawn by its pre-#1131 code (copied from main) and by the shared view in that place's
+    /// style, at the narrowest and widest phone widths, light and dark, short and wrapping: the pixels are identical.
+    func testEveryPlaceDrawsItsNoticeExactlyAsBefore() throws {
+        var compared = 0
+        for site in NoticeSite.allCases {
+            for text in ["Couldn't send.", long] {
+                for width in [CGFloat(320), 402] {
+                    for dark in [false, true] {
+                        let before = try render(NoticeSiteView(site: site, text: text, shared: false), width: width, dark: dark)
+                        let after = try render(NoticeSiteView(site: site, text: text, shared: true), width: width, dark: dark)
+                        let context = "\(site) at \(Int(width)) pt, \(dark ? "dark" : "light"), \(text.count) characters"
+                        XCTAssertEqual(before.size, after.size, "Same frame: \(context)")
+                        XCTAssertTrue(before.drawsSomething, "The comparison draws the notice: \(context)")
+                        XCTAssertTrue(before.pixels == after.pixels, "Same pixels: \(context)")
+                        compared += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(compared, NoticeSite.allCases.count * 8)
+        // The comparison sees a change of color alone: the warning color where system red was is different pixels.
+        let red = try render(NoticeSiteView(site: .red, text: "Couldn't send.", shared: false), width: 320, dark: false)
+        let warning = try render(NoticeSiteView(site: .warning, text: "Couldn't send.", shared: true), width: 320, dark: false)
+        XCTAssertEqual(red.size, warning.size)
+        XCTAssertFalse(red.pixels == warning.pixels, "A color change alone fails the comparison")
+    }
+
+    private struct Rendered { let size: CGSize; let pixels: Data; let drawsSomething: Bool }
+
+    private func render(_ view: some View, width: CGFloat, dark: Bool) throws -> Rendered {
+        let renderer = ImageRenderer(content: view
+            .modifier(CompanionThemed(theme: .clubhouse))
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .frame(width: width)
+            .background(dark ? Color.black : Color.white))
+        renderer.scale = 3
+        let image = try XCTUnwrap(renderer.cgImage)
+        let data = try XCTUnwrap(image.dataProvider?.data as Data?)
+        let first = data.prefix(4)
+        var drawsSomething = false
+        for offset in stride(from: 0, to: data.count - 3, by: 4) where data[data.startIndex + offset ..< data.startIndex + offset + 4] != first {
+            drawsSomething = true; break
+        }
+        return Rendered(size: CGSize(width: image.width, height: image.height), pixels: data, drawsSomething: drawsSomething)
     }
 
     /// Nothing while unset; the words, wrapping at phone widths, while set; nothing again once dismissed.
-    private func assertInline(_ key: CompanionNotice.Key, tone: CompanionNotice.Tone,
+    private func assertInline(_ key: CompanionNotice.Key, style: CompanionNoticeStyle,
                               store given: CompanionStore? = nil,
                               file: StaticString = #filePath, line: UInt = #line) {
         let store = given ?? CompanionStore(service: CompanionPreviewService())
-        XCTAssertEqual(key.tone, tone, file: file, line: line)
-        let controller = UIHostingController(rootView: CompanionNoticeLabel.at(key, in: store, identifier: "notice"))
+        let controller = UIHostingController(rootView: CompanionNoticeLabel.at(key, in: store, style: style, identifier: "notice"))
         XCTAssertLessThanOrEqual(controller.sizeThatFits(in: CGSize(width: 320, height: 800)).height, 1, "Nothing shows while unset", file: file, line: line)
         store.notices[key] = "Short."
-        let short = UIHostingController(rootView: CompanionNoticeLabel.at(key, in: store, identifier: "notice"))
+        let short = UIHostingController(rootView: CompanionNoticeLabel.at(key, in: store, style: style, identifier: "notice"))
             .sizeThatFits(in: CGSize(width: 320, height: 800))
         XCTAssertGreaterThan(short.height, 1, "The notice shows while set", file: file, line: line)
         store.notices[key] = long
-        let wrapped = UIHostingController(rootView: CompanionNoticeLabel.at(key, in: store, identifier: "notice"))
+        let wrapped = UIHostingController(rootView: CompanionNoticeLabel.at(key, in: store, style: style, identifier: "notice"))
             .sizeThatFits(in: CGSize(width: 320, height: 2_000))
         XCTAssertLessThanOrEqual(wrapped.width, 320, file: file, line: line)
         XCTAssertGreaterThan(wrapped.height, short.height * 2, "Long notices wrap instead of truncating", file: file, line: line)
@@ -130,9 +169,9 @@ import SwiftUI
         XCTAssertNil(store.notices[key], file: file, line: line)
     }
 
-    private func assertCard(text: String, tone: CompanionNotice.Tone, file: StaticString = #filePath, line: UInt = #line) {
+    private func assertCard(text: String, style: CompanionNoticeStyle, file: StaticString = #filePath, line: UInt = #line) {
         var dismissed = false
-        let card = CompanionNoticeCard(text, tone: tone, dismissLabel: "Dismiss notice", identifier: "card") { dismissed = true }
+        let card = CompanionNoticeCard(text, style: style, dismissLabel: "Dismiss notice", identifier: "card") { dismissed = true }
         let size = UIHostingController(rootView: card).sizeThatFits(in: CGSize(width: 320, height: 800))
         XCTAssertGreaterThan(size.height, 44, "Room for the words and a tappable Dismiss", file: file, line: line)
         XCTAssertLessThanOrEqual(size.width, 320.5, "Fits the width, give or take pixel rounding", file: file, line: line)
@@ -172,5 +211,81 @@ import SwiftUI
         XCTAssertEqual(alert.actions.first?.style, .cancel, file: file, line: line)
         alert.dismiss(animated: false)
         await waitForCondition(timeout: 5, "dismissing the alert takes the notice down", file: file, line: line) { store.notices[key] == nil }
+    }
+}
+
+/// The places a notice is drawn, for the pixel comparison.
+private enum NoticeSite: CaseIterable {
+    case sheetError, plain, outcome, composer, red, caption, warning, footnote, operationCard, operationCardWithAction, notSentCard
+}
+
+/// One place's notice: `shared` draws it with the #1131 views; otherwise with the code that place had on main before #1131.
+private struct NoticeSiteView: View {
+    let site: NoticeSite
+    let text: String
+    let shared: Bool
+    @Environment(\.companionPalette) private var palette
+
+    var body: some View {
+        if shared { after } else { before }
+    }
+
+    @ViewBuilder private var after: some View {
+        switch site {
+        case .sheetError: CompanionNoticeLabel(text, style: .sheetError)
+        case .plain: CompanionNoticeLabel(text, style: .plain)
+        case .outcome: CompanionNoticeLabel(text, style: .outcome)
+        case .composer: CompanionNoticeLabel(text, style: .composerWarning)
+        case .red: CompanionNoticeLabel(text, style: .red)
+        case .caption: CompanionNoticeLabel(text, style: .caption)
+        case .warning: CompanionNoticeLabel(text, style: .warning)
+        case .footnote: CompanionNoticeLabel(text, style: .footnote)
+        case .operationCard, .operationCardWithAction:
+            CompanionNoticeCard(text: text, style: .operationCard, textIdentifier: "companion-operation-error", dismiss: {}) {
+                if site == .operationCardWithAction {
+                    Button("Open on Studio", systemImage: "arrow.up.right.square") {}.font(.subheadline.weight(.semibold))
+                }
+            }
+        case .notSentCard:
+            CompanionNoticeCard(text, style: .notSentCard, spacerMinLength: 8, cornerRadius: 12,
+                                dismissLabel: "Dismiss Allow notice", identifier: "companion-not-sent-notice") {}
+        }
+    }
+
+    @ViewBuilder private var before: some View {
+        switch site {
+        case .sheetError:
+            Label(text, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(Color(palette.error))
+        case .plain: Text(text)
+        case .outcome: Text(text).font(.subheadline).foregroundStyle(Color(palette.secondaryLabel))
+        case .composer: Label(text, systemImage: "exclamationmark.circle").foregroundStyle(Color(palette.warning))
+        case .red: Text(text).foregroundStyle(.red)
+        case .caption: Text(text).font(.caption).foregroundStyle(Color(palette.error)).fixedSize(horizontal: false, vertical: true)
+        case .warning: Text(text).foregroundStyle(Color(palette.warning))
+        case .footnote: Text(text).font(.footnote)
+        case .operationCard, .operationCardWithAction:
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(text, systemImage: "exclamationmark.circle").font(.subheadline)
+                        .accessibilityIdentifier("companion-operation-error")
+                    if site == .operationCardWithAction {
+                        Button("Open on Studio", systemImage: "arrow.up.right.square") {}.font(.subheadline.weight(.semibold))
+                    }
+                }
+                Spacer()
+                Button("Dismiss", systemImage: "xmark") {}.labelStyle(.iconOnly)
+            }
+            .padding().background(Color(palette.warning).opacity(0.12))
+            .accessibilityElement(children: .contain)
+        case .notSentCard:
+            HStack(alignment: .top) {
+                Label(text, systemImage: "exclamationmark.circle").font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("Dismiss", systemImage: "xmark") {}.labelStyle(.iconOnly).accessibilityLabel("Dismiss Allow notice")
+            }
+            .padding().background(Color(palette.warning).opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("companion-not-sent-notice")
+        }
     }
 }

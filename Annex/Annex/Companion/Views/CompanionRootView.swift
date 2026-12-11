@@ -788,7 +788,7 @@ struct CompanionHomeView: View {
                 dispatchers
                 projects(layout)
                 if let error = finishedActionError ?? (display != nil ? display?.finishedError : contentValues?.finishedError) {
-                    CompanionNoticeLabel(error, tone: .warning)
+                    CompanionNoticeLabel(error, style: .warning)
                         .accessibilityIdentifier("home-finished-error")
                 }
             }
@@ -1640,7 +1640,7 @@ struct CompanionDispatcherUnavailableView: View {
                         .buttonStyle(.glassProminent).companionProminentLabel()
                         .disabled(store.dispatcherSwitching.contains(hostID))
                 }
-                CompanionNoticeLabel.at(.dispatcher(hostID: hostID), in: store)
+                CompanionNoticeLabel.at(.dispatcher(hostID: hostID), in: store, style: .footnote)
             }
         } else {
             ContentUnavailableView {
@@ -1664,7 +1664,7 @@ struct CompanionDecisionNoticesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(notices) { notice in
-                CompanionNoticeCard(notice.message, tone: CompanionNotice.Key.notSent(notice.id).tone,
+                CompanionNoticeCard(notice.message, style: .notSentCard, spacerMinLength: 8, cornerRadius: 12,
                                     dismissLabel: "Dismiss \(notice.label) notice", identifier: "companion-not-sent-notice") {
                     store.dismissDecisionNotice(notice)
                 }
@@ -1930,7 +1930,7 @@ struct CompanionHelperRequestActions: View {
             }
             .buttonBorderShape(.capsule).controlSize(.large)
             .disabled(!enabled)
-            CompanionNoticeLabel.at(.helperAnswer(slot: request.slot), in: store, identifier: "helper-request-error")
+            CompanionNoticeLabel.at(.helperAnswer(slot: request.slot), in: store, style: .caption, identifier: "helper-request-error")
         }
         .confirmationDialog("Dispose of \(request.helperName)?", isPresented: $confirmingDispose, titleVisibility: .visible) {
             Button(request.approveLabel, role: .destructive) { Task { await store.answer(request, approve: true) } }
@@ -2017,7 +2017,7 @@ struct CompanionGrantRequestActions: View {
             }
             .buttonBorderShape(.capsule).controlSize(.large)
             .disabled(!store.canAnswer(request))
-            CompanionNoticeLabel.at(.grantAnswer(slot: request.slot), in: store, identifier: "grant-request-error")
+            CompanionNoticeLabel.at(.grantAnswer(slot: request.slot), in: store, style: .caption, identifier: "grant-request-error")
             if showsOpenChat {
                 Group {
                     if store.isDispatcher(request.agentTarget) {

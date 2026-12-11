@@ -2,7 +2,8 @@ import Foundation
 
 /// What the app tells a person about something that didn't go as asked, in one model (#1131). Every notice has one
 /// place it belongs (its key), the words it shows, and, for a few, the detail its presentation needs. The store holds
-/// them all in one `CompanionNotices`; views draw them with `CompanionNoticeLabel` or `companionNoticeAlert`.
+/// them all in one `CompanionNotices`; views draw them with `CompanionNoticeLabel`, `CompanionNoticeCard` or `companionNoticeAlert`, each in its place's
+/// own style.
 struct CompanionNotice: Equatable, Sendable {
     enum Key: Hashable, Sendable {
         /// Why the last action on a chat failed: under the chat, its composer, its settings and its Dispatcher recovery.
@@ -33,17 +34,7 @@ struct CompanionNotice: Equatable, Sendable {
         case grantRequestGone
         /// "Not sent —": a decision that didn't leave this device.
         case notSent(CompanionDecisionNotice.ID)
-
-        /// How it reads: a failure, something to look at, or an outcome.
-        var tone: Tone {
-            switch self {
-            case .projectState, .finished, .notSent: .warning
-            case .dispatcherReset: .outcome
-            default: .error
-            }
-        }
     }
-    enum Tone: Sendable { case error, warning, outcome }
     enum Detail: Equatable, Sendable {
         case helperStart(CompanionHelperStartWarning)
         case notSent(CompanionDecisionNotice)

@@ -954,7 +954,7 @@ struct CompanionComposerApprovalReviewSheet: View {
                             Text("This approval is no longer available.")
                                 .accessibilityIdentifier("companion-approval-review-unavailable")
                         }
-                        CompanionNoticeLabel.at(.operation(target), in: store)
+                        CompanionNoticeLabel.at(.operation(target), in: store, style: .composerWarning)
                     }
                     .padding()
                     // Keep keyboard-driven detent changes from proposing the error's

@@ -344,10 +344,10 @@ struct CompanionAgentSettingsForm: View {
                 if store.canSleep(target) || store.sleepRequests.contains(target) {
                     Section {
                         CompanionSleepControl(store: store, target: target)
-                        CompanionNoticeLabel.at(.operation(target), in: store)
+                        CompanionNoticeLabel.at(.operation(target), in: store, style: .red)
                     }
                 } else if store.notices[.operation(target)] != nil {
-                    Section { CompanionNoticeLabel.at(.operation(target), in: store) }
+                    Section { CompanionNoticeLabel.at(.operation(target), in: store, style: .red) }
                 }
             }
             .navigationTitle(agent?.name ?? "Agent settings")
@@ -1020,7 +1020,7 @@ struct CompanionDispatcherSwitch: View {
                 Text(note(dispatcher)).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dispatcher-enabled-note-\(hostID)")
-                CompanionNoticeLabel.at(.dispatcher(hostID: hostID), in: store, identifier: "dispatcher-enabled-error-\(hostID)")
+                CompanionNoticeLabel.at(.dispatcher(hostID: hostID), in: store, style: .caption, identifier: "dispatcher-enabled-error-\(hostID)")
             }
         }
     }

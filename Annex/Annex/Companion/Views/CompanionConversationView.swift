@@ -163,7 +163,7 @@ struct CompanionConversationView: View, Equatable {
                 .font(.subheadline).padding(.horizontal)
             }
             if let error = store.notices[.operation(target)] {
-                CompanionNoticeCard(text: error, tone: CompanionNotice.Key.operation(target).tone,
+                CompanionNoticeCard(text: error, style: .operationCard,
                                     textIdentifier: "companion-operation-error", dismiss: { store.dismissError(for: target) }) {
                     if let other = store.otherMachineTarget(for: target), let machine = store.host(for: other)?.name {
                         Button("Open on \(machine)", systemImage: "arrow.up.right.square") { store.openOnOtherMachine(from: target) }

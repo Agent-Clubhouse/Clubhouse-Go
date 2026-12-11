@@ -61,7 +61,7 @@ struct CompanionDispatcherRecoveryView: View {
                         .disabled(!recovery.canStartNewChat)
                         .accessibilityIdentifier("dispatcher-recovery-new-chat")
                         if store.dispatcherRecoveryPreparing.contains(target) { ProgressView("Reading confirmation…") }
-                        CompanionNoticeLabel.at(.dispatcherReset(hostID: target.hostID), in: store, identifier: "dispatcher-recovery-result")
+                        CompanionNoticeLabel.at(.dispatcherReset(hostID: target.hostID), in: store, style: .plain, identifier: "dispatcher-recovery-result")
                     } footer: {
                         Text("Starts only the visible conversation over after confirmation. Memory, agents, connections, Actions and settings stay. It does not restart the controller.")
                     }
@@ -69,7 +69,7 @@ struct CompanionDispatcherRecoveryView: View {
                         Text(CompanionDispatcherRecovery.controllerUnavailable)
                             .accessibilityIdentifier("dispatcher-recovery-host-required")
                     }
-                    CompanionNoticeLabel.at(.operation(target), in: store, identifier: "dispatcher-recovery-error")
+                    CompanionNoticeLabel.at(.operation(target), in: store, style: .plain, identifier: "dispatcher-recovery-error")
                 } else {
                     ContentUnavailableView("Dispatcher changed", systemImage: "arrow.clockwise",
                         description: Text("Close this sheet and select the Dispatcher on the intended computer again."))

@@ -145,9 +145,9 @@ struct CompanionProjectPage: View {
                 }
             } header: { Text("Agents") } footer: {
                 if let error = finishedActionError ?? store.notices[.finished] {
-                    CompanionNoticeLabel(error, tone: .warning).accessibilityIdentifier("finished-error")
+                    CompanionNoticeLabel(error, style: .warning).accessibilityIdentifier("finished-error")
                 }
-                CompanionNoticeLabel.at(.projectState, in: store)
+                CompanionNoticeLabel.at(.projectState, in: store, style: .warning)
             }
         }
         .companionListStyle()

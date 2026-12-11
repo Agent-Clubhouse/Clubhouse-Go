@@ -18,7 +18,7 @@ struct CompanionAppUpdateCheckAction: View {
                 .accessibilityIdentifier("app-update-check")
                 .disabled(!host.connection.canOperate || checking || alreadyChecking)
             }
-            CompanionNoticeLabel.at(.appUpdateCheck(hostID: host.id), in: store, identifier: "app-update-check-error")
+            CompanionNoticeLabel.at(.appUpdateCheck(hostID: host.id), in: store, style: .red, identifier: "app-update-check-error")
         }
     }
 }
@@ -130,7 +130,7 @@ struct CompanionAppUpdateView: View {
                                         .disabled(!host.connection.canOperate || store.dispatcherSwitching.contains(hostID))
                                     }
                                 }
-                                CompanionNoticeLabel.at(.dispatcher(hostID: hostID), in: store)
+                                CompanionNoticeLabel.at(.dispatcher(hostID: hostID), in: store, style: .red)
                             }
                         }
                         if let outcome = host.appUpdateOutcome { Text(outcome) }
@@ -149,7 +149,7 @@ struct CompanionAppUpdateView: View {
                     }
                 }
                 if let error = store.notices[.appUpdate(hostID: hostID)] ?? host.appUpdateError {
-                    CompanionNoticeLabel(error).accessibilityIdentifier("app-update-error")
+                    CompanionNoticeLabel(error, style: .red).accessibilityIdentifier("app-update-error")
                 }
                 if !host.connection.canOperate { Text(host.connection.detail) }
             } else {
