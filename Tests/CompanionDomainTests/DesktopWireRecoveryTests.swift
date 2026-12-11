@@ -181,9 +181,39 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         try await result.wait { await io.sockets.count == 1 }
         try await beforeInitialHistory?(result)
         if terminalAckBytes != nil { try await result.waitForInitialCatalog() }
+        let beforeLoad = result.host.map { (connection: $0.connection, canReadHistory: $0.canReadHistory, catalog: $0.hasLoadedCatalog,
+                                            catalogRefreshFailed: $0.catalogRefreshFailed) }
         await store.load(result.target)
-        #expect(store.conversation(for: result.target).lastSequence == 7)
+        // Diagnostic context only (#1051): on CI this has failed with no history and no recorded wait timeout.
+        // Name which early return the initial load took; the expectation itself is unchanged.
+        #expect(store.conversation(for: result.target).lastSequence == 7,
+                "\(initialLoadContext(store.conversation(for: result.target), before: beforeLoad, after: result.host))")
         return result
+    }
+    /// Which path the initial load took, from observable state only:
+    /// deferred (the load found the host reconnecting, offline or failed), read error, still loading under another
+    /// owner, or retired (a read that ended with no items, no error and a resync flag: its generation was dropped).
+    private static func initialLoadContext(_ conversation: CompanionConversation,
+                                           before: (connection: CompanionConnection, canReadHistory: Bool, catalog: Bool,
+                                                     catalogRefreshFailed: Bool)?,
+                                           after host: CompanionHost?) -> String {
+        let path: String
+        // Mirrors CompanionStore.historyReadIsDeferred: a failed catalog refresh on a live connection still reads.
+        switch (before?.connection, conversation) {
+        case (.reconnecting?, _), (.offline?, _): path = "deferred"
+        case (.failed?, _) where before?.catalogRefreshFailed == false: path = "deferred"
+        case (_, let c) where c.error != nil: path = "read error"
+        case (_, let c) where c.isLoading: path = "still loading under another owner"
+        case (_, let c) where !c.isLoaded && c.requiresResync: path = "retired"
+        case (_, let c) where c.isLoaded: path = "loaded"
+        default: path = "not started"
+        }
+        let start = before.map { "connection=\($0.connection) canReadHistory=\($0.canReadHistory) catalog=\($0.catalog)" } ?? "no host"
+        let end = host.map { "connection=\($0.connection) canReadHistory=\($0.canReadHistory) catalog=\($0.hasLoadedCatalog)" } ?? "no host"
+        return "initial load path=\(path); before load: \(start); after load: \(end); "
+            + "conversation: isLoading=\(conversation.isLoading) isLoaded=\(conversation.isLoaded) "
+            + "requiresResync=\(conversation.requiresResync) error=\(conversation.error ?? "nil") "
+            + "lastSequence=\(conversation.lastSequence.map(String.init) ?? "nil") items=\(conversation.items.count)"
     }
     /// Terminal fixtures queue a first snapshot themselves. Socket allocation
     /// precedes both that snapshot and the store consuming its catalog report.
