@@ -757,7 +757,6 @@ struct CompanionApproval: Identifiable, Sendable, Equatable {
     /// The request's own title ("Run `npm test`"), when the desktop sends one.
     var title: String?
     var detail: String?
-    var deadline: Date?
     var resolution: Resolution = .pending
     var options: [CompanionApprovalOption] = []
     /// The pending permission can arrive separately from an in-progress tool update.
@@ -765,14 +764,6 @@ struct CompanionApproval: Identifiable, Sendable, Equatable {
     var eventReference: CompanionEventReference?
     var requestedAt: Date? = nil
     var isIncomplete: Bool { eventReference?.truncation != nil || summary.hasPrefix("Incomplete input:") }
-    func isExpired(at date: Date) -> Bool { deadline.map { $0 <= date } ?? false }
-    /// When the approval card can change by the clock alone: once a second while a pending request can still expire.
-    /// A settled or expired request has only the first date, so nothing keeps ticking.
-    func cardTicks(from start: Date) -> UnfoldFirstSequence<Date> {
-        sequence(first: start) { previous in
-            resolution == .pending && !isExpired(at: previous) ? previous.addingTimeInterval(1) : nil
-        }
-    }
 }
 
 struct CompanionApprovalOption: Identifiable, Sendable, Equatable {

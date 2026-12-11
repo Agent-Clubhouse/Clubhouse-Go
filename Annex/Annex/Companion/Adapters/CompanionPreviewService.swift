@@ -473,7 +473,7 @@ import ClubhouseTransport
         arguments.contains("--companion-preview-pinned-late") ? 75 : 20
     }
     /// The synthetic pinned approval; launch arguments select the broader-only or incomplete variants.
-    nonisolated static func pinnedApproval(id: String, title: String, arguments: [String], now: Date = .now) -> CompanionApproval {
+    nonisolated static func pinnedApproval(id: String, title: String, arguments: [String]) -> CompanionApproval {
         var options: [CompanionApprovalOption] = [
             .init(id: "allow", label: "Allow once", kind: .allowOnce),
             .init(id: "always", label: "Always allow", kind: .allowAlways, scope: "preview:*"),
@@ -487,7 +487,7 @@ import ClubhouseTransport
         let summary = arguments.contains("--companion-preview-pinned-incomplete")
             ? "Incomplete input: synthetic request needs full review."
             : "Synthetic request for \(title). Full context stays in chat."
-        return .init(id: id, toolName: "Bash", summary: summary, title: title, deadline: now.addingTimeInterval(600), options: options)
+        return .init(id: id, toolName: "Bash", summary: summary, title: title, options: options)
     }
     #endif
     /// A running test command whose output grows, while read-only lookups start after it and fold into
@@ -837,12 +837,12 @@ import ClubhouseTransport
         ] : []) + [
             // Two waiting approvals show "1 of 2"; "Always allow" is a secondary action, confirmed first.
             .approval(.init(id: "approval-1", toolName: "Bash", summary: "Build the iOS application to verify the updated conversation layout.", title: "Run xcodebuild",
-                            detail: "xcodebuild -scheme ClubhouseGo -sdk iphonesimulator build", deadline: Date().addingTimeInterval(600), options: [
+                            detail: "xcodebuild -scheme ClubhouseGo -sdk iphonesimulator build", options: [
                 .init(id: "allow-once", label: "Allow once", kind: .allowOnce),
                 .init(id: "allow-always", label: "Always allow", kind: .allowAlways, scope: "xcodebuild:*"),
                 .init(id: "reject-once", label: "Deny", kind: .rejectOnce)
             ])),
-            .approval(.init(id: "approval-2", toolName: "Write", summary: "Docs/Companion.md", title: "Edit Docs/Companion.md", deadline: Date().addingTimeInterval(600), options: [
+            .approval(.init(id: "approval-2", toolName: "Write", summary: "Docs/Companion.md", title: "Edit Docs/Companion.md", options: [
                 .init(id: "allow-once-2", label: "Allow once", kind: .allowOnce),
                 .init(id: "reject-once-2", label: "Deny", kind: .rejectOnce)
             ]))

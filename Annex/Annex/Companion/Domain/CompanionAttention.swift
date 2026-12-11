@@ -104,19 +104,11 @@ struct CompanionAttentionItem: Identifiable, Sendable, Equatable {
     var helperRequest: CompanionHelperRequest? { if case .helperRequest(let request) = kind { request } else { nil } }
     var grantRequest: CompanionGrantRequest? { if case .grantRequest(let request) = kind { request } else { nil } }
 
-    var deadline: Date? { if case .approval(let approval) = kind { approval.deadline } else { nil } }
     /// When the agent began waiting, from the desktop's `detailedStatus.timestamp`, or when the helper request came.
     var since: Date? {
         if let helperRequest { return helperRequest.requestedAt }
         if let grantRequest { return grantRequest.requestedAt }
         return agent.detail?.since
-    }
-
-    /// An approval this close to timing out goes to the top of Needs you and shows its countdown.
-    static let urgentWindow: TimeInterval = 120
-    func isUrgent(at now: Date) -> Bool {
-        guard let deadline else { return false }
-        return deadline > now && deadline.timeIntervalSince(now) <= Self.urgentWindow
     }
 
     /// One line saying why the agent needs you, in the desktop's words (`treeModel.ts` selectNeedsAttention).
@@ -392,7 +384,7 @@ enum CompanionTimelineFolding {
 }
 
 extension CompanionStore {
-    /// Keep the queue's first occurrence order, so the project with the most urgent item stays first.
+    /// Keep the queue's first occurrence order, so the project with the first item stays first.
     func attentionProjects(_ items: [CompanionAttentionItem]) -> [CompanionAttentionProject] {
         let entries = projectEntries
         var groups: [CompanionAttentionProject] = []
@@ -413,14 +405,14 @@ extension CompanionStore {
     /// Every agent on every desktop, the Dispatchers included.
     var allAgents: [CompanionAgent] { hosts.flatMap(\.allAgents) }
 
-    /// The approval to pin above the composer: the oldest pending, unexpired one the agent can answer from here.
-    func pinnedApproval(for target: CompanionTarget, now: Date = Date()) -> CompanionApproval? {
-        Self.pinnedApproval(in: conversation(for: target).items, now: now)
+    /// The approval to pin above the composer: the oldest pending one the agent can answer from here.
+    func pinnedApproval(for target: CompanionTarget) -> CompanionApproval? {
+        Self.pinnedApproval(in: conversation(for: target).items)
     }
 
-    private static func pinnedApproval(in items: [CompanionTimelineItem], now: Date) -> CompanionApproval? {
+    private static func pinnedApproval(in items: [CompanionTimelineItem]) -> CompanionApproval? {
         items.lazy.compactMap { item -> CompanionApproval? in
-            guard case .approval(let approval) = item, approval.resolution == .pending, !approval.isExpired(at: now),
+            guard case .approval(let approval) = item, approval.resolution == .pending,
                   approval.options.contains(where: { $0.kind == .allowOnce || $0.kind == .rejectOnce }) else { return nil }
             return approval
         }.first
@@ -458,7 +450,7 @@ extension CompanionStore {
                         if case .question(let question) = item, question.resolution == .pending { return question }; return nil
                     }.first
                     let kind: CompanionAttentionItem.Kind
-                    if let approval = Self.pinnedApproval(in: conversationItems, now: now) { kind = .approval(approval) }
+                    if let approval = Self.pinnedApproval(in: conversationItems) { kind = .approval(approval) }
                     else if let pendingQuestion { kind = .question(pendingQuestion) }
                     else if agent.status == .failed { kind = .failure }
                     else { kind = .unreviewed }
@@ -468,12 +460,6 @@ extension CompanionStore {
         }
         return items.enumerated().sorted { lhs, rhs in
             let left = lhs.element, right = rhs.element
-            switch (left.isUrgent(at: now), right.isUrgent(at: now)) {
-            case (true, true): if left.deadline != right.deadline { return left.deadline! < right.deadline! }
-            case (true, false): return true
-            case (false, true): return false
-            case (false, false): break
-            }
             // Oldest first; an agent with no start time sorts as the oldest, as on the desktop.
             let leftSince = left.since ?? .distantPast, rightSince = right.since ?? .distantPast
             return leftSince == rightSince ? lhs.offset < rhs.offset : leftSince < rightSince

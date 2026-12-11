@@ -22,8 +22,8 @@ import Testing
                 .init(id: .init(hostID: id, projectID: "project", agentID: "same-local-id"), name: "Agent \(id)", subtitle: "", status: status, capabilities: [.approve])
               ])], hasLoadedCatalog: true)
     }
-    private func approval(_ id: String, urgent: Bool = false) -> CompanionApproval {
-        .init(id: id, toolName: "Edit", summary: "Edit a file", deadline: urgent ? now.addingTimeInterval(60) : nil,
+    private func approval(_ id: String) -> CompanionApproval {
+        .init(id: id, toolName: "Edit", summary: "Edit a file",
               options: [.init(id: "allow", label: "Allow once", kind: .allowOnce)])
     }
     private func store(_ hosts: [CompanionHost], service: AttentionService = AttentionService()) -> CompanionStore {
@@ -31,7 +31,7 @@ import Testing
         store.apply(.hosts(hosts))
         for host in hosts {
             for agent in host.allAgents {
-                store.apply(.timeline(agent.id, items: [.approval(approval(host.id, urgent: host.id == "b"))], sequence: 1, reset: true))
+                store.apply(.timeline(agent.id, items: [.approval(approval(host.id))], sequence: 1, reset: true))
             }
         }
         return store
@@ -60,13 +60,15 @@ import Testing
         #expect(availability.emptyDetail.contains("unavailable"))
     }
 
-    @Test func bothOnlineKeepFlatUrgencyOrderAndRestoreItemsAfterReconnect() {
+    @Test func bothOnlineKeepOneFlatOrderAndRestoreItemsAfterReconnect() {
         var hosts = [host("a", .connected), host("b", .offline)]
+        hosts[0].projects[0].agents[0].detail = .init(state: "needs_permission", since: now.addingTimeInterval(-10))
+        hosts[1].projects[0].agents[0].detail = .init(state: "needs_permission", since: now.addingTimeInterval(-60))
         let store = store(hosts)
         #expect(store.needsYouCount == 1)
         hosts[1].connection = .connected
         store.apply(.hosts(hosts))
-        #expect(store.attentionItems(now: now).map(\.agent.id.hostID) == ["b", "a"], "Urgency crosses desktop boundaries")
+        #expect(store.attentionItems(now: now).map(\.agent.id.hostID) == ["b", "a"], "Oldest first across desktop boundaries")
         #expect(store.needsYouCount == 2)
         #expect(CompanionAttentionAvailability(hosts: hosts).unavailableHosts.isEmpty)
     }

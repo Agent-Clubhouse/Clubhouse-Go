@@ -1151,7 +1151,7 @@ import Observation
         if blockDecisionWhileReconnecting(action, hostID: target.hostID, target: target,
                                           label: "\(option.label) for \(agent(for: target)?.displayName ?? target.agentID)") { return .notSent(.reconnecting) }
         guard agent(for: target)?.capabilities.contains(.approve) == true,
-              !approval.isExpired(at: Date()), approval.resolution == .pending, approval.options.contains(option),
+              approval.resolution == .pending, approval.options.contains(option),
               option.isAnswerable(persistentApprovals: canAnswerPersistentApprovals(target)) else {
             return approvalResponseNotSent(.unavailable, approval: approval, option: option, target: target)
         }
@@ -1224,7 +1224,7 @@ import Observation
     }
 
     func canApprove(_ approval: CompanionApproval, target: CompanionTarget) -> Bool {
-        guard canOperate(target), approval.resolution == .pending, !approval.isExpired(at: Date()) else { return false }
+        guard canOperate(target), approval.resolution == .pending else { return false }
         if let reference = approval.eventReference {
             guard let item = conversation(for: target).items.first(where: { $0.id == "approval:\(approval.id)" }),
                   case .approval(let current) = item, current.resolution == .pending,
