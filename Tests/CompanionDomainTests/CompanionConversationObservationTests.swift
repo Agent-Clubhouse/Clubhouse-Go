@@ -74,6 +74,35 @@ import Testing
         }
     }
 
+    @Test func streamedUpsertsKeepControlsEqualToAFullProjectionOfTheirOwnConversation() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        func reply(_ id: String, _ text: String, streaming: Bool) -> CompanionTimelineItem {
+            .message(.init(id: id, role: .assistant, text: text, isStreaming: streaming))
+        }
+        let approval = CompanionApproval(id: "approval", toolName: "Command", summary: "Run", options: [])
+        store.apply(.timeline(a, items: [.message(.init(id: "shared", role: .user, text: "Go")), .approval(approval),
+            .tool(.init(id: "tool", name: "Run", summary: "Run", state: .running))], sequence: 1, reset: true, sessionID: "a"))
+        store.apply(.timeline(b, items: [reply("other", "B", streaming: true)], sequence: 1, reset: true, sessionID: "b"))
+        let untouched = store.conversationChrome(for: b), contexts = store.fileStatContexts[b]
+        let events: [CompanionEvent] = [
+            .upsert(a, reply("one", "First", streaming: true), sequence: 2),
+            .upsert(a, reply("one", "First chunk", streaming: true), sequence: 3),
+            .upsert(a, reply("two", "Second", streaming: true), sequence: 4),
+            .upsert(a, reply("one", "First chunk", streaming: false), sequence: 5),
+            .upsert(a, reply("two", "Second", streaming: false), sequence: 6),
+            // An assistant message taking a user message's id changes where the current turn starts.
+            .upsert(a, reply("shared", "Taken over", streaming: false), sequence: 7)
+        ]
+        for event in events {
+            store.apply(event)
+            #expect(store.conversationChrome(for: a) == CompanionConversationChrome(store.conversation(for: a)))
+        }
+        #expect(store.conversationChrome(for: a).latestAssistantID == "two")
+        #expect(store.conversationChrome(for: b) == untouched)
+        #expect(store.fileStatContexts[b] == contexts && store.fileStatContexts[a]?.sessionID == "a")
+    }
+
     @Test func duplicateMessageIDsUseTheFullProjectionForCorrectStreamingState() {
         let store = CompanionStore(service: CompanionPreviewService())
         defer { store.stop() }

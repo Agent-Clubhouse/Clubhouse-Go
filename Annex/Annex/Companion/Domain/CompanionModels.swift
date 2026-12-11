@@ -766,6 +766,13 @@ struct CompanionApproval: Identifiable, Sendable, Equatable {
     var requestedAt: Date? = nil
     var isIncomplete: Bool { eventReference?.truncation != nil || summary.hasPrefix("Incomplete input:") }
     func isExpired(at date: Date) -> Bool { deadline.map { $0 <= date } ?? false }
+    /// When the approval card can change by the clock alone: once a second while a pending request can still expire.
+    /// A settled or expired request has only the first date, so nothing keeps ticking.
+    func cardTicks(from start: Date) -> UnfoldFirstSequence<Date> {
+        sequence(first: start) { previous in
+            resolution == .pending && !isExpired(at: previous) ? previous.addingTimeInterval(1) : nil
+        }
+    }
 }
 
 struct CompanionApprovalOption: Identifiable, Sendable, Equatable {
@@ -878,6 +885,19 @@ struct CompanionConversation: Equatable, Sendable {
                 messageIndices[message.id] = (first, index)
             }
         }
+    }
+
+    /// Every message with this id, without reading unrelated history.
+    func messages(withID id: String) -> [CompanionTimelineItem] {
+        guard let found = messageIndices[id] else { return [] }
+        CompanionStreamWork.record?(.historyItemsRead(found.last - found.first + 1))
+        if found.first == found.last { return [items[found.first]] }
+        return items[found.first...found.last].filter { if case .message(let message) = $0 { message.id == id } else { false } }
+    }
+    /// The role of the message `upsertAssistant` would replace.
+    func lastRole(ofMessage id: String) -> CompanionMessage.Role? {
+        guard let index = messageIndices[id]?.last, case .message(let message) = items[index] else { return nil }
+        return message.role
     }
 
     mutating func appendTextDelta(messageID: String, text: String) {
