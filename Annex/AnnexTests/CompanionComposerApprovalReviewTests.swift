@@ -26,11 +26,11 @@ import ClubhouseTransport
         fixture.publish([replacement, second])
         XCTAssertNil(activateOpenedMenu(), "The already-open callback cannot remap a same-ID replacement")
         var expired = first
-        expired.deadline = .distantPast
+        expired.resolution = .expired
         fixture.publish([expired, second])
         let expiredPresentation = fixture.store.decisionPresentation(.approval(expired), target: fixture.target)
         XCTAssertNil(CompanionConversationPendingDecisions.currentSelection(expiredPresentation, in: fixture.store, selectedID: "approval:first"),
-                     "Expiry is checked at activation even if the native item was previously presented")
+                     "A request the desktop expired is refused at activation, even if the native item was previously presented")
         XCTAssertTrue(fixture.service.commands.isEmpty)
     }
 
@@ -47,29 +47,6 @@ import ClubhouseTransport
         try await requireRenderedLabel("Updated menu title", in: window)
         try await requireRenderedLabel("1 of 2 waiting", in: window)
         XCTAssertFalse(try renderedText(window).contains("Review first"))
-        XCTAssertTrue(fixture.service.commands.isEmpty)
-    }
-
-    func testPinnedTrayRetiresAtItsDeadlineWithoutStoreTrafficOrPeriodicMenuRebuilds() async throws {
-        var approval = request("one-shot")
-        approval.deadline = .now.addingTimeInterval(5)
-        let fixture = ReviewFixture([approval], selected: approval.id)
-        defer { fixture.tearDown() }
-        let openedPresentation = fixture.store.decisionPresentation(.approval(approval), target: fixture.target)
-        let activateOpenedMenu = { CompanionConversationPendingDecisions.currentSelection(openedPresentation, in: fixture.store, selectedID: nil) }
-        XCTAssertEqual(activateOpenedMenu(), .approval(approval))
-        let (window, controller, originalKey) = try mountTray(fixture)
-        defer { window.isHidden = true; window.rootViewController = nil; originalKey?.makeKey() }
-        try await requireRenderedLabel("Review one-shot", in: window)
-        controller.view.layoutIfNeeded()
-        let size = CGSize(width: 402, height: 1000)
-        XCTAssertGreaterThan(controller.sizeThatFits(in: size).height, 0)
-        let originalItems = fixture.store.conversation(for: fixture.target).items
-        await waitForCondition(timeout: 8) { controller.sizeThatFits(in: size).height == 0 }
-        XCTAssertEqual(controller.sizeThatFits(in: size).height, 0)
-        XCTAssertFalse(try renderedText(window).contains("Review one-shot"), "The expired tray is absent from the mounted screen")
-        XCTAssertNil(activateOpenedMenu(), "The callback captured before expiry rechecks the deadline at activation")
-        XCTAssertEqual(fixture.store.conversation(for: fixture.target).items, originalItems, "No event or source mutation retires the tray")
         XCTAssertTrue(fixture.service.commands.isEmpty)
     }
 
@@ -110,14 +87,14 @@ import ClubhouseTransport
         let sheet = fixture.sheet
         let oldOption = try XCTUnwrap(second.options.first)
         let queuedAction = { await sheet.respond(to: second.id, option: oldOption) }
-        XCTAssertEqual(sheet.queuePosition(at: .now), "2 of 2")
+        XCTAssertEqual(sheet.queuePosition, "2 of 2")
         fixture.publish([earlier, first, second])
-        XCTAssertEqual(sheet.queuePosition(at: .now), "3 of 3")
+        XCTAssertEqual(sheet.queuePosition, "3 of 3")
         XCTAssertEqual(sheet.currentApproval?.id, second.id)
         var resolvedEarlier = earlier, resolvedFirst = first
         resolvedEarlier.resolution = .allowed; resolvedFirst.resolution = .denied
         fixture.publish([resolvedEarlier, resolvedFirst, second])
-        XCTAssertNil(sheet.queuePosition(at: .now), "The remaining request no longer claims a multi-request position")
+        XCTAssertNil(sheet.queuePosition, "The remaining request no longer claims a multi-request position")
         var resolvedSecond = second
         resolvedSecond.resolution = .allowed
         fixture.publish([resolvedEarlier, resolvedFirst, resolvedSecond])
@@ -210,10 +187,12 @@ import ClubhouseTransport
         hosts[0].connection = .connected
         fixture.store.apply(.hosts(hosts))
         var expired = approval
-        expired.deadline = .distantPast
+        expired.resolution = .expired
         fixture.publish([expired])
         await sheet.respond(to: approval.id, option: option)
         XCTAssertTrue(fixture.service.commands.isEmpty)
+        // A settled request never returns to pending, so remove it before it is requested again.
+        fixture.publish([])
         fixture.publish([approval])
         fixture.service.refusesResponse = true
         await sheet.respond(to: approval.id, option: option)
@@ -393,7 +372,7 @@ import ClubhouseTransport
 
     private func request(_ id: String) -> CompanionApproval {
         .init(id: id, toolName: "Synthetic tool", summary: "Synthetic approval", title: "Review \(id)",
-              deadline: .now.addingTimeInterval(300), options: [.init(id: "allow-\(id)", label: "Allow once", kind: .allowOnce)])
+              options: [.init(id: "allow-\(id)", label: "Allow once", kind: .allowOnce)])
     }
 }
 

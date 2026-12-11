@@ -485,7 +485,7 @@ import Vision
             XCTAssertTrue(frame.minX.isFinite && frame.minY.isFinite && frame.maxX.isFinite && frame.maxY.isFinite)
             XCTAssertFalse(frame.isEmpty)
             XCTAssertTrue(pixelContains(app.frame, frame))
-            XCTAssertEqual(frame, initialFrame, "The open native item cannot be replaced by a countdown tick")
+            XCTAssertEqual(frame, initialFrame, "The open native item cannot be replaced while updates arrive")
             XCTAssertTrue(item.isHittable)
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         } while started.duration(to: .now) < .milliseconds(2200)

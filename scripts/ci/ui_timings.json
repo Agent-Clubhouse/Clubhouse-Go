@@ -686,7 +686,6 @@
   "CompanionComposerApprovalReviewTests/testPinnedQuestionReviewDismissalAnswerAndWithdrawalShareTheQueue": {"n": 85, "p50": 0.008, "p75": 0.011},
   "CompanionComposerApprovalReviewTests/testPinnedReviewEpochReplacementAndReconnectRetryUseActualStoreGuards": {"n": 85, "p50": 0.006, "p75": 0.008},
   "CompanionComposerApprovalReviewTests/testPinnedReviewUsesOneSubmittingStateAndDismissalDoesNotCancelOrResubmit": {"n": 85, "p50": 0.004, "p75": 0.015},
-  "CompanionComposerApprovalReviewTests/testPinnedTrayRetiresAtItsDeadlineWithoutStoreTrafficOrPeriodicMenuRebuilds": {"n": 85, "p50": 6.184, "p75": 6.541},
   "CompanionComposerIsolationTests/testNativeEditsDoNotRebuildTheTranscriptButStreamingStillDoes": {"n": 74, "p50": 2.79, "p75": 4.363},
   "CompanionComposerIsolationTests/testRealComposerAccessibilityDismissalPreservesDraftSelectionAndFieldIdentity": {"n": 64, "p50": 1.858, "p75": 1.966},
   "CompanionComposerIsolationTests/testRemountDoesNotReuseSelectionAfterDraftChangesWhileUnmounted": {"n": 29, "p50": 1.668, "p75": 2.373},

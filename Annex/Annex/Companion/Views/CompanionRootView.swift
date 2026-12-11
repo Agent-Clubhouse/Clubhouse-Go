@@ -1814,29 +1814,6 @@ struct CompanionNeedsYouView: View {
     }
 }
 
-/// How long an approval has before it times out. Within the last two minutes it turns red, and Needs you lists it first.
-struct CompanionApprovalCountdown: View {
-    let deadline: Date
-    @Environment(\.companionPalette) private var palette
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let remaining = deadline.timeIntervalSince(context.date)
-            let urgent = remaining <= CompanionAttentionItem.urgentWindow
-            Label(Self.text(remaining: remaining), systemImage: urgent ? "exclamationmark.triangle.fill" : "clock")
-                .font(.caption.weight(urgent ? .semibold : .regular).monospacedDigit())
-                .foregroundStyle(Color(urgent ? palette.error : palette.secondaryLabel))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Self.text(remaining: remaining))
-                .accessibilityIdentifier("companion-approval-countdown")
-        }
-    }
-    static func text(remaining: TimeInterval) -> String {
-        guard remaining > 0 else { return "Timed out" }
-        let seconds = Int(remaining.rounded(.up))
-        return seconds < 60 ? "Times out in \(seconds) s" : "Times out in \(Int((Double(seconds) / 60).rounded(.up))) min"
-    }
-}
-
 struct CompanionAttentionCard: View {
     let item: CompanionAttentionItem
     @Bindable var store: CompanionStore
@@ -1858,13 +1835,9 @@ struct CompanionAttentionCard: View {
             if let prompt = item.cardSupportingText {
                 Text(prompt).font(.subheadline).foregroundStyle(Color(palette.secondaryLabel)).fixedSize(horizontal: false, vertical: true)
             }
-            if item.cardToolName != nil || item.deadline != nil {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let tool = item.cardToolName { Text(tool).accessibilityIdentifier("attention-tool-\(item.id)") }
-                    if item.cardToolName != nil && item.deadline != nil { Text("·") }
-                    if let deadline = item.deadline { CompanionApprovalCountdown(deadline: deadline) }
-                }
-                .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
+            if let tool = item.cardToolName {
+                Text(tool).accessibilityIdentifier("attention-tool-\(item.id)")
+                    .font(.caption).foregroundStyle(Color(palette.secondaryLabel))
             }
             if case .approval(let approval) = item.kind, let detail = approval.detail, !detail.isEmpty {
                 Text(detail).font(.caption.monospaced()).lineLimit(4)

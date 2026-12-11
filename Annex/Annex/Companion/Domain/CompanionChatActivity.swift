@@ -32,7 +32,7 @@ nonisolated enum CompanionChatActivity {
             }
             return parts.isEmpty ? "Working" : parts.joined(separator: " · ")
         case .approval:
-            let approval = snapshot.approvals.first { $0.resolution == .pending && !$0.isExpired(at: now) }
+            let approval = snapshot.approvals.first { $0.resolution == .pending }
             return approval.map { $0.title ?? $0.toolName } ?? "Waiting for approval"
         case .waiting:
             return "Has a question"
@@ -90,16 +90,16 @@ nonisolated enum CompanionChatActivity {
     }
 
     /// Approvals still waiting on an answer, oldest first, as the desktop queues them.
-    static func pendingApprovals(in items: [CompanionTimelineItem], at date: Date = Date()) -> [CompanionApproval] {
+    static func pendingApprovals(in items: [CompanionTimelineItem]) -> [CompanionApproval] {
         items.compactMap { item in
-            guard case .approval(let approval) = item, approval.resolution == .pending, !approval.isExpired(at: date) else { return nil }
+            guard case .approval(let approval) = item, approval.resolution == .pending else { return nil }
             return approval
         }
     }
 
     /// "1 of 3" for an approval when several are waiting, else nil.
-    static func queuePosition(of approval: CompanionApproval, in items: [CompanionTimelineItem], at date: Date = Date()) -> String? {
-        let pending = pendingApprovals(in: items, at: date)
+    static func queuePosition(of approval: CompanionApproval, in items: [CompanionTimelineItem]) -> String? {
+        let pending = pendingApprovals(in: items)
         guard pending.count > 1, let index = pending.firstIndex(where: { $0.id == approval.id }) else { return nil }
         return "\(index + 1) of \(pending.count)"
     }
