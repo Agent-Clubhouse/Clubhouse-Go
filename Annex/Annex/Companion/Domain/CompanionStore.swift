@@ -120,6 +120,16 @@ import Observation
     private(set) var grantRequestErrors: [String: String] = [:]
     /// Why a request left before its answer landed (expired, answered elsewhere): shown once.
     var grantRequestNotice: String?
+    var grantNoticeOwners = CompanionNoticeOwners()
+    @ObservationIgnored private var announcedDecisions: [CompanionTarget: Set<String>] = [:]
+
+    /// The first of `ids` not yet announced in this conversation. Remembered across mounts, so returning
+    /// to a tab does not repeat the announcement (#833).
+    func takeDecisionAnnouncement(_ ids: [String], for target: CompanionTarget) -> String? {
+        let added = ids.first { announcedDecisions[target]?.contains($0) != true }
+        announcedDecisions[target, default: []].formUnion(ids)
+        return added
+    }
     /// An answer whose outcome is unknown, by slot. Sending the same answer again reuses its command id, so the desktop
     /// replays its receipt instead of answering twice.
     private var grantAnswerAttempts: [String: (answer: CompanionGrantRequest.Answer, mode: AnnexUpdateMode?, commandID: String)] = [:]

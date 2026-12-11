@@ -1760,9 +1760,7 @@ struct CompanionNeedsYouView: View {
         .task(id: items.map(\.id)) {
             for item in items where !store.conversation(for: item.agent.id).isLoaded { await store.load(item.agent.id) }
         }
-        .alert("Request no longer waiting", isPresented: Binding(get: { store.grantRequestNotice != nil }, set: { if !$0 { store.grantRequestNotice = nil } })) {
-            Button("OK", role: .cancel) { }
-        } message: { Text(store.grantRequestNotice ?? "") }
+        .modifier(CompanionGrantRequestNoticeAlert(store: store))
     }
 
     private var connectionSummary: String? {

@@ -1,0 +1,83 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+import Testing
+@testable import CompanionDomain
+
+@MainActor struct CompanionConversationDefectTests {
+    private let revision = UUID()
+
+    private func expired(_ viewport: CompanionReadingViewport) async throws {
+        for _ in 0..<2_000 where viewport.isRestoring { try await Task.sleep(for: .milliseconds(1)) }
+    }
+
+    @Test func aScrollThatNeverLandsStopsHoldingAfterItsBound() async throws {
+        let viewport = CompanionReadingViewport()
+        viewport.holdForScroll(timeout: .milliseconds(20))
+        viewport.restoreOffset = 40
+        #expect(viewport.isRestoring)
+        try await expired(viewport)
+        #expect(!viewport.isRestoring && viewport.restoreOffset == nil)
+        #expect(!viewport.preserveBookmarkUntilUserAction, "Saving and following resume without a touch")
+    }
+
+    @Test func anExpiredHoldLeavesALaterRestoreAlone() async throws {
+        let viewport = CompanionReadingViewport()
+        viewport.holdForScroll(timeout: .milliseconds(20))
+        // A bounded restoration took over; it has its own deadline.
+        viewport.restoration = CompanionReadingRestoration(revision: revision, startedAt: 0)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(viewport.isRestoring)
+        viewport.finishRestoration(.arrived)
+        viewport.holdForScroll(timeout: .milliseconds(20))
+        viewport.finishRestoration(.arrived)
+        viewport.holdForScroll(timeout: .seconds(60))
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(viewport.isRestoring, "An earlier hold's deadline does not end this one")
+    }
+
+    @Test func onlyDecisionsNotYetAnnouncedAreAnnounced() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let target = CompanionPreviewService.target
+        #expect(store.takeDecisionAnnouncement(["a", "b"], for: target) == "a")
+        #expect(store.takeDecisionAnnouncement(["a", "b"], for: target) == nil, "A return to the tab says nothing")
+        #expect(store.takeDecisionAnnouncement([], for: target) == nil)
+        #expect(store.takeDecisionAnnouncement(["a"], for: target) == nil, "A reload does not repeat it")
+        #expect(store.takeDecisionAnnouncement(["a", "c"], for: target) == "c")
+        var other = target
+        other.agentID = "another"
+        #expect(store.takeDecisionAnnouncement(["a"], for: other) == "a")
+    }
+
+    @Test func theLastScreenToAppearOwnsTheSharedAlert() {
+        var owners = CompanionNoticeOwners()
+        let inbox = UUID(), chat = UUID()
+        owners.claim(inbox)
+        owners.claim(chat)
+        owners.claim(inbox)
+        #expect(owners.current == chat)
+        owners.release(chat)
+        #expect(owners.current == inbox)
+        owners.release(inbox)
+        #expect(owners.current == nil)
+    }
+
+    @Test func picturesAreLoadedOneAtATimeAndUnreadableOnesAreCounted() async throws {
+        let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        let limits = CompanionAttachmentLimits(imageTypes: ["image/png"], maxImageBytes: 1_000_000, maxCount: 10)
+        var loaded: [Int] = []
+        let result = await CompanionImageProcessor.processAll([1, 2, 3, 4], limits: limits) { index in
+            loaded.append(index)
+            return index == 2 ? nil : index == 3 ? Data("not a picture".utf8) : data as Data
+        }
+        #expect(loaded == [1, 2, 3, 4])
+        #expect(result.images.count == 2)
+        #expect(result.problem?.hasPrefix("2 images couldn't be added.") == true)
+    }
+}
