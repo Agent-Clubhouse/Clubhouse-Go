@@ -1372,12 +1372,13 @@
     "CompanionConversationState": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionConversationState.swift",
-      "reason": "Only optional CompanionConversation COW/Sendable value snapshots, UInt64 revision and a value-only chrome projection (metadata, approval/question values, tool-name String and message-ID/Bool dictionary). No UIKit, tasks, closures, mutable native resources or teardown work. Observation bookkeeping follows the existing value-state owner policy. Store constructs and retains the target identity without callback captures; clearing a target publishes an empty snapshot and releases its timeline values.",
+      "reason": "Only optional CompanionConversation COW/Sendable value snapshots, UInt64 revision and a value-only chrome projection (metadata, approval/question values, tool-name String and message-ID/Bool dictionary). No UIKit, tasks, closures, mutable native resources or teardown work. Observation bookkeeping follows the existing value-state owner policy. Store constructs and retains the target identity without callback captures; clearing a target publishes an empty snapshot and releases its timeline values. The separately observed newest message time (#838) adds one optional Date.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
           "chrome": "CompanionConversationChrome",
+          "latestMessageAt": "Date ?",
           "revision": "UInt64",
           "value": "CompanionConversation ?"
         },

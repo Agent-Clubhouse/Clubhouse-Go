@@ -236,6 +236,50 @@ import ClubhouseTransport
         #expect(navigation.tab == .dispatcher && navigation.paths[.search] == [])
     }
 
+    @Test func anAgentOpenedFromItsProjectPageKeepsThePageUnderneath() {
+        let page = CompanionProjectTarget(hostID: "mac", projectID: "p")
+        let agent = CompanionTarget(hostID: "mac", projectID: "p", agentID: "new")
+        var navigation = CompanionNavigation()
+        navigation.paths[.home] = [.project(page)]
+        navigation.open(agent, hosts: [])
+        #expect(navigation.paths[.home] == [.project(page), .agent(agent)])
+        // Another project's agent still replaces the stack, as does opening over a chat.
+        let elsewhere = CompanionTarget(hostID: "mac", projectID: "other", agentID: "new")
+        navigation.paths[.home] = [.project(page)]
+        navigation.open(elsewhere, hosts: [])
+        #expect(navigation.paths[.home] == [.agent(elsewhere)])
+        navigation.open(agent, hosts: [])
+        #expect(navigation.paths[.home] == [.agent(agent)])
+    }
+
+    @Test func aLinkedProjectPageKeepsAnAgentFromAnyOfItsComputers() {
+        let members = ["mac", "mini"].map { id in
+            let project = CompanionProject(id: "project", name: "Shared", agents: [])
+            return CompanionProjectMember(host: .init(id: id, name: id, endpoint: "", connection: .connected, projects: [project]), project: project)
+        }
+        let entry = CompanionProjectEntry(host: members[0].host, project: members[0].project, linkedMembers: members, linkID: "shared")
+        let remote = CompanionTarget(hostID: "mini", projectID: "project", agentID: "new")
+        var navigation = CompanionNavigation()
+        navigation.paths[.home] = [.project(entry.id)]
+        navigation.open(remote, hosts: [], projects: [entry])
+        #expect(navigation.paths[.home] == [.project(entry.id), .agent(remote)])
+    }
+
+    @MainActor @Test func aProjectChangeFailureSurvivesLeavingAnyPageButAProjectPage() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let project = CompanionRoute.project(.init(hostID: "mac", projectID: "p"))
+        let agent = CompanionRoute.agent(.init(hostID: "mac", projectID: "p", agentID: "a"))
+        store.projectStateError = "The computer refused."
+        store.homeStackChanged(from: [], to: [agent])
+        store.homeStackChanged(from: [agent], to: [])
+        #expect(store.projectStateError == "The computer refused.", "Only the chat was shown, so Home still has to say it")
+        store.homeStackChanged(from: [project, agent], to: [project])
+        #expect(store.projectStateError != nil, "The project page is still showing it")
+        store.homeStackChanged(from: [project], to: [])
+        #expect(store.projectStateError == nil, "The project page showed it")
+    }
+
     @Test func aCachedDesktopWithoutARestoredPairingCannotLeaveAPhantomTab() throws {
         let cache = [try #require(CompanionDispatcherDesktop(host: host("a"))), try #require(CompanionDispatcherDesktop(host: host("b")))]
         var navigation = CompanionNavigation(lastTab: .dispatcher, cached: cache, lastHostID: "a")
