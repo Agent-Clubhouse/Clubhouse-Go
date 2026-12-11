@@ -58,6 +58,70 @@ private struct CompanionContentPreviews: ViewModifier {
     @State private var detailsLoading = false
     @State private var detailsEpoch = UUID()
     @State private var fullEvent: CompanionEventReference?
+    // The presenters are typed helpers: built inline, `body(content:)` took seconds to type-check.
+    private var fullEventPresenter: CompanionFullEventPresenter {
+        CompanionFullEventPresenter(open: { (reference: CompanionEventReference) -> Void in fullEvent = reference },
+            canApprove: { (approval: CompanionApproval) -> Bool in store.canApprove(approval, target: target) },
+            reason: { (approval: CompanionApproval) -> String? in store.fullReviewReason(approval, target: target) })
+    }
+    private func linkAction(roots: CompanionContentRoots) -> OpenURLAction {
+        OpenURLAction { (url: URL) -> OpenURLAction.Result in
+            let reference = CompanionContentReference.link(url.absoluteString)
+            if !CompanionContentReference.linkPaths(url.absoluteString, windows: roots.windows).isEmpty {
+                selected = reference
+                return .handled
+            }
+            // External web/mail links keep their system behavior. Anchors,
+            // network/device paths and other schemes never navigate on iOS.
+            guard ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") else { return .discarded }
+            openExternalURL(url)
+            return .handled
+        }
+    }
+    private func contentPresenter(roots: CompanionContentRoots, scope: CompanionFileStatScope?, requestRevision: Int) -> CompanionContentPresenter {
+        let open: @MainActor (CompanionContentReference) -> Void = { (reference: CompanionContentReference) -> Void in selected = reference }
+        let requestStats: @MainActor ([String]) async -> Void = { (paths: [String]) async -> Void in
+            guard !renderOnly, let scope else { return }
+            await store.requestFileStats(paths, in: scope)
+        }
+        let loadDetails: @MainActor (CompanionContentReference) async -> Void = { (reference: CompanionContentReference) async -> Void in
+            guard !renderOnly, !detailsLoading else { return }
+            detailsLoading = true
+            let epoch = detailsEpoch
+            defer { detailsLoading = false }
+            do { await remember(try await store.content(reference, target: target, contentRoots: archiveRoots), for: reference) }
+            catch {
+                guard !Task.isCancelled, epoch == detailsEpoch, store.richContentAvailable(for: target) else { return }
+                if details.count >= 24 { details.removeAll() }
+                details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
+        }
+        let loadHTMLThumbnail: @MainActor (CompanionContentReference, Bool) async -> Data? = { (reference: CompanionContentReference, dark: Bool) async -> Data? in
+            guard !renderOnly else { return nil }
+            let epoch = detailsEpoch
+            return await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
+                scope: scope.map(AnyHashable.init), state: $htmlState, revision: requestRevision,
+                isCurrent: {
+                    epoch == detailsEpoch && store.richContentAvailable(for: target) &&
+                    store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope
+                }, read: {
+                    try? await store.content(reference, target: target, contentRoots: archiveRoots, maximumFileBytes: CompanionHTMLThumbnail.maximumSourceBytes)
+                }, didRead: { content in
+                    if details.count >= 24 { details.removeAll() }
+                    details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
+                })
+        }
+        let loadImage: @MainActor (CompanionMessageImage) async -> Data? = { (image: CompanionMessageImage) async -> Data? in
+            if renderOnly { return image.local?.data }
+            return await store.imageData(image, target: target)
+        }
+        let computerName: String = store.host(for: target)?.name ?? "Computer"
+        return CompanionContentPresenter(richContentAvailable: store.richContentAvailable(for: target),
+            contentRoots: roots, open: open,
+            fileStats: store.confirmedFilePaths(in: scope), statScope: scope,
+            statRevision: store.fileStatRevision(in: scope), requestStats: requestStats,
+            details: details, loadDetails: loadDetails, loadHTMLThumbnail: loadHTMLThumbnail,
+            htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: computerName, loadImage: loadImage)
+    }
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
         let scope = store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID)
@@ -65,56 +129,9 @@ private struct CompanionContentPreviews: ViewModifier {
         let requestRevision = htmlState.revision
         content
             .companionMarkdownBlockPreviews()
-            .environment(\.companionFullEventPresenter, .init(open: { fullEvent = $0 },
-                canApprove: { store.canApprove($0, target: target) }, reason: { store.fullReviewReason($0, target: target) }))
-            .environment(\.openURL, OpenURLAction { url in
-                let reference = CompanionContentReference.link(url.absoluteString)
-                if !CompanionContentReference.linkPaths(url.absoluteString, windows: roots.windows).isEmpty {
-                    selected = reference
-                    return .handled
-                }
-                // External web/mail links keep their system behavior. Anchors,
-                // network/device paths and other schemes never navigate on iOS.
-                guard ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") else { return .discarded }
-                openExternalURL(url)
-                return .handled
-            })
-            .environment(\.companionContentPresenter, .init(richContentAvailable: store.richContentAvailable(for: target),
-                                                             contentRoots: roots, open: { selected = $0 },
-                                                             fileStats: store.confirmedFilePaths(in: scope), statScope: scope,
-                                                             statRevision: store.fileStatRevision(in: scope), requestStats: { paths in
-                    guard !renderOnly, let scope else { return }
-                    await store.requestFileStats(paths, in: scope)
-                }, details: details, loadDetails: { reference in
-                    guard !renderOnly, !detailsLoading else { return }
-                    detailsLoading = true
-                    let epoch = detailsEpoch
-                    defer { detailsLoading = false }
-                    do { await remember(try await store.content(reference, target: target, contentRoots: archiveRoots), for: reference) }
-                    catch {
-                        guard !Task.isCancelled, epoch == detailsEpoch, store.richContentAvailable(for: target) else { return }
-                        if details.count >= 24 { details.removeAll() }
-                        details[reference.id] = .init(type: CompanionContentChipDetails.type(for: reference), status: "Details unavailable. Open to retry.") }
-                },
-                                                             loadHTMLThumbnail: { reference, dark in
-                    guard !renderOnly else { return nil }
-                    let epoch = detailsEpoch
-                    return await CompanionHTMLThumbnailRequestPipeline.load(reference: reference, dark: dark,
-                        scope: scope.map(AnyHashable.init), state: $htmlState, revision: requestRevision,
-                        isCurrent: {
-                            epoch == detailsEpoch && store.richContentAvailable(for: target) &&
-                            store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID) == scope
-                        }, read: {
-                            try? await store.content(reference, target: target, contentRoots: archiveRoots, maximumFileBytes: CompanionHTMLThumbnail.maximumSourceBytes)
-                        }, didRead: { content in
-                            if details.count >= 24 { details.removeAll() }
-                            details[reference.id] = .init(type: content.typeLabel, status: content.sizeLabel)
-                        })
-                }, htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: store.host(for: target)?.name ?? "Computer",
-                                                             loadImage: { image in
-                    if renderOnly { return image.local?.data }
-                    return await store.imageData(image, target: target)
-                }))
+            .environment(\.companionFullEventPresenter, fullEventPresenter)
+            .environment(\.openURL, linkAction(roots: roots))
+            .environment(\.companionContentPresenter, contentPresenter(roots: roots, scope: scope, requestRevision: requestRevision))
             #if DEBUG
             .overlay(alignment: .topTrailing) {
                 if CompanionContentAcceptanceFixture.enabled && ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
@@ -272,8 +289,101 @@ private struct CompanionContentPage: View {
         guard let content else { return false }
         return content.permitsScriptedHTML && CompanionHTMLPreviewPolicy.enabled && CompanionHTMLPreviewPolicy.isHTML(content)
     }
+    // Split out of `body`, which took over a second to type-check as one expression.
+    @ViewBuilder private func preview(of content: CompanionContent, width: CGFloat) -> some View {
+        if let folder = content.folder {
+            ScrollView { CompanionFolderList(listing: folder) { path in
+                CompanionContentPage(source: .entry(path), store: store, target: target, archiveRoots: archiveRoots, loaded: { _ in }, close: close)
+                    .id(path)
+            } }
+        } else if let listing = content.zipListing {
+            CompanionZIPListingView(listing: listing)
+        } else if content.kind == "folder" {
+            Text("This folder can't be listed on this device. Open it on your computer.")
+        } else if content.tooLarge {
+            Text("This file exceeds a preview size or image-dimension limit. Open it on your computer.")
+        } else if let image {
+            ScrollView([.vertical, .horizontal]) { CompanionDecodedImage(image: image).frame(width: max(0, width - 40)) }
+                .accessibilityLabel({ if case .localImage = reference { "Image you sent" } else { "Chat image from your computer" } }())
+            HStack {
+                Button("Copy image", systemImage: "doc.on.doc") {
+                    // An animated GIF copies as its GIF bytes, not a still first frame.
+                    if let gif = CompanionAnimatedImage.pasteboardGIF(for: image, original: content.bytes) { UIPasteboard.general.setData(gif, forPasteboardType: UTType.gif.identifier) }
+                    else { UIPasteboard.general.image = image }
+                }
+            }.buttonStyle(.bordered)
+        } else if let pdf {
+            CompanionPDFPreview(document: pdf).frame(maxHeight: .infinity)
+                .accessibilityIdentifier("companion-pdf-preview")
+            Text("PDF preview").font(.caption).foregroundStyle(.secondary)
+        } else if content.kind != "pdf", content.mimeType == "image/svg+xml", let bytes = content.bytes {
+            // SVG is an image resource, never an executable document.
+            CompanionSVGImage(bytes: bytes).frame(maxHeight: .infinity)
+            Text("SVG preview • scripts and external resources are blocked").font(.caption).foregroundStyle(.secondary)
+        } else if content.kind != "pdf", let text = content.text {
+            if CompanionMarkdownFilePreview.isMarkdown(content) {
+                CompanionMarkdownFileView(text: text, line: reference.markdownLineTarget?.line, truncated: content.truncated)
+            } else if content.permitsScriptedHTML, CompanionHTMLPreviewPolicy.enabled, CompanionHTMLPreviewPolicy.isHTML(content) {
+                CompanionHTMLFileView(content: content, identity: store.host(for: target)?.contentPermissionScope.map {
+                    .init(hostID: target.hostID, pairingScope: $0, projectID: target.projectID, desktopPath: content.desktopPath)
+                }, origin: "\(store.host(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)")
+            } else if CompanionSyntaxPreview.extensions.contains((content.name as NSString).pathExtension.lowercased()) || (content.name as NSString).pathExtension.lowercased() == "csv" {
+                CompanionStructuredFileView(content: content)
+            } else {
+                CompanionSourceReader(source: text)
+                if content.truncated { Text("Preview truncated by computer.").font(.caption).foregroundStyle(.secondary) }
+                Button(content.truncated ? "Copy partial source" : "Copy exact source", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+            }
+        } else if let player, playback.owner == AnyHashable(source) {
+            VideoPlayer(player: player)
+                .background(CompanionMediaRemovalGuard(playback: playback, player: player))
+                .frame(maxHeight: content.kind == "audio" ? 160 : .infinity)
+                .accessibilityIdentifier("companion-media-player")
+            Text("Playback starts only when you press Play.").font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text("This format cannot be previewed on this device. Open it on your computer.")
+        }
+    }
+    @ViewBuilder private func exportControls(for content: CompanionContent) -> some View {
+        if loadedSource == source, !content.tooLarge, !content.truncated, content.bytes != nil,
+           image != nil || pdf != nil || content.kind == "image" && content.mimeType == "image/svg+xml" {
+            HStack {
+                Button("Save to Files", systemImage: "folder.badge.plus") { prepareExport(sharing: false) }
+                Button("Share", systemImage: "square.and.arrow.up") { prepareExport(sharing: true) }
+            }.buttonStyle(.bordered)
+            if case .localImage = reference {
+                Text("This is the processed image you sent. The original photo isn't available here.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private func finishExport(_ result: Result<URL, any Error>) {
+        #if DEBUG
+        if case .success(let url) = result {
+            do { try CompanionContentAcceptanceFixture.recordSavedExport(url) }
+            catch { exportError = error.localizedDescription }
+        }
+        #endif
+        if case .failure(let error) = result {
+            let error = error as NSError
+            if error.domain != NSCocoaErrorDomain || error.code != NSUserCancelledError {
+                exportError = error.localizedDescription
+            }
+        }
+        saveArtifact = nil
+    }
     var body: some View {
-        GeometryReader { geometry in
+        // Typed arguments: left to inference, this modifier chain took over a second to type-check.
+        let title: String = content?.name ?? "Computer preview"
+        let document: CompanionArtifactDocument? = saveArtifact.map { (artifact: CompanionArtifactExport) -> CompanionArtifactDocument in
+            CompanionArtifactDocument(artifact: artifact)
+        }
+        let contentType: UTType = saveArtifact?.contentType ?? UTType.pdf
+        let filename: String? = saveArtifact?.filename
+        let showsExportError = Binding<Bool>(get: { () -> Bool in exportError != nil },
+                                             set: { (shown: Bool) -> Void in if !shown { exportError = nil } })
+        let exportMessage: String = exportError ?? ""
+        return GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 16) {
                 if loading { ProgressView("Loading from your computer…") }
                 if let linkError {
@@ -301,93 +411,18 @@ private struct CompanionContentPage: View {
                     Button("Try again") { Task { await load() } }.frame(maxWidth: .infinity)
                 }
                 if let content, error == nil {
-                    if let folder = content.folder {
-                        ScrollView { CompanionFolderList(listing: folder) { path in
-                            CompanionContentPage(source: .entry(path), store: store, target: target, archiveRoots: archiveRoots, loaded: { _ in }, close: close)
-                                .id(path)
-                        } }
-                    } else if let listing = content.zipListing {
-                        CompanionZIPListingView(listing: listing)
-                    } else if content.kind == "folder" {
-                        Text("This folder can't be listed on this device. Open it on your computer.")
-                    } else if content.tooLarge {
-                        Text("This file exceeds a preview size or image-dimension limit. Open it on your computer.")
-                    } else if let image {
-                        ScrollView([.vertical, .horizontal]) { CompanionDecodedImage(image: image).frame(width: max(0, geometry.size.width - 40)) }
-                            .accessibilityLabel({ if case .localImage = reference { "Image you sent" } else { "Chat image from your computer" } }())
-                        HStack {
-                            Button("Copy image", systemImage: "doc.on.doc") {
-                                // An animated GIF copies as its GIF bytes, not a still first frame.
-                                if let gif = CompanionAnimatedImage.pasteboardGIF(for: image, original: content.bytes) { UIPasteboard.general.setData(gif, forPasteboardType: UTType.gif.identifier) }
-                                else { UIPasteboard.general.image = image }
-                            }
-                        }.buttonStyle(.bordered)
-                    } else if let pdf {
-                        CompanionPDFPreview(document: pdf).frame(maxHeight: .infinity)
-                            .accessibilityIdentifier("companion-pdf-preview")
-                        Text("PDF preview").font(.caption).foregroundStyle(.secondary)
-                    } else if content.kind != "pdf", content.mimeType == "image/svg+xml", let bytes = content.bytes {
-                        // SVG is an image resource, never an executable document.
-                        CompanionSVGImage(bytes: bytes).frame(maxHeight: .infinity)
-                        Text("SVG preview • scripts and external resources are blocked").font(.caption).foregroundStyle(.secondary)
-                    } else if content.kind != "pdf", let text = content.text {
-                        if CompanionMarkdownFilePreview.isMarkdown(content) {
-                            CompanionMarkdownFileView(text: text, line: reference.markdownLineTarget?.line, truncated: content.truncated)
-                        } else if content.permitsScriptedHTML, CompanionHTMLPreviewPolicy.enabled, CompanionHTMLPreviewPolicy.isHTML(content) {
-                            CompanionHTMLFileView(content: content, identity: store.host(for: target)?.contentPermissionScope.map {
-                                .init(hostID: target.hostID, pairingScope: $0, projectID: target.projectID, desktopPath: content.desktopPath)
-                            }, origin: "\(store.host(for: target)?.name ?? "Computer") • \(store.agent(for: target)?.name ?? target.agentID)")
-                        } else if CompanionSyntaxPreview.extensions.contains((content.name as NSString).pathExtension.lowercased()) || (content.name as NSString).pathExtension.lowercased() == "csv" {
-                            CompanionStructuredFileView(content: content)
-                        } else {
-                            CompanionSourceReader(source: text)
-                            if content.truncated { Text("Preview truncated by computer.").font(.caption).foregroundStyle(.secondary) }
-                            Button(content.truncated ? "Copy partial source" : "Copy exact source", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
-                        }
-                    } else if let player, playback.owner == AnyHashable(source) {
-                        VideoPlayer(player: player)
-                            .background(CompanionMediaRemovalGuard(playback: playback, player: player))
-                            .frame(maxHeight: content.kind == "audio" ? 160 : .infinity)
-                            .accessibilityIdentifier("companion-media-player")
-                        Text("Playback starts only when you press Play.").font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text("This format cannot be previewed on this device. Open it on your computer.")
-                    }
-                    if loadedSource == source, !content.tooLarge, !content.truncated, content.bytes != nil,
-                       image != nil || pdf != nil || content.kind == "image" && content.mimeType == "image/svg+xml" {
-                        HStack {
-                            Button("Save to Files", systemImage: "folder.badge.plus") { prepareExport(sharing: false) }
-                            Button("Share", systemImage: "square.and.arrow.up") { prepareExport(sharing: true) }
-                        }.buttonStyle(.bordered)
-                        if case .localImage = reference {
-                            Text("This is the processed image you sent. The original photo isn't available here.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                    preview(of: content, width: geometry.size.width)
+                    exportControls(for: content)
                 }
             }.padding(compactHTML ? 0 : 20).frame(maxWidth: 900).frame(maxWidth: .infinity).frame(height: geometry.size.height)
         }
         .privacySensitive()
-        .navigationTitle(content?.name ?? "Computer preview")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .companionSheetChrome(kind: .readOnly, dismissIdentifier: "companion-preview-done", onDismiss: close)
         .task(id: source) { if loadedSource != source { await load() } }
-        .fileExporter(isPresented: $saving, document: saveArtifact.map { CompanionArtifactDocument(artifact: $0) },
-                      contentType: saveArtifact?.contentType ?? .pdf, defaultFilename: saveArtifact?.filename) { result in
-            #if DEBUG
-            if case .success(let url) = result {
-                do { try CompanionContentAcceptanceFixture.recordSavedExport(url) }
-                catch { exportError = error.localizedDescription }
-            }
-            #endif
-            if case .failure(let error) = result {
-                let error = error as NSError
-                if error.domain != NSCocoaErrorDomain || error.code != NSUserCancelledError {
-                    exportError = error.localizedDescription
-                }
-            }
-            saveArtifact = nil
-        }
+        .fileExporter(isPresented: $saving, document: document, contentType: contentType, defaultFilename: filename,
+                      onCompletion: finishExport)
         .onChange(of: saving) { _, presented in if !presented { saveArtifact = nil } }
         .sheet(item: $shareArtifact) { artifact in
             CompanionArtifactShareView(artifact: artifact) { error in
@@ -396,9 +431,9 @@ private struct CompanionContentPage: View {
             }
             .companionSheetChrome(kind: .system, size: .compact)
         }
-        .alert("Couldn't export this file", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+        .alert("Couldn't export this file", isPresented: showsExportError) {
             Button("OK", role: .cancel) { exportError = nil }
-        } message: { Text(exportError ?? "") }
+        } message: { Text(exportMessage) }
         .onDisappear {
             // System export presentations may cover the preview without ending its lifetime.
             guard !saving, shareArtifact == nil else { return }
