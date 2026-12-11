@@ -237,6 +237,7 @@ import ClubhouseTransport
     }
 
     private func wireVoice() {
+        voice.deferRelease = CompanionVoiceController.releaseAfterDismissal
         service.onVoiceEvent = { [weak self] hostID, event in self?.voice.handle(event, hostID: hostID) }
         // Every registration path (pairing, restore, membership sync, relocation) goes through service.register,
         // which calls this before installing a transport that does not continue the current pairing.
