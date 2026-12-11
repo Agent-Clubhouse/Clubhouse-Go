@@ -277,6 +277,8 @@ struct CompanionAgentSettingsForm: View {
     @State private var saving = false
     @State private var nameDraft = ""
     @State private var emojiDraft = ""
+    /// Typed identity edits left when the settings closed during another save.
+    @State private var identityAfterSave: CompanionSettingsChange?
     @State private var dispatcherDrafts = CompanionDispatcherSettingsDrafts()
     @State private var dispatcherLoadError: String?
     @State private var confirmAccess = false
@@ -354,6 +356,8 @@ struct CompanionAgentSettingsForm: View {
             .companionTelemetryScreen(.agentSettings)
             .navigationBarTitleDisplayMode(.inline)
             .task(id: refreshKey) { await load() }
+            // Done, the swipe and Back all close this form; none of them is a Return in the field.
+            .onDisappear { saveTypedIdentity() }
             .task(id: showsDispatcherSettings) {
                 if showsDispatcherSettings { await loadDispatcherSettings() }
             }
@@ -933,7 +937,13 @@ struct CompanionAgentSettingsForm: View {
         saving = true
         saveError = nil
         Task {
-            defer { saving = false }
+            defer {
+                saving = false
+                if let next = identityAfterSave {
+                    identityAfterSave = nil
+                    if next.name != change.name || next.emoji != change.emoji { save(next) }
+                }
+            }
             do {
                 var saved = try await store.updateSettings(change, target: target)
                 // A result without the policy: show the change until the catalog catches up.
@@ -953,6 +963,12 @@ struct CompanionAgentSettingsForm: View {
                 await load()
             }
         }
+    }
+
+    private func saveTypedIdentity() {
+        guard !isDispatcher, let settings,
+              let change = CompanionIdentityDrafts(name: nameDraft, emoji: emojiDraft).pendingChange(for: settings) else { return }
+        if saving { identityAfterSave = change } else { save(change) }
     }
 
     private func apply(_ loaded: CompanionAgentSettings, preservingDrafts: Bool = false) {

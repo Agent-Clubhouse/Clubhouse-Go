@@ -262,6 +262,9 @@ enum CompanionTerminalChannelEvent: Equatable, Sendable {
     let title: String
     private(set) var state: State = .connecting
     private(set) var screen: CompanionTerminalScreen
+    /// Closing now would end a shell that is running: the phone's own, running or waiting to reconnect. An agent's
+    /// attached terminal only detaches. The desktop does not say whether a command is running inside the shell.
+    var closingEndsShell: Bool { scope.resizesPTY && (state == .running || (state == .reconnecting && hasOpened)) }
     /// Bumped on every screen change, for views that redraw.
     private(set) var revision = 0
     /// The shell's working directory from the desktop.

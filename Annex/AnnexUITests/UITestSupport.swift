@@ -181,6 +181,14 @@ class ReliableUITestCase: XCTestCase {
         return closed
     }
 
+    /// Done on a running shell asks before ending it.
+    func endShell(_ app: XCUIApplication, closing output: XCUIElement, timeout: TimeInterval = 5,
+                  file: StaticString = #filePath, line: UInt = #line) {
+        let end = app.buttons["End shell"]
+        waitAndTap(app.buttons["terminal-done"], until: end, timeout: timeout, "Done asks before ending a running shell", file: file, line: line)
+        waitAndTap(end, untilGone: output, timeout: timeout, "End shell closes the terminal", file: file, line: line)
+    }
+
     /// iPad's top tabs are buttons outside a UITabBar; the content then extends
     /// to the bottom of the window. Keep the same margin for checked row targets.
     func rowContentBottom(in app: XCUIApplication) -> CGFloat {

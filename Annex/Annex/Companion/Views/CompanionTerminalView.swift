@@ -61,6 +61,7 @@ struct CompanionTerminalScreenView: View {
     @State private var pendingLink: CompanionTerminalLink?
     /// The keyboard was up when a sheet or page covered the terminal, and comes back with it.
     @State private var keyboardWasUp = false
+    @State private var confirmEnd = false
 
     var body: some View {
         if case .agentPTY(let target) = scope, store.agent(for: target)?.usesReadOnlyAgentBuffer == true {
@@ -80,8 +81,16 @@ struct CompanionTerminalScreenView: View {
             .navigationBarTitleDisplayMode(.inline)
             .companionSheetChrome(kind: .readOnly, usesTheme: false, dismissIdentifier: "terminal-done", onDismiss: {
                 CompanionUIActions.record(.done, on: .terminal)
-                dismiss()
+                if session?.closingEndsShell == true { confirmEnd = true } else { dismiss() }
             })
+            .confirmationDialog("End this shell?", isPresented: $confirmEnd, titleVisibility: .visible) {
+                Button("End shell", role: .destructive) {
+                    CompanionUIActions.record(.confirm, on: .terminal)
+                    dismiss()
+                }
+                .accessibilityIdentifier("terminal-end-shell")
+                Button("Cancel", role: .cancel) { CompanionUIActions.record(.cancel, on: .terminal) }
+            } message: { Text("Closing the terminal ends the shell and anything still running in it.") }
             .toolbarBackground(Color(colors.background), for: .navigationBar)
             .toolbarColorScheme(colors.background.luminance < 0.4 ? .dark : .light, for: .navigationBar)
             .toolbar {
@@ -426,6 +435,7 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate {
     private var measuredSize = CGSize.zero
     private var resizeWork: DispatchWorkItem?
     private var fontSize: CGFloat = 13
+    private let shownText = CompanionTerminalText()
     private static let inset = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
 
     init(session: CompanionTerminalSession, colors: CompanionTerminalColors) {
@@ -524,8 +534,8 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate {
         // Redrawing would clear a selection the user is making; it resumes once they're done.
         guard textView.selectedRange.length == 0 else { return }
         lastRender = Date()
-        textView.attributedText = CompanionTerminalRenderer.attributed(session.screen, colors: colors, fontSize: fontSize,
-                                                                      showCursor: isFirstResponder || !session.scope.resizesPTY)
+        shownText.update(textView.textStorage, screen: session.screen, colors: colors, fontSize: fontSize,
+                         showCursor: isFirstResponder || !session.scope.resizesPTY)
         if followsOutput { scrollToBottom() }
     }
 
@@ -657,20 +667,45 @@ extension UIColor {
 /// The screen as styled text: the theme's terminal colors, bold and italic faces, and the cursor as a block.
 enum CompanionTerminalRenderer {
     static func attributed(_ screen: CompanionTerminalScreen, colors: CompanionTerminalColors, fontSize: CGFloat, showCursor: Bool) -> NSAttributedString {
-        let regular = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let bold = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
-        func font(_ style: CompanionTerminalScreen.Style) -> UIFont {
+        let style = Style(colors: colors, fontSize: fontSize)
+        let result = NSMutableAttributedString()
+        for (index, line) in screen.renderedLines(showCursor: showCursor).enumerated() {
+            if index > 0 { result.append(style.newline) }
+            result.append(style.line(line))
+        }
+        if result.length == 0 { result.append(style.empty) }
+        return result
+    }
+
+    /// The fonts and attributes one set of colors and one size share.
+    struct Style {
+        let colors: CompanionTerminalColors
+        let fontSize: CGFloat
+        private let regular: UIFont
+        private let bold: UIFont
+        private let paragraph: NSParagraphStyle
+
+        init(colors: CompanionTerminalColors, fontSize: CGFloat) {
+            self.colors = colors; self.fontSize = fontSize
+            regular = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+            bold = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byCharWrapping
+            self.paragraph = paragraph
+        }
+
+        var newline: NSAttributedString { NSAttributedString(string: "\n", attributes: [.font: regular, .paragraphStyle: paragraph]) }
+        var empty: NSAttributedString { NSAttributedString(string: " ", attributes: [.font: regular]) }
+
+        private func font(_ style: CompanionTerminalScreen.Style) -> UIFont {
             let base = style.bold ? bold : regular
             guard style.italic, let descriptor = base.fontDescriptor.withSymbolicTraits(base.fontDescriptor.symbolicTraits.union(.traitItalic)) else { return base }
             return UIFont(descriptor: descriptor, size: fontSize)
         }
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byCharWrapping
-        let result = NSMutableAttributedString()
-        let newline = NSAttributedString(string: "\n", attributes: [.font: regular, .paragraphStyle: paragraph])
-        for (index, line) in screen.renderedLines(showCursor: showCursor).enumerated() {
-            if index > 0 { result.append(newline) }
-            for run in line {
+
+        func line(_ runs: [CompanionTerminalScreen.Run]) -> NSAttributedString {
+            let result = NSMutableAttributedString()
+            for run in runs {
                 var (foreground, background) = colors.colors(for: run.style)
                 if run.isCursor { background = colors.cursor; foreground = colors.background }
                 var attributes: [NSAttributedString.Key: Any] = [.font: font(run.style), .foregroundColor: UIColor(foreground), .paragraphStyle: paragraph]
@@ -679,8 +714,64 @@ enum CompanionTerminalRenderer {
                 if run.style.strikethrough { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
                 result.append(NSAttributedString(string: run.text, attributes: attributes))
             }
+            return result
         }
-        if result.length == 0 { result.append(NSAttributedString(string: " ", attributes: [.font: regular])) }
-        return result
+    }
+}
+
+/// Keeps a text storage equal to `CompanionTerminalRenderer.attributed` by editing only the lines that changed.
+/// Replacing the whole text rebuilt and laid out up to a thousand lines of scrollback on every frame (#840).
+final class CompanionTerminalText {
+    private var lines: [[CompanionTerminalScreen.Run]] = []
+    /// UTF-16 length of each shown line, without its newline.
+    private var lengths: [Int] = []
+    private var style: CompanionTerminalRenderer.Style?
+
+    func update(_ text: NSMutableAttributedString, screen: CompanionTerminalScreen, colors: CompanionTerminalColors,
+                fontSize: CGFloat, showCursor: Bool) {
+        let next = screen.renderedLines(showCursor: showCursor)
+        let isShown = style.map { $0.colors == colors && $0.fontSize == fontSize } == true
+            && !lines.isEmpty && text.length == lengths.reduce(lengths.count - 1, +)
+        let style = isShown ? self.style! : CompanionTerminalRenderer.Style(colors: colors, fontSize: fontSize)
+        self.style = style
+        // An empty screen is shown as one space, which is not a line to edit.
+        guard isShown, next.contains(where: { !$0.isEmpty }) || next.count > 1 else {
+            let built = next.map(style.line)
+            let whole = NSMutableAttributedString()
+            for (index, line) in built.enumerated() {
+                if index > 0 { whole.append(style.newline) }
+                whole.append(line)
+            }
+            let isEmpty = whole.length == 0
+            text.setAttributedString(isEmpty ? style.empty : whole)
+            lines = isEmpty ? [] : next
+            lengths = isEmpty ? [] : built.map(\.length)
+            return
+        }
+        let edits = CompanionTerminalLineEdit.edits(from: lines, to: next)
+        guard !edits.isEmpty else { return }
+        text.beginEditing()
+        for edit in edits { apply(edit, next: next, to: text, style: style) }
+        text.endEditing()
+        lines = next
+    }
+
+    private func apply(_ edit: CompanionTerminalLineEdit, next: [[CompanionTerminalScreen.Run]], to text: NSMutableAttributedString,
+                       style: CompanionTerminalRenderer.Style) {
+        func start(_ line: Int) -> Int { lengths[..<line].reduce(line, +) }
+        let built = edit.new.map { style.line(next[$0]) }
+        let reachesEnd = edit.old.upperBound == lengths.count
+        // Lines before the end carry their own newline; a span at the end takes the one in front of it.
+        let leadingNewline = reachesEnd && edit.old.lowerBound > 0
+        let location = edit.old.lowerBound == 0 ? 0 : start(edit.old.lowerBound) - (leadingNewline ? 1 : 0)
+        let end = reachesEnd ? text.length : start(edit.old.upperBound)
+        let replacement = NSMutableAttributedString()
+        for (index, line) in built.enumerated() {
+            if leadingNewline || (reachesEnd && index > 0) { replacement.append(style.newline) }
+            replacement.append(line)
+            if !reachesEnd { replacement.append(style.newline) }
+        }
+        text.replaceCharacters(in: NSRange(location: location, length: end - location), with: replacement)
+        lengths.replaceSubrange(edit.old, with: built.map(\.length))
     }
 }

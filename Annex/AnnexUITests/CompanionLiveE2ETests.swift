@@ -723,7 +723,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(resized, "Rotating must resize the desktop's pty: \(String(describing: output.value))")
         screenshot(app, "Project terminal")
-        waitAndTap(app.buttons["terminal-done"], untilGone: output, timeout: 10, "Done closes the shell")
+        endShell(app, closing: output, timeout: 10)
 
         backToHome(app)
         let builder = revealAgent(app, builderID)
@@ -735,7 +735,7 @@ final class CompanionLiveE2ETests: ReliableUITestCase {
         app.typeText("echo \"br=$(git branch --show-current)\"\n")
         waitForOutput("br=Builder/standby")
         screenshot(app, "Agent worktree terminal")
-        waitAndTap(app.buttons["terminal-done"], untilGone: output, timeout: 10)
+        endShell(app, closing: output, timeout: 10)
     }
 
     /// An agent awake when the phone went to the background, put to sleep on the desktop meanwhile, reads Sleeping

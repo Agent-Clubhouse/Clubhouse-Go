@@ -54,7 +54,7 @@ import XCTest
         XCTAssertTrue(studio.isEnabled)
         waitAndTap(studio, until: element(app, "terminal-output"), attempts: 1)
         XCTAssertTrue(waitFor(element(app, "terminal-output"), NSPredicate(format: "value CONTAINS %@", "clubhouse %"), timeout: 10))
-        element(app, "terminal-done").tap()
+        endShell(app, closing: element(app, "terminal-output"))
         XCTAssertTrue(app.buttons["project-page-options"].waitForExistence(timeout: 5))
     }
 

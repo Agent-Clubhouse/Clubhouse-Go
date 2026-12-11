@@ -350,7 +350,6 @@ import XCTest
         XCUIDevice.shared.orientation = .portrait
         app.typeText("q")
         requireInput(Self.draft + "q")
-        app.buttons["terminal-done"].tap()
-        XCTAssertTrue(output.waitForNonExistence(timeout: 5))
+        endShell(app, closing: output)
     }
 }

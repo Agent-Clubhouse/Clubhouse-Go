@@ -69,8 +69,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
             guard let element = issue.element else { return false }
             return element.identifier != "terminal-done" && element.label != "Close"
         }
-        close.tap()
-        XCTAssertTrue(output.waitForNonExistence(timeout: 5))
+        endShell(app, closing: output)
     }
 
     func testDraggingOutputDismissesKeyboardAndKeepsInputAndSelection() {
@@ -134,7 +133,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
 
         waitAndTap(element(app, "terminal-menu"), until: app.buttons["Copy all"], timeout: 5)
         app.buttons["Copy all"].tap()
-        waitAndTap(app.buttons["terminal-done"], untilGone: output, timeout: 5, "Done closes the terminal")
+        endShell(app, closing: output)
     }
 
     /// A login round trip with an invented address: the shell prints a long wrapped URL, Links lists it, Open shows it in
@@ -270,7 +269,7 @@ final class CompanionTerminalUITests: ReliableUITestCase {
         app.typeText("pwd\n")
         waitForOutput(output, containing: "/Users/river/clubhouse/.clubhouse/agents/river")
         XCTAssertTrue(app.navigationBars["River"].exists, "An agent's shell is titled with the agent")
-        waitAndTap(app.buttons["terminal-done"], untilGone: output, timeout: 5)
+        endShell(app, closing: output)
 
         // A terminal-mode agent's chat is its own terminal, not the "runs in a terminal" notice.
         for _ in 0..<3 { app.swipeDown(velocity: .fast) }

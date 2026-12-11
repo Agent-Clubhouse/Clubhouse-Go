@@ -310,6 +310,30 @@ private func host(terminal: CompanionTerminalSupport?, connection: CompanionConn
     #expect(channel.opens == 3)
 }
 
+@MainActor @Test func onlyClosingALiveShellAsksFirst() async {
+    let session = CompanionTerminalSession(scope: .project(.init(hostID: "h", projectID: "p")), title: "Project", channel: FakeChannel())
+    session.start()
+    #expect(!session.closingEndsShell, "It never opened")
+    session.apply(.connectionLost)
+    #expect(!session.closingEndsShell, "Still never opened")
+    session.apply(.connectionRestored)
+    session.apply(.opened(cwd: nil, snapshot: nil, cols: nil, rows: nil))
+    #expect(session.closingEndsShell)
+    session.apply(.connectionLost)
+    #expect(session.closingEndsShell, "The computer may still be holding it")
+    session.apply(.exited(code: 0))
+    #expect(!session.closingEndsShell)
+    session.apply(.failed("Refused"))
+    #expect(!session.closingEndsShell)
+    session.close()
+    #expect(!session.closingEndsShell)
+
+    let attached = CompanionTerminalSession(scope: .agentPTY(.init(hostID: "h", projectID: "p", agentID: "a")), title: "A", channel: FakeChannel())
+    attached.start()
+    attached.apply(.opened(cwd: nil, snapshot: "ready", cols: 80, rows: 24))
+    #expect(!attached.closingEndsShell, "Done only detaches from the agent's terminal")
+}
+
 @MainActor @Test func agentTerminalKeepsTheDesktopSize() async {
     let channel = FakeChannel()
     let session = CompanionTerminalSession(scope: .agentPTY(.init(hostID: "h", projectID: "p", agentID: "a")), title: "A", channel: channel)

@@ -384,6 +384,24 @@ nonisolated struct CompanionSettingsChange: Sendable, Equatable {
     var isEmpty: Bool { self == .init() || self == .init(orchestration: .init()) }
 }
 
+/// What the Name and Emoji fields hold. Return saves one field; closing the settings saves what is left (#840).
+nonisolated struct CompanionIdentityDrafts: Sendable, Equatable {
+    var name: String
+    var emoji: String
+
+    /// The edits that still need saving, with the same rules Return applies. Anything Return would refuse is left out.
+    func pendingChange(for settings: CompanionAgentSettings) -> CompanionSettingsChange? {
+        var change = CompanionSettingsChange()
+        let name = name.trimmingCharacters(in: .whitespaces)
+        if settings.name.canEdit(sleeping: settings.sleeping), !name.isEmpty, name != settings.name.value { change.name = name }
+        let emoji = emoji.trimmingCharacters(in: .whitespaces)
+        if settings.emoji.canEdit(sleeping: settings.sleeping), emoji != (settings.emoji.value ?? ""), emoji.utf16.count <= 16 {
+            change.emoji = emoji.isEmpty ? .clear : .set(emoji)
+        }
+        return change.isEmpty ? nil : change
+    }
+}
+
 /// A durable agent to create, as the New agent page sends it.
 nonisolated struct CompanionCreateRequest: Sendable, Equatable {
     var project: CompanionProjectTarget
