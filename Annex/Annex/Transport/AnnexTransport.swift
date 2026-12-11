@@ -25,6 +25,8 @@ public actor AnnexTransport: AnnexTransporting {
     private var serverClient: AnnexPeerClientInfo?
     public func desktopClientInfo() async -> AnnexPeerClientInfo? { capabilities?.client ?? serverClient }
     private var capabilities: AnnexCapabilities?
+    /// The capability document `run` read for the connection of `generation`; see `takeConnectCapabilities`.
+    private var connectCapabilities: (generation: UUID, epoch: String, value: AnnexJSON)?
     private var fullEventReviews: [String: FullEventReview] = [:]
     private struct FullEventReview { let agent: String; let session: String; let request: String; let epoch: String; let generation: UUID }
     private var cursor = AnnexReplayCursor()
@@ -112,6 +114,12 @@ public actor AnnexTransport: AnnexTransporting {
         envelope.type.hasPrefix("pty:") || (envelope.type == "error" && envelope.payload?["op"]?.string?.hasPrefix("pty:") == true)
     }
 
+    public func takeConnectCapabilities() async -> AnnexJSON? {
+        defer { connectCapabilities = nil }
+        guard let taken = connectCapabilities, taken.generation == generation, socket != nil,
+              capabilities?.epoch == taken.epoch else { return nil }
+        return taken.value
+    }
     public func supportsShellReattach() async -> Bool? {
         guard state == .connected, let capabilities else { return nil }
         return capabilities.supportsShellReattach
@@ -667,7 +675,11 @@ public actor AnnexTransport: AnnexTransporting {
                 guard let publicKey = identity["publicKey"]?.string,
                       try AnnexPairingIdentity.fingerprint(publicKeyBase64: publicKey) == host.hostID,
                       identity["fingerprint"]?.string?.lowercased() == host.hostID else { throw AnnexTransportError.identityMismatch }
-                do { _ = try await read(.capabilities) }
+                connectCapabilities = nil
+                do {
+                    let document = try await read(.capabilities)
+                    if let epoch = capabilities?.epoch { connectCapabilities = (current, epoch, document) }
+                }
                 catch AnnexTransportError.rejected(status: 404, code: _, message: _) { capabilities = nil }
                 let controlEpoch = capabilities?.epoch
                 socketControlEpoch = controlEpoch

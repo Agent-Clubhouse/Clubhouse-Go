@@ -6,9 +6,15 @@ on:
   pull_request:
     # Validate each mobile stack layer before its dependency lands on main.
     branches: [main, 'codex/mobile-*']
+    # ready_for_review: leaving draft adds the hosted unit tests.
+    types: [opened, synchronize, reopened, ready_for_review]
+  # The merge queue's check of a pull request on top of what is ahead of it: the same fast gate, on the files that
+  # differ from the commit it was queued on.
+  merge_group:
+    types: [checks_requested]
   # The coalesced daily run takes every lane, a fast UI core and one rotating slice of the extended UI inventory
-  # (scripts/ci/ui_tiers.py: every UI test at least weekly). Pull requests and pushes to main run a small pre-merge
-  # scope (scripts/ci/ui_scope.py); a `ci:full` label (then push, or Re-run all jobs — not Re-run failed jobs) or a
+  # (scripts/ci/ui_tiers.py: every UI test at least weekly). Pushes to main run a small scope
+  # (scripts/ci/ui_scope.py); a `ci:full` label (then push, or Re-run all jobs — not Re-run failed jobs) or a
   # manual run takes every UI test.
   # Schedules re-registered by re-saving this file (#708: no scheduled run fired after 2026-11-30 23:27 UTC).
   schedule:
@@ -18,7 +24,8 @@ on:
 concurrency:
   # The scheduled run has its own group: a push never replaces a queued daily slice, nor the reverse.
   group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-schedule' || '' }}
-  # Each merge to main used to cancel main's run, so none finished. Let the run in progress finish.
+  # Each merge to main used to cancel main's run, so none finished. Let the run in progress finish. A merge group has
+  # its own ref, so it never cancels or waits for another.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -29,20 +36,23 @@ env:
   PROJECT: Annex/Annex.xcodeproj
   SCHEME: ClubhouseGo
 
-# Fast gate (user-approved fix-forward, 2026-12-06): pull requests run Plan, Swift packages and Build for testing
-# only. UI scopes, hosted and iPad tests run on pushes to main, the daily run, manual runs and `ci:full`; so do the
-# Release build and the coverage ratchet (#1096).
+# Fast gate (user-approved fix-forward, 2026-12-06): pull requests and merge groups run Plan, Swift packages and Build
+# for testing. A pull request that is not a draft also runs the hosted unit tests, so review has them without a local
+# simulator (about 32 more macOS runner-minutes per push that changes the app). They are advisory there: a failed shard
+# shows on the pull request, and CI result ignores it (it gates them on pushes to main, the daily run, manual runs and
+# `ci:full`). UI scopes, iPad tests, the Release build and the coverage ratchet (#1096) run only on those too.
 #
 # changes ─┬─ swift-packages                       (fast lane: vendor check, swift test; coverage ratchet off PRs)
-#          ├─ build ── ui-tests × N shards + iPad   (build once, test-without-building)
+#          ├─ build ─┬─ hosted-tests × 2           (build once, test-without-building)
+#          │         └─ ui-tests × N shards + iPad
 #          └─ release-build                         (parallel; not on the critical path)
-# ci-result gathers them into one check.
+# ci-result gathers them into one check, the one the main branch requires.
 #
-# Pull requests and pushes to main run only the lanes their files need (scripts/ci/changes.py) and a small pre-merge
-# UI scope (scripts/ci/ui_scope.py): a fixed native smoke, the classes they edit and the critical journeys of the areas
-# they touch, with a broader tier for hubs and unknown files. The daily run takes every lane with the fast UI core and
-# today's extended slice (scripts/ci/ui_tiers.py); a manual run and the `ci:full` label run every lane and UI class
-# from scripts/ci/ui_shards.py.
+# Pull requests, merge groups and pushes to main run only the lanes their files need (scripts/ci/changes.py); pushes to
+# main add a small UI scope (scripts/ci/ui_scope.py): a fixed native smoke, the classes they edit and the critical
+# journeys of the areas they touch, with a broader tier for hubs and unknown files. The daily run takes every lane with
+# the fast UI core and today's extended slice (scripts/ci/ui_tiers.py); a manual run and the `ci:full` label run every
+# lane and UI class from scripts/ci/ui_shards.py.
 jobs:
   changes:
     name: Plan
@@ -64,8 +74,21 @@ jobs:
         with:
           fetch-depth: 2
 
+      # A merge group can be more than one commit past the one it was queued on, so fetch that commit itself.
+      - name: Choose the diff base
+        env:
+          MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          BASE=HEAD^1
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            git fetch --no-tags --depth=1 origin "$MERGE_BASE_SHA"
+            BASE=$MERGE_BASE_SHA
+          fi
+          echo "DIFF_BASE=$BASE" >> "$GITHUB_ENV"
+
       - name: Check new Linux scope dependencies
-        run: python3 scripts/ci/linux_scope_dependencies.py --base HEAD^1
+        run: python3 scripts/ci/linux_scope_dependencies.py --base "$DIFF_BASE"
 
       - name: Test CI scripts
         run: python3 -m unittest discover -s scripts/ci/tests
@@ -116,14 +139,17 @@ jobs:
             else
               SELECT=true
             fi
+          elif [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            SELECT=true
           elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$(echo "$PUSHED_COMMITS" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')" = 1 ]; then
             SELECT=true  # one pushed commit (a squash merge) and its parent; anything else runs everything
           fi
           if [ "$SELECT" = true ]; then
             # Statuses, renames and line hunks come from one immutable local diff: the PR's merge commit against its
-            # base parent, or the pushed commit against its parent. No paginated or racing API file list.
-            git diff --name-status -M HEAD^1 HEAD > changed-files.txt
-            git diff -U0 -M HEAD^1 HEAD > changes.diff
+            # base parent, the merge group's head against its base, or the pushed commit against its parent. No
+            # paginated or racing API file list.
+            git diff --name-status -M "$DIFF_BASE" HEAD > changed-files.txt
+            git diff -U0 -M "$DIFF_BASE" HEAD > changes.diff
             echo "Changed files:"; cat changed-files.txt
             cut -f2- changed-files.txt | tr '\t' '\n' | python3 scripts/ci/changes.py | tee -a "$GITHUB_OUTPUT"
             python3 scripts/ci/ui_shards.py \
@@ -161,8 +187,8 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 12
     env:
-      # Coverage instrumentation and its ratchet run off pull requests (and under `ci:full`).
-      COVERAGE: ${{ github.event_name != 'pull_request' || needs.changes.outputs.full == 'true' }}
+      # Coverage instrumentation and its ratchet run off pull requests and merge groups (and under `ci:full`).
+      COVERAGE: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.full == 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -324,7 +350,7 @@ jobs:
   release-build:
     name: Release build
     needs: changes
-    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.release == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.full == 'true')
+    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.release == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.full == 'true')
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -354,7 +380,7 @@ jobs:
   ui-tests:
     name: ${{ matrix.name }}
     needs: [changes, build]
-    if: needs.changes.outputs.ui == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.full == 'true')
+    if: needs.changes.outputs.ui == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.full == 'true')
     runs-on: macos-26
     # Shards are balanced by measured time (scripts/ci/ui_scope.py pack; the full matrix from ui_shards.py).
     # Keep per-test hang deadlines and retry reporting unchanged.
@@ -485,7 +511,8 @@ jobs:
   hosted-tests:
     name: Hosted unit tests (${{ matrix.shard }}/2)
     needs: [changes, build]
-    if: needs.changes.outputs.unit == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.full == 'true')
+    # Not on drafts (the payload's draft flag; ready_for_review starts a new run) and not in the merge queue.
+    if: needs.changes.outputs.unit == 'true' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft || needs.changes.outputs.full == 'true')
     runs-on: macos-26
     # Predicted 7 setup + 12 per shard (9.5 measured test minutes, launch and result bundle). The test step's own
     # deadline is 22 minutes, so verification, uploads and the 2-minute runtime observation always run inside the
@@ -604,7 +631,7 @@ jobs:
   ipad-tests:
     name: iPad ${{ matrix.name }}
     needs: [changes, build]
-    if: needs.changes.outputs.ipad == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.full == 'true')
+    if: needs.changes.outputs.ipad == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.full == 'true')
     runs-on: macos-26
     # Setup (simulator creation and boot included) + the test step's deadline + verification and upload.
     timeout-minutes: ${{ matrix.job-minutes }}
@@ -729,7 +756,8 @@ jobs:
           xcrun simctl shutdown "$SIMULATOR_UDID"
           xcrun simctl delete "$SIMULATOR_UDID"
 
-  # One check that is green when every lane this change needs passed (skipped lanes are fine).
+  # One check that is green when every gating lane this change needs passed (skipped lanes are fine). It still waits for
+  # the advisory hosted shards, so a ready pull request's evidence is complete when it turns green.
   ci-result:
     name: CI result
     needs: [changes, linux, swift-packages, build, release-build, ui-tests, hosted-tests, ipad-tests]
@@ -740,10 +768,15 @@ jobs:
       - name: Check lane results
         env:
           RESULTS: ${{ toJSON(needs) }}
+          # On pull requests and merge groups the hosted shards are evidence for review, not a gate; `ci:full` gates them.
+          ADVISORY: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.full != 'true' && 'hosted-tests' || '' }}
         run: |
           echo "$RESULTS" | python3 -c "
-          import json, sys
+          import json, os, sys
           bad = {job: n['result'] for job, n in json.load(sys.stdin).items() if n['result'] not in ('success', 'skipped')}
-          print('Lanes:', 'all passed or not needed' if not bad else bad)
+          advisory = os.environ['ADVISORY']
+          if advisory in bad:
+              print(f'::warning::{advisory} did not pass ({bad.pop(advisory)}); advisory here, so read it before merging')
+          print('Lanes:', 'all gating lanes passed or not needed' if not bad else bad)
           sys.exit(1 if bad else 0)
           "
