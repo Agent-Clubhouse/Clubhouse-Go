@@ -11,7 +11,7 @@ import UIKit
     @Test func everyFrameMatchesAFullRender() {
         var screen = CompanionTerminalScreen(cols: 20, rows: 4)
         let storage = NSTextStorage()
-        let text = CompanionTerminalText()
+        var text = CompanionTerminalText()
         var frame = 0
         func check(_ output: String, fontSize: CGFloat = 13, showCursor: Bool = true) {
             screen.feed(output)

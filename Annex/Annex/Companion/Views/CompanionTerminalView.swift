@@ -435,7 +435,7 @@ final class CompanionTerminalUIView: UIView, UITextViewDelegate {
     private var measuredSize = CGSize.zero
     private var resizeWork: DispatchWorkItem?
     private var fontSize: CGFloat = 13
-    private let shownText = CompanionTerminalText()
+    private var shownText = CompanionTerminalText()
     private static let inset = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
 
     init(session: CompanionTerminalSession, colors: CompanionTerminalColors) {
@@ -721,13 +721,13 @@ enum CompanionTerminalRenderer {
 
 /// Keeps a text storage equal to `CompanionTerminalRenderer.attributed` by editing only the lines that changed.
 /// Replacing the whole text rebuilt and laid out up to a thousand lines of scrollback on every frame (#840).
-final class CompanionTerminalText {
+struct CompanionTerminalText {
     private var lines: [[CompanionTerminalScreen.Run]] = []
     /// UTF-16 length of each shown line, without its newline.
     private var lengths: [Int] = []
     private var style: CompanionTerminalRenderer.Style?
 
-    func update(_ text: NSMutableAttributedString, screen: CompanionTerminalScreen, colors: CompanionTerminalColors,
+    mutating func update(_ text: NSMutableAttributedString, screen: CompanionTerminalScreen, colors: CompanionTerminalColors,
                 fontSize: CGFloat, showCursor: Bool) {
         let next = screen.renderedLines(showCursor: showCursor)
         let isShown = style.map { $0.colors == colors && $0.fontSize == fontSize } == true
@@ -756,7 +756,7 @@ final class CompanionTerminalText {
         lines = next
     }
 
-    private func apply(_ edit: CompanionTerminalLineEdit, next: [[CompanionTerminalScreen.Run]], to text: NSMutableAttributedString,
+    private mutating func apply(_ edit: CompanionTerminalLineEdit, next: [[CompanionTerminalScreen.Run]], to text: NSMutableAttributedString,
                        style: CompanionTerminalRenderer.Style) {
         func start(_ line: Int) -> Int { lengths[..<line].reduce(line, +) }
         let built = edit.new.map { style.line(next[$0]) }
