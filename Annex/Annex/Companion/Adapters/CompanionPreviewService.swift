@@ -8,6 +8,11 @@ import ClubhouseTransport
 /// DEBUG in-memory acceptance fixtures. Those never contact or configure a host.
 @MainActor final class CompanionPreviewService: CompanionService {
     #if DEBUG
+    /// Tests hold or interrupt a Dispatcher settings read or reset.
+    var beforeDispatcherSettings: (() -> Void)?
+    var beforeDispatcherReset: (() throws -> Void)?
+    #endif
+    #if DEBUG
     #if canImport(UIKit)
     // Explicit sample-desktop launch fixture only; all state is in memory and contacts no host.
     private var previewGroupCreates: [String: AnnexGroupCreate] = [:]
@@ -1637,11 +1642,6 @@ extension CompanionPreviewService {
             continuation?.yield(.hosts(sentHosts))
         }
     }
-    #if DEBUG
-    /// Tests hold or interrupt a Dispatcher settings read or reset.
-    var beforeDispatcherSettings: (() -> Void)?
-    var beforeDispatcherReset: (() throws -> Void)?
-    #endif
     func dispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
         #if DEBUG
         beforeDispatcherSettings?()
