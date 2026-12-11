@@ -40,9 +40,14 @@ import Observation
     var attachmentDrafts: [CompanionTarget: [CompanionImageAttachment]] = [:]
     @ObservationIgnored private(set) var conversations = CompanionConversations() {
         didSet {
-            guard let target = conversations.lastWritten else { return }
-            synchronizeConversationState(for: target)
-            refreshFileStatContext(for: target)
+            let written = conversations.soleWrite
+            conversations.forgetWrites()
+            let targets = written.map { [$0] }
+                ?? Array(Set(conversations.keys).union(conversationStates.keys).union(fileStatContexts.keys))
+            for target in targets {
+                synchronizeConversationState(for: target)
+                refreshFileStatContext(for: target)
+            }
         }
     }
     @ObservationIgnored private var conversationStates: [CompanionTarget: CompanionConversationState] = [:]
@@ -58,6 +63,7 @@ import Observation
     func conversationChrome(for target: CompanionTarget) -> CompanionConversationChrome { conversationState(for: target).chrome }
 
     private func synchronizeConversationState(for target: CompanionTarget) {
+        CompanionStreamWork.record?(.conversationSync)
         conversationStates[target]?.replace(with: conversations[target],
             update: target == narrowConversationUpdate?.target ? narrowConversationUpdate?.update : nil)
     }
@@ -577,7 +583,11 @@ import Observation
             switch (old, new) {
             case (.message(let before), .message(let after)):
                 // A streamed chunk carries the append witness, so only an unwitnessed rewrite reads both texts.
-                let extends = before.streamRevision.isExtended(by: after.streamRevision) || after.text.hasPrefix(before.text)
+                var extends = before.streamRevision.isExtended(by: after.streamRevision)
+                if !extends {
+                    CompanionStreamWork.record?(.scannedBytes(before.streamRevision.byteCount))
+                    extends = after.text.hasPrefix(before.text)
+                }
                 if !extends || !before.images.allSatisfy({ after.images.contains($0) }) { return true }
             default: break
             }
@@ -2910,9 +2920,11 @@ import Observation
                 narrowConversationUpdate = (target, .reply(message.id, streaming: message.isStreaming))
             }
             conversations[target, default: .init()].upsertAssistant(message)
+            narrowConversationUpdate = nil
             return
         }
         var items = conversation(for: target).items
+        CompanionStreamWork.record?(.historyItemsRead(items.count))
         let item = Self.carryingLocalImages([incoming], from: items)[0]
         if case .message(let incoming) = item, incoming.role == .user, incoming.clientCommandID == nil {
             items.removeAll { existing in

@@ -35,6 +35,7 @@ nonisolated struct CompanionConversationChrome: Equatable, Sendable {
             assistantStreams = previous.assistantStreams
             hasDuplicateMessageIDs = previous.hasDuplicateMessageIDs
         } else {
+            CompanionStreamWork.record?(.historyItemsRead(conversation.items.count))
             latestAssistantID = nil
             assistantStreams = [:]
             hasDuplicateMessageIDs = false
@@ -57,16 +58,25 @@ private extension CompanionConversationState.NarrowUpdate {
 /// reads that conversation alone. Every mutation goes through a subscript.
 nonisolated struct CompanionConversations: Sendable {
     private var values: [CompanionTarget: CompanionConversation] = [:]
-    private(set) var lastWritten: CompanionTarget?
+    private var written: CompanionTarget?
+    private var wroteSeveral = false
+    /// The one conversation written since `forgetWrites`. Nil when that can't be told, as for a whole new value,
+    /// and then every conversation must be read again.
+    var soleWrite: CompanionTarget? { wroteSeveral ? nil : written }
+    mutating func forgetWrites() { written = nil; wroteSeveral = false }
+    private mutating func noteWrite(_ target: CompanionTarget) {
+        if let written, written != target { wroteSeveral = true }
+        written = target
+    }
     var keys: Dictionary<CompanionTarget, CompanionConversation>.Keys { values.keys }
 
     subscript(_ target: CompanionTarget) -> CompanionConversation? {
         get { values[target] }
-        _modify { lastWritten = target; yield &values[target] }
+        _modify { noteWrite(target); yield &values[target] }
     }
     subscript(_ target: CompanionTarget, default fallback: @autoclosure () -> CompanionConversation) -> CompanionConversation {
         get { values[target] ?? fallback() }
-        _modify { lastWritten = target; yield &values[target, default: fallback()] }
+        _modify { noteWrite(target); yield &values[target, default: fallback()] }
     }
 }
 

@@ -2,7 +2,11 @@ import Foundation
 
 /// Scoped work counters for deterministic performance regressions. No source text is captured.
 nonisolated enum CompanionStreamWork {
-    enum Event: Sendable { case parsedBytes(Int), scannedBytes(Int), messageIDComparison, fallback }
+    enum Event: Sendable {
+        case parsedBytes(Int), scannedBytes(Int), messageIDComparison, fallback
+        /// Timeline items walked, and conversations re-read, by a store write.
+        case historyItemsRead(Int), conversationSync
+    }
     @TaskLocal static var record: (@Sendable (Event) -> Void)? = nil
 }
 

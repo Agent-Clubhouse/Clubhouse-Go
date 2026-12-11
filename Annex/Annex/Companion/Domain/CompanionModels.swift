@@ -890,6 +890,7 @@ struct CompanionConversation: Equatable, Sendable {
     /// Every message with this id, without reading unrelated history.
     func messages(withID id: String) -> [CompanionTimelineItem] {
         guard let found = messageIndices[id] else { return [] }
+        CompanionStreamWork.record?(.historyItemsRead(found.last - found.first + 1))
         if found.first == found.last { return [items[found.first]] }
         return items[found.first...found.last].filter { if case .message(let message) = $0 { message.id == id } else { false } }
     }
