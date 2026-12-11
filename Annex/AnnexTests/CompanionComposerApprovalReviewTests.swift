@@ -191,6 +191,8 @@ import ClubhouseTransport
         fixture.publish([expired])
         await sheet.respond(to: approval.id, option: option)
         XCTAssertTrue(fixture.service.commands.isEmpty)
+        // A settled request never returns to pending, so remove it before it is requested again.
+        fixture.publish([])
         fixture.publish([approval])
         fixture.service.refusesResponse = true
         await sheet.respond(to: approval.id, option: option)
