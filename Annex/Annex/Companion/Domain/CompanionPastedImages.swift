@@ -70,12 +70,9 @@ enum CompanionPastedImages {
         }
         let room = max(0, remaining)
         let accepted = images.prefix(room)
-        var sources: [Data] = []
-        var unreadable = 0
-        for content in accepted {
-            if case .image(let data) = content { sources.append(data) } else { unreadable += 1 }
+        let processed = await CompanionImageProcessor.processAll(Array(accepted), limits: limits) { content in
+            if case .image(let data) = content { data } else { nil }
         }
-        let processed = await CompanionImageProcessor.processAll(sources, limits: limits, alreadyFailed: unreadable)
         batch.images = processed.images
         batch.problem = processed.problem
         if images.count > room {
