@@ -11,7 +11,8 @@ Every change that builds into the app runs, before merge:
   draft/Unicode/paste data-integrity areas,
   even over budget;
 - for a hub or an unknown product file, the BROAD tier: smoke plus one representative journey per area. This is an
-  explicit escalation, not the full suite; add the `ci:full` label (then push or re-run) for every lane.
+  explicit escalation, not the full suite; add the `ci:full` label (then push, or Re-run all jobs — not Re-run failed
+  jobs) for every lane.
 The hosted unit bundle runs for any product or hosted-test change. The Release build runs only for release-sensitive
 diffs (project, settings, scheme, entitlements, privacy manifest, Info.plist, dependencies, assets, the app entry, or
 an added, removed or edited #if/#else/#endif region in Swift) and for unknown build or workflow inputs, which
