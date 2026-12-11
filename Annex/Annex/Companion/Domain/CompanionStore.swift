@@ -2817,6 +2817,61 @@ import Observation
 
     /// Compare listed identities once per host. Status broadcasts never scan every cached conversation,
     /// and a conversation opened before its agent is listed cannot be mistaken for a deletion.
+    /// "Forget computer": drops what this device was still holding to send to that computer (typed drafts, picked
+    /// images and sends not yet confirmed), with the errors and locks that went with them. Only the explicit Forget
+    /// calls this: a computer that merely drops out of a report, and "End session pairing", keep their drafts.
+    func discardUnsent(hostID: String) {
+        func keeping<Value>(_ values: [CompanionTarget: Value]) -> [CompanionTarget: Value] {
+            values.filter { $0.key.hostID != hostID }
+        }
+        func keeping(_ targets: Set<CompanionTarget>) -> Set<CompanionTarget> { targets.filter { $0.hostID != hostID } }
+
+        // Uploaded-image ids are keyed by the phone's own image ids, so collect those before their owners go.
+        var imageIDs = Set(attachmentDrafts.filter { $0.key.hostID == hostID }.values.flatMap { $0.map(\.id) })
+        for target in conversations.keys where target.hostID == hostID {
+            for case .message(let message) in conversations[target]?.items ?? [] { imageIDs.formUnion(message.images.map(\.id)) }
+        }
+        uploadedAttachmentIDs = uploadedAttachmentIDs.filter { !imageIDs.contains($0.key) }
+        sendRequests = sendRequests.filter { $0.value.target.hostID != hostID }
+
+        drafts = keeping(drafts)
+        flushDrafts()
+        attachmentDrafts = keeping(attachmentDrafts)
+
+        operationErrors = keeping(operationErrors)
+        wrongMachines = keeping(wrongMachines)
+        imagesRefused = keeping(imagesRefused)
+        dispatcherErrors[hostID] = nil
+        appUpdateErrors[hostID] = nil
+        appUpdateCheckErrors[hostID] = nil
+        let slotPrefixes = ["\(hostID):", "start:\(hostID):", "dispose:\(hostID):"]
+        func isThisHost(_ slot: String) -> Bool { slotPrefixes.contains { slot.hasPrefix($0) } }
+        helperRequestErrors = helperRequestErrors.filter { !isThisHost($0.key) }
+        grantRequestErrors = grantRequestErrors.filter { !isThisHost($0.key) }
+
+        // Removing a command's lease also stops a send still in flight from putting its draft back.
+        pendingCommandOwners = keeping(pendingCommandOwners)
+        approvalResponseOwners = keeping(approvalResponseOwners)
+        settingsMutationOwners = keeping(settingsMutationOwners)
+        providerV2Flows = keeping(providerV2Flows)
+        sleepRequests = keeping(sleepRequests)
+        sleepRefreshes = keeping(sleepRefreshes)
+        confirmedSleepCommands = keeping(confirmedSleepCommands)
+        retiredSleepConfirmations = keeping(retiredSleepConfirmations)
+        dispatcherRecoveryPreparing = keeping(dispatcherRecoveryPreparing)
+        dispatcherRecoveryUnknown = keeping(dispatcherRecoveryUnknown)
+        helperRequestsInFlight = helperRequestsInFlight.filter { !isThisHost($0) }
+        consumedHelperRequests = consumedHelperRequests.filter { !isThisHost($0) }
+        grantRequestsInFlight = grantRequestsInFlight.filter { !isThisHost($0) }
+        grantAnswerAttempts = grantAnswerAttempts.filter { !isThisHost($0.key) }
+        appUpdateInFlight.remove(hostID)
+        appUpdateChecksInFlight.remove(hostID)
+        appUpdateCheckAttempts[hostID] = nil
+        appUpdateChecksAlreadyRunning[hostID] = nil
+        dispatcherSwitching.remove(hostID)
+        dispatcherResetting.remove(hostID)
+    }
+
     private func clearRemovedChats(in incoming: [CompanionHost]) {
         let byID = Dictionary(uniqueKeysWithValues: incoming.map { ($0.id, $0) })
         let removedHosts = Set(hosts.map(\.id)).subtracting(byID.keys)

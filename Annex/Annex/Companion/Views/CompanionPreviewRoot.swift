@@ -167,10 +167,11 @@ struct CompanionPreviewRoot: View {
                     titleVisibility: .visible) {
                     Button("Forget computer", role: .destructive) {
                         CompanionUIActions.record(.confirm, on: .desktopSettings)
+                        if let id = desktopToForget?.id { store.discardUnsent(hostID: id) }
                         store.apply(.hosts(store.hosts.filter { $0.id != desktopToForget?.id }))
                         desktopToForget = nil
                     }
-                } message: { Text("This removes access from this device. Running agents are unaffected.") }
+                } message: { Text("This removes access from this device. Unsent messages and attachments for it are discarded. Running agents are unaffected.") }
                 .companionTheme(preferences.sharedTheme(hosts: store.hosts))
             }
             .companionFeedbackEntryPoints(feedback)
