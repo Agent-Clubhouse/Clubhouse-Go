@@ -377,7 +377,7 @@ nonisolated struct CompanionGroupCallStarted: Equatable, Sendable {
     let legs: [Leg]
 }
 
-/// §17: how long an address lasts. `turn` is one answer, then back to auto; `sticky` keeps asking that participant
+/// §17: how long an address lasts. `turn` is one answer, then back to auto; `keep` keeps asking that participant
 /// until a new pick, auto, or that participant is muted or leaves. The phone always sends it.
 nonisolated enum CompanionGroupAddressScope: String, Equatable, Sendable {
     case turn, keep
@@ -386,7 +386,7 @@ nonisolated enum CompanionGroupAddressScope: String, Equatable, Sendable {
 /// `group/{callId}/control` actions.
 nonisolated enum CompanionGroupCallControl: Equatable, Sendable {
     case address(legID: String, scope: CompanionGroupAddressScope)
-    /// §17: back to automatic turn-taking; ends any sticky pin. No legId, no scope.
+    /// §17: back to automatic turn-taking; ends any keep pin. No legId, no scope.
     case auto
     case mute(legID: String)
     case unmute(legID: String)
