@@ -497,7 +497,9 @@ import UIKit
         // From a bounded window again, Latest reaches the newest entry and follows.
         f.navigation.jump = CompanionDecisionChatJump(itemID: "message:reading-2")
         try await f.wait { viewport.hasLaterEntries && viewport.restoration?.outcome == .arrived }
-        try #require(latest)()
+        // Bound first: calling the macro result directly crashes the 26.0 type checker.
+        let jumpToLatest = try #require(latest)
+        jumpToLatest()
         try await f.wait { !viewport.hasLaterEntries && viewport.metrics?.isAtTrueBottom == true }
         #expect(samples.last { $0.phase == .body }?.followsLatest == true)
     }
