@@ -157,7 +157,8 @@ nonisolated enum CompanionVoiceGroupWire {
                      addressedID: identifier(json["addressedId"]), audibleID: identifier(json["audibleId"]),
                      transcript: words.compactMap(entry), transcriptDelta: json["transcriptDelta"] == .bool(true),
                      notices: notices, remainingSeconds: Int(json["remainingS"]?.int ?? 0),
-                     pinnedID: identifier(json["pinnedId"]), relay: json["relay"] == .bool(true))
+                     pinnedID: identifier(json["pinnedId"]), relay: json["relay"] == .bool(true),
+                     nextID: identifier(json["nextId"]))
     }
 
     private static func participant(_ json: AnnexJSON) -> CompanionGroupParticipant? {
@@ -187,7 +188,13 @@ nonisolated enum CompanionVoiceGroupWire {
         guard let id = identifier(json["id"]), let kind = json["kind"]?.string.flatMap(CompanionGroupCallNotice.Kind.init(rawValue:)),
               let participant = identifier(json["participantId"]), let label = text(json["label"], 64) else { return nil }
         let at: Double = switch json["at"] { case .number(let value)?: value; case .integer(let value)?: Double(value); default: 0 }
-        return .init(id: id, kind: kind, participantID: participant, label: label, at: at)
+        // §19: a hand-off names `to` as its participant; `from` is whose turn ended. One without `from` is dropped.
+        var fromID: String?
+        if kind == .handoff {
+            guard let from = identifier(json["from"]), identifier(json["to"]) ?? participant == participant else { return nil }
+            fromID = from
+        }
+        return .init(id: id, kind: kind, participantID: participant, label: label, at: at, fromID: fromID)
     }
 
     /// A destination the person may send audio to. The privacy disclosure (who runs the voice, who hears the audio,

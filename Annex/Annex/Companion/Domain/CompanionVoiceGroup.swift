@@ -313,15 +313,29 @@ nonisolated struct CompanionGroupTranscriptEntry: Equatable, Sendable, Identifia
 
 /// Mirrors `GroupCallNotice`: joined/left, newest last.
 nonisolated struct CompanionGroupCallNotice: Equatable, Sendable, Identifiable {
-    enum Kind: String, Equatable, Sendable { case joined, left }
+    /// §19 adds `handoff`; a kind this phone doesn't know is skipped.
+    enum Kind: String, Equatable, Sendable { case joined, left, handoff }
     let id: String
     let kind: Kind
+    /// For `handoff`, `to`'s (who has the floor now).
     let participantID: String
     let label: String
     /// Epoch ms on the primary.
     let at: Double
+    /// §19, `handoff` only: whose turn ended.
+    var fromID: String? = nil
 
-    var text: String { kind == .joined ? "\(label) joined" : "\(label) left" }
+    /// Notices carry no free text: the words come from the labels. A hand-off names whose turn ended from the
+    /// call's participants; if that one can't be found, only who has the floor now.
+    func text(in participants: [CompanionGroupParticipant]) -> String {
+        switch kind {
+        case .joined: return "\(label) joined"
+        case .left: return "\(label) left"
+        case .handoff:
+            guard let from = participants.first(where: { $0.id == fromID })?.label else { return "\(label) takes over" }
+            return "\(from) hands over to \(label)"
+        }
+    }
 }
 
 /// The whole call, from the primary. Mirrors `GroupCallSnapshot`.
@@ -347,6 +361,8 @@ nonisolated struct CompanionGroupCallSnapshot: Equatable, Sendable {
     var pinnedID: String? = nil
     /// §18: the two Dispatchers hear each other.
     var relay: Bool = false
+    /// §19: the planned next speaker while a hand-off is pending (equals `addressedID`, differs from `audibleID`).
+    var nextID: String? = nil
 
     /// This push's transcript applied on top of what was already held (upsert by id, order kept, newest appended).
     func merged(onto base: CompanionGroupCallSnapshot?) -> CompanionGroupCallSnapshot {

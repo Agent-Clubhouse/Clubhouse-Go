@@ -96,6 +96,8 @@ import ClubhouseTransport
     private(set) var addressedID: String?
     /// §17: the keep pick, if any.
     private(set) var pinnedID: String?
+    /// §19: a pick made while someone else speaks; the floor passes to it when that turn ends (§15).
+    private(set) var nextID: String?
     private(set) var audibleID: String?
     private var transcript: [CompanionGroupTranscriptEntry] = []
     private var changed: [String] = []
@@ -198,19 +200,21 @@ import ClubhouseTransport
         case .address(let id, let scope):
             addressedID = id
             pinnedID = scope == .keep ? id : nil
-            if let audible = audibleID, audible != id { audibleID = nil }
+            // §15: a pick lets the current turn finish; the picked one answers next.
+            if let audible = audibleID, audible != id { nextID = id } else { nextID = nil }
         case .auto:
             pinnedID = nil
         case .mute(let id):
             update(id) { $0.muted = true }
             if audibleID == id { audibleID = nil }
             if pinnedID == id { pinnedID = nil }
+            if nextID == id { nextID = nil }
             if addressedID == id { addressedID = legs.first { $0.phase == .listening && !$0.muted }?.id ?? legs.first { $0.phase.isReachable && !$0.muted }?.id }
         case .unmute(let id):
             update(id) { $0.muted = false }
             if addressedID == nil { addressedID = id }
         case .drained(let id):
-            if audibleID == id { audibleID = nil }
+            if audibleID == id { turnEnded() }
         case .mediaLost(let id):
             update(id) { $0.phase = .paused }
             if audibleID == id { audibleID = nil }
@@ -253,7 +257,18 @@ import ClubhouseTransport
     }
 
     /// The floor holder's turn ends here (the primary's own backstop).
-    func floorFreed() { audibleID = nil; push() }
+    func floorFreed() { turnEnded(); push() }
+
+    /// The speaker's turn ended: a planned hand-off completes, once, with a `handoff` notice (§19).
+    private func turnEnded() {
+        if let from = audibleID, let next = nextID, next != from, let to = legs.first(where: { $0.id == next }) {
+            notices.append(.init(id: "n\(notices.count + 1)-\(next)", kind: .handoff, participantID: next, label: to.candidate.label,
+                                 at: Date().timeIntervalSince1970 * 1000, fromID: from))
+            if notices.count > CompanionGroupCall.noticesMaximum { notices.removeFirst() }
+        }
+        nextID = nil
+        audibleID = nil
+    }
 
     /// paused → left after the grace: a `left` notice.
     func leave(_ legID: String, phase: CompanionGroupParticipantStatus = .left) {
@@ -261,6 +276,7 @@ import ClubhouseTransport
         if audibleID == legID { audibleID = nil }
         if addressedID == legID { addressedID = legs.first { $0.phase.isReachable }?.id }
         if pinnedID == legID { pinnedID = nil }
+        if nextID == legID { nextID = nil }
         notice(.left, legID)
         push()
     }
@@ -323,7 +339,8 @@ import ClubhouseTransport
                      transcript: delta ? transcript.filter { ids.contains($0.id) } : transcript, transcriptDelta: delta,
                      notices: notices, remainingSeconds: state == .active ? CompanionGroupCall.defaultCapSeconds : 0,
                      pinnedID: state == .active ? pinnedID : nil,
-                     relay: state == .active && relayOn && legs.filter(\.phase.isPresent).count == 2)
+                     relay: state == .active && relayOn && legs.filter(\.phase.isPresent).count == 2,
+                     nextID: state == .active ? nextID : nil)
     }
 
     private func push() {
