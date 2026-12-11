@@ -190,7 +190,6 @@
    "testPersonalityDraftSurvivesRotationAndSaves": [72.4, 50, 67.2, 71.1, 80.7, 1.3],
    "testPinnedRowOpensTheDispatchersChatAndSettings": [41.9, 110, 36.1, 41.9, 48.9, 0.0],
    "testPresenceOmitsUnpairedRemotesWithOnePairedDispatcher": [15.0, 50, 12.2, 15.0, 16.5, 0.0],
-   "testSenderMessagesStartExpandedAndExplicitFoldsSurviveRefreshAndNavigation": [677.6, 49, 331.5, 337.9, 342.6, 339.7],
    "testSettingsChatNameOverridesTheSnapshotChatName": [41.1, 49, 35.0, 41.1, 46.2, 0.0],
    "testSnapshotChatNameIsPreservedBeforeSettingsLoad": [14.9, 48, 12.7, 14.9, 15.9, 0.0],
    "testTabBarAppearanceMatrix": [78.0, 49, 71.6, 78.0, 86.5, 0.0],
