@@ -111,8 +111,9 @@ import SwiftUI
 
     /// Nothing while unset; the words, wrapping at phone widths, while set; nothing again once dismissed.
     private func assertInline(_ key: CompanionNotice.Key, tone: CompanionNotice.Tone,
-                              store: CompanionStore = CompanionStore(service: CompanionPreviewService()),
+                              store given: CompanionStore? = nil,
                               file: StaticString = #filePath, line: UInt = #line) {
+        let store = given ?? CompanionStore(service: CompanionPreviewService())
         XCTAssertEqual(key.tone, tone, file: file, line: line)
         let controller = UIHostingController(rootView: CompanionNoticeLabel.at(key, in: store, identifier: "notice"))
         XCTAssertLessThanOrEqual(controller.sizeThatFits(in: CGSize(width: 320, height: 800)).height, 1, "Nothing shows while unset", file: file, line: line)
