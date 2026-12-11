@@ -452,6 +452,58 @@ import UIKit
     }
 
 
+    @Test func aMissingShowInChatItemIsConsumedAndDoesNotReplayOnTheNextMount() async throws {
+        let f = try await Fixture()
+        defer { f.navigation.jump = nil; f.close() }
+        f.finishStreamingTail()
+        var samples: [CompanionReadingOpeningProbe.Sample] = []
+        CompanionReadingOpeningProbe.record = { samples.append($0) }
+        f.mount()
+        try await f.wait { samples.contains { $0.phase == .body } }
+        f.navigation.jump = CompanionDecisionChatJump(itemID: "message:arrives-late")
+        try await f.settle()
+        f.navigation.visible = false
+        try await f.wait { samples.contains { $0.phase == .unmounted } }
+        f.store.apply(.upsert(f.agents[0].id, .message(.init(id: "arrives-late", role: .assistant, text: "Late.")), sequence: nil))
+        let priorMount = try #require(samples.last { $0.phase == .body }?.mountID)
+        f.navigation.visible = true
+        try await f.wait { samples.contains { $0.phase == .body && $0.mountID != priorMount } }
+        for _ in 0..<3 { try await f.settle() }
+        #expect(samples.filter { $0.phase == .jump }.isEmpty)
+    }
+
+    @Test func showInChatToAnOldItemLaysOutOnePageAndAddsTheRestOnScroll() async throws {
+        let f = try await Fixture()
+        defer { f.navigation.jump = nil; f.close() }
+        f.finishStreamingTail()
+        var samples: [CompanionReadingOpeningProbe.Sample] = []
+        CompanionReadingOpeningProbe.record = { samples.append($0) }
+        var latest: (() -> Void)?
+        CompanionReadingRestoreProbe.latestController = { _, jump in latest = jump }
+        defer { CompanionReadingRestoreProbe.latestController = nil }
+        f.mount()
+        let viewport = f.store.readingBookmark(for: f.agents[0].id).viewport
+        try await f.wait { samples.contains { $0.phase == .geometry } }
+        f.navigation.jump = CompanionDecisionChatJump(itemID: "message:reading-5")
+        try await f.wait { viewport.restoration?.outcome == .arrived && viewport.frames["message:reading-5"] != nil }
+        #expect(viewport.hasLaterEntries, "182 rows follow the target; one page is laid out")
+        #expect(viewport.frames["message:reading-180"] == nil)
+        let scroll = try #require(transcript(f.window))
+        scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom),
+                                animated: false)
+        try await f.wait { !viewport.hasLaterEntries && viewport.frames["message:reading-180"] != nil }
+        #expect(samples.last { $0.phase == .body }?.followsLatest == false,
+                "The end of a bounded window is not the latest")
+        // From a bounded window again, Latest reaches the newest entry and follows.
+        f.navigation.jump = CompanionDecisionChatJump(itemID: "message:reading-2")
+        try await f.wait { viewport.hasLaterEntries && viewport.restoration?.outcome == .arrived }
+        // Bound first: calling the macro result directly crashes the 26.0 type checker.
+        let jumpToLatest = try #require(latest)
+        jumpToLatest()
+        try await f.wait { !viewport.hasLaterEntries && viewport.metrics?.isAtTrueBottom == true }
+        #expect(samples.last { $0.phase == .body }?.followsLatest == true)
+    }
+
     @Test func exactTopOpeningArrivesWithoutANumericCorrection() async throws {
         let f = try await Fixture()
         defer { f.close() }

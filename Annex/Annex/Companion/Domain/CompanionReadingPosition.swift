@@ -136,6 +136,8 @@ struct CompanionReadingPosition: Equatable, Sendable {
     var restoreOffset: Double?
     var restoration: CompanionReadingRestoration?
     var preserveBookmarkUntilUserAction = false
+    /// The mounted window stops short of the newest entry, so its bottom is not the latest.
+    var hasLaterEntries = false
 
     func finishRestoration(_ outcome: CompanionReadingRestoration.Outcome, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard var value = restoration, value.outcome == nil else {

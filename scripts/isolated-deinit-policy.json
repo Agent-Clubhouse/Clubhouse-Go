@@ -905,6 +905,7 @@
           "frames": "[ String : ClosedRange < Double > ]",
           "gesture": "CompanionReadingGesture",
           "hasInitialized": "Bool",
+          "hasLaterEntries": "Bool",
           "historyRevision": "UUID ?",
           "isInteracting": "Bool",
           "isRestoring": "Bool",
