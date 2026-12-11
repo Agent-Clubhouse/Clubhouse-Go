@@ -173,6 +173,13 @@ struct CompanionVoiceGroupAddSheet: View {
                         .accessibilityIdentifier("voice-group-consent-price-\(participant.hostID)")
                 }
             }
+            if let relay = consent.relay {
+                // §18: the host's own words, shown verbatim as plain text (never Markdown).
+                Section {
+                    Text(verbatim: relay.line)
+                        .accessibilityIdentifier("voice-group-consent-relay")
+                }
+            }
             Section {
                 LabeledContent("Call ends after", value: CompanionGroupCall.capText(consent.capSeconds))
                     .accessibilityIdentifier("voice-group-consent-cap")
@@ -288,10 +295,15 @@ struct CompanionVoiceGroupCallContent: View {
         endsCall ? "Removing \(name) ends the call for everyone." : "\(name) leaves the call. The call continues."
     }
 
+    /// §18: the existing status line says the Dispatchers hear each other ("Live · Hear each other"); no new bar.
+    static func withRelay(_ status: String, relay: Bool) -> String {
+        relay ? "\(status) · Hear each other" : status
+    }
+
     private var header: some View {
         VStack(spacing: 2) {
             Text("Group call").font(.title2.weight(.semibold))
-            Text(status).font(.subheadline).foregroundStyle(.secondary)
+            Text(Self.withRelay(status, relay: group.snapshot?.relay == true)).font(.subheadline).foregroundStyle(.secondary)
                 .accessibilityIdentifier("voice-group-status")
         }
         .multilineTextAlignment(.center)

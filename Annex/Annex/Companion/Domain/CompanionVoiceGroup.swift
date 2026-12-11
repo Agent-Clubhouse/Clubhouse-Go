@@ -266,6 +266,17 @@ nonisolated struct CompanionGroupCallConsentRequest: Equatable, Sendable, Identi
     let capSeconds: Int
     /// The 1:1 call id being upgraded, on the first add.
     let upgradeOf: String?
+    /// §18: offered only when both Dispatchers can hear each other. The line is shown word for word with the
+    /// destinations; the token is echoed on add only because the line was shown.
+    var relay: CompanionGroupCallRelayOffer? = nil
+}
+
+/// §18 `GroupCallConsentRequest.relay`: `{token, line}`.
+nonisolated struct CompanionGroupCallRelayOffer: Equatable, Sendable {
+    /// Opaque, single-use, `[A-Za-z0-9._:-]{1,128}`.
+    let token: String
+    /// Plain text (never Markdown), at most 300 characters, built by the host.
+    let line: String
 }
 
 /// Mirrors `GroupParticipantView`.
@@ -334,6 +345,8 @@ nonisolated struct CompanionGroupCallSnapshot: Equatable, Sendable {
     let remainingSeconds: Int
     /// §17: the participant kept answering each time (a keep pick). Absent in auto and after a one-turn pick.
     var pinnedID: String? = nil
+    /// §18: the two Dispatchers hear each other.
+    var relay: Bool = false
 
     /// This push's transcript applied on top of what was already held (upsert by id, order kept, newest appended).
     func merged(onto base: CompanionGroupCallSnapshot?) -> CompanionGroupCallSnapshot {
@@ -458,8 +471,9 @@ protocol CompanionGroupCallTransport: AnyObject {
     @MainActor func hosts(primaryHostID: String, sessionID: String) async throws -> CompanionGroupCallHosts
     /// `POST group/prepare-add {sessionId, hostId}`. Nothing is connected.
     @MainActor func prepareAdd(primaryHostID: String, sessionID: String, hostID: String) async throws -> CompanionGroupCallConsentRequest
-    /// `POST group/add {consentId, offerSdp}`: the person confirmed; upgrades in place and relays the offer to B.
-    @MainActor func add(primaryHostID: String, consentID: String, offerSDP: String) async throws -> CompanionGroupCallStarted
+    /// `POST group/add {consentId, offerSdp, relayToken?}`: the person confirmed; upgrades in place and relays the
+    /// offer to B. `relayToken` only from a confirmation that showed the relay line (§18).
+    @MainActor func add(primaryHostID: String, consentID: String, offerSDP: String, relayToken: String?) async throws -> CompanionGroupCallStarted
     /// `GET group/{callId}/snapshot`: the full snapshot (resync after a gap).
     @MainActor func snapshot(primaryHostID: String, callID: String) async throws -> CompanionGroupCallSnapshot
     /// `POST group/{callId}/control`.
@@ -476,7 +490,7 @@ protocol CompanionGroupCallTransport: AnyObject {
     func prepareAdd(primaryHostID: String, sessionID: String, hostID: String) async throws -> CompanionGroupCallConsentRequest {
         throw CompanionGroupCallError.hostOutdated
     }
-    func add(primaryHostID: String, consentID: String, offerSDP: String) async throws -> CompanionGroupCallStarted {
+    func add(primaryHostID: String, consentID: String, offerSDP: String, relayToken: String?) async throws -> CompanionGroupCallStarted {
         throw CompanionGroupCallError.hostOutdated
     }
     func snapshot(primaryHostID: String, callID: String) async throws -> CompanionGroupCallSnapshot { throw CompanionGroupCallError.hostOutdated }

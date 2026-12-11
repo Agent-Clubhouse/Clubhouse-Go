@@ -298,7 +298,8 @@ import ClubhouseTransport
             let offer = try await peer.makeOffer(iceRestart: false)
             // Abandoned before anything was sent: nothing to wait for; the 1:1 call is untouched.
             guard current == generation, !addAbandoned else { return }
-            started = try await transport.add(primaryHostID: host, consentID: consent.id, offerSDP: offer)
+            // §18: the confirmation showed the relay line, so its token goes back; without an offer, none.
+            started = try await transport.add(primaryHostID: host, consentID: consent.id, offerSDP: offer, relayToken: consent.relay?.token)
         } catch {
             // All-or-nothing: the 1:1 call continues exactly as it was; the consent is used up.
             guard current == generation else { return }
