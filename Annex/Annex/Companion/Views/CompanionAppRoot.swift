@@ -36,6 +36,13 @@ import ClubhouseTransport
         pairingInvitation?.cancel()
         pairingInvitation = CompanionPairingInvitation(link: link, origin: origin)
     }
+    /// A `clubhousego://pair` link opened from outside the app. False for anything else, which is ignored.
+    func openPairingURL(_ url: URL) -> Bool {
+        if let link = CompanionPairingLink(url: url) { receiveInvitation(link, origin: .externalLink) }
+        else if CompanionPairingLink.needsNewerApp(url: url) { pairingLinkNeedsUpdate = true }
+        else { return false }
+        return true
+    }
     func cancelInvitation(_ id: UUID? = nil) {
         guard id == nil || pairingInvitation?.id == id else { return }
         pairingInvitation?.cancel(); pairingInvitation = nil
@@ -45,6 +52,10 @@ import ClubhouseTransport
         pairingInvitation?.setComparison(confirmed)
     }
     var restoreError: String?
+    /// Saving what a computer reported about the network failed; restoring had nothing to do with it.
+    var networkError: String?
+    /// A pairing link this version can't read; the pairing sheet shows it.
+    var pairingLinkNeedsUpdate = false
     var isRestoring = false
     private(set) var sessionHosts: Set<String> = []
     private(set) var restoredHostIDs: Set<String>?
@@ -60,12 +71,19 @@ import ClubhouseTransport
     }
     private var externalRestoreFailureAcknowledged = false
     var externalLaunchRestorationReady: Bool {
-        (restoredHostIDs != nil || externalRestoreFailureAcknowledged) && !isRestoring && restoreError == nil
+        (restoredHostIDs != nil || externalRestoreFailureAcknowledged) && !isRestoring && restoreError == nil && networkError == nil
     }
     var externalLaunchRestorationFailed: Bool { externalRestoreFailureAcknowledged && restoredHostIDs == nil }
     func acknowledgeRestoreError() {
         if restoredHostIDs == nil && !isRestoring { externalRestoreFailureAcknowledged = true }
         restoreError = nil
+    }
+    /// The root's one error alert: a restore failure first, then a network one.
+    var errorAlertTitle: String { restoreError != nil ? "Could not restore computers" : "Couldn't update your computers" }
+    var errorAlertMessage: String? { restoreError ?? networkError }
+    func acknowledgeErrorAlert() {
+        if restoreError != nil { acknowledgeRestoreError() }
+        else { networkError = nil }
     }
     private var started = false
     private var rediscovering: Set<String> = []
@@ -133,14 +151,14 @@ import ClubhouseTransport
                 try await self.registry.reconcileNetwork(snapshot, from: hostID)
                 await self.registry.introduceNetworkMembers()
                 await self.syncNetworkRegistrations()
-            } catch { self.restoreError = CompanionLiveService.readableError(error) }
+            } catch { self.networkError = CompanionLiveService.readableError(error) }
         }
         service.onNetworkRefusal = { [weak self] hostID in
             guard let self else { return }
             do {
                 try await self.registry.networkPeerNotPaired(hostID: hostID)
                 await self.syncNetworkRegistrations()
-            } catch { self.restoreError = CompanionLiveService.readableError(error) }
+            } catch { self.networkError = CompanionLiveService.readableError(error) }
         }
         service.prepareResume = { [weak self] in await self?.switchToAnsweringRoutes() ?? [] }
         defer { isRestoring = false }
@@ -404,7 +422,7 @@ struct CompanionAppRoot: View {
                 CompanionDemoView(onPair: { showDemo = false; welcomeDone = true; showPairing = true }, onClose: { showDemo = false })
                     .companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
-            .sheet(isPresented: $showPairing, onDismiss: { runtime.cancelInvitation(); externalLaunchDismissal = false }) {
+            .sheet(isPresented: $showPairing, onDismiss: { runtime.cancelInvitation(); runtime.pairingLinkNeedsUpdate = false; externalLaunchDismissal = false }) {
                 CompanionPairingSheet(runtime: runtime).companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
             .onChange(of: CompanionDispatcherLaunchInbox.shared.pending, initial: true) { _, pending in
@@ -415,9 +433,8 @@ struct CompanionAppRoot: View {
                 showDemo = false
             }
             .onOpenURL { url in
-                guard let link = CompanionPairingLink(url: url) else { return }
+                guard runtime.openPairingURL(url) else { return }
                 $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil
-                runtime.receiveInvitation(link, origin: .externalLink)
                 showPairing = true
             }
             .sheet(item: $settingsCapture.releasingFeedbackScreenshot, onDismiss: { externalLaunchDismissal = false }) { capture in
@@ -425,7 +442,7 @@ struct CompanionAppRoot: View {
                     .companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
             .companionFeedbackShake(runtime.feedbackPresenter, enabled: shakeFeedbackEnabled,
-                                    suppressed: showPairing || runtime.restoreError != nil || runtime.isRestoring,
+                                    suppressed: showPairing || runtime.errorAlertMessage != nil || runtime.isRestoring,
                                     captureScreen: shakeAttachesScreenshot)
             .overlay(alignment: .top) {
                 // Cached computers, or a cached Dispatcher on the visible Dispatch tab, already show their own state;
@@ -438,9 +455,9 @@ struct CompanionAppRoot: View {
                         .accessibilityIdentifier("restoring-computers")
                 }
             }
-            .alert("Could not restore computers", isPresented: Binding(get: { runtime.restoreError != nil }, set: { if !$0 { runtime.acknowledgeRestoreError() } })) {
-                Button("OK", action: runtime.acknowledgeRestoreError)
-            } message: { Text(runtime.restoreError ?? "") }
+            .alert(runtime.errorAlertTitle, isPresented: Binding(get: { runtime.errorAlertMessage != nil }, set: { if !$0 { runtime.acknowledgeErrorAlert() } })) {
+                Button("OK", action: runtime.acknowledgeErrorAlert)
+            } message: { Text(runtime.errorAlertMessage ?? "") }
             .task {
                 await runtime.start()
                 #if DEBUG

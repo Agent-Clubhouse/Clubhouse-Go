@@ -630,6 +630,76 @@ extension CompanionNetworkTests {
     }
 }
 
+extension CompanionDispatcherLaunchRecoveryTests {
+    private func presentedAlert(in window: UIWindow) async throws -> UIAlertController {
+        var found: UIAlertController?
+        try await waitUntil {
+            var controller = window.rootViewController
+            while let next = controller?.presentedViewController { controller = next }
+            found = controller as? UIAlertController
+            return found != nil
+        }
+        return try XCTUnwrap(found)
+    }
+
+    func testANewerPairingLinkTellsTheOpenPairingSheetToUpdate() async throws {
+        let runtime = CompanionRuntime(registry: AnnexTransportRegistry(pairings: MemoryAnnexPairingStore()), persistsDrafts: false)
+        let window = try mount(CompanionPairingSheet(runtime: runtime)) { runtime.store.shutdown(); await runtime.service.shutdown() }
+        XCTAssertFalse(runtime.openPairingURL(try XCTUnwrap(URL(string: "clubhousego://open?v=2"))), "Other links stay ignored")
+        XCTAssertFalse(runtime.pairingLinkNeedsUpdate)
+        XCTAssertTrue(runtime.openPairingURL(try XCTUnwrap(URL(string: "clubhousego://pair?v=2"))))
+        XCTAssertNil(runtime.pairingInvitation)
+        let alert = try await presentedAlert(in: window)
+        XCTAssertEqual(alert.title, "Couldn't pair this computer")
+        XCTAssertEqual(alert.message, "Update Clubhouse Go to pair with this computer.")
+    }
+
+    func testAFailedNetworkSaveIsNotReportedAsAFailedRestore() async throws {
+        let desktop = try AnnexClientIdentity.ephemeral()
+        let member = AnnexNetworkMember(fingerprint: try desktop.fingerprint,
+            publicKey: desktop.pairingIdentity.publicKeyBase64, name: "Studio", icon: "computer", color: "indigo",
+            kind: "desktop", hosts: ["127.0.0.1"], port: 7432, certFingerprint: desktop.certificateFingerprint,
+            certPem: "-----BEGIN CERTIFICATE-----\n" + desktop.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+            online: true, isSelf: true, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        let io = try NetworkRuntimeIO(desktop: desktop, view: .init(version: 1, joined: true, members: [member], removals: []))
+        let pairings = RefusingPairingStore()
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { _, _ in io })
+        let owner = CompanionStateLifetime { CompanionRuntime(registry: registry, persistsDrafts: false) }
+        let runtime = owner.value
+        CompanionSceneTestSupport.restoreRegistrations = { [] }
+        let window = try mountRuntime(owner)
+        try await waitUntil { !runtime.isRestoring && runtime.restoredHostIDs != nil }
+        try await runtime.pair(host: member.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        XCTAssertNil(runtime.errorAlertMessage)
+        await pairings.refuse()
+        await runtime.service.onNetworkRefusal?(member.fingerprint)
+        XCTAssertNotNil(runtime.networkError)
+        XCTAssertNil(runtime.restoreError)
+        XCTAssertFalse(runtime.externalLaunchRestorationReady, "The visible alert still fences an external request")
+        let alert = try await presentedAlert(in: window)
+        XCTAssertEqual(alert.title, "Couldn't update your computers")
+        runtime.acknowledgeErrorAlert()
+        XCTAssertNil(runtime.errorAlertMessage)
+        XCTAssertTrue(runtime.externalLaunchRestorationReady)
+    }
+}
+
+/// An in-memory pairing store that starts refusing writes, as a locked Keychain would.
+private actor RefusingPairingStore: AnnexPairingStore {
+    private let inner = MemoryAnnexPairingStore()
+    private var refusing = false
+    func refuse() { refusing = true }
+    func loadAll() async throws -> [AnnexSavedPairing] { await inner.loadAll() }
+    func save(_ pairing: AnnexSavedPairing) async throws {
+        if refusing { throw AnnexTransportError.persistenceFailed(-34018) }
+        await inner.save(pairing)
+    }
+    func remove(hostID: String) async throws {
+        if refusing { throw AnnexTransportError.persistenceFailed(-34018) }
+        await inner.remove(hostID: hostID)
+    }
+}
+
 /// When a conversation chrome probe first fired, for gating OCR on the actual render.
 @MainActor private final class ChromeRenderLatch {
     var at: ContinuousClock.Instant?
