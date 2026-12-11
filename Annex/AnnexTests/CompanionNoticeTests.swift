@@ -79,6 +79,23 @@ import SwiftUI
         XCTAssertEqual(store.decisionNotices(for: target).map(\.label), ["Allow third", "Allow first"])
     }
 
+    // MARK: Observation
+
+    /// Most actions clear their notice as they start. One property serves every place that draws a notice, so a clear
+    /// that changes nothing must not invalidate them all.
+    func testOnlyARealChangeNotifiesThePlacesThatDrawNotices() {
+        final class Flag: @unchecked Sendable { var changed = false }
+        let store = CompanionStore(service: CompanionPreviewService())
+        let flag = Flag()
+        withObservationTracking { _ = store.notices[.spawn] } onChange: { flag.changed = true }
+        store.notices[.operation(target)] = nil
+        store.dismissNotice(.create)
+        store.notices.removeAll { _, _ in true }
+        XCTAssertFalse(flag.changed, "Clearing notices that aren't there notifies nobody")
+        store.notices[.operation(target)] = "Couldn't send."
+        XCTAssertTrue(flag.changed, "A real change notifies")
+    }
+
     // MARK: Presentation
 
     func testEveryKeyHasOneTone() {

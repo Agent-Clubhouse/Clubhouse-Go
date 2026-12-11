@@ -106,8 +106,17 @@ import Observation
     private(set) var agentAccessDefaults: [CompanionTarget: CompanionPermissionLevel] = [:]
     /// A reply cannot cross a disconnect, pairing replacement, desktop epoch or catalog replacement.
     @ObservationIgnored private var accessDefaultGenerations: [String: UUID] = [:]
-    /// Every error and notice this store shows, one per place it belongs (#1131).
-    var notices = CompanionNotices()
+    /// Every error and notice this store shows, one per place it belongs (#1131). One property serves every place that
+    /// draws a notice, so a write that changes nothing (clearing a notice that isn't there, as most actions do on
+    /// start) must not invalidate them all: only a real change notifies.
+    var notices: CompanionNotices {
+        get { access(keyPath: \.notices); return storedNotices }
+        set {
+            guard newValue != storedNotices else { return }
+            withMutation(keyPath: \.notices) { storedNotices = newValue }
+        }
+    }
+    @ObservationIgnored private var storedNotices = CompanionNotices()
     /// The `wrong_machine` refusal behind a chat's error, while it shows.
     private(set) var wrongMachines: [CompanionTarget: CompanionWrongMachine] = [:]
     /// Helper requests being answered, and why an answer failed, by `CompanionHelperRequest.slot`.
