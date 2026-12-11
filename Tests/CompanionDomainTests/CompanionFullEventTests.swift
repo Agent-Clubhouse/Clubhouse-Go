@@ -79,17 +79,17 @@ import Testing
         #expect(harness.store.canApprove(request, target: harness.target))
         await harness.transport.enqueue(.rejected(code: "incomplete_representation", message: "Changed again"))
         await harness.store.respond(request, option: request.options[0], target: harness.target)
-        #expect(harness.store.fullReviewFailures[harness.target]?["small"] != nil)
+        #expect(harness.store.notices[.fullReview(harness.target, approvalID: "small")] != nil)
         harness.store.apply(.resyncRequired(hostID: Harness.hostID))
-        #expect(harness.store.fullReviewFailures[harness.target] == nil)
+        #expect(!harness.store.notices.contains { if case .fullReview(harness.target, _) = $0 { true } else { false } })
         await harness.store.load(harness.target, force: true)
         await harness.transport.enqueue(.rejected(code: "incomplete_representation", message: "Changed again"))
         request = try approval(harness)
         await harness.store.respond(request, option: request.options[0], target: harness.target)
-        #expect(harness.store.fullReviewFailures[harness.target]?["small"] != nil)
+        #expect(harness.store.notices[.fullReview(harness.target, approvalID: "small")] != nil)
         await harness.transport.emit(.connection(.disconnected))
         try await harness.waitUntil { harness.host?.connection == .offline }
-        #expect(harness.store.fullReviewFailures[harness.target] == nil)
+        #expect(!harness.store.notices.contains { if case .fullReview(harness.target, _) = $0 { true } else { false } })
     }
 
     @Test func transportIncompleteRefusalRetainsItsMachineCodeInTheService() async throws {

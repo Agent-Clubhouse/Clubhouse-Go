@@ -59,7 +59,7 @@ import Testing
         await #expect(throws: CompanionServiceError.self) { _ = try await store.loadDispatcherSettings(hostID: hostID) }
         await #expect(throws: CompanionServiceError.self) { _ = try await store.updateDispatcher(.init(behavior: "light"), hostID: hostID) }
         await store.askDispatcherReset(.clearChat, hostID: hostID)
-        #expect(store.dispatcherResetPrompt == nil && store.dispatcherResetNotices[hostID] == CompanionDispatcherSettings.updateDesktop)
+        #expect(store.dispatcherResetPrompt == nil && store.notices[.dispatcherReset(hostID: hostID)] == CompanionDispatcherSettings.updateDesktop)
     }
 
     /// The preview desktop behind `--companion-preview-dispatcher-settings`: every change is kept and shown again.
@@ -96,14 +96,14 @@ import Testing
         await store.askDispatcherReset(.clearChat, hostID: hostID)
         let clear = try #require(store.dispatcherResetPrompt)
         await store.confirmDispatcherReset(clear)
-        #expect(store.dispatcherResetNotices[hostID] == "Its conversation started over.")
+        #expect(store.notices[.dispatcherReset(hostID: hostID)] == "Its conversation started over.")
         await store.confirmDispatcherReset(clear)
-        #expect(store.dispatcherResetNotices[hostID] == "This changed since you were asked. Check again and confirm.")
+        #expect(store.notices[.dispatcherReset(hostID: hostID)] == "This changed since you were asked. Check again and confirm.")
         await store.askDispatcherReset(.forgetEverything, hostID: hostID)
         let forget = try #require(store.dispatcherResetPrompt)
         #expect(forget.expectedState == "preview-forget-1")
         await store.confirmDispatcherReset(forget)
-        #expect(store.dispatcherResetNotices[hostID] == "Its memory was cleared.")
+        #expect(store.notices[.dispatcherReset(hostID: hostID)] == "Its memory was cleared.")
         try await wait { store.dispatcherSettings(hostID: hostID)?.forgetEverything.expectedState == "preview-forget-1+" }
     }
 

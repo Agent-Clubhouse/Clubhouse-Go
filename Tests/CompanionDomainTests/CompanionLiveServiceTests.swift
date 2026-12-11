@@ -227,7 +227,7 @@ private actor LiveTestTransport: AnnexTransporting {
         let sent = await transport.executedCommands.last
         #expect(sent?.kind == .dismissFinishedQuick(projectID: "project", agentID: "q2"))
         #expect(store.finished(in: project).map(\.target.agentID) == ["q1"], "The desktop's reply is the list until the next snapshot")
-        #expect(store.finishedError == nil)
+        #expect(store.notices[.finished] == nil)
     }
 
     @Test func helperRequestsFromTheSnapshotAreAnswered() async throws {
@@ -251,7 +251,7 @@ private actor LiveTestTransport: AnnexTransporting {
 
         // The fixture rejects the first command, as a desktop refusal; the request stays and says why.
         await store.answer(pending, approve: true)
-        #expect(store.helperRequestErrors[pending.slot] == "Try later")
+        #expect(store.notices[.helperAnswer(slot: pending.slot)] == "Try later")
         #expect(store.hosts.first?.helperRequests.count == 1)
         await transport.acceptCommands()
         await store.answer(pending, approve: true)

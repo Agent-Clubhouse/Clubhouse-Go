@@ -253,9 +253,9 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         await store.wake(terminal.id, message: "hello")
         #expect(service.sent.isEmpty)
         #expect(store.drafts[terminal.id] == "Keep this draft")
-        #expect(store.operationErrors[terminal.id]?.contains("Wake message wasn't sent") == true)
-        #expect(store.operationErrors[terminal.id]?.contains("doesn't support messages") == true)
-        #expect(store.operationErrors[terminal.id]?.contains("try again") == false)
+        #expect(store.notices[.operation(terminal.id)]?.contains("Wake message wasn't sent") == true)
+        #expect(store.notices[.operation(terminal.id)]?.contains("doesn't support messages") == true)
+        #expect(store.notices[.operation(terminal.id)]?.contains("try again") == false)
         #expect(store.conversation(for: terminal.id).items.isEmpty)
     }
 
@@ -271,8 +271,8 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         await store.wake(sleeper.id, message: "A separate wake message")
         #expect(store.drafts[sleeper.id] == original)
         #expect(service.sent.isEmpty)
-        #expect(store.operationErrors[sleeper.id]?.contains("History could not be loaded") == true)
-        #expect(store.operationErrors[sleeper.id]?.contains("can't be woken") == false)
+        #expect(store.notices[.operation(sleeper.id)]?.contains("History could not be loaded") == true)
+        #expect(store.notices[.operation(sleeper.id)]?.contains("can't be woken") == false)
     }
 
     private func wakeStore(_ service: ProjectPageService) -> (CompanionStore, CompanionTarget) {
@@ -334,7 +334,7 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         await calls.next()
         await store.wake(target, message: "Wake text")
         #expect(store.drafts[target] == "Original draft")
-        #expect(store.operationErrors[target]?.contains("history is still loading") == true)
+        #expect(store.notices[.operation(target)]?.contains("history is still loading") == true)
         #expect(service.sent.isEmpty)
         service.historyReply?.resume(returning: .init(items: []))
         await load.value
@@ -353,7 +353,7 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         store.setDraft("New typing", for: target)
         await store.wake(target, message: "Separate wake")
         #expect(store.drafts[target] == "New typing")
-        #expect(store.operationErrors[target]?.contains("Wake message wasn't sent") == true)
+        #expect(store.notices[.operation(target)]?.contains("Wake message wasn't sent") == true)
         #expect(service.sent.map(\.text) == ["First command"])
         service.sendReply?.resume()
         await send.value
@@ -380,7 +380,7 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         if unknown { #expect(message.delivery == .uncertain("Delivery unknown")) }
         else {
             #expect(message.delivery == .failed("Wake refused"))
-            #expect(store.operationErrors[target] == "Wake refused")
+            #expect(store.notices[.operation(target)] == "Wake refused")
         }
         service.holdSend = false
         service.sendError = nil
@@ -400,8 +400,8 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         store.setDraft("Original draft", for: target)
         await store.wake(target, message: "Wake text")
         #expect(store.drafts[target] == "Original draft")
-        #expect(store.operationErrors[target]?.contains("history couldn't be loaded") == true)
-        #expect(store.operationErrors[target]?.contains("Network interrupted") == true)
+        #expect(store.notices[.operation(target)]?.contains("history couldn't be loaded") == true)
+        #expect(store.notices[.operation(target)]?.contains("Network interrupted") == true)
         #expect(service.sent.isEmpty)
     }
 
@@ -428,7 +428,7 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         store.setDraft("Original draft", for: target)
         await store.wake(target, message: "Separate wake")
         #expect(store.drafts[target] == "Original draft")
-        #expect(store.operationErrors[target]?.contains("Reconnect to your computer") == true)
+        #expect(store.notices[.operation(target)]?.contains("Reconnect to your computer") == true)
         #expect(service.sent.isEmpty)
         #expect(service.historyReply == nil)
         #expect(store.selection == target, "The conversation must open so the refusal banner is visible")
@@ -460,7 +460,7 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         #expect(service.sent.map(\.text) == ["Separate wake"])
         #expect(service.sent.first?.wakeChoice == .newSession)
         #expect(store.drafts[target] == "Original draft")
-        #expect(store.operationErrors[target] == nil)
+        #expect(store.notices[.operation(target)] == nil)
     }
 
     @Test func anAlreadySelectedStaleConversationIsRefreshedBeforeWakeSends() async {
@@ -476,7 +476,7 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         #expect(!store.conversation(for: target).requiresResync)
         #expect(service.sent.map(\.text) == ["Separate wake"])
         #expect(store.drafts[target] == "Original draft")
-        #expect(store.operationErrors[target] == nil)
+        #expect(store.notices[.operation(target)] == nil)
     }
 
     @Test(arguments: [false, true])
@@ -487,7 +487,7 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         store.setDraft("Original draft", for: target)
         await store.wake(target, message: "First wake")
         #expect(service.sent.isEmpty)
-        #expect(store.operationErrors[target]?.contains("First history failure") == true)
+        #expect(store.notices[.operation(target)]?.contains("First history failure") == true)
         store.selection = nil
         service.historyError = nil
         service.holdHistory = true
@@ -501,10 +501,10 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         #expect(store.drafts[target] == "Original draft")
         if retryFails {
             #expect(service.sent.isEmpty)
-            #expect(store.operationErrors[target]?.contains("Retry history failure") == true)
+            #expect(store.notices[.operation(target)]?.contains("Retry history failure") == true)
         } else {
             #expect(service.sent.map(\.text) == ["Second wake"])
-            #expect(store.operationErrors[target] == nil)
+            #expect(store.notices[.operation(target)] == nil)
         }
     }
 
@@ -523,7 +523,7 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         #expect(store.selection == target)
         #expect(store.drafts[target] == "Original draft")
         #expect(service.sent.isEmpty)
-        #expect(store.operationErrors[target]?.contains("Reconnect to your computer") == true)
+        #expect(store.notices[.operation(target)]?.contains("Reconnect to your computer") == true)
     }
 
     @Test func wakeRechecksTheFreshHistoryCapabilitiesAndNamesUnsupportedMessages() async {
@@ -535,8 +535,8 @@ private func host(_ agents: [CompanionAgent], connection: CompanionConnection = 
         #expect(store.selection == target)
         #expect(store.drafts[target] == "Original draft")
         #expect(service.sent.isEmpty)
-        #expect(store.operationErrors[target]?.contains("doesn't support messages") == true)
-        #expect(store.operationErrors[target]?.contains("try again") == false)
+        #expect(store.notices[.operation(target)]?.contains("doesn't support messages") == true)
+        #expect(store.notices[.operation(target)]?.contains("try again") == false)
     }
 
     @Test func changesNeedAConnectedDesktop() async throws {

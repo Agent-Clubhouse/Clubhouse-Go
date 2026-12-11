@@ -104,8 +104,8 @@ struct CompanionSpawnSheet: View {
         // The form reappears after Workspace and tools; only a new sheet should initialize it.
         .onAppear {
             selectEntry(initialProject)
-            if store.uncertainSpawnRequest == nil { store.spawnError = nil }
-            if store.uncertainCreateRequest == nil { store.createError = nil }
+            if store.uncertainSpawnRequest == nil { store.dismissNotice(.spawn) }
+            if store.uncertainCreateRequest == nil { store.dismissNotice(.create) }
             kind = supportsDurable ? .durable : .quick
             promptFocused = kind == .quick
         }
@@ -183,9 +183,7 @@ struct CompanionSpawnSheet: View {
                         Label("\(host.connection.sentence(hostName: host.name)). Retry before starting an agent.", systemImage: "wifi.exclamationmark")
                             .font(.subheadline).foregroundStyle(Color(palette.warning))
                     }
-                    if let error = store.spawnError {
-                        Label(error, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(Color(palette.error))
-                    }
+                    CompanionNoticeLabel.at(.spawn, in: store)
                     if let request = store.uncertainSpawnRequest { uncertain(request) }
                     startButton
                     Text("The agent runs in this project on your computer. You can follow its progress and steer it from the conversation.")
@@ -464,7 +462,7 @@ struct CompanionSpawnSheet: View {
                 }
             }
             // Problems show at the top, next to Create in the toolbar, rather than below a long form.
-            if showsManagedUnavailable || (selectedHost.map { !$0.connection.canOperate } ?? false) || store.createError != nil || store.uncertainCreateRequest != nil {
+            if showsManagedUnavailable || (selectedHost.map { !$0.connection.canOperate } ?? false) || store.notices[.create] != nil || store.uncertainCreateRequest != nil {
                 Section {
                     if showsManagedUnavailable {
                         Label(managedUnavailableMessage, systemImage: "exclamationmark.triangle")
@@ -475,10 +473,7 @@ struct CompanionSpawnSheet: View {
                         Label("\(host.connection.sentence(hostName: host.name)). Retry before creating an agent.", systemImage: "wifi.exclamationmark")
                             .font(.subheadline).foregroundStyle(Color(palette.warning))
                     }
-                    if let error = store.createError {
-                        Label(error, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(Color(palette.error))
-                            .accessibilityIdentifier("new-agent-error")
-                    }
+                    CompanionNoticeLabel.at(.create, in: store, identifier: "new-agent-error")
                     if store.uncertainCreateRequest != nil { uncertainCreate }
                 }
             }
