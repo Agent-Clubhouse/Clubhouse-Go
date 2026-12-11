@@ -31,7 +31,7 @@ public nonisolated final class AnnexManualClock: @unchecked Sendable {
     private var elapsed: Duration = .zero
     private var sleepers: [UUID: Sleeper] = [:]
     private var cancelled: Set<UUID> = []
-    private var waiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var waiters: [(isReady: () -> Bool, continuation: CheckedContinuation<Void, Never>)] = []
 
     public init(origin: Date = Date()) { self.origin = origin }
 
@@ -46,10 +46,21 @@ public nonisolated final class AnnexManualClock: @unchecked Sendable {
 
     /// Returns once at least `count` sleepers are waiting, so a test advances only after the code under test has started its wait.
     public func waitForSleepers(_ count: Int = 1) async {
+        await wait { self.sleepers.count >= count }
+    }
+
+    /// Returns once a sleeper due exactly `delay` from now is waiting. A count can be met by other waits (a heartbeat,
+    /// a deadline); this names the one the test means to fire.
+    public func waitForSleeper(due delay: Duration) async {
+        await wait { self.sleepers.values.contains { $0.deadline == self.elapsed + delay } }
+    }
+
+    /// `isReady` runs under `lock`.
+    private func wait(until isReady: @escaping () -> Bool) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let ready = lock.withLock {
-                if sleepers.count >= count { return true }
-                waiters.append((count, continuation)); return false
+                if isReady() { return true }
+                waiters.append((isReady, continuation)); return false
             }
             if ready { continuation.resume() }
         }
@@ -74,8 +85,8 @@ public nonisolated final class AnnexManualClock: @unchecked Sendable {
                     if cancelled.remove(id) != nil { return (.cancel, []) }
                     if duration <= .zero { return (.wake, []) }
                     sleepers[id] = Sleeper(deadline: elapsed + duration, continuation: continuation)
-                    let ready = waiters.filter { $0.count <= sleepers.count }.map(\.continuation)
-                    waiters.removeAll { $0.count <= sleepers.count }
+                    let ready = waiters.filter { $0.isReady() }.map(\.continuation)
+                    waiters.removeAll { $0.isReady() }
                     return (.wait, ready)
                 }
                 for waiter in ready { waiter.resume() }

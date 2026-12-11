@@ -333,7 +333,7 @@ import Testing
         h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
         await h.controller.reconnect()
         #expect(h.controller.phase == .reconnecting)
-        await h.clock.waitForSleepers()
+        await h.clock.waitForSleeper(due: CompanionVoiceController.connectTimeout)
         h.peers.connects = true
         h.clock.advance(by: .seconds(61))
         await settle()
@@ -399,7 +399,7 @@ import Testing
         await h.live()
         h.broker.reofferResults = [.fail(.rateLimited(retryAfterSeconds: 5))]
         let task = Task { await h.controller.reconnect() }
-        await h.clock.waitForSleepers()
+        await h.clock.waitForSleeper(due: .seconds(5))
         #expect(h.broker.reoffers.count == 1 && h.broker.starts.count == 1)
         h.clock.advance(by: .seconds(4))
         await settle()
@@ -427,7 +427,7 @@ import Testing
         await h.live()
         h.broker.reofferResults = [.fail(.rateLimited(retryAfterSeconds: 5))]
         let task = Task { await h.controller.reconnect() }
-        await h.clock.waitForSleepers()
+        await h.clock.waitForSleeper(due: .seconds(5))
         h.controller.shutdown()
         h.clock.advance(by: .seconds(5))
         await task.value
@@ -442,7 +442,7 @@ import Testing
         h.broker.reofferResults = [.fail(.rateLimited(retryAfterSeconds: 5))]
         h.broker.startResults = [.fail(.rateLimited(retryAfterSeconds: 10))]
         let task = Task { await h.controller.reconnect() }
-        await h.clock.waitForSleepers()
+        await h.clock.waitForSleeper(due: .seconds(5))
         h.clock.advance(by: .seconds(5))
         await task.value
         #expect(h.broker.reoffers.count == 1)
@@ -463,7 +463,7 @@ import Testing
             h.broker.reofferResults = [.fail(.rateLimited(retryAfterSeconds: 5))]
         }
         let task = Task { await h.controller.reconnect() }
-        await h.clock.waitForSleepers()
+        await h.clock.waitForSleeper(due: .seconds(5))
         let count = h.broker.starts.count
         h.clock.advance(by: .seconds(wakeSeconds))
         await task.value
@@ -483,7 +483,7 @@ import Testing
         h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
         h.broker.startResults = [.fail(.rateLimited(retryAfterSeconds: 5))]
         let task = Task { await h.controller.reconnect() }
-        await h.clock.waitForSleepers()
+        await h.clock.waitForSleeper(due: .seconds(5))
         #expect(h.broker.starts.count == 2)
         #expect(h.controller.phase == .reconnecting)
         h.clock.advance(by: .seconds(5))
@@ -498,7 +498,7 @@ import Testing
         h.broker.reofferResults = [.fail(.renegotiateUnsupported)]
         h.broker.startResults = [.fail(.rateLimited(retryAfterSeconds: 5)), .fail(.rateLimited(retryAfterSeconds: 30))]
         let task = Task { await h.controller.reconnect() }
-        await h.clock.waitForSleepers()
+        await h.clock.waitForSleeper(due: .seconds(5))
         h.clock.advance(by: .seconds(5))
         await task.value
         #expect(h.broker.starts.count == 3)
@@ -534,7 +534,7 @@ import Testing
         h.peers.connects = false
         await h.start()
         #expect(h.controller.phase == .connecting)
-        await h.clock.waitForSleepers()
+        await h.clock.waitForSleeper(due: CompanionVoiceController.connectTimeout)
         h.peers.connects = true
         h.clock.advance(by: CompanionVoiceController.connectTimeout)
         await settle()
