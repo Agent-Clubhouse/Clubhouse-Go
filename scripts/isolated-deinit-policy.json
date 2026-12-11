@@ -1427,7 +1427,7 @@
           "lock": "NSLock",
           "origin": "Date",
           "sleepers": "[ UUID : Sleeper ]",
-          "waiters": "[ ( count : Int , continuation : CheckedContinuation < Void , Never > ) ]"
+          "waiters": "[ ( isReady : ( ) -> Bool , continuation : CheckedContinuation < Void , Never > ) ]"
         },
         "storageMacros": []
       }
