@@ -763,7 +763,10 @@ struct CompanionApproval: Identifiable, Sendable, Equatable {
     var toolCallID: String? = nil
     var eventReference: CompanionEventReference?
     var requestedAt: Date? = nil
-    var isIncomplete: Bool { eventReference?.truncation != nil || summary.hasPrefix("Incomplete input:") }
+    /// The desktop marked the request's payload as cut. Kept apart from `eventReference`, which an event without a
+    /// session or sequence can't have, so a cut request never reads as complete (#512).
+    var sourceTruncated = false
+    var isIncomplete: Bool { sourceTruncated || eventReference?.truncation != nil || summary.hasPrefix("Incomplete input:") }
 }
 
 struct CompanionApprovalOption: Identifiable, Sendable, Equatable {

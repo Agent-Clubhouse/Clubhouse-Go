@@ -26,12 +26,23 @@ import ClubhouseTransport
         let recorder = DispatcherInitialLayoutRecorder()
         XCTAssertTrue(window.isKeyWindow, "Idle preparation requires a real key window")
         let content = AnyView(DispatcherInitialLayoutMarker(recorder: recorder).frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea())
+        let stages = DispatcherStageLog()
+        let previousObserver = CompanionDispatcherWarmupDiagnostics.observe
+        CompanionDispatcherWarmupDiagnostics.observe = { stage, _ in stages.stages.append(stage) }
+        defer { CompanionDispatcherWarmupDiagnostics.observe = previousObserver }
         owner.update(content: content, presented: false, reduceMotion: false,
                      warmupContent: content, warmupKey: "cached-history")
-        for _ in 0..<100 where clock.sleeperCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(clock.sleeperCount, 1)
-        clock.advance(by: .seconds(2))
-        await owner.warmup?.value
+        let warming = try XCTUnwrap(owner.warmup)
+        // The shipping quiet checks run on a real main-queue timer; the injected clock only measures the quiet.
+        // The first check proves the quiet period has started. The background-priority task can start seconds late.
+        await waitForCondition(timeout: 30, "first quiet check") { stages.stages.contains(8) }
+        clock.advance(by: .milliseconds(1700))
+        let checked = stages.stages.filter { $0 == 8 }.count
+        await waitForCondition(timeout: 5, "checks short of the quiet period") { stages.stages.filter { $0 == 8 }.count >= checked + 2 }
+        XCTAssertFalse(stages.stages.contains(5), "1.7 s of quiet is not enough")
+        XCTAssertNil(owner.hosting)
+        clock.advance(by: .milliseconds(200))
+        await warming.value
         XCTAssertTrue(window.isKeyWindow, "The fixture must remain eligible when the idle deadline fires")
         let hosting = try XCTUnwrap(owner.hosting)
         XCTAssertTrue(hosting.parent === root)
@@ -70,14 +81,7 @@ import ClubhouseTransport
         let cached = AnyView(DispatcherInitialLayoutMarker(recorder: recorder))
         owner.update(content: AnyView(Color.clear), presented: false, reduceMotion: false,
                      warmupContent: cached, warmupKey: "structure")
-        // Advance only once the warm-up's sleep is registered: an earlier advance leaves it asleep forever.
-        // Registration is setup, not the behaviour under test: the injected path keeps its background-priority task,
-        // whose start can lag by seconds on a loaded runner (1.8 s on hosted run 48508309764), so await the
-        // registration itself rather than bounding it.
-        let registering = ContinuousClock.now
-        await clock.waitForSleepers()
-        print("DISPATCHER_WARMUP_SLEEPER_REGISTERED_MS \(Int((ContinuousClock.now - registering) / .milliseconds(1)))")
-        clock.advance(by: .seconds(2)); await owner.warmup?.value
+        try await finishWarmup(owner, on: clock)
         let hosting = try XCTUnwrap(owner.hosting)
         let count = recorder.sizes.count
         XCTAssertGreaterThan(count, 0)
@@ -174,8 +178,17 @@ import ClubhouseTransport
         XCTAssertEqual(clock.sleeperCount, 0)
     }
 
-    // Live-clock versions of the abort and cancel paths: the shipping quiet checks run as main-queue timer
-    // callbacks, so these cover that code rather than the injected clock's suspending loop.
+    /// Moves the injected clock until the warm-up ends. Its background-priority task can start seconds late on a loaded
+    /// runner, so this keeps advancing instead of bounding the start.
+    private func finishWarmup(_ owner: CompanionDispatcherPresentationOwner, on clock: ClubhouseGo.AnnexManualClock) async throws {
+        let warming = try XCTUnwrap(owner.warmup)
+        let ended = DispatcherStageLog()
+        Task { @MainActor in await warming.value; ended.finished = true }
+        await waitForCondition(timeout: 30, "warm-up finished") { clock.advance(by: .seconds(2)); return ended.finished }
+    }
+
+    // Live-clock versions of the abort and cancel paths. The tests above run the same main-queue timer checks with
+    // an injected clock.
 
     func testLiveVisibleDeceleratingScrollAbortsTheOneShotWarmup() async throws {
         let stages = DispatcherStageLog()

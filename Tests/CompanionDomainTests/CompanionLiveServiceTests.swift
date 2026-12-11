@@ -107,6 +107,14 @@ private actor LiveTestTransport: AnnexTransporting {
                 await withCheckedContinuation { agentsGate = $0 }
                 return .array(rows)
             }
+            if let agentsReadDelay {
+                // A read in flight returns the catalog as it was when the read started.
+                let rows = catalogAgents
+                agentsInFlight += 1
+                try? await Task.sleep(for: agentsReadDelay)
+                agentsInFlight -= 1
+                return .array(rows)
+            }
             return .array(catalogAgents)
         case .agentState:
             agentStateReads += 1
@@ -143,6 +151,9 @@ private actor LiveTestTransport: AnnexTransporting {
     private(set) var agentsWaiting = false
     /// Holds the next agent-list reads with the rows the catalog had when each began.
     func holdAgentsReads() { holdAgents = true }
+    private var agentsReadDelay: Duration?
+    private(set) var agentsInFlight = 0
+    func setAgentsReadDelay(_ delay: Duration?) { agentsReadDelay = delay }
     func releaseAgentsReads() { holdAgents = false; agentsWaiting = false; agentsGate?.resume(); agentsGate = nil }
     func execute(_ command: AnnexCommand) throws -> AnnexCommandReceipt {
         executedIDs.append(command.commandID)
@@ -397,8 +408,9 @@ private actor LiveTestTransport: AnnexTransporting {
 
     /// Status-only events update rows without a catalog read. For random status sequences across several agents,
     /// the rows they leave must equal what a full catalog refresh then reads: no drift between the two paths.
-    @Test(arguments: [1, 2, 3, 4, 5, 6, 7, 8] as [UInt64])
-    func statusOnlyUpdatesMatchAFullRefresh(seed: UInt64) async throws {
+    /// Slow reads keep lifecycle passes in flight past the last event, as a loaded CI runner does.
+    @Test(arguments: [1, 2, 3, 4, 5, 6, 7, 8] as [UInt64], [0, 20])
+    func statusOnlyUpdatesMatchAFullRefresh(seed: UInt64, readMilliseconds: Int) async throws {
         var rng = SeededGenerator(seed: seed)
         let ids = ["a0", "a1", "a2", "a3"]
         let rawStatuses = ["running", "idle", "sleeping", "waking", "error", "stopped", "spawning"]
@@ -422,6 +434,7 @@ private actor LiveTestTransport: AnnexTransporting {
         // No trailing pass during the sequence: only the leading one, which reads the first change.
         service.statusRefreshInterval = .seconds(600)
         try await waitUntil { store.hosts.first?.connection == .connected && store.hosts.first?.allAgents.count == ids.count + 1 }
+        if readMilliseconds > 0 { await transport.setAgentsReadDelay(.milliseconds(readMilliseconds)) }
         var expected: [String: CompanionAgentStatus] = [:]
         for _ in 0..<24 {
             let id = ids.randomElement(using: &rng)!, status = rawStatuses.randomElement(using: &rng)!
@@ -435,7 +448,17 @@ private actor LiveTestTransport: AnnexTransporting {
             expected[id] = CompanionChatProjector.status(status, detailed: detail)
             try await Task.sleep(for: .milliseconds(3))
         }
-        try await waitForEventsToApply(transport, store)
+        try await waitForEventsToApply(transport, store, catalog: ids.map { rows[$0]! } + [row("fence", "running", nil)])
+        if readMilliseconds > 0 {
+            // Let every pass the sequence started finish and apply: none may put back an older row.
+            var quiet = 0, lastReads = -1
+            try await waitUntil {
+                let reads = await transport.agentsReads, busy = await transport.agentsInFlight > 0
+                quiet = !busy && reads == lastReads ? quiet + 1 : 0
+                lastReads = reads
+                return quiet >= 3 * readMilliseconds / 5
+            }
+        }
         let updated = try #require(store.hosts.first)
         for (id, status) in expected {
             #expect(updated.allAgents.first { $0.id.agentID == id }?.status == status, "seed \(seed) \(id)")
@@ -574,7 +597,7 @@ private actor LiveTestTransport: AnnexTransporting {
             }
             try await Task.sleep(for: .milliseconds(3))
         }
-        try await waitForEventsToApply(transport, store)
+        try await waitForEventsToApply(transport, store, catalog: durable.map { rows[$0]! } + [row("fence", "running", nil)])
         let updated = try #require(store.hosts.first)
         await transport.releaseAgentsReads()
         try await waitUntil { await transport.agentsWaiting == false }
@@ -595,7 +618,11 @@ private actor LiveTestTransport: AnnexTransporting {
     /// Events apply in wire order, so once this last one shows, every event before it has. Statuses alone can't say
     /// so: two events in a row may mean the same status with a different detail or time. The catalog's `fence` row
     /// still says idle, so only the event can show it running.
-    private func waitForEventsToApply(_ transport: LiveTestTransport, _ store: CompanionStore) async throws {
+    /// `catalog` is what the fixture serves from now on, with the fence running: the catalog says so before the event
+    /// is sent, as a desktop's would. A pass that starts after the event (a lifecycle change's, #1094) then reads
+    /// running too, instead of putting back a stale idle that the wait below can miss under load and never see again.
+    private func waitForEventsToApply(_ transport: LiveTestTransport, _ store: CompanionStore, catalog: [AnnexJSON]) async throws {
+        await transport.setCatalogAgents(catalog)
         await transport.emit(.message(.init(type: "agent:status", payload: .object([
             "id": .string("fence"), "status": .string("running")]))))
         // `row` gives the fence a fixed last activity, which this event leaves alone.

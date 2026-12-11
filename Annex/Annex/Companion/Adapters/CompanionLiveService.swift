@@ -32,7 +32,7 @@ import ClubhouseTransport
     /// overflow recovery and status the cache can't patch still refresh at once.
     var statusRefreshInterval: Duration = .seconds(30)
     /// When each host's last full catalog pass began.
-    private var lastCatalogPass: [String: ContinuousClock.Instant] = [:]
+    private var lastCatalogPass: [String: ContinuousClock.Instant] = [:] // not AnnexClock: counts time the phone slept
     private var trailingStatusRefresh: [String: Task<Void, Never>] = [:]
     /// The last catalog each host applied (projects, agents, quick agents, meta). A status event patches its row here
     /// and re-applies it, so the row comes from the same mapping as a catalog read.
@@ -1314,9 +1314,18 @@ import ClubhouseTransport
         lifecycleGeneration = generation
         isSuspended = false
         let reconnected = await prepareResume?() ?? []
-        for id in Array(transports.keys) where !reconnected.contains(id) {
-            guard !Task.isCancelled, !isSuspended, lifecycleGeneration == generation else { return }
-            await reconnect(hostID: id)
+        // Computers reconnect side by side: each one's reads and socket don't wait on another's (#1097).
+        guard !Task.isCancelled, !isSuspended, lifecycleGeneration == generation else { return }
+        let reconnects = transports.keys.filter { !reconnected.contains($0) }.map { id in
+            Task { [weak self] in
+                guard let self, !Task.isCancelled, !self.isSuspended, self.lifecycleGeneration == generation else { return }
+                await self.reconnect(hostID: id)
+            }
+        }
+        await withTaskCancellationHandler {
+            for reconnect in reconnects { await reconnect.value }
+        } onCancel: {
+            for reconnect in reconnects { reconnect.cancel() }
         }
     }
 
@@ -1371,17 +1380,14 @@ import ClubhouseTransport
     /// Structural events keep `scheduleRefresh`.
     private func scheduleStatusRefresh(hostID: String) {
         guard trailingStatusRefresh[hostID] == nil else { return }
-        let now = ContinuousClock.now
+        let now = ContinuousClock.now // same clock as lastCatalogPass
         guard let last = lastCatalogPass[hostID], now < last + statusRefreshInterval else {
             scheduleRefresh(hostID: hostID)
             return
         }
-        let due = last + statusRefreshInterval
-        trailingStatusRefresh[hostID] = Task { [weak self] in
-            try? await Task.sleep(until: due, clock: .continuous)
-            guard !Task.isCancelled, let self else { return }
-            self.trailingStatusRefresh.removeValue(forKey: hostID)
-            self.scheduleRefresh(hostID: hostID)
+        trailingStatusRefresh[hostID] = AnnexClock.live.after(last + statusRefreshInterval - now) { [weak self] in
+            self?.trailingStatusRefresh.removeValue(forKey: hostID)
+            self?.scheduleRefresh(hostID: hostID)
         }
     }
 
@@ -1827,7 +1833,9 @@ import ClubhouseTransport
         let hostToken = projectionOrder[hostID]?.token
         var refreshToken = hostToken
         do {
-            let rawCaps = try? await transport.read(.capabilities)
+            // A connection's first pass reuses the document the connect itself just read (#1097).
+            let connectCaps = await transport.takeConnectCapabilities()
+            let rawCaps: AnnexJSON? = if let connectCaps { connectCaps } else { try? await transport.read(.capabilities) }
             guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             guard projectionOrder[hostID]?.token == hostToken else { refreshAgain.insert(hostID); return }
             let headerClient = await transport.desktopClientInfo()
@@ -1838,16 +1846,6 @@ import ClubhouseTransport
             emitHosts()
             let newCapabilities = rawCaps == nil ? capabilities[hostID]
                 : (rawCaps?["controlAvailable"]).boolValue == true ? try rawCaps?.decode(AnnexCapabilities.self) : nil
-            if newCapabilities?.supportsNetwork == true {
-                let raw = try? await transport.read(.network)
-                guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                guard projectionOrder[hostID]?.token == hostToken else { refreshAgain.insert(hostID); return }
-                if let snapshot = try? raw?.decode(AnnexNetworkSnapshot.self) {
-                    await onNetwork?(hostID, snapshot)
-                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
-                    guard projectionOrder[hostID]?.token == hostToken else { refreshAgain.insert(hostID); return }
-                }
-            }
             // Capabilities (epoch, commands, features) apply before the catalog reads, so the open conversation can
             // reload its history now, under this connection's capabilities, instead of after every project's agents.
             if rawCaps != nil {
@@ -1949,6 +1947,19 @@ import ClubhouseTransport
                hosts[hostID]?.connection == .synchronizing, hosts[hostID]?.historyReadable == false {
                 hosts[hostID]?.historyReadable = true
                 emitHosts()
+            }
+            // The network reconcile follows the capabilities and history gate: the open chat needn't wait on it.
+            // Compared with the token after this pass applied its capabilities, which may have moved the epoch.
+            let networkToken = projectionOrder[hostID]?.token
+            if newCapabilities?.supportsNetwork == true {
+                let raw = try? await transport.read(.network)
+                guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                guard projectionOrder[hostID]?.token == networkToken else { refreshAgain.insert(hostID); return }
+                if let snapshot = try? raw?.decode(AnnexNetworkSnapshot.self) {
+                    await onNetwork?(hostID, snapshot)
+                    guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
+                    guard projectionOrder[hostID]?.token == networkToken else { refreshAgain.insert(hostID); return }
+                }
             }
             refreshToken = projectionOrder[hostID]?.token
             let snapshotRevision = projectionOrder[hostID]?.snapshotRevision

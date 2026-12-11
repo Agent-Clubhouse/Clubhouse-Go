@@ -197,4 +197,49 @@ import Testing
         let command = try #require(await harness.transport.executed.last)
         #expect(try JSONDecoder().decode(AnnexJSON.self, from: command.encoded())["reviewedDigest"] == nil)
     }
+
+    // #512: a request that can't carry a session and sequence still reads as cut, and a cut request without them
+    // can be denied here but never allowed.
+    private func unsequenced(truncated: Bool) -> AnnexJSON {
+        var data: [String: AnnexJSON] = [
+            "requestId": .string("loose"), "title": .string("Write x"), "toolName": .string("Write"),
+            "options": .array([.object(["optionId": .string("ok"), "label": .string("Allow"), "kind": .string("allow_once")]),
+                               .object(["optionId": .string("no"), "label": .string("Deny"), "kind": .string("reject_once")])])]
+        if truncated { data["truncated"] = .object(["originalBytes": .integer(400_000)]) }
+        return Harness.chatEvent("s1", sequence: 0, type: "permission_request", data: data)
+    }
+    private func projected(_ event: AnnexJSON) throws -> CompanionApproval {
+        var projector = CompanionChatProjector(); projector.apply(event, allowOlderPending: true)
+        guard case .approval(let request)? = projector.items.first else { throw AnnexTransportError.malformedResponse }
+        return request
+    }
+
+    @Test func aCutRequestWithoutASequenceStaysIncomplete() throws {
+        let request = try projected(unsequenced(truncated: true))
+        #expect(request.eventReference == nil)
+        #expect(request.isIncomplete)
+        let complete = try projected(unsequenced(truncated: false))
+        #expect(complete.eventReference == nil)
+        #expect(!complete.isIncomplete)
+    }
+
+    @Test func anIncompleteRequestWithoutAReferenceCanBeDeniedButNotAllowed() async throws {
+        let harness = try await start(); defer { harness.stop() }
+        let cut = try projected(unsequenced(truncated: true))
+        #expect(!harness.store.canApprove(cut, target: harness.target))
+        #expect(harness.store.fullReviewReason(cut, target: harness.target) != nil)
+        var labelled = cut; labelled.sourceTruncated = false; labelled.summary = "Incomplete input: synthetic"
+        #expect(labelled.isIncomplete && labelled.eventReference == nil)
+        #expect(!harness.store.canApprove(labelled, target: harness.target))
+        let complete = try projected(unsequenced(truncated: false))
+        #expect(harness.store.canApprove(complete, target: harness.target), "A complete request without a sequence is unchanged")
+    }
+
+    @Test func aDenyAndAnUnreviewedAllowNeverSendAReviewedDigestKey() throws {
+        for option in ["no", "ok"] {
+            let command = AnnexCommand(epoch: "e", kind: .permission(agentID: "agent", sessionID: "s1", requestID: "big", optionID: option, reviewedDigest: nil))
+            let body = try #require(JSONSerialization.jsonObject(with: command.encoded()) as? [String: Any])
+            #expect(!body.keys.contains("reviewedDigest"), "The key is left out, never sent as null")
+        }
+    }
 }

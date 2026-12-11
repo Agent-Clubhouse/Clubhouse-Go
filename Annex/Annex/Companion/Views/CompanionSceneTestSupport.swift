@@ -221,6 +221,8 @@ nonisolated final class CompanionDiagnosticTrace: @unchecked Sendable {
 @MainActor enum CompanionSceneTestSupport {
     static var liveConnectionTraceInstalled = false
     static var restoreRegistrations: (() async throws -> [AnnexTransportRegistry.Registration])?
+    /// Stands in for the pinned TLS route probe, so launch and reconnect metrics can script route latency.
+    static var probeRoute: (@Sendable (AnnexEndpoint) async throws -> AnnexCertificatePin)?
     static var ready = false
     static weak var runtimeLifetime: CompanionStateLifetime<CompanionRuntime>?
     static var makeFeedback: (() -> (model: FeedbackModel, telemetry: CompanionTelemetry?))?
@@ -241,7 +243,7 @@ struct CompanionSceneTestRoot: View {
             else { Text("Waiting for isolated scene fixture") }
         }.task {
             while !CompanionSceneTestSupport.ready {
-                try? await Task.sleep(for: .milliseconds(20))
+                try? await AnnexClock.live.sleep(.milliseconds(20))
                 if Task.isCancelled { return }
             }
             ready = true

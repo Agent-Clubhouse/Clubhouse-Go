@@ -323,7 +323,7 @@ struct CompanionConversationComposer: View {
         // Quick refreshes finish before the indicator would appear, so they don't flash.
         .task(id: conversation.isLoading) {
             guard conversation.isLoading else { showRefreshing = false; return }
-            guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+            guard (try? await AnnexClock.live.sleep(.milliseconds(300))) != nil else { return }
             showRefreshing = true
         }
         .layoutValue(key: CompanionComposerFlexibleHeight.self, value: !matches.isEmpty || fitsGrantFooter)

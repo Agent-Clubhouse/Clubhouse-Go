@@ -68,7 +68,7 @@ struct CompanionAgentPlanLimitsScope: Equatable, Sendable {
             guard !Task.isCancelled else { return }
             await load(hostID: hostID, read: read)
             guard !Task.isCancelled, let delay = readings[hostID]?.settings?.nextRefreshDelay else { return }
-            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            do { try await AnnexClock.live.sleep(.seconds(delay)) } catch { return }
         } while !Task.isCancelled
     }
 }

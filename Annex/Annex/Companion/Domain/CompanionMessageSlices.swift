@@ -237,10 +237,19 @@ struct CompanionTimelineWindow: Equatable, Sendable {
 
     /// Number of rows expanded into entries; useful for a deterministic bound independent of timing.
     private(set) var preparedRowCount = 0
+    /// Rows left out after the window. Only a window bounded from an older entry has any.
+    private(set) var laterCount = 0
+
+    /// The entry "Show in chat" goes to. Rows are matched by identity, so only the target row is parsed (#831).
+    static func jumpEntryID(for itemID: String, in rows: [CompanionTimelineRow]) -> String? {
+        guard let row = rows.last(where: { $0.contains(entryID: itemID) }) else { return nil }
+        return CompanionTimelineEntry.jumpTarget(for: itemID, in: CompanionTimelineEntry.entries(for: [row]))?.id
+    }
 
     /// A paused opening starts at its canonical saved entry. Older rows are not prepared until requested.
     /// Unlike the normal tail window, this opt-in boundary can begin at an existing slice within a reply.
-    init?(rows: [CompanionTimelineRow], startingAt entryID: String, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) {
+    /// `limit` stops preparing once that many entries are in; a whole reply still crosses that edge intact.
+    init?(rows: [CompanionTimelineRow], startingAt entryID: String, limit: Int = .max, deferred: CompanionDeferredMarkdown.Presentation? = nil, intent: CompanionStreamRenderIntent? = nil) {
         let result: Self? = AnnexTelemetry.shared.measurePerformance(.timelineBuild, messageCount: rows.count) {
             guard let rowIndex = rows.lastIndex(where: { $0.contains(entryID: entryID) }) else { return nil }
             let firstGroup = CompanionTimelineEntry.entries(for: [rows[rowIndex]], deferred: deferred, intent: intent)
@@ -248,9 +257,14 @@ struct CompanionTimelineWindow: Equatable, Sendable {
                   let entryIndex = firstGroup.firstIndex(where: { $0.id == canonical.id }) else { return nil }
             var window = Self([], limit: 0)
             window.entries = Array(firstGroup[entryIndex...])
-            for row in rows.dropFirst(rowIndex + 1) { window.entries += CompanionTimelineEntry.entries(for: [row], deferred: deferred, intent: intent) }
+            var end = rowIndex + 1
+            while end < rows.count && window.entries.count < limit {
+                window.entries += CompanionTimelineEntry.entries(for: [rows[end]], deferred: deferred, intent: intent)
+                end += 1
+            }
             window.hiddenCount = rowIndex + entryIndex
-            window.preparedRowCount = rows.count - rowIndex
+            window.preparedRowCount = end - rowIndex
+            window.laterCount = rows.count - end
             return window
         }
         guard let result else { return nil }

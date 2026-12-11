@@ -43,12 +43,7 @@ import ClubhouseTransport
     func schedule(_ decision: Pending) {
         guard !isPending(decision.id), !inFlight.contains(decision.id) else { return }
         pending.append(decision)
-        let delay = delay, clock = clock
-        timers[decision.id] = Task { [weak self] in
-            do { try await clock.sleep(delay) } catch { return }
-            guard !Task.isCancelled else { return }
-            await self?.commitPending(decision.id, cancelTimer: false)
-        }
+        timers[decision.id] = clock.after(delay) { [weak self] in await self?.commitPending(decision.id, cancelTimer: false) }
     }
 
     func undo(_ approvalID: CompanionDecisionPresentation) {

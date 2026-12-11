@@ -171,7 +171,6 @@ import Observation
     @ObservationIgnored private let service: any CompanionService
     @ObservationIgnored private let draftPersistence: (any CompanionDraftPersistence)?
     @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
-    @ObservationIgnored private var draftSaveGeneration: UInt64 = 0
     @ObservationIgnored private var draftsNeedSaving = false
     @ObservationIgnored private var draftEditTarget: CompanionTarget?
     @ObservationIgnored private var didRestoreDrafts = false
@@ -271,17 +270,7 @@ import Observation
         guard draftPersistence != nil else { return }
         draftsNeedSaving = true
         draftSaveTask?.cancel()
-        draftSaveGeneration &+= 1
-        let generation = draftSaveGeneration
-        let clock = clock
-        draftSaveTask = Task { [weak self] in
-            do {
-                try Task.checkCancellation()
-                try await clock.sleep(.milliseconds(500))
-            } catch { return }
-            guard !Task.isCancelled, let self, self.draftSaveGeneration == generation else { return }
-            self.flushDrafts()
-        }
+        draftSaveTask = clock.after(.milliseconds(500)) { [weak self] in self?.flushDrafts() }
     }
 
     /// Synchronous durability boundary: backgrounding, leaving a chat, sending, or stopping.
@@ -289,7 +278,6 @@ import Observation
     func flushDrafts() {
         draftSaveTask?.cancel()
         draftSaveTask = nil
-        draftSaveGeneration &+= 1
         guard draftsNeedSaving else { return }
         draftsNeedSaving = false
         draftPersistence?.save(drafts)
@@ -1226,8 +1214,10 @@ import Observation
         }
         guard notices[.fullReview(target, approvalID: approval.id)] == nil else { return false }
         guard approval.isIncomplete else { return true }
-        return fullReviews[target]?[approval.id]?.reference == approval.eventReference
-            && conversation(for: target).sessionID == approval.eventReference?.sessionID
+        // A full review is bound to the request's session and sequence; without them there is nothing to review here (#512).
+        guard let reference = approval.eventReference else { return false }
+        return fullReviews[target]?[approval.id]?.reference == reference
+            && conversation(for: target).sessionID == reference.sessionID
     }
     private func clearFullReviews(_ target: CompanionTarget) {
         fullReviews[target] = nil; fetchedReviews[target] = nil; removeFullReviewNotices { $0 == target }
@@ -2816,6 +2806,63 @@ import Observation
             if !pending { settled.insert(notice.id) }
         }
         for id in settled { notices[.notSent(id)] = nil }
+    }
+
+    /// "Forget computer": drops what this device was still holding to send to that computer (typed drafts, picked
+    /// images and sends not yet confirmed), with the errors and locks that went with them. Only the explicit Forget
+    /// calls this: a computer that merely drops out of a report, and "End session pairing", keep their drafts.
+    func discardUnsent(hostID: String) {
+        func keeping<Value>(_ values: [CompanionTarget: Value]) -> [CompanionTarget: Value] {
+            values.filter { $0.key.hostID != hostID }
+        }
+        func keeping(_ targets: Set<CompanionTarget>) -> Set<CompanionTarget> { targets.filter { $0.hostID != hostID } }
+
+        // Uploaded-image ids are keyed by the phone's own image ids, so collect those before their owners go.
+        var imageIDs = Set(attachmentDrafts.filter { $0.key.hostID == hostID }.values.flatMap { $0.map(\.id) })
+        for target in conversations.keys where target.hostID == hostID {
+            for case .message(let message) in conversations[target]?.items ?? [] { imageIDs.formUnion(message.images.map(\.id)) }
+        }
+        uploadedAttachmentIDs = uploadedAttachmentIDs.filter { !imageIDs.contains($0.key) }
+        sendRequests = sendRequests.filter { $0.value.target.hostID != hostID }
+
+        drafts = keeping(drafts)
+        flushDrafts()
+        attachmentDrafts = keeping(attachmentDrafts)
+
+        let slotPrefixes = ["\(hostID):", "start:\(hostID):", "dispose:\(hostID):"]
+        func isThisHost(_ slot: String) -> Bool { slotPrefixes.contains { slot.hasPrefix($0) } }
+        notices.removeAll { key, _ in
+            switch key {
+            case .operation(let target): target.hostID == hostID
+            case .dispatcher(let host), .appUpdate(let host), .appUpdateCheck(let host): host == hostID
+            case .helperAnswer(let slot), .grantAnswer(let slot): isThisHost(slot)
+            default: false
+            }
+        }
+        wrongMachines = keeping(wrongMachines)
+        imagesRefused = keeping(imagesRefused)
+
+        // Removing a command's lease also stops a send still in flight from putting its draft back.
+        pendingCommandOwners = keeping(pendingCommandOwners)
+        approvalResponseOwners = keeping(approvalResponseOwners)
+        settingsMutationOwners = keeping(settingsMutationOwners)
+        providerV2Flows = keeping(providerV2Flows)
+        sleepRequests = keeping(sleepRequests)
+        sleepRefreshes = keeping(sleepRefreshes)
+        confirmedSleepCommands = keeping(confirmedSleepCommands)
+        retiredSleepConfirmations = keeping(retiredSleepConfirmations)
+        dispatcherRecoveryPreparing = keeping(dispatcherRecoveryPreparing)
+        dispatcherRecoveryUnknown = keeping(dispatcherRecoveryUnknown)
+        helperRequestsInFlight = helperRequestsInFlight.filter { !isThisHost($0) }
+        consumedHelperRequests = consumedHelperRequests.filter { !isThisHost($0) }
+        grantRequestsInFlight = grantRequestsInFlight.filter { !isThisHost($0) }
+        grantAnswerAttempts = grantAnswerAttempts.filter { !isThisHost($0.key) }
+        appUpdateInFlight.remove(hostID)
+        appUpdateChecksInFlight.remove(hostID)
+        appUpdateCheckAttempts[hostID] = nil
+        appUpdateChecksAlreadyRunning[hostID] = nil
+        dispatcherSwitching.remove(hostID)
+        dispatcherResetting.remove(hostID)
     }
 
     /// Compare listed identities once per host. Status broadcasts never scan every cached conversation,

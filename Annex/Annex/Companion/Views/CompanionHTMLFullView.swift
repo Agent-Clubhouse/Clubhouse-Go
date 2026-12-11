@@ -83,7 +83,7 @@ private struct CompanionHTMLSafari: UIViewControllerRepresentable {
                             return
                         }
                     }
-                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return } // poll: UIKit doesn't report a presenter becoming free
                 }
                 guard let self, !self.finished else { return }
                 self.finished = true; self.presentation = nil; self.failed()
@@ -142,7 +142,7 @@ private struct CompanionHTMLSafari: UIViewControllerRepresentable {
                 listener.newConnectionHandler = { connection in
                     guard let token = connections.admit(connection) else { connection.cancel(); return }
                     connection.start(queue: .main)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { connections.finish(token) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { connections.finish(token) } // GCD: Network callback, no actor
                     func receive(_ pending: Data) {
                         guard pending.count < 4096 else { connections.finish(token); return }
                         connection.receive(minimumIncompleteLength: 1, maximumLength: 4096 - pending.count) { bytes, _, complete, error in
@@ -161,12 +161,12 @@ private struct CompanionHTMLSafari: UIViewControllerRepresentable {
                     receive(Data())
                 }
                 listener.start(queue: .main)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak listener] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak listener] in // GCD: inside a continuation, no actor
                     if ready.finish(.failure(URLError(.timedOut))) { listener?.cancel() }
                 }
             }
             let session = CompanionHTMLFullViewSession(url: URL(string: "http://127.0.0.1:\(port.rawValue)/\(identifier)")!, listener: listener, copy: copy, connections: connections)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 600) { [weak session] in session?.close() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 600) { [weak session] in session?.close() } // GCD: awake time only
             return session
         } catch { listener.stateUpdateHandler = nil; listener.newConnectionHandler = nil; listener.cancel(); connections.close(); copy.removeIfUnchanged(); throw error }
     }
