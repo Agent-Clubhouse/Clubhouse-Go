@@ -662,7 +662,7 @@ struct CompanionApprovalCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+        TimelineView(CompanionApprovalSchedule(approval: approval)) { context in
             let expired = approval.isExpired(at: context.date)
             let live = approval.resolution == .pending && !expired
             VStack(alignment: .leading, spacing: 14) {
@@ -735,6 +735,11 @@ struct CompanionApprovalCard: View {
         case .uncertain: "Decision delivery unknown — refresh to check"
         }
     }
+}
+
+private struct CompanionApprovalSchedule: TimelineSchedule {
+    let approval: CompanionApproval
+    func entries(from startDate: Date, mode: Mode) -> UnfoldFirstSequence<Date> { approval.cardTicks(from: startDate) }
 }
 
 /// Full review preserves option availability, persistent-choice confirmation, and allow gating.

@@ -13,6 +13,9 @@ outputs:
   xcode:
     description: The selected Xcode.app path.
     value: ${{ steps.select.outputs.xcode }}
+  build:
+    description: The selected Xcode's build number (the app path stays the same when only the build changes).
+    value: ${{ steps.select.outputs.build }}
 runs:
   using: composite
   steps:
@@ -60,6 +63,7 @@ runs:
         sudo xcode-select -s "$BEST_XCODE/Contents/Developer"
         xcodebuild -version
         echo "xcode=$BEST_XCODE" >> "$GITHUB_OUTPUT"
+        echo "build=$(xcodebuild -version | awk '/^Build version/ { print $3 }')" >> "$GITHUB_OUTPUT"
 
     # Booting takes 1–2 minutes; wait for it with `xcrun simctl bootstatus` just before testing.
     - name: Start simulator

@@ -89,10 +89,7 @@ nonisolated final class CompanionStreamingRenderCache: @unchecked Sendable {
                 // get a fresh generation, even if String equality considers their UTF-8 equal.
                 precondition(nextRevision.byteCount == text.utf8.count)
                 if revision == nextRevision && streaming == nextStreaming { return document }
-                appending = revision.map {
-                    $0.generation == nextRevision.generation && $0.revision <= nextRevision.revision
-                        && $0.byteCount <= nextRevision.byteCount
-                } ?? false
+                appending = revision?.isExtended(by: nextRevision) ?? false
             } else {
                 CompanionStreamWork.record?(.scannedBytes(source.utf8.count))
                 if streaming == nextStreaming && source.utf8.elementsEqual(text.utf8) { return document }

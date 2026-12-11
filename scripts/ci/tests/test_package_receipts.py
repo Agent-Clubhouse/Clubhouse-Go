@@ -9,7 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 
 
 class PackageReceiptTests(unittest.TestCase):
-    def run_package_step(self, exit_code, tee_exit=None):
+    def run_package_step(self, exit_code, tee_exit=None, coverage="true"):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         step = workflow.split("      - name: Test transport package\n", 1)[1].split("\n      #", 1)[0]
         self.assertIn("shell: bash {0}", step)
@@ -29,10 +29,11 @@ class PackageReceiptTests(unittest.TestCase):
                 tee.write_text('#!/bin/sh\n/bin/cat > "$1"\nexit "$PROBE_TEE_EXIT"\n')
                 tee.chmod(0o755)
             env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], PROBE_EXIT=str(exit_code),
-                       PROBE_TEE_EXIT=str(tee_exit))
+                       PROBE_TEE_EXIT=str(tee_exit), COVERAGE=coverage)
             result = subprocess.run(["/bin/bash", "-c", script], cwd=root, env=env, text=True, capture_output=True)
             self.assertEqual((root / "actual-argv.txt").read_text().splitlines(),
-                             ["test", "--enable-code-coverage", "--xunit-output", "swift-package-results.xml"])
+                             ["test", *(["--enable-code-coverage"] if coverage == "true" else []),
+                              "--xunit-output", "swift-package-results.xml"])
             log = (root / "swift-package-tests.log").read_text()
             self.assertIn("inert stdout receipt probe", log)
             self.assertIn("inert stderr receipt probe", log)
@@ -81,6 +82,20 @@ class PackageReceiptTests(unittest.TestCase):
 
     def test_receipt_writer_failure_still_fails_a_passing_test_step(self):
         self.assertEqual(self.run_package_step(0, tee_exit=74).returncode, 74)
+
+    def test_a_pull_request_tests_without_coverage_and_keeps_the_same_receipts_and_exit(self):
+        self.assertEqual(self.run_package_step(0, coverage="false").returncode, 0)
+        self.assertEqual(self.run_package_step(65, coverage="false").returncode, 65)
+
+    def test_release_build_and_coverage_ratchet_stay_off_pull_requests_without_ci_full(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        gate = "github.event_name != 'pull_request' || needs.changes.outputs.full == 'true'"
+        release = workflow.split("\n  release-build:\n", 1)[1].split("    runs-on:", 1)[0]
+        self.assertIn(f"({gate})", release)
+        packages = workflow.split("\n  swift-packages:\n", 1)[1].split("\n  build:\n", 1)[0]
+        self.assertIn("COVERAGE: ${{ " + gate + " }}", packages)
+        ratchet = packages.split("      - name: Check coverage ratchet\n", 1)[1].split("\n      #", 1)[0]
+        self.assertIn("if: env.COVERAGE == 'true'", ratchet)
 
     def test_passing_package_retains_receipts_and_success(self):
         self.assertEqual(self.run_package_step(0).returncode, 0)
