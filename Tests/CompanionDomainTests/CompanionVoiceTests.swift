@@ -735,6 +735,28 @@ import Testing
         #expect(h.controller.phase == .idle)
     }
 
+    /// `cleared` takes every call-screen card, including ones for requests this phone can't see resolve (#1042).
+    @Test func clearedDropsEveryAttentionCardForThisCallOnly() async {
+        let h = VoiceHarness()
+        var raised = 0
+        h.controller.onAttention = { _ in raised += 1 }
+        await h.live()
+        h.controller.handle(.attention(agentID: "builder", sessionID: "mock-session-1"), hostID: "host-a")
+        h.controller.handle(.attention(agentID: "helper", sessionID: nil), hostID: "host-a")
+        #expect(h.controller.attention.count == 2)
+        h.controller.handle(.attentionCleared(sessionID: "mock-session-1"), hostID: "host-b")
+        h.controller.handle(.attentionCleared(sessionID: "another-session"), hostID: "host-a")
+        #expect(h.controller.attention.count == 2, "Another computer's or an earlier session's clear is not ours")
+        h.controller.handle(.attentionCleared(sessionID: "mock-session-1"), hostID: "host-a")
+        #expect(h.controller.attention.isEmpty)
+        #expect(raised == 2, "Clearing asks for no notification or approval UI")
+        // A later request shows again, and the call never stopped.
+        h.controller.handle(.attention(agentID: "builder", sessionID: nil), hostID: "host-a")
+        #expect(h.controller.attention == [CompanionVoiceAttention(hostID: "host-a", agentID: "builder")])
+        #expect(h.controller.phase.holdsMicrophone && h.broker.hangUps.isEmpty)
+        h.controller.end()
+    }
+
     /// Mute, approvals, hide/navigation (no controller call at all), backgrounding, interruptions, route loss and
     /// a network switch keep the same call; it finalizes once at the real end with every session it used.
     @Test func ordinaryCallEventsNeverFinalize() async {
@@ -895,6 +917,9 @@ import Testing
         #expect(CompanionVoiceWire.event(type: "voice.attention", payload: .object(["kind": .string("approval"), "agentId": .string("builder")]))
                 == .attention(agentID: "builder", sessionID: nil))
         #expect(CompanionVoiceWire.event(type: "voice.attention", payload: .object(["kind": .string("question"), "agentId": .string("builder")])) == nil)
+        #expect(CompanionVoiceWire.event(type: "voice.attention", payload: .object(["kind": .string("cleared"), "agentId": .string("builder"), "sessionId": .string("s1")]))
+                == .attentionCleared(sessionID: "s1"))
+        #expect(CompanionVoiceWire.event(type: "voice.attention", payload: .object(["kind": .string("cleared")])) == .attentionCleared(sessionID: nil))
         #expect(CompanionVoiceWire.event(type: "voice.attention", payload: .object(["kind": .string("approval")])) == nil)
         #expect(CompanionVoiceWire.event(type: "voice.something_new", payload: .object([:])) == nil)
         #expect(CompanionVoiceWire.event(type: "agent:status", payload: .object([:])) == nil)
