@@ -4,10 +4,9 @@ import AVFoundation
 import Vision
 import VisionKit
 
-/// Camera that fills the pairing sheet and looks for the pairing code shown in the desktop's Annex settings.
+/// Full-screen camera that looks for the pairing code shown in the desktop's Annex settings.
 struct CompanionQRScannerView: View {
     var onFound: (CompanionPairingLink) -> Void
-    var onManual: () -> Void
     var onCancel: () -> Void
     @State private var access: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var message: String?
@@ -55,7 +54,7 @@ struct CompanionQRScannerView: View {
                     .companionFloatingSurface()
                     Button("Pair manually") {
                         CompanionUIActions.record(.enterPairingAddress, on: .pairing)
-                        onManual()
+                        onCancel()
                     }.buttonStyle(.glass).controlSize(.large).padding(.top, 12)
                 }
                 .padding(20)

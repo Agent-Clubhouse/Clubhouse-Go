@@ -5,10 +5,8 @@ import ClubhouseTransport
 
 struct CompanionPairingSheet: View {
     let runtime: CompanionRuntime
-    /// Pairing starts on the camera; the form is the way in for anyone who can't scan (#871).
+    /// Pairing opens on the camera, full screen as before; the form behind it is the way in for anyone who can't scan (#871).
     @State private var scanning = true
-    /// The form has been shown, so closing the camera returns to it instead of closing pairing.
-    @State private var usedForm = false
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var port = ""
@@ -41,16 +39,14 @@ struct CompanionPairingSheet: View {
                 CompanionInvitationView(runtime: runtime, invitation: invitation,
                                         onScanAgain: { runtime.cancelInvitation(); scanning = true }, onCancel: { runtime.cancelInvitation(); dismiss() }, onPaired: { dismiss() })
                     .id(invitation.id)
-            } else if scanning {
-                CompanionQRScannerView(onFound: { link in runtime.receiveInvitation(link, origin: .camera); scanning = false },
-                                       onManual: { scanning = false },
-                                       onCancel: { if usedForm { scanning = false } else { dismiss() } })
-                    .toolbar(.hidden, for: .navigationBar)
             } else {
-                manualPairing.onAppear { usedForm = true }
+                manualPairing
             }
         }
         .companionTelemetryScreen(.pairing)
+        .fullScreenCover(isPresented: $scanning) {
+            CompanionQRScannerView(onFound: { link in runtime.receiveInvitation(link, origin: .camera); scanning = false }, onCancel: { scanning = false })
+        }
     }
 
     /// Nearby or typed address, then fingerprints and the PIN.
