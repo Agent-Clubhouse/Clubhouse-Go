@@ -221,6 +221,8 @@ nonisolated final class CompanionDiagnosticTrace: @unchecked Sendable {
 @MainActor enum CompanionSceneTestSupport {
     static var liveConnectionTraceInstalled = false
     static var restoreRegistrations: (() async throws -> [AnnexTransportRegistry.Registration])?
+    /// Stands in for the pinned TLS route probe, so launch and reconnect metrics can script route latency.
+    static var probeRoute: (@Sendable (AnnexEndpoint) async throws -> AnnexCertificatePin)?
     static var ready = false
     static weak var runtimeLifetime: CompanionStateLifetime<CompanionRuntime>?
     static var makeFeedback: (() -> (model: FeedbackModel, telemetry: CompanionTelemetry?))?

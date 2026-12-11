@@ -234,7 +234,7 @@ class PreMergeScopeTests(unittest.TestCase):
     def test_the_workflow_plans_with_this_script(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("python3 scripts/ci/ui_scope.py changed-files.txt --diff changes.diff", workflow)
-        self.assertIn("git diff -U0 -M HEAD^1 HEAD > changes.diff", workflow)
+        self.assertIn('git diff -U0 -M "$DIFF_BASE" HEAD > changes.diff', workflow)
 
 
 if __name__ == "__main__":

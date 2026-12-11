@@ -165,6 +165,12 @@ nonisolated public protocol AnnexTransporting: Sendable {
     /// answer isn't known (not connected, or capabilities not read yet), which is not "no".
     func desktopClientInfo() async -> AnnexPeerClientInfo?
     func supportsShellReattach() async -> Bool?
+    /// The capability document this connection read just before opening its WebSocket, handed out once per
+    /// connection so the first catalog refresh needn't read it again. Nil once taken, after the connection
+    /// changed, or when the desktop's control epoch has moved since; the caller then reads it itself.
+    /// Accepted window: a capability change that keeps the epoch, made between that pre-socket read and the first
+    /// refresh, is missed by that refresh and shows on the next pass.
+    func takeConnectCapabilities() async -> AnnexJSON?
 }
 
 nonisolated public extension AnnexTransporting {
@@ -176,6 +182,7 @@ nonisolated public extension AnnexTransporting {
         throw AnnexTransportError.commandOutcomeUnknown(commandID: command.commandID)
     }
     func desktopClientInfo() async -> AnnexPeerClientInfo? { nil }
+    func takeConnectCapabilities() async -> AnnexJSON? { nil }
     func fullEvent(agentID: String, sessionID: String, sequence: Int64) async throws -> AnnexFullEvent { throw AnnexTransportError.unsupportedCapability("fullEvents") }
     func agentBuffer(agentID: String) async throws -> AnnexAgentBuffer { throw AnnexTransportError.unsupportedCapability("agent-buffer") }
     func icon(kind: String, id: String, version: String, ifNoneMatch: String? = nil) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("iconRefs") }
