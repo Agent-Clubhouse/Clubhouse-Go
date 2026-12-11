@@ -178,7 +178,6 @@ import Observation
     @ObservationIgnored private let service: any CompanionService
     @ObservationIgnored private let draftPersistence: (any CompanionDraftPersistence)?
     @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
-    @ObservationIgnored private var draftSaveGeneration: UInt64 = 0
     @ObservationIgnored private var draftsNeedSaving = false
     @ObservationIgnored private var draftEditTarget: CompanionTarget?
     @ObservationIgnored private var didRestoreDrafts = false
@@ -278,17 +277,7 @@ import Observation
         guard draftPersistence != nil else { return }
         draftsNeedSaving = true
         draftSaveTask?.cancel()
-        draftSaveGeneration &+= 1
-        let generation = draftSaveGeneration
-        let clock = clock
-        draftSaveTask = Task { [weak self] in
-            do {
-                try Task.checkCancellation()
-                try await clock.sleep(.milliseconds(500))
-            } catch { return }
-            guard !Task.isCancelled, let self, self.draftSaveGeneration == generation else { return }
-            self.flushDrafts()
-        }
+        draftSaveTask = clock.after(.milliseconds(500)) { [weak self] in self?.flushDrafts() }
     }
 
     /// Synchronous durability boundary: backgrounding, leaving a chat, sending, or stopping.
@@ -296,7 +285,6 @@ import Observation
     func flushDrafts() {
         draftSaveTask?.cancel()
         draftSaveTask = nil
-        draftSaveGeneration &+= 1
         guard draftsNeedSaving else { return }
         draftsNeedSaving = false
         draftPersistence?.save(drafts)

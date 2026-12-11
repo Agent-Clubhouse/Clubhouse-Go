@@ -342,6 +342,7 @@ struct CompanionConversationView: View, Equatable {
             guard scenePhase == .active, showsActions, !isPrewarming else { return }
             let performanceLease = CompanionChatPerformance.start(target: target)
             defer { CompanionChatPerformance.stop(performanceLease) }
+            // Not AnnexClock: this measures how late the main actor resumes, and the shared clock's extra hop would count.
             let clock = ContinuousClock()
             while !Task.isCancelled {
                 let start = clock.now
@@ -404,7 +405,7 @@ struct CompanionConversationView: View, Equatable {
                     }
                     .task(id: activityGraceUntil) {
                         guard let until = activityGraceUntil else { return }
-                        try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+                        try? await AnnexClock.live.sleep(.seconds(max(0, until.timeIntervalSinceNow)))
                         if !Task.isCancelled, activityGraceUntil == until { activityGraceUntil = nil }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1267,7 +1268,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 #endif
             case .wait: break
             }
-            do { try await Task.sleep(for: .milliseconds(50)) }
+            do { try await AnnexClock.live.sleep(.milliseconds(50)) }
             catch {
                 if readingViewport.restoration?.id == id { readingViewport.finishRestoration(.taskCancelled) }
                 return

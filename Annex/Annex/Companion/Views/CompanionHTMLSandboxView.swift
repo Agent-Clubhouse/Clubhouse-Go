@@ -154,6 +154,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
                 } catch { guard !self.retired, self.generation == generation else { return }; self.stop("HTML isolation could not be configured. Source remains available.") }
             }
         }
+        // Both watchdogs stay off `AnnexClock.after`: the deadline is fixed when armed, so a busy main actor can't extend it.
         func armSetupWatchdog() {
             setupWatchdog?.cancel()
             let generation = generation
@@ -187,10 +188,7 @@ struct CompanionHTMLSandbox: UIViewRepresentable {
                 guard error == nil, result as? Bool == true else { self.stop("HTML isolation checks failed. Source remains available."); return }
                 self.pendingProbe = nil
                 self.watchdog?.cancel(); self.watchdog = nil
-                self.heartbeat = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                    self?.ping()
-                }
+                self.heartbeat = AnnexClock.live.after(.seconds(1)) { [weak self] in self?.ping() }
             }
         }
         private func isCurrent(_ navigation: WKNavigation?, in webView: WKWebView) -> Bool {

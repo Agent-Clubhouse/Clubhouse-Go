@@ -199,10 +199,7 @@ extension Binding where Value == CompanionFeedbackSettingsCapture? {
         window.rootViewController = host
         window.isHidden = false
         promptWindow = window
-        promptTask = Task { [weak self] in
-            do { try await Task.sleep(for: Self.promptDuration) } catch { return }
-            self?.dismissPrompt()
-        }
+        promptTask = AnnexClock.live.after(Self.promptDuration) { [weak self] in self?.dismissPrompt() }
     }
 
     private func dismissPrompt() {

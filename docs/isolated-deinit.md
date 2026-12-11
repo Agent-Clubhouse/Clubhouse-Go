@@ -10,6 +10,8 @@ CI run 41437573191, unit job 125261892396, observes **iOS 26.5 (23F77), Swift 6.
 
 The latest-desktop cleanup (#813) removes the boolean Access mirrors from value-only agent, settings, details, capability and command structs. It also makes historical queue inference an explicit Bool in the existing projector value; live projections never enable it. No reviewed class gains or loses a stored field, callback or owner, so its policy surface and teardown mode stay unchanged. Persisted finished-run names/missions and the historical transcript reducer remain supported.
 
+#1107 moves delayed main-actor actions onto `AnnexClock.after`. Two reviewed classes each lose one value field (`CompanionStore.draftSaveGeneration`, a counter that task cancellation already covered, and `CompanionDispatcherPresentationOwner.clockIsInjected`, the switch between the two warm-up waits). No class gains a stored field or an owner, and no teardown mode changes.
+
 ## Production reachability and limits
 
 The source audit of Go plus pinned Framebriar v0.5.0 finds three `withValue` sites: AnnexTelemetry.measure, AnnexTransport.run, and SDK Telemetry.withSpan. All use async operations, so those scopes execute inside a Swift task. measurePerformance and measureRoutine install no task-local scope. No synchronous app-owned no-task scope was found. Re-audit after SDK adoption.
@@ -33,7 +35,7 @@ releases only values/weak storage. Production Release excludes the sampler. File
 synthetic case names and timing/counts and happens after sampling stops.
 
 The idle Dispatcher warm-up adds a cancellable task with a weak owner and an erased cached-only
-render view. The task sleeps on AnnexClock without retaining its owner, and is cancelled on
+render view. The task waits on a main-queue timer without retaining its owner, and is cancelled on
 open, inactivity, identity changes, stop and deinit. Both the view and handle are transferred
 to the existing MainActor retirement task. The hidden render gets its own reading bookmark;
 it does not request history, settings or behavior, or mutate the saved reading position.

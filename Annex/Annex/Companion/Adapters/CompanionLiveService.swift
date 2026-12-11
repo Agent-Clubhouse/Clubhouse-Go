@@ -32,7 +32,7 @@ import ClubhouseTransport
     /// overflow recovery and status the cache can't patch still refresh at once.
     var statusRefreshInterval: Duration = .seconds(30)
     /// When each host's last full catalog pass began.
-    private var lastCatalogPass: [String: ContinuousClock.Instant] = [:]
+    private var lastCatalogPass: [String: ContinuousClock.Instant] = [:] // not AnnexClock: counts time the phone slept
     private var trailingStatusRefresh: [String: Task<Void, Never>] = [:]
     /// The last catalog each host applied (projects, agents, quick agents, meta). A status event patches its row here
     /// and re-applies it, so the row comes from the same mapping as a catalog read.
@@ -1371,17 +1371,14 @@ import ClubhouseTransport
     /// Structural events keep `scheduleRefresh`.
     private func scheduleStatusRefresh(hostID: String) {
         guard trailingStatusRefresh[hostID] == nil else { return }
-        let now = ContinuousClock.now
+        let now = ContinuousClock.now // same clock as lastCatalogPass
         guard let last = lastCatalogPass[hostID], now < last + statusRefreshInterval else {
             scheduleRefresh(hostID: hostID)
             return
         }
-        let due = last + statusRefreshInterval
-        trailingStatusRefresh[hostID] = Task { [weak self] in
-            try? await Task.sleep(until: due, clock: .continuous)
-            guard !Task.isCancelled, let self else { return }
-            self.trailingStatusRefresh.removeValue(forKey: hostID)
-            self.scheduleRefresh(hostID: hostID)
+        trailingStatusRefresh[hostID] = AnnexClock.live.after(last + statusRefreshInterval - now) { [weak self] in
+            self?.trailingStatusRefresh.removeValue(forKey: hostID)
+            self?.scheduleRefresh(hostID: hostID)
         }
     }
 

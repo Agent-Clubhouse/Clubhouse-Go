@@ -32,7 +32,6 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         return view
     }()
     private let clock: AnnexClock
-    private let clockIsInjected: Bool
     private(set) var hosting: UIHostingController<AnyView>?
     private(set) var transitionKind = "crossFade"
     private var content = AnyView(EmptyView())
@@ -61,7 +60,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     private var warmedKey: String?
     private var hasOpened = false
 
-    init(clock: AnnexClock? = nil) { self.clock = clock ?? .live; self.clockIsInjected = clock != nil; super.init() }
+    init(clock: AnnexClock = .live) { self.clock = clock; super.init() }
 
     nonisolated deinit {
         // Keep UIKit/SwiftUI owners alive until a real MainActor task (#349), never isolated deinit.
@@ -75,7 +74,7 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
     func update(content: AnyView, presented: Bool, reduceMotion: Bool, active: Bool = true, canDismiss: Bool = true, interactionID: String? = nil, close: @escaping @MainActor () -> Bool = { false }, warmupContent: AnyView? = nil, warmupKey: String? = nil) {
         guard !disposed else { return }
         #if DEBUG
-        CompanionDispatcherWarmupDiagnostics.record(stage: 0, flags: ["active": active, "presented": presented, "content": warmupContent != nil, "key": warmupKey != nil, "opened": hasOpened, "hasTask": warmup != nil, "sameKey": self.warmupKey == warmupKey, "completed": warmedKey != nil, "canDismiss": canDismiss, "clockInjected": clockIsInjected], clock: self.clock)
+        CompanionDispatcherWarmupDiagnostics.record(stage: 0, flags: ["active": active, "presented": presented, "content": warmupContent != nil, "key": warmupKey != nil, "opened": hasOpened, "hasTask": warmup != nil, "sameKey": self.warmupKey == warmupKey, "completed": warmedKey != nil, "canDismiss": canDismiss], clock: self.clock)
         #endif
         self.content = content; self.presented = presented; self.reduceMotion = reduceMotion
         self.canDismiss = canDismiss; self.closeRequested = close
@@ -97,81 +96,50 @@ struct CompanionDispatcherPresentation: UIViewRepresentable {
         if !presented, active, canDismiss, !hasOpened, let warmupContent, let warmupKey,
            self.warmupKey != warmupKey, warmedKey != warmupKey, warmup == nil {
             self.warmupContent = warmupContent; self.warmupKey = warmupKey
-            let clockIsInjected = clockIsInjected
             warmup = Task(priority: .background) { @MainActor [weak self, clock] in
-                // Let launch/catalog work and the first interaction settle. Never retain the owner across sleep.
+                // Let launch/catalog work and the first interaction settle. Never retain the owner across the wait.
                 #if DEBUG
                 CompanionDispatcherWarmupDiagnostics.record(stage: 4, flags: ["owner": self != nil, "cancelled": Task.isCancelled], clock: clock)
                 #endif
                 let quietSince = clock.monotonicNow()
-                // Abort this opportunity on any observed interaction; never extend or repeatedly
-                // reschedule idle work as reports arrive. No owner is held across the sleep.
-                guard clockIsInjected else {
-                    // Live checks run as main-queue timer callbacks rather than suspensions of this task. A resumed
-                    // `.background` task re-enters the MainActor through a low-QoS executor enqueue, which hosted
-                    // runners delayed by up to ~1.2 s per 100 ms check and stalled while the cooperative pool was
-                    // busy (#1069), even with the timer itself on time. The callbacks hold the owner weakly; this
-                    // `.background` task is only the cancellable handle, and preparation still needs 1.8 s of quiet.
-                    let timer = DispatchSource.makeTimerSource(queue: .main)
-                    await withTaskCancellationHandler {
-                        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                            timer.setCancelHandler { done.resume() }
-                            timer.setEventHandler { [weak self] in
-                                MainActor.assumeIsolated {
-                                    guard let self else { timer.cancel(); return }
+                // Abort this opportunity on any observed interaction; never extend or repeatedly reschedule idle work
+                // as reports arrive. The checks run as main-queue timer callbacks rather than suspensions of this task:
+                // a resumed `.background` task re-enters the MainActor through a low-QoS executor enqueue, which
+                // hosted runners delayed by up to ~1.2 s per 100 ms check and stalled while the cooperative pool was
+                // busy (#1069), even with the timer itself on time. The callbacks hold the owner weakly; this
+                // `.background` task is only the cancellable handle. `clock` only measures the 1.8 s of quiet.
+                let timer = DispatchSource.makeTimerSource(queue: .main)
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                        timer.setCancelHandler { done.resume() }
+                        timer.setEventHandler { [weak self] in
+                            MainActor.assumeIsolated {
+                                guard let self else { timer.cancel(); return }
+                                #if DEBUG
+                                CompanionDispatcherWarmupDiagnostics.record(stage: 8, flags: ["quiet": self.isQuietForWarmup])
+                                #endif
+                                guard self.isQuietForWarmup else {
                                     #if DEBUG
-                                    CompanionDispatcherWarmupDiagnostics.record(stage: 8, flags: ["quiet": self.isQuietForWarmup])
+                                    CompanionDispatcherWarmupDiagnostics.record(stage: 9, flags: self.quietDiagnostics)
                                     #endif
-                                    guard self.isQuietForWarmup else {
-                                        #if DEBUG
-                                        CompanionDispatcherWarmupDiagnostics.record(stage: 9, flags: self.quietDiagnostics)
-                                        #endif
-                                        timer.cancel(); self.warmup = nil; return
-                                    }
-                                    guard clock.monotonicNow() - quietSince >= 1.8 else { return }
-                                    timer.cancel()
-                                    #if DEBUG
-                                    CompanionDispatcherWarmupDiagnostics.record(stage: 5, flags: ["owner": true, "cancelled": false], clock: clock)
-                                    #endif
-                                    self.prepareCachedContent()
-                                    self.warmup = nil
+                                    timer.cancel(); self.warmup = nil; return
                                 }
+                                guard clock.monotonicNow() - quietSince >= 1.8 else { return }
+                                timer.cancel()
+                                #if DEBUG
+                                CompanionDispatcherWarmupDiagnostics.record(stage: 5, flags: ["owner": true, "cancelled": false], clock: clock)
+                                #endif
+                                self.prepareCachedContent()
+                                self.warmup = nil
                             }
-                            timer.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(10))
-                            timer.activate()
                         }
-                    } onCancel: { timer.cancel() }
-                    #if DEBUG
-                    if Task.isCancelled { CompanionDispatcherWarmupDiagnostics.record(stage: 6, flags: ["owner": self != nil, "cancelled": true], clock: clock) }
-                    #endif
-                    return
-                }
-                do {
-                    while clock.monotonicNow() - quietSince < 1.8 {
-                        guard !Task.isCancelled else { return }
-                        #if DEBUG
-                        CompanionDispatcherWarmupDiagnostics.record(stage: 8, flags: ["quiet": self?.isQuietForWarmup == true])
-                        #endif
-                        guard self?.isQuietForWarmup == true else {
-                            #if DEBUG
-                            CompanionDispatcherWarmupDiagnostics.record(stage: 9, flags: self?.quietDiagnostics ?? ["owner": false])
-                            #endif
-                            self?.warmup = nil; return
-                        }
-                        try await clock.sleep(.milliseconds(100))
+                        timer.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(10))
+                        timer.activate()
                     }
-                } catch {
-                    #if DEBUG
-                    CompanionDispatcherWarmupDiagnostics.record(stage: 6, flags: ["owner": self != nil, "cancelled": Task.isCancelled], clock: clock)
-                    #endif
-                    return
-                }
+                } onCancel: { timer.cancel() }
                 #if DEBUG
-                CompanionDispatcherWarmupDiagnostics.record(stage: 5, flags: ["owner": self != nil, "cancelled": Task.isCancelled], clock: clock)
+                if Task.isCancelled { CompanionDispatcherWarmupDiagnostics.record(stage: 6, flags: ["owner": self != nil, "cancelled": true], clock: clock) }
                 #endif
-                guard !Task.isCancelled else { return }
-                self?.prepareCachedContent()
-                self?.warmup = nil
             }
         }
         installPanIfNeeded()
