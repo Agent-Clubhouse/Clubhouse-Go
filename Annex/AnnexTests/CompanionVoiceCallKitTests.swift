@@ -1,6 +1,7 @@
 import AVFoundation
 import CallKit
 import WebRTC
+import SwiftUI
 import UIKit
 import XCTest
 @testable import ClubhouseGo
@@ -144,7 +145,8 @@ import XCTest
     private let callID = UUID(uuidString: "00000000-0000-0000-0000-000000001040")!
 
     private func makeHarness(audio: (any CompanionVoiceAudio)? = nil, system: FakeSystem? = nil,
-                             startTimeout: Duration = .seconds(5), registrationTimeout: Duration? = nil) -> Harness {
+                             startTimeout: Duration = .seconds(5), registrationTimeout: Duration? = nil,
+                             disclosureAccepted: Bool = true) -> Harness {
         let audio = audio ?? CompanionMockVoiceAudio(), system = system ?? FakeSystem()
         let id = callID
         let callKit = CompanionCallKitVoiceCall(provider: system, requester: system, makeUUID: { id }, startTimeout: startTimeout,
@@ -153,7 +155,7 @@ import XCTest
         let broker = CompanionMockVoiceBroker(), peer = CompanionMockVoicePeer()
         let controller = CompanionVoiceController(
             broker: broker, makePeer: { peer }, audio: audio, pathMonitor: CompanionMockVoicePath(),
-            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion),
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: disclosureAccepted ? CompanionVoiceController.disclosureVersion : 0),
             systemCall: callKit)
         return Harness(controller: controller, callKit: callKit, system: system, broker: broker, peer: peer)
     }
@@ -275,6 +277,104 @@ import XCTest
         system.systemPerforms(start)
         await started.value
         XCTAssertEqual(system.updates.map(\.localizedCallerName), ["Navi + Atlas"])
+    }
+
+    func testARenameWhileTheDisclosureIsUpNamesTheSystemCall() async {
+        let h = makeHarness(disclosureAccepted: false)
+        defer { h.controller.shutdown() }
+        await h.controller.start(hostID: "h", hostName: "Mac", targetName: "Navi")
+        XCTAssertEqual(h.controller.phase, .disclosure)
+        XCTAssertTrue(h.system.requests("start").isEmpty, "no system call before the disclosure is accepted")
+        // The Dispatcher is renamed while the person reads the disclosure (the host's onChange fires once).
+        h.controller.updateTargetName("Navigator")
+        XCTAssertEqual(h.controller.targetName, "Navigator", "the call screen shows the new name")
+        XCTAssertTrue(h.system.updates.isEmpty)
+        await h.controller.acceptDisclosure()
+        XCTAssertEqual(h.controller.phase, .live)
+        let start = try! XCTUnwrap(h.system.requests("start").first as? CXStartCallAction)
+        XCTAssertEqual(start.handle.value, "Navigator")
+        XCTAssertEqual(h.system.updates.map(\.localizedCallerName), ["Navigator"])
+        XCTAssertEqual(h.system.updates.map { $0.remoteHandle?.value }, ["Navigator"])
+    }
+
+    func testARenameWhileTheDisclosureIsShownAgainNamesTheNextSystemCall() async {
+        let h = makeHarness()
+        defer { h.controller.shutdown() }
+        // The computer wants a newer disclosure: the call shows it again and its system call ends.
+        h.broker.startResults = [.fail(.disclosureRequired)]
+        await h.controller.start(hostID: "h", hostName: "Mac", targetName: "Navi")
+        XCTAssertEqual(h.controller.phase, .disclosure)
+        XCTAssertEqual((h.system.requests("start").first as? CXStartCallAction)?.handle.value, "Navi")
+        h.controller.updateTargetName("Navigator")
+        await h.controller.acceptDisclosure()
+        XCTAssertEqual(h.controller.phase, .live)
+        let starts = h.system.requests("start").compactMap { $0 as? CXStartCallAction }
+        XCTAssertEqual(starts.map(\.handle.value), ["Navi", "Navigator"])
+        XCTAssertEqual(h.system.updates.last?.localizedCallerName, "Navigator")
+        XCTAssertEqual(h.system.updates.last?.remoteHandle?.value, "Navigator")
+    }
+
+    /// The real host wiring: the store renames the agent while the disclosure is up, and the call that follows uses it.
+    @Observable final class HostFlags {
+        nonisolated deinit {}
+        var minimized = true
+        var target: CompanionTarget?
+        var laidOut = false
+    }
+    private struct HostFixture: View {
+        let voice: CompanionVoiceController
+        let store: CompanionStore
+        @Bindable var flags: HostFlags
+        @State private var availability = CompanionVoiceMockScenario.makeAvailability()
+        var body: some View {
+            Color.clear.modifier(CompanionVoiceHost(voice: voice, store: store, enabled: true, target: $flags.target,
+                                                    minimized: $flags.minimized, availability: availability))
+                .onGeometryChange(for: Bool.self, of: { $0.size.width > 0 }) { flags.laidOut = $0 }
+        }
+    }
+
+    func testAStoreRenameDuringTheDisclosureReachesTheSystemCall() async throws {
+        try await storeRenameDuringTheDisclosure(minimized: false)
+    }
+
+    /// Hidden behind the app, the host passes the rename on itself.
+    func testAStoreRenameDuringAHiddenDisclosureReachesTheSystemCall() async throws {
+        try await storeRenameDuringTheDisclosure(minimized: true)
+    }
+
+    private func storeRenameDuringTheDisclosure(minimized: Bool) async throws {
+        let h = makeHarness(disclosureAccepted: false)
+        let store = CompanionStore(service: CompanionPreviewService())
+        var hosts = CompanionPreviewService.hosts(now: .now)
+        let (hostIndex, projectIndex) = try XCTUnwrap(hosts.indices.lazy.compactMap { host in
+            hosts[host].projects.firstIndex { !$0.agents.isEmpty }.map { (host, $0) } }.first)
+        let target = hosts[hostIndex].projects[projectIndex].agents[0].id
+        store.apply(.hosts(hosts))
+        let original = try XCTUnwrap(store.agent(for: target)?.displayName)
+        let flags = HostFlags()
+        flags.target = target
+        let (_, controller, close) = try CompanionMediaRouteHarness.host(HostFixture(voice: h.controller, store: store, flags: flags))
+        defer { close(); h.controller.shutdown(); store.shutdown() }
+        let mounted = await CompanionMediaRouteHarness.waitUntil { flags.laidOut && controller.view.window != nil }
+        XCTAssertTrue(mounted, "the host is on screen before the call starts")
+        await h.controller.start(hostID: target.hostID, hostName: "Mac", targetName: original)
+        XCTAssertEqual(h.controller.phase, .disclosure)
+        let covered = await CompanionMediaRouteHarness.waitUntil { controller.presentedViewController != nil }
+        XCTAssertTrue(covered, "the disclosure covers the app")
+        if minimized {
+            flags.minimized = true
+            let hidden = await CompanionMediaRouteHarness.waitUntil { controller.presentedViewController == nil }
+            XCTAssertTrue(hidden, "the call is hidden behind the app")
+        }
+
+        hosts[hostIndex].projects[projectIndex].agents[0].name = "Renamed agent"
+        store.apply(.hosts(hosts))
+        XCTAssertEqual(store.agent(for: target)?.displayName, "Renamed agent")
+        let followed = await CompanionMediaRouteHarness.waitUntil { h.controller.targetName == "Renamed agent" }
+        XCTAssertTrue(followed, "the store's rename reaches the call")
+        await h.controller.acceptDisclosure()
+        XCTAssertEqual((h.system.requests("start").first as? CXStartCallAction)?.handle.value, "Renamed agent")
+        XCTAssertEqual(h.system.updates.map(\.localizedCallerName), ["Renamed agent"])
     }
 
     func testTheInAppPathNeverTouchesTheSystemName() async {

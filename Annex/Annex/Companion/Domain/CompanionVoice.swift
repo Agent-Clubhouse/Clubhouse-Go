@@ -619,8 +619,10 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     }
 
     /// The agent was renamed during the call: the call screen and the system call UI follow the chat header.
+    /// A rename while the disclosure is up is kept too: the system call starts after it, with the name stored here.
     func updateTargetName(_ name: String) {
-        guard phase.holdsMicrophone, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name != targetName else { return }
+        guard phase.holdsMicrophone || phase == .disclosure,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name != targetName else { return }
         targetName = name
         reportCallerName()
     }
