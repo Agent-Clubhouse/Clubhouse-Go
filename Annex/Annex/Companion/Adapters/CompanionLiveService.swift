@@ -1048,9 +1048,23 @@ import ClubhouseTransport
         hosts[hostID]?.dispatcherHelperPermissions = permissions
         emitHosts()
     }
+    /// Hosts with a helper read already scheduled: a burst of permission events coalesces into one read, and an event
+    /// during that read asks for exactly one more after it.
+    private var helperPermissionReadsQueued: [String: Bool] = [:]
     private func scheduleDispatcherHelperPermissionRead(hostID: String) {
         guard capabilities[hostID]?.supportsDispatcherHelpers == true else { return }
-        Task { [weak self] in await self?.readDispatcherHelperPermissions(hostID: hostID) }
+        if let again = helperPermissionReadsQueued[hostID] {
+            if !again { helperPermissionReadsQueued[hostID] = true }
+            return
+        }
+        helperPermissionReadsQueued[hostID] = false
+        Task { [weak self] in
+            while let self {
+                await self.readDispatcherHelperPermissions(hostID: hostID)
+                guard self.helperPermissionReadsQueued[hostID] == true else { self.helperPermissionReadsQueued[hostID] = nil; return }
+                self.helperPermissionReadsQueued[hostID] = false
+            }
+        }
     }
     func requestAppUpdate(hostID: String, clientCommandID: String) async throws {
         try await appUpdateCommand(.requestAppUpdate, hostID: hostID, id: clientCommandID)
