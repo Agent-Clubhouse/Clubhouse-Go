@@ -271,6 +271,7 @@ struct CompanionVoiceGroupCallContent: View {
                 group.endLeg(participant.id)
             }
             .accessibilityIdentifier("voice-group-end-confirm")
+            Button("Keep", role: .cancel) {}
         }
         .onChange(of: group.isDegraded) { _, degraded in
             if degraded { AccessibilityNotification.Announcement("Reconnecting to the group call").post() }
@@ -279,8 +280,12 @@ struct CompanionVoiceGroupCallContent: View {
 
     private var endTitle: String {
         guard let participant = confirmingEnd else { return "" }
-        return group.endingEndsCall(participant.id) ? "Ending \(participant.label) ends the whole call."
-            : "\(participant.label) leaves the call. The call continues."
+        return Self.endTitle(participant.label, endsCall: group.endingEndsCall(participant.id))
+    }
+
+    /// The desktop's wording when removing the starting computer ends the call.
+    static func endTitle(_ name: String, endsCall: Bool) -> String {
+        endsCall ? "Removing \(name) ends the call for everyone." : "\(name) leaves the call. The call continues."
     }
 
     private var header: some View {
@@ -371,14 +376,9 @@ struct CompanionVoiceGroupLegChip: View {
         HStack(alignment: .center, spacing: 12) {
             face
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(participant.label).font(.headline)
-                    if participant.isPrimary {
-                        Text("Host").font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(.quaternary, in: .capsule)
-                    }
-                }
-                Text("\(participant.providerLabel) · \(participant.voiceLabel)").font(.footnote).foregroundStyle(.secondary)
+                // As on the desktop: name, then "<provider>, voice <voice>", then status. No badge on the starting computer.
+                Text(participant.label).font(.headline)
+                Text(Self.serviceLine(participant)).font(.footnote).foregroundStyle(.secondary)
                 Text(statusText).font(.subheadline)
                 if let problem = group.legProblems[participant.id] {
                     Text(problem).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -454,8 +454,13 @@ struct CompanionVoiceGroupLegChip: View {
         }
     }
 
+    /// The desktop's second row: "<provider>, voice <voice>".
+    static func serviceLine(_ participant: CompanionGroupParticipant) -> String {
+        "\(participant.providerLabel), voice \(participant.voiceLabel)"
+    }
+
     private var accessibilityText: String {
-        var parts = [participant.label, participant.isPrimary ? "host" : nil, participant.providerLabel, "\(participant.voiceLabel) voice", statusText]
+        var parts: [String?] = [participant.label, Self.serviceLine(participant), statusText]
         if participant.queued > 0 { parts.append(participant.queued == 1 ? "1 reply waiting" : "\(participant.queued) replies waiting") }
         if let problem = group.legProblems[participant.id] { parts.append(problem) }
         return parts.compactMap { $0 }.joined(separator: ", ")

@@ -98,6 +98,18 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         address.tap()
         XCTAssertTrue(waitFor(atlasLeg, NSPredicate(format: "label CONTAINS 'Listening'"), timeout: 5))
 
+        // Removing the computer that started the call asks first, in the desktop's words; Keep keeps the call.
+        let endPrimary = element(app, "voice-group-end-mock-session-1-1")
+        for _ in 0..<4 where !endPrimary.isHittable { app.swipeUp() }
+        endPrimary.tap()
+        let warning = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH 'ends the call for everyone.' AND label BEGINSWITH 'Removing '")).firstMatch
+        XCTAssertTrue(warning.waitForExistence(timeout: 5), "the desktop's warning")
+        XCTAssertTrue(element(app, "voice-group-end-confirm").exists)
+        XCTAssertEqual(element(app, "voice-group-end-confirm").label, "End call")
+        app.buttons["Keep"].tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(element(app, "voice-group-status").exists, "Keep keeps the call")
+
         // End all: one tap ends every leg and the call.
         element(app, "voice-end").tap()
         XCTAssertTrue(element(app, "voice-group-status").waitForNonExistence(timeout: 5))

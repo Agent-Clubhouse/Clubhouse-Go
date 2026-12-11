@@ -74,4 +74,11 @@ import XCTest
             }
         }
     }
+
+    func testRowsAndTheEndWarningMatchTheDesktop() {
+        let leg = participant("other")
+        XCTAssertEqual(CompanionVoiceGroupLegChip.serviceLine(leg), "Mock, voice Mock")
+        XCTAssertEqual(Content.endTitle("Navi", endsCall: true), "Removing Navi ends the call for everyone.")
+        XCTAssertEqual(Content.endTitle("Atlas", endsCall: false), "Atlas leaves the call. The call continues.")
+    }
 }
