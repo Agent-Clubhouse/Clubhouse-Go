@@ -90,7 +90,7 @@ import ClubhouseTransport
     private var endReason: CompanionGroupCallEndReason?
     private var legs: [Leg] = []
     private(set) var addressedID: String?
-    /// §17: the sticky pick, if any.
+    /// §17: the keep pick, if any.
     private(set) var pinnedID: String?
     private(set) var audibleID: String?
     private var transcript: [CompanionGroupTranscriptEntry] = []
@@ -187,7 +187,7 @@ import ClubhouseTransport
         switch control {
         case .address(let id, let scope):
             addressedID = id
-            pinnedID = scope == .sticky ? id : nil
+            pinnedID = scope == .keep ? id : nil
             if let audible = audibleID, audible != id { audibleID = nil }
         case .auto:
             pinnedID = nil

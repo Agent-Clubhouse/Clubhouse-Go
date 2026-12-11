@@ -332,7 +332,7 @@ nonisolated struct CompanionGroupCallSnapshot: Equatable, Sendable {
     var transcriptDelta: Bool = false
     let notices: [CompanionGroupCallNotice]
     let remainingSeconds: Int
-    /// §17: the participant kept answering each time (a sticky pick). Absent in auto and after a one-turn pick.
+    /// §17: the participant kept answering each time (a keep pick). Absent in auto and after a one-turn pick.
     var pinnedID: String? = nil
 
     /// This push's transcript applied on top of what was already held (upsert by id, order kept, newest appended).
@@ -380,7 +380,7 @@ nonisolated struct CompanionGroupCallStarted: Equatable, Sendable {
 /// §17: how long an address lasts. `turn` is one answer, then back to auto; `sticky` keeps asking that participant
 /// until a new pick, auto, or that participant is muted or leaves. The phone always sends it.
 nonisolated enum CompanionGroupAddressScope: String, Equatable, Sendable {
-    case turn, sticky
+    case turn, keep
 }
 
 /// `group/{callId}/control` actions.

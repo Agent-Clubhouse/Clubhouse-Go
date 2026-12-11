@@ -421,7 +421,7 @@ struct CompanionVoiceGroupLegChip: View {
                 .accessibilityHint("\(participant.label) answers next, then turns go back to auto. Everyone in the call hears you.")
         }
         if participant.status.isReachable, !isPinned {
-            Button("Keep asking \(participant.label)") { group.address(participant.id, scope: .sticky) }
+            Button("Keep asking \(participant.label)") { group.address(participant.id, scope: .keep) }
                 .accessibilityIdentifier("voice-group-pin-\(participant.id)")
                 .accessibilityHint("\(participant.label) answers each time until you pick someone else or go back to auto.")
         }

@@ -412,7 +412,7 @@ import ClubhouseTransport
         guard isGroup, let participant = participants.first(where: { $0.id == legID }), participant.status.isReachable else { return }
         switch scope {
         case .turn: guard snapshot?.addressedID != legID || snapshot?.pinnedID == legID else { return }
-        case .sticky: guard snapshot?.pinnedID != legID else { return }
+        case .keep: guard snapshot?.pinnedID != legID else { return }
         }
         send(.address(legID: legID, scope: scope))
     }

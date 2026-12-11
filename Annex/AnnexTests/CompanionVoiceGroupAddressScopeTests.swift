@@ -11,7 +11,7 @@ final class CompanionVoiceGroupAddressScopeTests: XCTestCase {
 
     func testAddressAlwaysSendsItsScope() throws {
         XCTAssertEqual(try body(.address(legID: "l1", scope: .turn)), ["action": "address", "legId": "l1", "scope": "turn"])
-        XCTAssertEqual(try body(.address(legID: "l1", scope: .sticky)), ["action": "address", "legId": "l1", "scope": "sticky"])
+        XCTAssertEqual(try body(.address(legID: "l1", scope: .keep)), ["action": "address", "legId": "l1", "scope": "keep"])
     }
 
     func testAutoHasNoLegAndNoScope() throws {
