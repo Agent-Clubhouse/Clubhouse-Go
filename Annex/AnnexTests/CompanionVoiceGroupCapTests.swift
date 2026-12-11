@@ -42,6 +42,6 @@ final class CompanionVoiceGroupCapTests: XCTestCase {
     }
 
     func testTheLifetimeEndNoLongerSpeaksOfATimeLimit() {
-        XCTAssertEqual(CompanionVoiceEndReason.lifetimeCap.message, "The call ended after a few quiet minutes.")
+        XCTAssertEqual(CompanionVoiceEndReason.lifetimeCap.message, "The call ended after a quiet stretch, or the voice provider ended the session.")
     }
 }
