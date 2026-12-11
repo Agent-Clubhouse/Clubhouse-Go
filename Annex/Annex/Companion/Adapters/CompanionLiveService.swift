@@ -3496,6 +3496,8 @@ nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked 
     func terminalEvents() async -> AsyncStream<AnnexTerminalEvent> { await base.terminalEvents() }
     func sendTerminal(_ frame: AnnexTerminalFrame) async throws { try await current().sendTerminal(frame) }
     func desktopClientInfo() async -> AnnexPeerClientInfo? { await base.desktopClientInfo() }
+    /// A retired lease hands out nothing: a stale pairing's pre-socket capabilities never reach the new one.
+    func takeConnectCapabilities() async -> AnnexJSON? { isLive ? await base.takeConnectCapabilities() : nil }
     func supportsShellReattach() async -> Bool? { await base.supportsShellReattach() }
     func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { try await current().voice(route, body: body) }
     func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws {
