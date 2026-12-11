@@ -51,9 +51,22 @@ import ClubhouseTransport
         guard pairingInvitation?.id == id else { return }
         pairingInvitation?.setComparison(confirmed)
     }
-    var restoreError: String?
+    var restoreError: String? { didSet { settleErrorAlert() } }
     /// Saving what a computer reported about the network failed; restoring had nothing to do with it.
-    var networkError: String?
+    var networkError: String? { didSet { settleErrorAlert() } }
+    private enum ErrorAlert { case restore, network }
+    /// The error whose alert is up. An alert that is up is never swapped for the other one mid-presentation
+    /// (UIKit can't present the replacement in the same pass, so it would never appear); the other error waits
+    /// until the first is acknowledged. When both arrive together the restore failure goes first.
+    private var errorAlert: ErrorAlert?
+    private func settleErrorAlert() {
+        switch errorAlert {
+        case .restore? where restoreError != nil, .network? where networkError != nil: return
+        default: errorAlert = restoreError != nil ? .restore : (networkError != nil ? .network : nil)
+        }
+    }
+    var showsRestoreError: Bool { errorAlert == .restore }
+    var showsNetworkError: Bool { errorAlert == .network }
     /// A pairing link this version can't read; the pairing sheet shows it.
     var pairingLinkNeedsUpdate = false
     var isRestoring = false
@@ -78,13 +91,7 @@ import ClubhouseTransport
         if restoredHostIDs == nil && !isRestoring { externalRestoreFailureAcknowledged = true }
         restoreError = nil
     }
-    /// The root's one error alert: a restore failure first, then a network one.
-    var errorAlertTitle: String { restoreError != nil ? "Could not restore computers" : "Couldn't update your computers" }
-    var errorAlertMessage: String? { restoreError ?? networkError }
-    func acknowledgeErrorAlert() {
-        if restoreError != nil { acknowledgeRestoreError() }
-        else { networkError = nil }
-    }
+    func acknowledgeNetworkError() { networkError = nil }
     private var started = false
     private var rediscovering: Set<String> = []
     private var nextRediscovery: [String: Date] = [:]
@@ -442,7 +449,7 @@ struct CompanionAppRoot: View {
                     .companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
             .companionFeedbackShake(runtime.feedbackPresenter, enabled: shakeFeedbackEnabled,
-                                    suppressed: showPairing || runtime.errorAlertMessage != nil || runtime.isRestoring,
+                                    suppressed: showPairing || runtime.restoreError != nil || runtime.networkError != nil || runtime.isRestoring,
                                     captureScreen: shakeAttachesScreenshot)
             .overlay(alignment: .top) {
                 // Cached computers, or a cached Dispatcher on the visible Dispatch tab, already show their own state;
@@ -455,9 +462,13 @@ struct CompanionAppRoot: View {
                         .accessibilityIdentifier("restoring-computers")
                 }
             }
-            .alert(runtime.errorAlertTitle, isPresented: Binding(get: { runtime.errorAlertMessage != nil }, set: { if !$0 { runtime.acknowledgeErrorAlert() } })) {
-                Button("OK", action: runtime.acknowledgeErrorAlert)
-            } message: { Text(runtime.errorAlertMessage ?? "") }
+            // One alert per error, each acknowledged in one place (its dismissal), so one OK can't clear both.
+            .alert("Could not restore computers", isPresented: Binding(get: { runtime.showsRestoreError }, set: { if !$0 { runtime.acknowledgeRestoreError() } })) {
+                Button("OK") {}
+            } message: { Text(runtime.restoreError ?? "") }
+            .alert("Couldn't update your computers", isPresented: Binding(get: { runtime.showsNetworkError }, set: { if !$0 { runtime.acknowledgeNetworkError() } })) {
+                Button("OK") {}
+            } message: { Text(runtime.networkError ?? "") }
             .task {
                 await runtime.start()
                 #if DEBUG

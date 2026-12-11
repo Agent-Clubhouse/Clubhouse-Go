@@ -623,10 +623,10 @@ extension CompanionNetworkTests {
         }
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
+    private func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        _ = try XCTUnwrap(condition() ? true : nil, "The actual runtime and mounted root must advance the recovery handoff")
+        _ = try XCTUnwrap(condition() ? true : nil, "The actual runtime and mounted root must advance the recovery handoff", file: file, line: line)
     }
 }
 
@@ -670,17 +670,103 @@ extension CompanionDispatcherLaunchRecoveryTests {
         let window = try mountRuntime(owner)
         try await waitUntil { !runtime.isRestoring && runtime.restoredHostIDs != nil }
         try await runtime.pair(host: member.trustedHost(), pin: "123456", name: "Studio", remember: true)
-        XCTAssertNil(runtime.errorAlertMessage)
+        XCTAssertNil(runtime.networkError)
         await pairings.refuse()
         await runtime.service.onNetworkRefusal?(member.fingerprint)
         XCTAssertNotNil(runtime.networkError)
         XCTAssertNil(runtime.restoreError)
         XCTAssertFalse(runtime.externalLaunchRestorationReady, "The visible alert still fences an external request")
-        let alert = try await presentedAlert(in: window)
-        XCTAssertEqual(alert.title, "Couldn't update your computers")
-        runtime.acknowledgeErrorAlert()
-        XCTAssertNil(runtime.errorAlertMessage)
+        try pressOK(try await settledAlert(in: window, titled: "Couldn't update your computers"))
+        try await waitUntil { runtime.networkError == nil }
         XCTAssertTrue(runtime.externalLaunchRestorationReady)
+    }
+}
+
+extension CompanionDispatcherLaunchRecoveryTests {
+    /// The topmost alert once it has finished appearing, other than `previous`.
+    private func settledAlert(in window: UIWindow, after previous: UIAlertController? = nil,
+                              titled title: String, file: StaticString = #filePath, line: UInt = #line) async throws -> UIAlertController {
+        var found: UIAlertController?
+        try await waitUntil(file: file, line: line) {
+            var controller = window.rootViewController
+            while let next = controller?.presentedViewController { controller = next }
+            guard let alert = controller as? UIAlertController, alert !== previous, alert.title == title,
+                  !alert.isBeingPresented, !alert.isBeingDismissed, alert.transitionCoordinator == nil else { return false }
+            found = alert
+            return true
+        }
+        return try XCTUnwrap(found, file: file, line: line)
+    }
+
+    /// What a tap on OK does: UIKit dismisses the alert and runs the button's action.
+    private func pressOK(_ alert: UIAlertController) throws {
+        let action = try XCTUnwrap(alert.actions.first { $0.title == "OK" })
+        typealias Handler = @convention(block) (UIAlertAction) -> Void
+        let block = try XCTUnwrap(action.value(forKey: "handler"))
+        let handler = unsafeBitCast(block as AnyObject, to: Handler.self)
+        alert.dismiss(animated: true) { handler(action) }
+    }
+
+    private func mountedRootWithNoErrors() async throws -> (runtime: CompanionRuntime, window: UIWindow) {
+        let owner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false) }
+        let runtime = owner.value
+        CompanionSceneTestSupport.restoreRegistrations = { [] }
+        let window = try mountRuntime(owner)
+        try await waitUntil { !runtime.isRestoring && runtime.restoredHostIDs != nil }
+        return (runtime, window)
+    }
+
+    func testOneOKAcknowledgesOnlyTheErrorItsAlertShowed() async throws {
+        let (runtime, window) = try await mountedRootWithNoErrors()
+        runtime.restoreError = "Restore failed."
+        runtime.networkError = "Network save failed."
+        let first = try await settledAlert(in: window, titled: "Could not restore computers")
+        try pressOK(first)
+        try await waitUntil { runtime.restoreError == nil }
+        // The second alert really presents, with its own error still there.
+        let second = try await settledAlert(in: window, after: first, titled: "Couldn't update your computers")
+        XCTAssertEqual(second.message, "Network save failed.")
+        XCTAssertEqual(runtime.networkError, "Network save failed.", "Not acknowledged before anyone saw it")
+        try pressOK(second)
+        try await waitUntil { runtime.networkError == nil }
+        // Control: with nothing left, nothing else comes up.
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertNil(window.rootViewController?.presentedViewController)
+    }
+
+    func testARestoreFailureArrivingUnderTheNetworkAlertWaitsForItsTurn() async throws {
+        let (runtime, window) = try await mountedRootWithNoErrors()
+        runtime.networkError = "Network save failed."
+        let network = try await settledAlert(in: window, titled: "Couldn't update your computers")
+        runtime.restoreError = "Restore failed."
+        // The alert that is up stays; swapping it in the same pass would leave the restore alert never shown.
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertTrue(window.rootViewController?.presentedViewController === network)
+        XCTAssertEqual(network.message, "Network save failed.")
+        XCTAssertEqual(runtime.restoreError, "Restore failed.", "Not acknowledged before anyone saw it")
+        try pressOK(network)
+        try await waitUntil { runtime.networkError == nil }
+        let restore = try await settledAlert(in: window, after: network, titled: "Could not restore computers")
+        XCTAssertEqual(restore.message, "Restore failed.")
+        try pressOK(restore)
+        try await waitUntil { runtime.restoreError == nil }
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertNil(window.rootViewController?.presentedViewController)
+    }
+
+    func testANetworkErrorArrivingUnderTheRestoreAlertWaitsForItsTurn() async throws {
+        let (runtime, window) = try await mountedRootWithNoErrors()
+        runtime.restoreError = "Restore failed."
+        let restore = try await settledAlert(in: window, titled: "Could not restore computers")
+        runtime.networkError = "Network save failed."
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertTrue(window.rootViewController?.presentedViewController === restore)
+        try pressOK(restore)
+        try await waitUntil { runtime.restoreError == nil }
+        let network = try await settledAlert(in: window, after: restore, titled: "Couldn't update your computers")
+        XCTAssertEqual(network.message, "Network save failed.")
+        try pressOK(network)
+        try await waitUntil { runtime.networkError == nil }
     }
 }
 
