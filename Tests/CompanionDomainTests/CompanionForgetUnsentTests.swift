@@ -59,7 +59,8 @@ import Testing
         // The other computer's send is still in flight, so its field stays cleared (an empty entry, never persisted).
         #expect(store.drafts == [target(kept): "Draft for \(kept)", target(kept, "asleep"): ""])
         #expect(Set(store.attachmentDrafts.keys) == [target(kept)])
-        #expect(store.operationErrors == [target(kept): "Problem on \(kept)"])
+        #expect(store.notices[.operation(target(kept))] == "Problem on \(kept)")
+        #expect(!store.notices.contains { if case .operation(let chat) = $0 { chat != target(kept) } else { false } })
         #expect(store.pendingCommands == [target(kept, "asleep")], "The other computer's send keeps its lock")
         #expect(CompanionLocalDrafts(defaults: defaults).load() == [target(kept): "Draft for \(kept)"])
 
@@ -67,7 +68,7 @@ import Testing
         await first.value
         await second.value
         #expect(store.drafts[target(forgotten, "asleep")] == nil, "A late refusal cannot restore a forgotten draft")
-        #expect(store.operationErrors[target(forgotten, "asleep")] == nil)
+        #expect(store.notices[.operation(target(forgotten, "asleep"))] == nil)
         #expect(store.drafts[target(kept, "asleep")] == "Wake \(kept)", "The other computer's refused draft is restored as before")
 
         // The computer leaves, then is paired again: nothing old returns, and it takes new drafts.

@@ -123,7 +123,7 @@ private func dispose(_ id: String = "hdispose_1", at seconds: TimeInterval = 60,
         let (store, service) = makeStore([start()])
         service.failure = CompanionServiceError.rejected("Wake Planner to approve this start. It isn't running, so the request is still waiting.")
         await store.answer(start(), approve: true)
-        #expect(store.helperRequestErrors[start().slot] == "Wake Planner to approve this start. It isn't running, so the request is still waiting.")
+        #expect(store.notices[.helperAnswer(slot: start().slot)] == "Wake Planner to approve this start. It isn't running, so the request is still waiting.")
         #expect(store.hosts[0].helperRequests.count == 1)
         #expect(store.helperRequestsInFlight.isEmpty)
         // A dispose reissued with new checks keeps its slot, so the reason stays with it.
@@ -150,12 +150,12 @@ private func dispose(_ id: String = "hdispose_1", at seconds: TimeInterval = 60,
         var host = store.hosts[0]
         host.connection = .connected
         store.apply(.hosts([host]))
-        #expect(store.helperRequestErrors[request.slot] == nil)
+        #expect(store.notices[.helperAnswer(slot: request.slot)] == nil)
         #expect(store.attentionDecisionNotices.count == 1)
         #expect(service.answers.isEmpty, "Readiness must not send a previously blocked decision")
         await store.answer(request, approve: true)
         #expect(service.answers.count == 1)
-        #expect(store.helperRequestErrors[request.slot] == nil)
+        #expect(store.notices[.helperAnswer(slot: request.slot)] == nil)
         #expect(store.attentionDecisionNotices.isEmpty)
     }
 

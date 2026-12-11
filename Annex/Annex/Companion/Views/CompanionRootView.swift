@@ -672,9 +672,8 @@ struct CompanionHomeView: View {
         .onChange(of: desktopSelection) { _, _ in hold = nil; holdGeneration &+= 1 }
         .onChange(of: preferences.projectSort) { _, _ in hold = nil; holdGeneration &+= 1 }
         .navigationTitle("Clubhouse")
-        .alert("Couldn't change the project", isPresented: Binding(get: { isVisible && !isPushed && frozenInputs == nil && store.projectStateError != nil }, set: { if !$0 { store.projectStateError = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(store.projectStateError ?? "") }
+        .companionNoticeAlert("Couldn't change the project", .projectState, store: store,
+                              when: isVisible && !isPushed && frozenInputs == nil)
         .toolbar { homeToolbar }
         .sheet(isPresented: $arranging) {
             CompanionArrangeProjectsView(preferences: preferences, entries: arrangingEntries)
@@ -787,7 +786,7 @@ struct CompanionHomeView: View {
                 dispatchers
                 projects(layout)
                 if let error = finishedActionError ?? (display != nil ? display?.finishedError : contentValues?.finishedError) {
-                    Text(error).foregroundStyle(Color(palette.warning))
+                    CompanionNoticeLabel(error, style: .warning)
                         .accessibilityIdentifier("home-finished-error")
                 }
             }
@@ -867,7 +866,7 @@ struct CompanionHomeView: View {
             }
         }
         return .init(hosts: hosts, entries: entries, attention: attention,
-            finished: finished, finishedError: store.finishedError, states: states, linkedStates: linked,
+            finished: finished, finishedError: store.notices[.finished], states: states, linkedStates: linked,
             projectActivity: activity)
     }
 
@@ -1299,7 +1298,7 @@ struct CompanionHomeView: View {
         finishedActionError = nil
         Task {
             await store.dismissFinished(run.target)
-            finishedActionError = store.finishedError
+            finishedActionError = store.notices[.finished]
         }
     }
 
@@ -1313,7 +1312,7 @@ struct CompanionHomeView: View {
             var firstError: String?
             for target in targets {
                 await store.clearFinished(in: target)
-                if firstError == nil { firstError = store.finishedError }
+                if firstError == nil { firstError = store.notices[.finished] }
             }
             finishedActionError = firstError
         }
@@ -1641,7 +1640,7 @@ struct CompanionDispatcherUnavailableView: View {
                         .buttonStyle(.glassProminent).companionProminentLabel()
                         .disabled(store.dispatcherSwitching.contains(hostID))
                 }
-                if let error = store.dispatcherErrors[hostID] { Text(error).font(.footnote) }
+                CompanionNoticeLabel.at(.dispatcher(hostID: hostID), in: store, style: .footnote)
             }
         } else {
             ContentUnavailableView {
@@ -1665,17 +1664,10 @@ struct CompanionDecisionNoticesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(notices) { notice in
-                HStack(alignment: .top) {
-                    Label(notice.message, systemImage: "exclamationmark.circle")
-                        .font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Button("Dismiss", systemImage: "xmark") { store.dismissDecisionNotice(notice) }
-                        .labelStyle(.iconOnly)
-                        .accessibilityLabel("Dismiss \(notice.label) notice")
+                CompanionNoticeCard(notice.message, style: .notSentCard, spacerMinLength: 8, cornerRadius: 12,
+                                    dismissLabel: "Dismiss \(notice.label) notice", identifier: "companion-not-sent-notice") {
+                    store.dismissDecisionNotice(notice)
                 }
-                .padding().background(Color(palette.warning).opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("companion-not-sent-notice")
             }
         }
     }
@@ -1760,9 +1752,7 @@ struct CompanionNeedsYouView: View {
         .task(id: items.map(\.id)) {
             for item in items where !store.conversation(for: item.agent.id).isLoaded { await store.load(item.agent.id) }
         }
-        .alert("Request no longer waiting", isPresented: Binding(get: { store.grantRequestNotice != nil }, set: { if !$0 { store.grantRequestNotice = nil } })) {
-            Button("OK", role: .cancel) { }
-        } message: { Text(store.grantRequestNotice ?? "") }
+        .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store)
     }
 
     private var connectionSummary: String? {
@@ -1940,10 +1930,7 @@ struct CompanionHelperRequestActions: View {
             }
             .buttonBorderShape(.capsule).controlSize(.large)
             .disabled(!enabled)
-            if let error = store.helperRequestErrors[request.slot] {
-                Text(error).font(.caption).foregroundStyle(Color(palette.error)).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("helper-request-error")
-            }
+            CompanionNoticeLabel.at(.helperAnswer(slot: request.slot), in: store, style: .caption, identifier: "helper-request-error")
         }
         .confirmationDialog("Dispose of \(request.helperName)?", isPresented: $confirmingDispose, titleVisibility: .visible) {
             Button(request.approveLabel, role: .destructive) { Task { await store.answer(request, approve: true) } }
@@ -2030,10 +2017,7 @@ struct CompanionGrantRequestActions: View {
             }
             .buttonBorderShape(.capsule).controlSize(.large)
             .disabled(!store.canAnswer(request))
-            if let error = store.grantRequestErrors[request.slot] {
-                Text(error).font(.caption).foregroundStyle(Color(palette.error)).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("grant-request-error")
-            }
+            CompanionNoticeLabel.at(.grantAnswer(slot: request.slot), in: store, style: .caption, identifier: "grant-request-error")
             if showsOpenChat {
                 Group {
                     if store.isDispatcher(request.agentTarget) {
