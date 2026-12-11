@@ -89,16 +89,19 @@ struct CompanionConversationView: View, Equatable {
 
     var reservesHeaderLeadingAlignment: Bool { !hasExternalLeadingControls }
 
-    private func recordHeaderSide(_ frame: CGRect, barWidth: CGFloat, leading: Bool) {
+    private func recordHeaderSide(_ frame: CGRect, barWidth: CGFloat, leading: Bool, settled: Bool) {
         let inset = max(0, leading ? frame.minX : barWidth - frame.maxX)
         if leading {
             if abs(headerLeadingOrigin - inset) > 0.25 { headerLeadingOrigin = inset }
         } else if abs(headerTrailingInset - inset) > 0.25 { headerTrailingInset = inset }
         if abs(headerBarWidth - barWidth) > 0.25 { headerBarWidth = barWidth }
+        // The floor only grows, so an item still sliding in during a push would narrow the title for good (#1126).
         // Only this side's own span: the other side's State may still hold the previous bar width's inset.
-        var span = headerSpan
-        span.record(side: Double(inset), leading: leading, barWidth: Double(barWidth))
-        if span != headerSpan { headerSpan = span }
+        if settled {
+            var span = headerSpan
+            span.record(side: Double(inset), leading: leading, barWidth: Double(barWidth))
+            if span != headerSpan { headerSpan = span }
+        }
         headerOverflowMonitor.sampleAccepted()
     }
 
@@ -234,8 +237,8 @@ struct CompanionConversationView: View, Equatable {
                             .hidden()
                             // Keep measurement outside the hidden content so UIKit lays out the measuring UIView.
                             .background {
-                                CompanionToolbarIdentityCenter { frame, width in
-                                    recordHeaderSide(frame, barWidth: width, leading: true)
+                                CompanionToolbarIdentityCenter { frame, width, settled in
+                                    recordHeaderSide(frame, barWidth: width, leading: true, settled: settled)
                                 } observe: { frame, width in
                                     observeHeader(.leading, frame, barWidth: width, availableWidth: available.size.width)
                                 }
@@ -252,7 +255,7 @@ struct CompanionConversationView: View, Equatable {
                         // Keep the native 16pt title clearance on both sides of the equal reservations.
                         .modifier(CompanionHeaderPrincipalWidth(maximumWidth: headerPrincipalWidth(available.size.width)))
                         .background {
-                            CompanionToolbarIdentityCenter(correct: { _, _ in }, observe: { frame, width in
+                            CompanionToolbarIdentityCenter(correct: { _, _, _ in }, observe: { frame, width in
                                 observeHeader(.principal, frame, barWidth: width, availableWidth: available.size.width)
                             })
                             .allowsHitTesting(false).accessibilityHidden(true)
@@ -308,8 +311,8 @@ struct CompanionConversationView: View, Equatable {
                     #endif
                     .frame(width: headerTrailingReservation, alignment: .trailing)
                     .background {
-                        CompanionToolbarIdentityCenter { frame, width in
-                            recordHeaderSide(frame, barWidth: width, leading: false)
+                        CompanionToolbarIdentityCenter { frame, width, settled in
+                            recordHeaderSide(frame, barWidth: width, leading: false, settled: settled)
                         } observe: { frame, width in
                             observeHeader(.trailing, frame, barWidth: width, availableWidth: available.size.width)
                         }
