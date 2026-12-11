@@ -62,6 +62,54 @@ import Testing
         #expect(store.dispatcherResetPrompt == nil && store.notices[.dispatcherReset(hostID: hostID)] == CompanionDispatcherSettings.updateDesktop)
     }
 
+    private func dispatcherStore() async throws -> (CompanionStore, CompanionPreviewService) {
+        let service = CompanionPreviewService(showsDispatcher: true)
+        service.showsDispatcherSettings = true
+        let store = CompanionStore(service: service)
+        store.start()
+        try await wait { store.canEditDispatcherSettings(hostID: hostID) }
+        return (store, service)
+    }
+
+    private func changeEpoch(of store: CompanionStore) {
+        var hosts = store.hosts
+        for index in hosts.indices where hosts[index].id == hostID { hosts[index].controlEpoch = "a-later-connection" }
+        store.apply(.hosts(hosts))
+    }
+
+    /// #921: a confirmation read that returns after the person left, or onto another connection, asks nothing.
+    @Test func aLateResetReadAsksNothing() async throws {
+        let (store, service) = try await dispatcherStore()
+        defer { service.beforeDispatcherSettings = nil; store.stop() }
+        service.beforeDispatcherSettings = { store.leaveDispatcherReset() }
+        await store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        #expect(store.dispatcherResetPrompt == nil, "The screen was closed during the read")
+        service.beforeDispatcherSettings = { changeEpoch(of: store) }
+        await store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        #expect(store.dispatcherResetPrompt == nil, "The computer's connection changed during the read")
+        service.beforeDispatcherSettings = nil
+        await store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        #expect(store.dispatcherResetPrompt != nil, "The next tap still asks")
+    }
+
+    @Test(arguments: ["left", "epoch", "shutdown"])
+    func aStaleResetDoesNotAskAgainOnceItCannotBeConfirmed(change: String) async throws {
+        let (store, service) = try await dispatcherStore()
+        defer { service.beforeDispatcherReset = nil; store.stop() }
+        await store.askDispatcherReset(.forgetEverything, hostID: hostID)
+        let prompt = try #require(store.dispatcherResetPrompt)
+        service.beforeDispatcherReset = {
+            switch change {
+            case "left": store.leaveDispatcherReset()
+            case "epoch": changeEpoch(of: store)
+            default: store.shutdown()
+            }
+            throw CompanionDispatcherSettingsError.stale(CompanionPreviewService.previewDispatcherSettings)
+        }
+        await store.confirmDispatcherReset(prompt)
+        #expect(store.dispatcherResetPrompt == nil)
+    }
+
     /// The preview desktop behind `--companion-preview-dispatcher-settings`: every change is kept and shown again.
     @Test func thePreviewDesktopKeepsEveryChange() async throws {
         let service = CompanionPreviewService(showsDispatcher: true)

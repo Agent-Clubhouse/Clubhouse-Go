@@ -2042,6 +2042,19 @@ import Observation
 
     /// A Clear chat or Forget everything waiting on the person. Shown as its own confirmation.
     var dispatcherResetPrompt: CompanionDispatcherResetPrompt?
+    /// Changes when the person leaves a screen that asks for a reset. A destructive confirmation appears only
+    /// right after their own tap, on the screen and the connection they tapped it on (#921).
+    @ObservationIgnored private var dispatcherResetVisit = UUID()
+    private func dispatcherResetStillWanted(hostID: String) -> () -> Bool {
+        let visit = dispatcherResetVisit, epoch = hosts.first { $0.id == hostID }?.controlEpoch
+        return { [unowned self] in
+            !isShutDown && dispatcherResetVisit == visit && hosts.first { $0.id == hostID }?.controlEpoch == epoch
+        }
+    }
+    func leaveDispatcherReset() {
+        dispatcherResetVisit = UUID()
+        dispatcherResetPrompt = nil
+    }
     /// Hosts with a reset on its way to the desktop.
     private(set) var dispatcherResetting: Set<String> = []
     private(set) var dispatcherRecoveryPreparing: Set<CompanionTarget> = []
@@ -2115,8 +2128,10 @@ import Observation
         dispatcherRecoveryPreparing.insert(target)
         notices[.dispatcherReset(hostID: target.hostID)] = nil
         defer { dispatcherRecoveryPreparing.remove(target) }
+        let stillWanted = dispatcherResetStillWanted(hostID: target.hostID)
         do {
             let settings = try await service.dispatcherSettings(hostID: target.hostID)
+            guard stillWanted() else { return }
             guard !isShutDown, isDispatcher(target), settings.agentID == target.agentID,
                   canOperate(target), !pendingCommands.contains(target),
                   !dispatcherResetting.contains(target.hostID),
@@ -2234,9 +2249,11 @@ import Observation
     func askDispatcherReset(_ reset: CompanionDispatcherReset, hostID: String) async {
         guard !dispatcherResetting.contains(hostID) else { return }
         notices[.dispatcherReset(hostID: hostID)] = nil
+        let stillWanted = dispatcherResetStillWanted(hostID: hostID)
         do {
             try requireDispatcherConnection(hostID)
             let settings = try await service.dispatcherSettings(hostID: hostID)
+            guard stillWanted() else { return }
             // A provider/recovery action may have taken ownership during this read.
             try requireDispatcherConnection(hostID)
             guard let prompt = CompanionDispatcherResetPrompt(reset, settings: settings, hostID: hostID) else {
@@ -2252,6 +2269,7 @@ import Observation
         let hostID = prompt.hostID
         guard !dispatcherResetting.contains(hostID) else { return }
         let asked = dispatcherSettings(hostID: hostID)
+        let stillWanted = dispatcherResetStillWanted(hostID: hostID)
         do {
             try requireDispatcherConnection(hostID)
             if dispatcherResetPrompt?.id == prompt.id { dispatcherResetPrompt = nil }
@@ -2263,7 +2281,7 @@ import Observation
             notices[.dispatcherReset(hostID: hostID)] = outcome.message
         } catch CompanionDispatcherSettingsError.stale(let fresh) {
             let changed = CompanionDispatcherResetPrompt.changes(prompt.reset, from: asked, to: fresh)
-            if let again = CompanionDispatcherResetPrompt(prompt.reset, settings: fresh, hostID: hostID, changed: changed) {
+            if stillWanted(), let again = CompanionDispatcherResetPrompt(prompt.reset, settings: fresh, hostID: hostID, changed: changed) {
                 dispatcherResetPrompt = again
             } else { notices[.dispatcherReset(hostID: hostID)] = changed }
         } catch { notices[.dispatcherReset(hostID: hostID)] = error.localizedDescription }

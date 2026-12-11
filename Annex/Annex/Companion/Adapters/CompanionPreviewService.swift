@@ -8,6 +8,11 @@ import ClubhouseTransport
 /// DEBUG in-memory acceptance fixtures. Those never contact or configure a host.
 @MainActor final class CompanionPreviewService: CompanionService {
     #if DEBUG
+    /// Tests hold or interrupt a Dispatcher settings read or reset.
+    var beforeDispatcherSettings: (() -> Void)?
+    var beforeDispatcherReset: (() throws -> Void)?
+    #endif
+    #if DEBUG
     #if canImport(UIKit)
     // Explicit sample-desktop launch fixture only; all state is in memory and contacts no host.
     private var previewGroupCreates: [String: AnnexGroupCreate] = [:]
@@ -1638,6 +1643,9 @@ extension CompanionPreviewService {
         }
     }
     func dispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
+        #if DEBUG
+        beforeDispatcherSettings?()
+        #endif
         #if DEBUG && canImport(UIKit)
         try CompanionComposerInputFixture.read()
         #endif
@@ -1697,6 +1705,9 @@ extension CompanionPreviewService {
     }
     /// Nothing leaves the phone; a reset spends its confirmation, as the desktop's does.
     func resetDispatcher(_ prompt: CompanionDispatcherResetPrompt, clientCommandID: String) async throws -> CompanionDispatcherResetOutcome {
+        #if DEBUG
+        try beforeDispatcherReset?()
+        #endif
         guard var settings = previewDispatcher, prompt.expectedState == prompt.reset.confirmation(in: settings).expectedState else {
             throw CompanionServiceError.rejected("This changed since you were asked. Check again and confirm.")
         }

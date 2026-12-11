@@ -363,6 +363,8 @@ struct CompanionAgentSettingsForm: View {
             .task(id: settings != nil) {
                 if focusContext, settings != nil { proxy.scrollTo("agent-context-section", anchor: .top) }
             }
+            // On the form, not the section: a Form drops sections scrolled out of view.
+            .onDisappear { if isDispatcher { store.leaveDispatcherReset() } }
             .confirmationDialog("Use \(pendingAccess?.label ?? "elevated Access")?", isPresented: $confirmAccess, titleVisibility: .visible) {
                 Button("Use \(pendingAccess?.label ?? "elevated Access")", role: .destructive) {
                     if let pendingAccess { save(.init(access: pendingAccess), control: .confirm) }

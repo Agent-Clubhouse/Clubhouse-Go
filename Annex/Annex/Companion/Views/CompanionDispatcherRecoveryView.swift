@@ -78,6 +78,7 @@ struct CompanionDispatcherRecoveryView: View {
             .navigationTitle("Dispatcher recovery")
             .navigationBarTitleDisplayMode(.inline)
             .companionSheetChrome(kind: .readOnly)
+            .onDisappear { store.leaveDispatcherReset() }
             .alert(chatPrompt?.title ?? "", isPresented: Binding(get: { chatPrompt != nil }, set: { if !$0 { store.dispatcherChatPrompt = nil } }), presenting: chatPrompt) { prompt in
                 Button(prompt.button, role: .destructive) {
                     if let claim = store.claimDispatcherChatAction(prompt) {
