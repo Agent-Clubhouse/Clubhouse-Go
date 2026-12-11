@@ -285,6 +285,9 @@ nonisolated struct CompanionGroupParticipant: Equatable, Sendable, Identifiable 
     /// false while connecting, paused, left or ended). REQUIRED on the wire: nil means the snapshot is invalid,
     /// which counts as false for the mic and asks for a full pull.
     var hearsMic: Bool?
+    /// Delta 4 (§13): that host's Dispatcher chat agent id, for its picture. Optional: without it the face falls back
+    /// to initials.
+    var agentID: String? = nil
 }
 
 /// Mirrors `GroupTranscriptEntryView`. Entry ids are stable.

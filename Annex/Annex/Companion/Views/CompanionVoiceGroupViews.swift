@@ -226,11 +226,15 @@ struct CompanionVoiceGroupCallContent: View {
         return container.height > 0 ? min(wanted, max(accessibilityText ? 320 : 280, container.height * 0.5)) : wanted
     }
 
-    /// The participant's Dispatcher as this phone knows it from that computer's own catalog: every participant's
-    /// computer is paired with this phone, so its picture is shown the same way as this computer's. Nil falls back
-    /// to the default face (initials or emoji).
+    /// The participant's Dispatcher, for its picture. This computer's (the primary) is its own Dispatcher, as in a
+    /// 1:1 call. A peer's is the snapshot's `agentId` (delta 4) looked up in that computer's catalog through this
+    /// phone's own pairing, so its picture shows the same way. Nil (no `agentId`, or not found) falls back to initials.
     static func dispatcher(for participant: CompanionGroupParticipant, in hosts: [CompanionHost]) -> CompanionAgent? {
-        hosts.first { $0.id == participant.hostID }?.dispatcherAgent
+        guard let host = hosts.first(where: { $0.id == participant.hostID }) else { return nil }
+        if participant.isPrimary { return host.dispatcherAgent }
+        guard let agentID = participant.agentID else { return nil }
+        if let dispatcher = host.dispatcherAgent, dispatcher.id.agentID == agentID { return dispatcher }
+        return host.projects.lazy.flatMap(\.agents).first { $0.id.agentID == agentID }
     }
     private var compactControls: Bool { landscape || dynamicTypeSize.isAccessibilitySize }
 

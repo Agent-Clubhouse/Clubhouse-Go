@@ -1,5 +1,6 @@
 import XCTest
 @testable import ClubhouseGo
+@testable import ClubhouseTransport
 
 /// Agent-Clubhouse/Clubhouse#5639: each Dispatcher in a group call has a face that scales with the call view, and
 /// the other computer's Dispatcher shows its own picture, found the same way as this computer's.
@@ -15,24 +16,42 @@ import XCTest
                              dispatcher: .init(enabled: true, agent: agent))
     }
 
-    private func participant(_ hostID: String) -> CompanionGroupParticipant {
+    private func participant(_ hostID: String, primary: Bool = false, agentID: String? = nil) -> CompanionGroupParticipant {
         .init(id: "leg-\(hostID)", hostID: hostID, label: "Leg \(hostID)", providerLabel: "Mock", voiceLabel: "Mock",
-              status: .listening, queued: 0, isPrimary: false, hearsMic: true)
+              status: .listening, queued: 0, isPrimary: primary, hearsMic: true, agentID: agentID)
     }
 
-    func testTheOtherDispatcherShowsItsOwnPicture() {
+    func testThisComputerShowsItsOwnDispatcher() {
         let hosts = [host("this", icon: true), host("other", icon: true)]
-        let agent = Content.dispatcher(for: participant("other"), in: hosts)
-        XCTAssertEqual(agent?.id.hostID, "other", "the participant's own computer supplies its Dispatcher")
+        let agent = Content.dispatcher(for: participant("this", primary: true), in: hosts)
+        XCTAssertEqual(agent?.icon?.host, "this", "the primary is this computer: its own icon, with or without agentId")
+    }
+
+    func testThePeerShowsThePictureForItsAgentId() {
+        let hosts = [host("this", icon: true), host("other", icon: true)]
+        let agent = Content.dispatcher(for: participant("other", agentID: "dispatcher"), in: hosts)
+        XCTAssertEqual(agent?.id.hostID, "other", "the peer's own computer, through this phone's pairing")
         XCTAssertEqual(agent?.icon?.host, "other", "its picture, not this computer's")
     }
 
-    func testADispatcherWithoutAPictureFallsBackToTheDefaultFace() {
-        let agent = Content.dispatcher(for: participant("other"), in: [host("other", icon: false)])
-        XCTAssertNotNil(agent)
-        XCTAssertNil(agent?.icon, "no picture: the face shows the default initials or emoji")
-        XCTAssertNil(Content.dispatcher(for: participant("gone"), in: [host("other", icon: true)]),
-                     "an unknown computer gives no agent, so the default face")
+    func testThePeerFallsBackToInitials() {
+        let hosts = [host("this", icon: true), host("other", icon: true)]
+        XCTAssertNil(Content.dispatcher(for: participant("other"), in: hosts), "no agentId: initials")
+        XCTAssertNil(Content.dispatcher(for: participant("other", agentID: "someone-else"), in: hosts), "unknown agentId: initials")
+        XCTAssertNil(Content.dispatcher(for: participant("gone", agentID: "dispatcher"), in: hosts), "unpaired computer: initials")
+        let plain = Content.dispatcher(for: participant("other", agentID: "dispatcher"), in: [host("other", icon: false)])
+        XCTAssertNotNil(plain)
+        XCTAssertNil(plain?.icon, "no picture: the default face")
+    }
+
+    func testAgentIdDecodesAsOptional() throws {
+        func decode(_ extra: String) throws -> CompanionGroupParticipant? {
+            let raw = #"{"callId":"c1","seq":1,"state":"active","transcript":[],"remainingS":86400,"participants":[{"id":"l1","hostId":"h1","label":"Atlas","status":"listening","hearsMic":true"# + extra + "}]}"
+            return CompanionVoiceGroupWire.snapshot(try JSONDecoder().decode(AnnexJSON.self, from: Data(raw.utf8)))?.participants.first
+        }
+        XCTAssertEqual(try decode(#","agentId":"dispatcher""#)?.agentID, "dispatcher")
+        let without = try XCTUnwrap(try decode(""), "a snapshot without agentId is still valid")
+        XCTAssertNil(without.agentID)
     }
 
     func testFacesScaleWithTheCallView() {
