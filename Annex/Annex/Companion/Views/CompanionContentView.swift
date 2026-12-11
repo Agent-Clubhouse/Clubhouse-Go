@@ -40,12 +40,15 @@ extension View {
     /// Presents previews from here, once, rather than from timeline rows. Streaming updates re-create
     /// and fold rows, and a sheet owned by a row closed or got stuck with it (#134).
     func companionContentPreviews(store: CompanionStore, target: CompanionTarget, contentRoots: CompanionContentRoots? = nil, sessionID: String? = nil, renderOnly: Bool = false) -> some View {
-        // Read here, in the caller's body, so the modifier holds plain values: another agent's catalog change no longer
-        // re-runs it and hands every row's content links a new presenter (#1127).
-        modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID, renderOnly: renderOnly,
+        // Everything that reads the Store's hosts is read here, in the caller's body, so the modifier holds plain values:
+        // another agent's catalog change no longer re-runs it and hands every row's content links a new presenter (#1127).
+        let scope = store.fileStatScope(for: target, roots: contentRoots, sessionID: sessionID)
+        return modifier(CompanionContentPreviews(store: store, target: target, archiveRoots: contentRoots, archiveSessionID: sessionID, renderOnly: renderOnly,
                                           richContentAvailable: store.richContentAvailable(for: target),
                                           computerName: store.host(for: target)?.name ?? "Computer",
-                                          contentPermissionScope: store.host(for: target)?.contentPermissionScope))
+                                          contentPermissionScope: store.host(for: target)?.contentPermissionScope,
+                                          scope: scope, fileStats: store.confirmedFilePaths(in: scope),
+                                          statRevision: store.fileStatRevision(in: scope)))
     }
 }
 
@@ -60,6 +63,9 @@ private struct CompanionContentPreviews: ViewModifier {
     let richContentAvailable: Bool
     let computerName: String
     let contentPermissionScope: String?
+    let scope: CompanionFileStatScope?
+    let fileStats: Set<String>
+    let statRevision: UInt64
     @Environment(\.openURL) private var openExternalURL
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
@@ -125,14 +131,13 @@ private struct CompanionContentPreviews: ViewModifier {
         }
         return CompanionContentPresenter(richContentAvailable: richContentAvailable,
             contentRoots: roots, open: open,
-            fileStats: store.confirmedFilePaths(in: scope), statScope: scope,
-            statRevision: store.fileStatRevision(in: scope), requestStats: requestStats,
+            fileStats: fileStats, statScope: scope,
+            statRevision: statRevision, requestStats: requestStats,
             details: details, loadDetails: loadDetails, loadHTMLThumbnail: loadHTMLThumbnail,
             htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: computerName, loadImage: loadImage)
     }
     func body(content: Content) -> some View {
         let roots = archiveRoots ?? store.contentRoots(for: target)
-        let scope = store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID)
         // Chip tasks are keyed by this presenter's htmlRevision; their loads carry the same revision.
         let requestRevision = htmlState.revision
         content

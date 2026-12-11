@@ -96,7 +96,8 @@ import ClubhouseTransport
         store.apply(.hosts(hosts))
         try await settle()
         print("NEEDS_YOU_LAG_COUNTS phase=own-host \(counts.sorted { $0.key < $1.key })")
-        XCTAssertGreaterThan(counts["timeline", default: 0], 0, "A change the rows show must still rebuild the transcript")
+        XCTAssertGreaterThan(counts["timeline", default: 0] + counts["rowBuilders", default: 0], 0,
+                             "A change the rows show must still reach them")
         XCTAssertGreaterThan(counts["links", default: 0], 0, "Content links must still follow this desktop's rich content setting")
     }
 }
