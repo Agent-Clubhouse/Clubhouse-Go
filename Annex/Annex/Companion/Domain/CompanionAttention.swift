@@ -499,8 +499,7 @@ extension CompanionStore {
 
     /// An agent's latest activity: the desktop's `lastActivityAt`, or a newer message in its loaded conversation.
     func lastActivity(of agent: CompanionAgent) -> Date? {
-        let seen = conversation(for: agent.id).items.compactMap { item -> Date? in if case .message(let message) = item { message.timestamp } else { nil } }.max()
-        return [agent.lastActivity, seen].compactMap { $0 }.max()
+        [agent.lastActivity, conversationState(for: agent.id).latestMessageAt].compactMap { $0 }.max()
     }
 
     /// The latest activity of any agent in the project.
