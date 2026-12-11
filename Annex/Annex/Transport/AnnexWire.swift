@@ -138,7 +138,7 @@ nonisolated public enum AnnexReadRoute: Sendable {
     case gitDiff(projectID: String, filePath: String, staged: Bool)
 }
 
-/// The voice prototype's broker routes on the paired computer. Only SDP travels here; the provider key stays
+/// The voice broker routes on the paired computer. Only SDP travels here; the provider key stays
 /// on the computer and audio goes from the phone straight to the voice service. Bodies are opaque to the
 /// transport (the Companion voice wire adapter owns their shape) and are never logged or traced.
 nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {

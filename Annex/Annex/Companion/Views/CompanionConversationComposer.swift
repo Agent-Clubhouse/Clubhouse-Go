@@ -174,7 +174,7 @@ struct CompanionConversationComposer: View {
                     Spacer(minLength: 0)
                     if let voiceStart, store.isDispatcher(target),
                        voiceStart.availability.showsCallButton(hostID: target.hostID, enabledLocally: true) {
-                        // Voice prototype (#1024): only on the Dispatcher, only with the setting on, and only
+                        // Voice calls (#1024): only on the Dispatcher, only with the setting on, and only
                         // while its computer says it can take the call (#1061).
                         if let subtitle = voiceStart.availability.callSubtitle(hostID: target.hostID) {
                             VStack {
