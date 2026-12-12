@@ -45,8 +45,10 @@ import ClubhouseTransport
     /// them cost one `projects/:id/agents` read per project per pass (#1094). Structural events, connects, resyncs,
     /// overflow recovery and status the cache can't patch still refresh at once.
     var statusRefreshInterval: Duration = .seconds(30)
+    /// The safety cadence's time. Tests drive it rather than wait out real intervals.
+    var statusRefreshClock: CompanionRefreshClock = .live
     /// When each host's last full catalog pass began.
-    private var lastCatalogPass: [String: ContinuousClock.Instant] = [:] // not AnnexClock: counts time the phone slept
+    private var lastCatalogPass: [String: ContinuousClock.Instant] = [:]
     private var trailingStatusRefresh: [String: Task<Void, Never>] = [:]
     /// The last catalog each host applied (projects, agents, quick agents, meta). A status event patches its row here
     /// and re-applies it, so the row comes from the same mapping as a catalog read.
@@ -1512,12 +1514,12 @@ import ClubhouseTransport
     /// Structural events keep `scheduleRefresh`.
     private func scheduleStatusRefresh(hostID: String) {
         guard trailingStatusRefresh[hostID] == nil else { return }
-        let now = ContinuousClock.now // same clock as lastCatalogPass
+        let now = statusRefreshClock.now() // same clock as lastCatalogPass
         guard let last = lastCatalogPass[hostID], now < last + statusRefreshInterval else {
             scheduleRefresh(hostID: hostID)
             return
         }
-        trailingStatusRefresh[hostID] = AnnexClock.live.after(last + statusRefreshInterval - now) { [weak self] in
+        trailingStatusRefresh[hostID] = statusRefreshClock.timer.after(last + statusRefreshInterval - now) { [weak self] in
             self?.trailingStatusRefresh.removeValue(forKey: hostID)
             self?.scheduleRefresh(hostID: hostID)
         }
@@ -1680,7 +1682,7 @@ import ClubhouseTransport
                 self?.refreshAgain.remove(hostID)
                 guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
                 // This pass reads every row after the patches applied so far, so it stands in for their safety refresh.
-                self?.lastCatalogPass[hostID] = .now
+                if let self { self.lastCatalogPass[hostID] = self.statusRefreshClock.now() }
                 self?.trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
                 await self?.refresh(hostID: hostID)
                 guard !Task.isCancelled, self?.eventGenerations[hostID] == generation else { return }
@@ -3503,4 +3505,12 @@ nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked 
     func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws {
         try await current().sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: playbackDrained)
     }
+}
+
+/// Time for the safety refresh cadence: `now` is continuous, so it counts time the phone slept (AnnexClock's monotonic
+/// time doesn't), and `timer` waits out the rest of an interval.
+nonisolated struct CompanionRefreshClock: Sendable {
+    var now: @Sendable () -> ContinuousClock.Instant
+    var timer: AnnexClock
+    static let live = CompanionRefreshClock(now: { .now }, timer: .live)
 }
