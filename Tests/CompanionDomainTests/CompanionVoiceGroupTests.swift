@@ -215,7 +215,7 @@ import Testing
         let rows = h.group.transcriptRows
         #expect(rows.count == 3)
         if case .entry(let first) = rows[0] { #expect(first.text == "What is the build doing?" && first.speaker == "You") }
-        if case .notice(let notice) = rows.last { #expect(notice.text == "Atlas joined") } else { Issue.record("no joined notice") }
+        if case .notice(let notice) = rows.last { #expect(notice.text(in: h.group.participants) == "Atlas joined") } else { Issue.record("no joined notice") }
     }
 
     @Test func atMostTwoParticipants() async throws {
@@ -487,7 +487,7 @@ import Testing
         await h.settle()
         #expect(h.group.participants[1].status == .paused || h.group.participants[1].status == .left)
         #expect(peer.closeCount == 1, "released once")
-        if case .notice(let notice) = h.group.transcriptRows.last { #expect(notice.text == "Atlas left") }
+        if case .notice(let notice) = h.group.transcriptRows.last { #expect(notice.text(in: h.group.participants) == "Atlas left") }
     }
 
     @Test func aLeftParticipantComesBackOnlyWithFreshConsent() async throws {
