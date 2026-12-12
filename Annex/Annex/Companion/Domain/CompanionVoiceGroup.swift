@@ -196,6 +196,22 @@ nonisolated enum CompanionGroupCall {
     /// `GROUP_CALL_CATCH_UP_MAX_CHARS`. The primary writes the catch-up; the phone never sends one.
     static let catchUpMaximumCharacters = 2_000
 
+    /// `GROUP_CALL_NO_CAP_S` (contract §14): a group call with no limit still sends `capS` and `remainingS`, as this
+    /// value. It never counts down and is never 0. Anything below it is a real bound (a phone-started call still
+    /// carries what is left of its broker lifetime) and is shown.
+    static let noCapSeconds = 86_400
+
+    /// Whether this `capS` / `remainingS` is a real limit to show, rather than the no-limit marker.
+    static func isLimited(_ seconds: Int) -> Bool { seconds < noCapSeconds }
+
+    /// The group call's status line when nothing else (reconnecting, hold, mute) takes it: the time left when the
+    /// call has a real limit, the ordinary "Live" when it has none.
+    static func statusText(remainingSeconds: Int?) -> String {
+        guard let remaining = remainingSeconds else { return "Connecting…" }
+        guard isLimited(remaining) else { return "Live" }
+        return "\(Int((Double(remaining) / 60).rounded(.up))) min left"
+    }
+
     /// The call's time bound. On an upgrade it is what is left of the 1:1 call's own bound, not a fresh cap.
     static func capText(_ seconds: Int) -> String {
         let seconds = max(0, seconds)

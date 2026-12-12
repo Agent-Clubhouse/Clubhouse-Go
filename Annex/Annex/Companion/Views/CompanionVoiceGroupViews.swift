@@ -185,8 +185,10 @@ struct CompanionVoiceGroupAddSheet: View {
                 }
             }
             Section {
-                LabeledContent("Call ends after", value: CompanionGroupCall.capText(consent.capSeconds))
-                    .accessibilityIdentifier("voice-group-consent-cap")
+                if CompanionGroupCall.isLimited(consent.capSeconds) {
+                    LabeledContent("Call ends after", value: CompanionGroupCall.capText(consent.capSeconds))
+                        .accessibilityIdentifier("voice-group-consent-cap")
+                }
                 Text("Approvals still need a tap. Nothing said on the call can approve anything.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -319,8 +321,7 @@ struct CompanionVoiceGroupCallContent: View {
         if group.isDegraded { return "Reconnecting…" }
         if voice.isOnHold { return "On hold" }
         if voice.isMuted { return "You're muted" }
-        guard let remaining = group.snapshot?.remainingSeconds else { return "Connecting…" }
-        return "\(Int((Double(remaining) / 60).rounded(.up))) min left"
+        return CompanionGroupCall.statusText(remainingSeconds: group.snapshot?.remainingSeconds)
     }
 
     private var controls: some View {
