@@ -463,7 +463,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     }
     /// After-call finalization. Called exactly once per call that really ended: hang-up, a desktop end, a failure,
     /// an interruption or route loss that ends it, unpair, the setting turned off, or orderly app termination.
-    /// Hide, navigation, mute, approvals, backgrounding a call and network switches never call it.
+    /// Minimize, navigation, mute, approvals, backgrounding a call and network switches never call it.
     /// A crash or force-quit runs no code here; the computer notices the call is gone on its side.
     var onFinalized: (@MainActor (CompanionVoiceCallRecord) -> Void)?
 
