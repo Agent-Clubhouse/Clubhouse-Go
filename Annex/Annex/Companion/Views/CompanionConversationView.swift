@@ -89,16 +89,19 @@ struct CompanionConversationView: View, Equatable {
 
     var reservesHeaderLeadingAlignment: Bool { !hasExternalLeadingControls }
 
-    private func recordHeaderSide(_ frame: CGRect, barWidth: CGFloat, leading: Bool) {
+    private func recordHeaderSide(_ frame: CGRect, barWidth: CGFloat, leading: Bool, settled: Bool) {
         let inset = max(0, leading ? frame.minX : barWidth - frame.maxX)
         if leading {
             if abs(headerLeadingOrigin - inset) > 0.25 { headerLeadingOrigin = inset }
         } else if abs(headerTrailingInset - inset) > 0.25 { headerTrailingInset = inset }
         if abs(headerBarWidth - barWidth) > 0.25 { headerBarWidth = barWidth }
+        // The floor only grows, so an item still sliding in during a push would narrow the title for good (#1126).
         // Only this side's own span: the other side's State may still hold the previous bar width's inset.
-        var span = headerSpan
-        span.record(side: Double(inset), leading: leading, barWidth: Double(barWidth))
-        if span != headerSpan { headerSpan = span }
+        if settled {
+            var span = headerSpan
+            span.record(side: Double(inset), leading: leading, barWidth: Double(barWidth))
+            if span != headerSpan { headerSpan = span }
+        }
         headerOverflowMonitor.sampleAccepted()
     }
 
@@ -162,21 +165,14 @@ struct CompanionConversationView: View, Equatable {
                 }
                 .font(.subheadline).padding(.horizontal)
             }
-            if let error = store.operationErrors[target] {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label(error, systemImage: "exclamationmark.circle").font(.subheadline)
-                            .accessibilityIdentifier("companion-operation-error")
-                        if let other = store.otherMachineTarget(for: target), let machine = store.host(for: other)?.name {
-                            Button("Open on \(machine)", systemImage: "arrow.up.right.square") { store.openOnOtherMachine(from: target) }
-                                .font(.subheadline.weight(.semibold))
-                        }
+            if let error = store.notices[.operation(target)] {
+                CompanionNoticeCard(text: error, style: .operationCard,
+                                    textIdentifier: "companion-operation-error", dismiss: { store.dismissError(for: target) }) {
+                    if let other = store.otherMachineTarget(for: target), let machine = store.host(for: other)?.name {
+                        Button("Open on \(machine)", systemImage: "arrow.up.right.square") { store.openOnOtherMachine(from: target) }
+                            .font(.subheadline.weight(.semibold))
                     }
-                    Spacer()
-                    Button("Dismiss", systemImage: "xmark") { store.dismissError(for: target) }.labelStyle(.iconOnly)
                 }
-                .padding().background(Color(palette.warning).opacity(0.12))
-                .accessibilityElement(children: .contain)
             }
             if showsAgentTerminal { CompanionAgentTerminalPane(store: store, target: target) }
             else {
@@ -234,8 +230,8 @@ struct CompanionConversationView: View, Equatable {
                             .hidden()
                             // Keep measurement outside the hidden content so UIKit lays out the measuring UIView.
                             .background {
-                                CompanionToolbarIdentityCenter { frame, width in
-                                    recordHeaderSide(frame, barWidth: width, leading: true)
+                                CompanionToolbarIdentityCenter { frame, width, settled in
+                                    recordHeaderSide(frame, barWidth: width, leading: true, settled: settled)
                                 } observe: { frame, width in
                                     observeHeader(.leading, frame, barWidth: width, availableWidth: available.size.width)
                                 }
@@ -252,7 +248,7 @@ struct CompanionConversationView: View, Equatable {
                         // Keep the native 16pt title clearance on both sides of the equal reservations.
                         .modifier(CompanionHeaderPrincipalWidth(maximumWidth: headerPrincipalWidth(available.size.width)))
                         .background {
-                            CompanionToolbarIdentityCenter(correct: { _, _ in }, observe: { frame, width in
+                            CompanionToolbarIdentityCenter(correct: { _, _, _ in }, observe: { frame, width in
                                 observeHeader(.principal, frame, barWidth: width, availableWidth: available.size.width)
                             })
                             .allowsHitTesting(false).accessibilityHidden(true)
@@ -308,8 +304,8 @@ struct CompanionConversationView: View, Equatable {
                     #endif
                     .frame(width: headerTrailingReservation, alignment: .trailing)
                     .background {
-                        CompanionToolbarIdentityCenter { frame, width in
-                            recordHeaderSide(frame, barWidth: width, leading: false)
+                        CompanionToolbarIdentityCenter { frame, width, settled in
+                            recordHeaderSide(frame, barWidth: width, leading: false, settled: settled)
                         } observe: { frame, width in
                             observeHeader(.trailing, frame, barWidth: width, availableWidth: available.size.width)
                         }
@@ -342,6 +338,7 @@ struct CompanionConversationView: View, Equatable {
             guard scenePhase == .active, showsActions, !isPrewarming else { return }
             let performanceLease = CompanionChatPerformance.start(target: target)
             defer { CompanionChatPerformance.stop(performanceLease) }
+            // Not AnnexClock: this measures how late the main actor resumes, and the shared clock's extra hop would count.
             let clock = ContinuousClock()
             while !Task.isCancelled {
                 let start = clock.now
@@ -372,9 +369,7 @@ struct CompanionConversationView: View, Equatable {
             Button("Cancel", role: .cancel) {}
         } message: { Text("The current turn will be interrupted. You can then send a new direction in the same conversation.") }
         .sheet(isPresented: $showDispatcherRecovery) { CompanionDispatcherRecoveryView(store: store, target: target) }
-        .alert("Request no longer waiting", isPresented: Binding(get: { store.grantRequestNotice != nil }, set: { if !$0 { store.grantRequestNotice = nil } })) {
-            Button("OK", role: .cancel) { }
-        } message: { Text(store.grantRequestNotice ?? "") }
+        .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store)
         .modifier(CompanionSleepConfirmation(store: store, target: target, isPresented: $confirmSleep))
         }
         // The transcript's viewport can end inside an overflowing glass footer. Draw one
@@ -404,7 +399,7 @@ struct CompanionConversationView: View, Equatable {
                     }
                     .task(id: activityGraceUntil) {
                         guard let until = activityGraceUntil else { return }
-                        try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+                        try? await AnnexClock.live.sleep(.seconds(max(0, until.timeIntervalSinceNow)))
                         if !Task.isCancelled, activityGraceUntil == until { activityGraceUntil = nil }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -564,15 +559,28 @@ struct CompanionConversationView: View, Equatable {
         }
     }
 
+    /// Read here, in this view's body, so the transcript's body never observes `store.hosts` (#1127).
+    private var entryState: CompanionTranscriptEntryState {
+        let pending = store.pendingCommands.contains(target)
+        return .init(canRetry: store.canSend(target),
+                     canRemoveQueued: store.canOperate(target) && agent.capabilities.contains(.removeQueued) && !pending,
+                     canRespond: canRespond, persistentApprovals: store.canAnswerPersistentApprovals(target),
+                     hostName: store.host(for: target)?.name,
+                     richContentAvailable: store.richContentAvailable(for: target),
+                     richContentUnavailableMessage: store.richContentUnavailableMessage(for: target),
+                     recoveryIsVisible: recoveryStatus.isVisible)
+    }
+
     private var timeline: some View {
-        CompanionReadingSeedScope(store: store, target: target, bookmark: readingBookmarkOverride) { opening in
+        let state = entryState
+        return CompanionReadingSeedScope(store: store, target: target, bookmark: readingBookmarkOverride) { opening in
             CompanionConversationTranscript(store: store, target: target, opening: opening,
                 isVisibilityManaged: isVisible != nil, bookmark: readingBookmarkOverride, decisionChatJump: decisionChatJumps.pending,
-                entryCapabilities: agent.capabilities,
+                entryCapabilities: agent.capabilities, entryState: state,
                 beginDecisionChatJump: { decisionChatJumps.begin($0) },
                 finishDecisionChatJump: { decisionChatJumps.finish($0) },
                 dismissComposer: dismissComposer,
-                header: { timelineHeader }, entry: { entry, items in timelineEntry(entry, items: items) }).equatable()
+                header: { timelineHeader(recoveryIsVisible: state.recoveryIsVisible) }, entry: { entry, items in timelineEntry(entry, items: items, state: state) }).equatable()
         }
         // The hidden renderer owns a private reader. Opening seeds from the current real bookmark,
         // including a reading choice made elsewhere after the idle render was prepared.
@@ -580,46 +588,46 @@ struct CompanionConversationView: View, Equatable {
     }
 
     /// Recovery owns loading/errors above the transcript; archive and settled empty-state content stay here.
-    @ViewBuilder private var timelineHeader: some View {
+    @ViewBuilder private func timelineHeader(recoveryIsVisible: Bool) -> some View {
         if conversation.hasEarlierMessages {
             Button("Read earlier messages in archive", systemImage: "clock.arrow.circlepath") { showArchive = true }
                 .font(.caption).frame(maxWidth: .infinity)
         }
-        if (conversation.itemCount == 0) && !recoveryStatus.isVisible {
+        if (conversation.itemCount == 0) && !recoveryIsVisible {
             ContentUnavailableView("No messages yet. Send one to start.", systemImage: "bubble.left.and.text.bubble.right")
                 .accessibilityIdentifier("companion-empty-conversation")
         }
     }
-    @ViewBuilder private func timelineEntry(_ entry: CompanionTimelineEntry, items: [CompanionTimelineItem]) -> some View {
+    @ViewBuilder private func timelineEntry(_ entry: CompanionTimelineEntry, items: [CompanionTimelineItem], state: CompanionTranscriptEntryState) -> some View {
         switch entry {
-        case .row(let row): timelineRow(row, items: items)
+        case .row(let row): timelineRow(row, items: items, state: state)
         case .slice(let message, let slice):
-            messageView(message, slice: slice)
+            messageView(message, slice: slice, state: state)
             if slice.isLast && message.role == .assistant {
                 CompanionContentLinks(references: CompanionContentReference.references(in: .message(message)))
             }
         }
     }
 
-    private func messageView(_ message: CompanionMessage, slice: CompanionMessageSlice? = nil) -> some View {
-        let canRemoveQueued = store.canOperate(target) && agent.capabilities.contains(.removeQueued) && !store.pendingCommands.contains(target)
+    private func messageView(_ message: CompanionMessage, slice: CompanionMessageSlice? = nil, state: CompanionTranscriptEntryState) -> some View {
+        let canRemoveQueued = state.canRemoveQueued
         let hasRemoveQueuedAction = agent.capabilities.contains(.removeQueued)
         #if DEBUG
         CompanionTranscriptActionProbe.record?(target, message.id,
             .queued(canRemove: canRemoveQueued, hasAction: hasRemoveQueuedAction))
         #endif
-        return CompanionMessageView(message: message, canRetry: store.canSend(target), retry: {
+        return CompanionMessageView(message: message, canRetry: state.canRetry, retry: {
             Task { await store.retry(messageID: message.id, target: target) }
         }, canRemoveQueued: canRemoveQueued,
            removeQueued: hasRemoveQueuedAction ? { Task { await store.removeQueuedMessage(message.id, target: target) } } : nil,
            slice: slice, expansion: store.transcriptExpansion(for: target)).equatable()
     }
 
-    @ViewBuilder private func timelineRow(_ row: CompanionTimelineRow, items: [CompanionTimelineItem]) -> some View {
+    @ViewBuilder private func timelineRow(_ row: CompanionTimelineRow, items: [CompanionTimelineItem], state: CompanionTranscriptEntryState) -> some View {
         switch row {
-        case .item(let item): timelineItem(item, items: items)
+        case .item(let item): timelineItem(item, items: items, state: state)
         case .desktopQuestions(let group):
-            CompanionDesktopQuestionsCard(group: group, hostName: store.host(for: target)?.name)
+            CompanionDesktopQuestionsCard(group: group, hostName: state.hostName)
         case .tools(let tools): CompanionToolGroupCard(tools: tools, store: store, target: target)
         case .activity(let parts): CompanionActivityCard(parts: parts, expansion: store.transcriptExpansion(for: target)).equatable()
         case .routed(let message, let index):
@@ -627,10 +635,10 @@ struct CompanionConversationView: View, Equatable {
         }
     }
 
-    @ViewBuilder private func timelineItem(_ item: CompanionTimelineItem, items: [CompanionTimelineItem]) -> some View {
+    @ViewBuilder private func timelineItem(_ item: CompanionTimelineItem, items: [CompanionTimelineItem], state: CompanionTranscriptEntryState) -> some View {
         switch item {
         case .message(let message):
-            messageView(message)
+            messageView(message, state: state)
             if message.role == .assistant {
                 CompanionContentLinks(references: CompanionContentReference.references(in: item))
             }
@@ -638,13 +646,13 @@ struct CompanionConversationView: View, Equatable {
             CompanionToolCard(tool: tool, expansion: store.transcriptExpansion(for: target).state(key: "tool:\(tool.id)"))
             CompanionContentLinks(references: CompanionContentReference.references(in: item))
         case .approval(let approval):
-            let rowCanRespond = canRespond
+            let rowCanRespond = state.canRespond
             #if DEBUG
             let _ = CompanionTranscriptActionProbe.record?(target, approval.id, .approval(canRespond: rowCanRespond))
             #endif
             CompanionApprovalCard(approval: approval, queuePosition: CompanionChatActivity.queuePosition(of: approval, in: items),
                                   canRespond: rowCanRespond, actionsArePinned: true,
-                                  persistentApprovals: store.canAnswerPersistentApprovals(target)) { option in
+                                  persistentApprovals: state.persistentApprovals) { option in
                 Task { await store.respond(approval, option: option, target: target) }
             }
         case .question(let question):
@@ -655,6 +663,7 @@ struct CompanionConversationView: View, Equatable {
             Text(text).font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("companion-notice-\(item.id)")
+        case .voiceCall(let card): CompanionVoiceCallCardView(card: card)
         }
     }
 
@@ -678,6 +687,19 @@ struct CompanionConversationView: View, Equatable {
 
 }
 
+
+/// What transcript rows read from the Store's hosts. The conversation view derives it and the transcript compares it,
+/// so another agent's status or activity no longer rebuilds every row of an open chat (#1127).
+struct CompanionTranscriptEntryState: Equatable {
+    var canRetry: Bool
+    var canRemoveQueued: Bool
+    var canRespond: Bool
+    var persistentApprovals: Bool
+    var hostName: String?
+    var richContentAvailable: Bool
+    var richContentUnavailableMessage: String
+    var recoveryIsVisible: Bool
+}
 
 /// StateObject's autoclosure computes the seed once per mounted target, not per discarded View initializer.
 /// This owner retains immutable values only; composer and all mutable reading State stay outside it.
@@ -723,6 +745,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     let readingBookmarkOverride: CompanionReadingBookmark?
     // The entry builder captures the parent's Agent value; capability changes must replace that closure.
     let entryCapabilities: CompanionCapabilities
+    /// Row inputs derived from hosts, compared here instead of observed by this body (#1127).
+    let entryState: CompanionTranscriptEntryState
     let isVisibilityManaged: Bool
     let decisionChatJump: CompanionDecisionChatJump?
     let beginDecisionChatJump: (UUID) -> Bool
@@ -735,6 +759,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     @State private var nextAssistantMessageID: String?
     @State private var readingScrollPosition = ScrollPosition(edge: .bottom)
     @State private var openingWindowStartID: String?
+    /// How many entries from `openingWindowStartID` to lay out; nil reaches the newest.
+    @State private var windowEndLimit: Int?
     @ScaledMetric(relativeTo: .body) private var navigationClearance: CGFloat = 40
     @State private var endHeightLimit: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -752,7 +778,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
     @State private var hasInitializedMount = false
 
     init(store: CompanionStore, target: CompanionTarget, opening: CompanionReadingOpening, isVisibilityManaged: Bool, bookmark: CompanionReadingBookmark? = nil,
-         decisionChatJump: CompanionDecisionChatJump?, entryCapabilities: CompanionCapabilities,
+         decisionChatJump: CompanionDecisionChatJump?, entryCapabilities: CompanionCapabilities, entryState: CompanionTranscriptEntryState,
          beginDecisionChatJump: @escaping (UUID) -> Bool,
          finishDecisionChatJump: @escaping (UUID) -> Void,
          dismissComposer: @escaping () -> Void,
@@ -763,6 +789,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         self.opening = opening
         self.readingBookmarkOverride = bookmark
         self.entryCapabilities = entryCapabilities
+        self.entryState = entryState
         self.isVisibilityManaged = isVisibilityManaged
         self.decisionChatJump = decisionChatJump
         self.beginDecisionChatJump = beginDecisionChatJump
@@ -775,6 +802,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         _atLatest = State(initialValue: opening.followsLatest)
         _shownEntries = State(initialValue: opening.shownEntries)
         _openingWindowStartID = State(initialValue: opening.entryID)
+        _windowEndLimit = State(initialValue: opening.entryID == nil ? nil : opening.windowLimit)
         _readingScrollPosition = State(initialValue: ScrollPosition(edge: opening.entryID == nil ? .bottom : .top))
     }
 
@@ -786,7 +814,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             && lhs.isVisibilityManaged == rhs.isVisibilityManaged
             && lhs.readingBookmarkOverride === rhs.readingBookmarkOverride
             && lhs.decisionChatJump?.id == rhs.decisionChatJump?.id
-            && lhs.entryCapabilities == rhs.entryCapabilities
+            && lhs.entryCapabilities == rhs.entryCapabilities && lhs.entryState == rhs.entryState
     }
 
     private var readingBookmark: CompanionReadingBookmark { readingBookmarkOverride ?? store.readingBookmark(for: target) }
@@ -797,6 +825,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
 
     private var showsLatestControl: Bool {
         guard !conversation.items.isEmpty else { return false }
+        if !followLatest && readingViewport.hasLaterEntries { return true }
         // The paused semantic choice can present Latest before layout, without saving or cancelling restoration.
         guard let metrics = readingViewport.metrics else { return !followLatest }
         return !atLatest && CompanionReadingPosition(followsLatest: followLatest).showsLatestButton(metrics)
@@ -810,10 +839,11 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         let viewport = readingViewport
         let renderScope = CompanionStreamRenderIntent.Scope(target: target, sessionID: conversation.sessionID)
         let renderPresentation = renderIntent.beginFrame(scope: renderScope, receipt: renderedSnapshots)
-        let window = openingWindowStartID.flatMap { CompanionTimelineWindow(rows: rows, startingAt: $0, deferred: renderPresentation, intent: renderIntent) }
+        let window = openingWindowStartID.flatMap { CompanionTimelineWindow(rows: rows, startingAt: $0, limit: windowEndLimit ?? .max, deferred: renderPresentation, intent: renderIntent) }
             ?? CompanionTimelineWindow(rows: rows, limit: shownEntries, retaining: followLatest ? nil : readingBookmark.position.entryID, deferred: renderPresentation, intent: renderIntent)
         let renderInputs = renderIntent.endFrame()
         let entries = window.entries
+        viewport.hasLaterEntries = window.laterCount > 0
         let stops = CompanionAssistantNavigation.targets(in: entries)
         #if DEBUG
         let _ = traceOpening(.body, firstEntryID: entries.first?.id)
@@ -850,11 +880,11 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                     }
                 }
                 let items = conversation.items
-                let hintRowID = CompanionContentReference.hintRowID(in: rows, richContentAvailable: store.richContentAvailable(for: target))
+                let hintRowID = CompanionContentReference.hintRowID(in: rows, richContentAvailable: entryState.richContentAvailable)
                 ForEach(entries) { entry in
                     VStack(alignment: .leading, spacing: 22) {
                         self.entry(entry, items)
-                        if entry.endsRow && entry.rowID == hintRowID { CompanionContentHint(message: store.richContentUnavailableMessage(for: target)) }
+                        if entry.endsRow && entry.rowID == hintRowID { CompanionContentHint(message: entryState.richContentUnavailableMessage) }
                     }
                     .padding(.top, entry.id == entries.first?.id && !hasTimelineHeader && window.hiddenCount == 0 ? 0 : entry.spacingBefore)
                     .id(entry.id)
@@ -937,7 +967,12 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 updateNextAssistantMessage(in: stops)
                 CompanionChatPerformance.viewport(target: target, messageCount: conversation.items.count, frames: readingViewport.frames,
                     offset: metrics.normalizedOffset, height: max(0, metrics.containerHeight - metrics.topInset - metrics.bottomInset))
-                atLatest = metrics.isAtTrueBottom
+                atLatest = metrics.isAtTrueBottom && !readingViewport.hasLaterEntries
+                // Within a screen of a bounded window's end, add the next page below. The reading position stays put.
+                if readingViewport.hasLaterEntries, !readingViewport.isRestoring,
+                   metrics.maximumOffset - metrics.normalizedOffset <= metrics.containerHeight {
+                    windowEndLimit = entries.count + CompanionTimelineWindow.pageSize
+                }
                 guard canRecordReadingPosition, !readingViewport.preserveBookmarkUntilUserAction else { return }
                 if readingViewport.isScrollingToTop {
                     guard metrics.normalizedOffset <= 1 else { return }
@@ -1021,6 +1056,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             CompanionReadingRestoreProbe.positionController?(target, { offset in
                 readingScrollPosition.scrollTo(y: offset)
             })
+            CompanionReadingRestoreProbe.latestController?(target, { jump(to: nil, forward: true, proxy: proxy) })
         }
         .accessibilityValue("Following: \(followLatest ? 1 : 0); pauses: \(followPauseCount); decelerated: \(followSawDeceleration ? 1 : 0)", isEnabled: tracesFollow)
         #endif
@@ -1067,6 +1103,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                     // A replacement generation removed this boundary. Never resurrect its old cursor later.
                     // Keep the mounted reader's position. A handles a missing entry using its saved offset.
                     openingWindowStartID = nil
+                    windowEndLimit = nil
                 }
             }
             if readingBookmark.hasMounted { shownEntries = max(shownEntries, readingBookmark.position.shownEntries) }
@@ -1107,28 +1144,33 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         }
         .onChange(of: followLatest) { _, follows in readingBookmark.position.followsLatest = follows }
         .onChange(of: shownEntries) { _, count in readingBookmark.position.shownEntries = count }
+        // A window that reaches the newest entry stays open to it, as an unbounded one does.
+        .onChange(of: windowEndLimit != nil && !viewport.hasLaterEntries, initial: true) { _, complete in
+            if complete { windowEndLimit = nil }
+        }
         .task(id: decisionChatJump?.id) {
             guard !Task.isCancelled, let request = decisionChatJump else { return }
-            let allEntries = CompanionTimelineWindow(rows: store.timelineRows(for: target), limit: .max).entries
-            guard let entry = CompanionTimelineEntry.jumpTarget(for: request.itemID, in: allEntries),
-                  let index = allEntries.firstIndex(where: { $0.id == entry.id }),
-                  !Task.isCancelled, beginDecisionChatJump(request.id) else { return }
+            guard let entryID = CompanionTimelineWindow.jumpEntryID(for: request.itemID, in: store.timelineRows(for: target)) else {
+                // A loaded history without the item can't show it. Left pending, it would replay on a later mount.
+                if conversation.isLoaded && beginDecisionChatJump(request.id) { finishDecisionChatJump(request.id) }
+                return
+            }
+            guard beginDecisionChatJump(request.id) else { return }
             defer { finishDecisionChatJump(request.id) }
             #if DEBUG
             traceOpening(.jump, firstEntryID: entries.first?.id)
             #endif
             setFollowing(false, reason: .messageJump)
-            let requestedShownEntries = max(shownEntries, allEntries.count - index)
-            let saved = CompanionReadingPosition(followsLatest: false, entryID: entry.id,
-                offset: readingBookmark.position.offset, shownEntries: requestedShownEntries)
+            let saved = CompanionReadingPosition(followsLatest: false, entryID: entryID,
+                offset: readingBookmark.position.offset, shownEntries: shownEntries)
             readingBookmark.position = saved
             readingViewport.isRestoring = true
             readingViewport.restoreOffset = nil
-            if let start = openingWindowStartID,
-               let current = allEntries.firstIndex(where: { $0.id == start }), index < current {
-                openingWindowStartID = entry.id
+            // A target outside the laid-out rows opens one page from it, not everything from there to the newest.
+            if !entries.contains(where: { $0.id == entryID }) {
+                openingWindowStartID = entryID
+                windowEndLimit = CompanionTimelineWindow.pageSize
             }
-            shownEntries = requestedShownEntries
             let restoration = CompanionReadingRestoration(revision: conversation.historyRevision,
                 startedAt: ProcessInfo.processInfo.systemUptime)
             readingViewport.restoration = restoration
@@ -1162,6 +1204,8 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         if let start = openingWindowStartID {
             // A stale/oldest boundary has no predecessor: fall back to the normal widened window.
             openingWindowStartID = CompanionTimelineWindow.precedingStart(in: rows, before: start)
+            // The earlier page goes on top; a bounded window keeps its end.
+            windowEndLimit = windowEndLimit.map { $0 + CompanionTimelineWindow.pageSize }
         }
         shownEntries += CompanionTimelineWindow.pageSize
     }
@@ -1267,7 +1311,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 #endif
             case .wait: break
             }
-            do { try await Task.sleep(for: .milliseconds(50)) }
+            do { try await AnnexClock.live.sleep(.milliseconds(50)) }
             catch {
                 if readingViewport.restoration?.id == id { readingViewport.finishRestoration(.taskCancelled) }
                 return
@@ -1295,6 +1339,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
             else {
                 setFollowing(true, reason: .latest)
                 openingWindowStartID = nil
+                windowEndLimit = nil
                 readingBookmark.position.followsLatest = true
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("latest", anchor: .bottom) }
             }
@@ -1321,7 +1366,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
 
     private func setFollowing(_ follows: Bool, reason: FollowReason) {
         if reason == .bottom {
-            guard !readingViewport.isScrollingToTop, !readingViewport.preserveBookmarkUntilUserAction, !readingViewport.isRestoring,
+            guard !readingViewport.hasLaterEntries, !readingViewport.isScrollingToTop, !readingViewport.preserveBookmarkUntilUserAction, !readingViewport.isRestoring,
                   readingViewport.restoration == nil || readingViewport.restoration?.outcome != nil else { return }
         } else if reason != .restore && reason != .mount {
             cancelNativeScrollToTop()
@@ -1513,6 +1558,8 @@ private struct CompanionReadingFrames: PreferenceKey {
     static var beforeHistoryResume: ((UUID) async -> Void)?
     /// Let hosted fixtures pair synthetic UIKit moves with the same SwiftUI command production restoration uses.
     static var positionController: ((CompanionTarget, @escaping (Double) -> Void) -> Void)?
+    /// The Latest control's action, for hosted tests.
+    static var latestController: ((CompanionTarget, @escaping () -> Void) -> Void)?
 }
 #endif
 

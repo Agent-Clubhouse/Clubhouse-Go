@@ -48,6 +48,11 @@ struct CompanionPairingSheet: View {
         .companionTelemetryScreen(.pairing)
         // A link opened from outside while the camera is up comes to the front for review.
         .onChange(of: runtime.pairingInvitation?.id) { _, id in if id != nil { scanning = false } }
+        // Shown over the camera too: a link this version can't read is news whichever screen is up.
+        .alert("Couldn't pair this computer", isPresented: Binding(get: { runtime.pairingLinkNeedsUpdate },
+                                                                  set: { if !$0 { runtime.pairingLinkNeedsUpdate = false } })) {
+            Button("OK") { runtime.pairingLinkNeedsUpdate = false }
+        } message: { Text(CompanionPairingLink.needsUpdateMessage) }
         .fullScreenCover(isPresented: $scanning) {
             CompanionQRScannerView(onFound: { link in runtime.receiveInvitation(link, origin: .camera); scanning = false }, onCancel: { scanning = false })
         }

@@ -31,6 +31,7 @@
                 Transport/AnnexZIPListing.swift,
                 Transport/AnnexFullEvent.swift,
                 Transport/AnnexFullEventIO.swift,
+                Transport/AnnexConnectionFailure.swift,
                 Transport/AnnexHelperRouting.swift,
                 Transport/AnnexDispatcherSettings.swift,
                 Transport/AnnexProviderControl.swift,

@@ -142,7 +142,7 @@ import Testing
         store.attachmentDrafts[target] = [image]
         await store.sendDraft(to: target)
         #expect(service.sent.isEmpty)
-        #expect(store.operationErrors[target] == CompanionAttachmentError.imagesNotSupported.localizedDescription)
+        #expect(store.notices[.operation(target)] == CompanionAttachmentError.imagesNotSupported.localizedDescription)
         #expect(store.drafts[target] == "Look", "The draft stays so it can be sent as text")
         #expect(store.attachmentDrafts[target]?.count == 1)
     }
@@ -178,9 +178,9 @@ import Testing
     @Test func attachmentProblemsAreReportedAndDismissed() {
         let store = makeStore(ScriptedCompanionService())
         store.reportAttachmentProblem("Too big", target: target)
-        #expect(store.operationErrors[target] == "Too big")
+        #expect(store.notices[.operation(target)] == "Too big")
         store.dismissError(for: target)
-        #expect(store.operationErrors[target] == nil)
+        #expect(store.notices[.operation(target)] == nil)
     }
 
     // MARK: Cancel
@@ -190,11 +190,11 @@ import Testing
         let store = makeStore(service)
         await store.cancel(target)
         #expect(service.cancelled == [target])
-        #expect(store.operationErrors[target] == nil)
+        #expect(store.notices[.operation(target)] == nil)
         service.cancelError = CompanionServiceError.uncertain("No reply")
         await store.cancel(target)
         #expect(service.cancelled.count == 2)
-        #expect(store.operationErrors[target] == "No reply")
+        #expect(store.notices[.operation(target)] == "No reply")
         #expect(!store.pendingCommands.contains(target))
     }
 
@@ -360,12 +360,12 @@ import Testing
         #expect(store.attentionItems().isEmpty)
         #expect(store.decisionNotices(for: target).first?.message.contains("Allow once for Agent") == true)
         store.apply(.hosts([host()]))
-        #expect(store.operationErrors[target] == nil)
+        #expect(store.notices[.operation(target)] == nil)
         #expect(store.attentionDecisionNotices.count == 1)
         #expect(service.responses.isEmpty, "Readiness must not send a previously blocked approval")
         await store.respond(approval, option: allow, target: target)
         #expect(service.responses == ["p"])
-        #expect(store.operationErrors[target] == nil)
+        #expect(store.notices[.operation(target)] == nil)
         #expect(store.attentionDecisionNotices.isEmpty)
     }
 
@@ -376,7 +376,7 @@ import Testing
         store.apply(.upsert(target, .approval(approval), sequence: 1))
         await store.respond(approval, option: allow, target: target)
         #expect(approvalResolution(store) == .pending)
-        #expect(store.operationErrors[target] == "Stale request")
+        #expect(store.notices[.operation(target)] == "Stale request")
         #expect(!store.conversation(for: target).requiresResync)
         #expect(store.canOperate(target))
     }
@@ -388,7 +388,7 @@ import Testing
         store.apply(.upsert(target, .approval(approval), sequence: 1))
         await store.respond(approval, option: allow, target: target)
         #expect(approvalResolution(store) == .uncertain)
-        #expect(store.operationErrors[target] == "Reply lost")
+        #expect(store.notices[.operation(target)] == "Reply lost")
         #expect(store.conversation(for: target).requiresResync)
         #expect(!store.canOperate(target))
         service.historyValue = .init(items: [.approval(.init(id: "p", toolName: "Shell", summary: "rm -rf build", resolution: .allowed))], lastSequence: 2)
@@ -419,12 +419,12 @@ import Testing
         #expect(store.attentionItems().isEmpty)
         #expect(store.decisionNotices(for: target).first?.message.contains("Answer for Agent") == true)
         store.apply(.hosts([host()]))
-        #expect(store.operationErrors[target] == nil)
+        #expect(store.notices[.operation(target)] == nil)
         #expect(store.attentionDecisionNotices.count == 1)
         #expect(service.answered.isEmpty, "Readiness must not send a previously blocked answer")
         await store.answer(question, answers: ["color": .choices(["red"])], target: target)
         #expect(service.answered == ["q"])
-        #expect(store.operationErrors[target] == nil)
+        #expect(store.notices[.operation(target)] == nil)
         #expect(store.attentionDecisionNotices.isEmpty)
     }
 
@@ -519,7 +519,7 @@ import Testing
         await store.answer(question, answers: ["color": .choices(["red"])], target: target)
         #expect(service.answered == ["q"])
         #expect(questionResolution(store) == .answered)
-        #expect(store.operationErrors[target] == nil)
+        #expect(store.notices[.operation(target)] == nil)
     }
 
     @Test func rejectedAnswerReopensTheQuestion() async {
@@ -529,7 +529,7 @@ import Testing
         store.apply(.upsert(target, .question(question), sequence: 1))
         await store.answer(question, answers: ["color": .text("blue")], target: target)
         #expect(questionResolution(store) == .pending)
-        #expect(store.operationErrors[target] == "Expired")
+        #expect(store.notices[.operation(target)] == "Expired")
         #expect(!store.conversation(for: target).requiresResync)
     }
 
@@ -541,7 +541,7 @@ import Testing
         await store.answer(question, answers: ["color": .choices(["blue"])], target: target)
         #expect(questionResolution(store) == .uncertain)
         #expect(store.conversation(for: target).requiresResync)
-        #expect(store.operationErrors[target] == "Reply lost")
+        #expect(store.notices[.operation(target)] == "Reply lost")
     }
 
     @Test func authoritativeQuestionResolutionWinsOverLateReply() async {
@@ -560,7 +560,7 @@ import Testing
             service.answerGate?.resume()
             await task.value
             #expect(questionResolution(store) == .cancelled)
-            #expect(store.operationErrors[target] == nil)
+            #expect(store.notices[.operation(target)] == nil)
             #expect(!store.conversation(for: target).requiresResync)
         }
     }
@@ -647,10 +647,10 @@ import Testing
         let store = makeStore(service, host: host { $0.canSpawn = true })
         #expect(await !store.spawn(project: project, prompt: "Task", provider: nil, model: nil))
         #expect(store.uncertainSpawnRequest != nil)
-        #expect(store.spawnError == "Reply lost")
+        #expect(store.notices[.spawn] == "Reply lost")
         store.acknowledgeReviewedSpawn()
         #expect(store.uncertainSpawnRequest == nil)
-        #expect(store.spawnError == nil)
+        #expect(store.notices[.spawn] == nil)
         service.spawnError = CompanionServiceError.rejected("No")
         #expect(await !store.spawn(project: project, prompt: "Task", provider: nil, model: nil))
         #expect(store.uncertainSpawnRequest == nil, "A rejection is final, not uncertain")
@@ -666,7 +666,7 @@ import Testing
         let store = makeStore(service, host: host { $0.canCreateDurable = true })
         #expect(await !store.create(createRequest()))
         #expect(store.uncertainCreateRequest == createRequest())
-        #expect(store.createError == "Reply lost")
+        #expect(store.notices[.create] == "Reply lost")
         #expect(await !store.create(createRequest(name: "other")), "No second create while one is unconfirmed")
         #expect(service.created.count == 1)
         service.createError = nil
@@ -689,7 +689,7 @@ import Testing
         #expect(service.created.count == 1)
         store.acknowledgeReviewedCreate()
         #expect(store.uncertainCreateRequest == nil)
-        #expect(store.createError == nil)
+        #expect(store.notices[.create] == nil)
     }
 
     @Test func rejectedCreateIsFinalAndInvalidNamesAreNotSent() async throws {
@@ -701,7 +701,7 @@ import Testing
         #expect(service.created.isEmpty)
         #expect(await !store.create(createRequest()))
         #expect(store.uncertainCreateRequest == nil)
-        #expect(store.createError == "Name taken")
+        #expect(store.notices[.create] == "Name taken")
         service.createOptionsValue.suggestedName = "suggested"
         #expect(try await store.createOptions(for: project).suggestedName == "suggested")
     }
@@ -729,7 +729,7 @@ import Testing
         store.apply(.timeline(target, items: [.message(.init(id: "m", role: .user, text: "Later", queueState: .queued))], sequence: 1, reset: true))
         service.historyValue = .init(items: [.message(.init(id: "m", role: .user, text: "Later", queueState: .delivered))], lastSequence: 2)
         await store.removeQueuedMessage("m", target: target)
-        #expect(store.operationErrors[target] == "This message has already left the computer queue. Refreshing its status.")
+        #expect(store.notices[.operation(target)] == "This message has already left the computer queue. Refreshing its status.")
         #expect(service.historyCalls == 1)
         guard case .message(let message)? = store.conversation(for: target).items.first else { Issue.record("Expected message"); return }
         #expect(message.queueState == .delivered)

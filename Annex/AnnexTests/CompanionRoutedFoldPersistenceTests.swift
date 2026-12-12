@@ -2,8 +2,9 @@ import XCTest
 @testable import ClubhouseGo
 
 /// Store state behind routed-message folds: an explicit fold is keyed by conversation, session, message and part, and
-/// a forced history refresh keeps it. The real transcript round trip (collapse, reopen, refresh, expand) stays native in
-/// CompanionDispatcherUITests/testSenderMessagesStartExpandedAndExplicitFoldsSurviveRefreshAndNavigation.
+/// a forced history refresh keeps it. The real transcript round trip stays native in CompanionDispatcherUITests:
+/// testSenderMessagesStartExpandedWithTheirSenderAndSource, testAnExplicitSenderFoldSurvivesLeavingTheChat and
+/// testAnExplicitSenderFoldSurvivesRefreshAndExpandsToItsOwnBody.
 @MainActor final class CompanionRoutedFoldPersistenceTests: XCTestCase {
     private let target = CompanionTarget(hostID: "fold-host", projectID: "fold-project", agentID: "river")
     private static let longText = "## Helper report\n" + (1...16).map { "Body line \($0) of the helper report." }.joined(separator: "\n")

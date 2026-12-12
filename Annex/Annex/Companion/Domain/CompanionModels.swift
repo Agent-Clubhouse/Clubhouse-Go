@@ -763,7 +763,10 @@ struct CompanionApproval: Identifiable, Sendable, Equatable {
     var toolCallID: String? = nil
     var eventReference: CompanionEventReference?
     var requestedAt: Date? = nil
-    var isIncomplete: Bool { eventReference?.truncation != nil || summary.hasPrefix("Incomplete input:") }
+    /// The desktop marked the request's payload as cut. Kept apart from `eventReference`, which an event without a
+    /// session or sequence can't have, so a cut request never reads as complete (#512).
+    var sourceTruncated = false
+    var isIncomplete: Bool { sourceTruncated || eventReference?.truncation != nil || summary.hasPrefix("Incomplete input:") }
 }
 
 struct CompanionApprovalOption: Identifiable, Sendable, Equatable {
@@ -816,12 +819,30 @@ enum CompanionAnswer: Sendable, Equatable {
     case choices([String])
 }
 
+/// A voice call's card in the Dispatcher chat: the desktop's `voice_call_summary` notice, display only. One card per call: a
+/// later notice for the same call replaces it where it stands (#1033).
+struct CompanionVoiceCallCard: Sendable, Equatable {
+    var callID: String
+    var title: String
+    /// `pending`, `written` or `unavailable`; anything else reads as pending, as on the desktop.
+    var state: String
+    var summary: String?
+
+    /// The desktop's wording for each state.
+    var text: String {
+        if state == "written", let summary, !summary.isEmpty { return summary }
+        return state == "unavailable" ? "No summary could be written." : "Summary pending."
+    }
+    var isWritten: Bool { state == "written" && summary?.isEmpty == false }
+}
+
 enum CompanionTimelineItem: Identifiable, Sendable, Equatable {
     case message(CompanionMessage)
     case tool(CompanionTool)
     case approval(CompanionApproval)
     case question(CompanionQuestion)
     case notice(id: String, text: String)
+    case voiceCall(CompanionVoiceCallCard)
 
     var id: String {
         switch self {
@@ -830,6 +851,7 @@ enum CompanionTimelineItem: Identifiable, Sendable, Equatable {
         case .approval(let value): "approval:\(value.id)"
         case .question(let value): "question:\(value.id)"
         case .notice(let id, _): "notice:\(id)"
+        case .voiceCall(let card): "voice-call:\(card.callID)"
         }
     }
 }

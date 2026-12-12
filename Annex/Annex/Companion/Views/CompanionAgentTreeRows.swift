@@ -143,6 +143,7 @@ private struct CompanionAgentTreeNavigationRow: View, Equatable {
             .accessibilityIdentifier("agent-\(row.id.hostID)-\(row.id.agentID)")
             .accessibilityValue(row.parentName.map { "Helper of \($0)" } ?? "")
             .accessibilityHint("Opens conversation")
+            .modifier(CompanionAgentMenu(target: row.id))
         }
         .padding(.leading, CGFloat(min(row.depth, 3)) * 14)
     }

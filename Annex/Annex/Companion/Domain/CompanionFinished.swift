@@ -135,6 +135,12 @@ struct CompanionFinishedRuns: Codable, Sendable, Equatable {
         remember(dismissed: cleared)
     }
 
+    /// "Forget computer": everything kept for one computer, its finished runs and the ids dismissed from them (#823).
+    mutating func removeAll(hostID: String) {
+        runs.removeAll { $0.target.hostID == hostID }
+        dismissed.removeAll { $0.hostID == hostID }
+    }
+
     private mutating func remember(dismissed targets: [CompanionTarget]) {
         dismissed.removeAll { targets.contains($0) }
         dismissed.append(contentsOf: targets)

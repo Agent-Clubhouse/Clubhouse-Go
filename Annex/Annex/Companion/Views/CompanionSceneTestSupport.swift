@@ -243,7 +243,7 @@ struct CompanionSceneTestRoot: View {
             else { Text("Waiting for isolated scene fixture") }
         }.task {
             while !CompanionSceneTestSupport.ready {
-                try? await Task.sleep(for: .milliseconds(20))
+                try? await AnnexClock.live.sleep(.milliseconds(20))
                 if Task.isCancelled { return }
             }
             ready = true

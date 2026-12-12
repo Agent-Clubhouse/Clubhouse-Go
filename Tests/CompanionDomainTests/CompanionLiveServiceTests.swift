@@ -175,10 +175,12 @@ private actor LiveTestTransport: AnnexTransporting {
 
 @Suite @MainActor struct CompanionLiveServiceTests {
     private let target = CompanionTarget(hostID: "01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef", projectID: "project", agentID: "agent")
-    private func setup(_ transport: LiveTestTransport) async throws -> (CompanionLiveService, CompanionStore) {
+    private func setup(_ transport: LiveTestTransport,
+                       configure: (CompanionLiveService) -> Void = { _ in }) async throws -> (CompanionLiveService, CompanionStore) {
         let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 8443), verifiedHostID: target.hostID,
                                        verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "01", count: 32)))
         let service = CompanionLiveService()
+        configure(service)
         let store = CompanionStore(service: service)
         store.start()
         await service.register(.init(host: host, alias: "Fixture", transport: transport))
@@ -238,7 +240,7 @@ private actor LiveTestTransport: AnnexTransporting {
         let sent = await transport.executedCommands.last
         #expect(sent?.kind == .dismissFinishedQuick(projectID: "project", agentID: "q2"))
         #expect(store.finished(in: project).map(\.target.agentID) == ["q1"], "The desktop's reply is the list until the next snapshot")
-        #expect(store.finishedError == nil)
+        #expect(store.notices[.finished] == nil)
     }
 
     @Test func helperRequestsFromTheSnapshotAreAnswered() async throws {
@@ -262,7 +264,7 @@ private actor LiveTestTransport: AnnexTransporting {
 
         // The fixture rejects the first command, as a desktop refusal; the request stays and says why.
         await store.answer(pending, approve: true)
-        #expect(store.helperRequestErrors[pending.slot] == "Try later")
+        #expect(store.notices[.helperAnswer(slot: pending.slot)] == "Try later")
         #expect(store.hosts.first?.helperRequests.count == 1)
         await transport.acceptCommands()
         await store.answer(pending, approve: true)
@@ -343,38 +345,39 @@ private actor LiveTestTransport: AnnexTransporting {
     }
 
     /// The safety interval counts from the last full pass of any kind: a structural pass while a safety refresh is
-    /// pending cancels it, and the next one is due one interval after the structural pass.
+    /// pending cancels it, and the next one is due one interval after the structural pass. The cadence runs on a
+    /// manual clock, so load can't move a pass across a due time.
     @Test func aStructuralPassResetsTheSafetyInterval() async throws {
         let transport = LiveTestTransport()
         await transport.setCatalogAgent(.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("running")]))
-        let (service, store) = try await setup(transport)
+        let manual = AnnexManualClock()
+        let base = ContinuousClock.now, origin = manual.now
+        let interval = Duration.seconds(10)
+        let (service, store) = try await setup(transport) { service in
+            service.statusRefreshInterval = interval
+            service.statusRefreshClock = .init(now: { base + .seconds(manual.now.timeIntervalSince(origin)) }, timer: manual.clock)
+        }
         defer { store.stop(); service.remove(hostID: target.hostID) }
-        let interval = Duration.milliseconds(800)
-        service.statusRefreshInterval = interval
         try await waitUntil { store.hosts.first?.connection == .connected && store.agent(for: target) != nil }
-        let connectedAt = ContinuousClock.now
-        try await Task.sleep(for: .milliseconds(300))
-        // Pending: a safety refresh due one interval after the connect's pass.
+        manual.advance(by: .seconds(3))
+        // Pending: a safety refresh due at 10 s, one interval after the connect's pass.
         await transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("agent"), "status": .string("idle")]))))
-        try await waitUntil { store.agent(for: target)?.status == .idle }
+        try await waitUntil { store.agent(for: target)?.status == .idle && manual.sleeperCount == 1 }
         let beforeStructural = await transport.agentsReads
-        // The structural pass begins after this, so its next safety refresh is due no sooner than one interval on.
-        let structuralSentAt = ContinuousClock.now
+        // The structural pass begins at 3 s, so the next safety refresh is due at 13 s.
         await transport.emit(.message(.init(type: "agent:deleted", payload: .object(["id": .string("gone")]))))
         try await waitUntil { await transport.agentsReads > beforeStructural }
         let afterStructural = await transport.agentsReads
         await transport.emit(.message(.init(type: "agent:status", payload: .object(["id": .string("agent"), "status": .string("running")]))))
-        try await waitUntil { store.agent(for: target)?.status == .working }
+        try await waitUntil { store.agent(for: target)?.status == .working && manual.sleeperCount == 1 }
         // Past the cancelled refresh's due time, still short of one interval after the structural pass.
-        let quietUntil = structuralSentAt + interval * 0.9
-        try #require(quietUntil > connectedAt + interval, "The fixture's timing covers the cancelled refresh's due time")
-        try await Task.sleep(until: quietUntil, clock: .continuous)
+        manual.advance(by: .milliseconds(9_900))
+        try await Task.sleep(for: .milliseconds(100))
         #expect(await transport.agentsReads == afterStructural, "The structural pass cancelled the pending safety refresh")
-        let deadline = ContinuousClock.now + .seconds(3)
-        while await transport.agentsReads == afterStructural, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        let safetyAt = ContinuousClock.now
-        #expect(await transport.agentsReads == afterStructural + 1, "The next safety refresh ran")
-        #expect(safetyAt - structuralSentAt >= interval, "Due one interval after the structural pass: \(safetyAt - structuralSentAt)")
+        #expect(manual.sleeperCount == 1, "The next safety refresh is still waiting")
+        manual.advance(by: .milliseconds(100))
+        try await waitUntil { await transport.agentsReads > afterStructural }
+        #expect(await transport.agentsReads == afterStructural + 1, "The next safety refresh ran, due one interval after the structural pass")
     }
 
     /// Moving between lifecycle phases (awake, sleeping, waking, error, creating) changes row fields only a catalog
@@ -616,8 +619,8 @@ private actor LiveTestTransport: AnnexTransporting {
     }
 
     /// Events apply in wire order, so once this last one shows, every event before it has. Statuses alone can't say
-    /// so: two events in a row may mean the same status with a different detail or time. The catalog's `fence` row
-    /// still says idle, so only the event can show it running.
+    /// so: two events in a row may mean the same status with a different detail or time. The fence is idle until this
+    /// event, and nothing else in the sequence changes it.
     /// `catalog` is what the fixture serves from now on, with the fence running: the catalog says so before the event
     /// is sent, as a desktop's would. A pass that starts after the event (a lifecycle change's, #1094) then reads
     /// running too, instead of putting back a stale idle that the wait below can miss under load and never see again.

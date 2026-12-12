@@ -321,42 +321,58 @@ class ReliableUITestCase: XCTestCase {
     /// pill hangs just below the bar) and the preview banner; above Latest, the pinned decision tray,
     /// activity footer, composer and keyboard. Drag origins must also avoid these overlays.
     func clearTranscriptArea(in app: XCUIApplication) -> CGRect {
-        let any = app.descendants(matching: .any)
-        var top = app.navigationBars.firstMatch.frame.maxY
-        for chrome in [any.matching(identifier: "companion-chat-header").firstMatch,
-                       any.matching(NSPredicate(format: "label BEGINSWITH %@", "UI preview")).firstMatch] where chrome.exists {
-            top = max(top, chrome.frame.maxY)
+        // One snapshot for all the chrome. A query per piece takes a snapshot each, which on a hosted runner made a
+        // single drag cost over half a minute (#727).
+        let root: XCUIElementSnapshot
+        do { root = try app.snapshot() } catch {
+            XCTFail("The app must give an accessibility snapshot: \(error)")
+            return .zero
         }
-        var bottom = app.frame.maxY
-        for chrome in [any.matching(identifier: "companion-composer-region").firstMatch,
-                       app.staticTexts["companion-chat-activity"], app.keyboards.firstMatch, app.tabBars.firstMatch] where chrome.exists {
-            bottom = min(bottom, chrome.frame.minY)
+        var elements: [XCUIElementSnapshot] = []
+        func collect(_ element: XCUIElementSnapshot) {
+            elements.append(element)
+            element.children.forEach(collect)
+        }
+        collect(root)
+        func first(_ matches: (XCUIElementSnapshot) -> Bool) -> CGRect? { elements.first(where: matches)?.frame }
+        let screen = root.frame
+        var top = first { $0.elementType == .navigationBar }?.maxY ?? screen.minY
+        for chrome in [first { $0.identifier == "companion-chat-header" },
+                       first { $0.label.hasPrefix("UI preview") }].compactMap({ $0 }) {
+            top = max(top, chrome.maxY)
+        }
+        var bottom = screen.maxY
+        for chrome in [first { $0.identifier == "companion-composer-region" },
+                       first { $0.elementType == .staticText && $0.identifier == "companion-chat-activity" },
+                       first { $0.elementType == .keyboard }, first { $0.elementType == .tabBar }].compactMap({ $0 }) {
+            bottom = min(bottom, chrome.minY)
         }
         for identifier in ["companion-pinned-decision", "companion-latest"] {
-            let overlay = any.matching(identifier: identifier).firstMatch
-            if overlay.exists {
-                let visible = overlay.frame.intersection(app.frame)
+            if let overlay = first({ $0.identifier == identifier }) {
+                let visible = overlay.intersection(screen)
                 if !visible.isNull && !visible.isEmpty { bottom = min(bottom, visible.minY) }
             }
         }
-        return CGRect(x: app.frame.minX, y: top + 8, width: app.frame.width, height: max(0, bottom - top - 16))
+        return CGRect(x: screen.minX, y: top + 8, width: screen.width, height: max(0, bottom - top - 16))
     }
 
     /// Short held drags until `element` sits in the clear transcript area. The transcript scrolls under the floating
     /// header, where XCUI still counts an element as hittable but a tap lands on the bar. Taller elements need only
-    /// start inside it. The caller asserts the result.
+    /// start inside it. `travel` is the share of the clear area one drag covers; a longer one suits a short element a
+    /// long way off. The caller asserts the result.
     @discardableResult
-    func scrollIntoClearArea(_ element: XCUIElement, in app: XCUIApplication, maxDrags: Int = 12,
+    func scrollIntoClearArea(_ element: XCUIElement, in app: XCUIApplication, maxDrags: Int = 12, travel: CGFloat = 0.4,
                              file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        func clear() -> Bool {
-            let area = clearTranscriptArea(in: app), frame = element.frame
-            guard element.exists, element.isHittable, frame.minY >= area.minY else { return false }
+        func isClear(of area: CGRect) -> Bool {
+            guard element.exists, element.isHittable else { return false }
+            let frame = element.frame
+            guard frame.minY >= area.minY else { return false }
             return frame.height > area.height || frame.maxY <= area.maxY
         }
         for _ in 0..<maxDrags {
             checkTimeLeft("moving \(element) clear of the floating chrome", file: file, line: line)
-            if clear() { return true }
             let area = clearTranscriptArea(in: app)
+            if isClear(of: area) { return true }
             guard area.height > 40 else { return false }
             // Content above the clear area comes down; content below it goes up. Held, so it doesn't fling past.
             let above = !element.exists || element.frame.minY < area.minY
@@ -364,10 +380,11 @@ class ReliableUITestCase: XCTestCase {
             func point(_ fraction: CGFloat) -> XCUICoordinate {
                 origin.withOffset(CGVector(dx: area.midX - app.frame.minX, dy: area.minY + area.height * fraction - app.frame.minY))
             }
-            point(above ? 0.3 : 0.7).press(forDuration: 0.05, thenDragTo: point(above ? 0.7 : 0.3),
-                                           withVelocity: .slow, thenHoldForDuration: 0.2)
+            let high = 0.5 - travel / 2, low = 0.5 + travel / 2
+            point(above ? high : low).press(forDuration: 0.05, thenDragTo: point(above ? low : high),
+                                            withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        return clear()
+        return isClear(of: clearTranscriptArea(in: app))
     }
 
     /// The plain timeline exposes off-screen frames. Choose direction from geometry instead of assuming it opens

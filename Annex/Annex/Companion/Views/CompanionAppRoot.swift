@@ -36,6 +36,13 @@ import ClubhouseTransport
         pairingInvitation?.cancel()
         pairingInvitation = CompanionPairingInvitation(link: link, origin: origin)
     }
+    /// A `clubhousego://pair` link opened from outside the app. False for anything else, which is ignored.
+    func openPairingURL(_ url: URL) -> Bool {
+        if let link = CompanionPairingLink(url: url) { receiveInvitation(link, origin: .externalLink) }
+        else if CompanionPairingLink.needsNewerApp(url: url) { pairingLinkNeedsUpdate = true }
+        else { return false }
+        return true
+    }
     func cancelInvitation(_ id: UUID? = nil) {
         guard id == nil || pairingInvitation?.id == id else { return }
         pairingInvitation?.cancel(); pairingInvitation = nil
@@ -44,7 +51,24 @@ import ClubhouseTransport
         guard pairingInvitation?.id == id else { return }
         pairingInvitation?.setComparison(confirmed)
     }
-    var restoreError: String?
+    var restoreError: String? { didSet { settleErrorAlert() } }
+    /// Saving what a computer reported about the network failed; restoring had nothing to do with it.
+    var networkError: String? { didSet { settleErrorAlert() } }
+    private enum ErrorAlert { case restore, network }
+    /// The error whose alert is up. An alert that is up is never swapped for the other one mid-presentation
+    /// (UIKit can't present the replacement in the same pass, so it would never appear); the other error waits
+    /// until the first is acknowledged. When both arrive together the restore failure goes first.
+    private var errorAlert: ErrorAlert?
+    private func settleErrorAlert() {
+        switch errorAlert {
+        case .restore? where restoreError != nil, .network? where networkError != nil: return
+        default: errorAlert = restoreError != nil ? .restore : (networkError != nil ? .network : nil)
+        }
+    }
+    var showsRestoreError: Bool { errorAlert == .restore }
+    var showsNetworkError: Bool { errorAlert == .network }
+    /// A pairing link this version can't read; the pairing sheet shows it.
+    var pairingLinkNeedsUpdate = false
     var isRestoring = false
     private(set) var sessionHosts: Set<String> = []
     private(set) var restoredHostIDs: Set<String>?
@@ -60,13 +84,14 @@ import ClubhouseTransport
     }
     private var externalRestoreFailureAcknowledged = false
     var externalLaunchRestorationReady: Bool {
-        (restoredHostIDs != nil || externalRestoreFailureAcknowledged) && !isRestoring && restoreError == nil
+        (restoredHostIDs != nil || externalRestoreFailureAcknowledged) && !isRestoring && restoreError == nil && networkError == nil
     }
     var externalLaunchRestorationFailed: Bool { externalRestoreFailureAcknowledged && restoredHostIDs == nil }
     func acknowledgeRestoreError() {
         if restoredHostIDs == nil && !isRestoring { externalRestoreFailureAcknowledged = true }
         restoreError = nil
     }
+    func acknowledgeNetworkError() { networkError = nil }
     private var started = false
     private var rediscovering: Set<String> = []
     private var nextRediscovery: [String: Date] = [:]
@@ -133,14 +158,14 @@ import ClubhouseTransport
                 try await self.registry.reconcileNetwork(snapshot, from: hostID)
                 await self.registry.introduceNetworkMembers()
                 await self.syncNetworkRegistrations()
-            } catch { self.restoreError = CompanionLiveService.readableError(error) }
+            } catch { self.networkError = CompanionLiveService.readableError(error) }
         }
         service.onNetworkRefusal = { [weak self] hostID in
             guard let self else { return }
             do {
                 try await self.registry.networkPeerNotPaired(hostID: hostID)
                 await self.syncNetworkRegistrations()
-            } catch { self.restoreError = CompanionLiveService.readableError(error) }
+            } catch { self.networkError = CompanionLiveService.readableError(error) }
         }
         service.prepareResume = { [weak self] in await self?.switchToAnsweringRoutes() ?? [] }
         defer { isRestoring = false }
@@ -326,7 +351,7 @@ import ClubhouseTransport
         defer { discovery.stop() }
         var tried: Set<AnnexEndpoint> = []
         for _ in 0..<16 {
-            try? await Task.sleep(for: .milliseconds(500))
+            try? await Task.sleep(for: .milliseconds(500)) // poll: moving to AnnexDiscovery.states() changes the window (#854)
             let fresh = discovery.discovered.filter { !tried.contains($0.endpoint) }
             tried.formUnion(fresh.map(\.endpoint))
             guard !fresh.isEmpty, let endpoint = await AnnexRediscovery.locate(host, in: fresh, probe: {
@@ -341,6 +366,9 @@ import ClubhouseTransport
     }
     func forget(hostID: String) async throws {
         try await registry.remove(hostID: hostID)
+        // Before the service reports the computer gone, while its unsent messages can still be found.
+        store.discardUnsent(hostID: hostID)
+        store.discardFinished(hostID: hostID)
         sessionHosts.remove(hostID)
         restoredHostIDs?.remove(hostID)
         service.remove(hostID: hostID)
@@ -404,7 +432,7 @@ struct CompanionAppRoot: View {
                 CompanionDemoView(onPair: { showDemo = false; welcomeDone = true; showPairing = true }, onClose: { showDemo = false })
                     .companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
-            .sheet(isPresented: $showPairing, onDismiss: { runtime.cancelInvitation(); externalLaunchDismissal = false }) {
+            .sheet(isPresented: $showPairing, onDismiss: { runtime.cancelInvitation(); runtime.pairingLinkNeedsUpdate = false; externalLaunchDismissal = false }) {
                 CompanionPairingSheet(runtime: runtime).companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
             .onChange(of: CompanionDispatcherLaunchInbox.shared.pending, initial: true) { _, pending in
@@ -415,9 +443,8 @@ struct CompanionAppRoot: View {
                 showDemo = false
             }
             .onOpenURL { url in
-                guard let link = CompanionPairingLink(url: url) else { return }
+                guard runtime.openPairingURL(url) else { return }
                 $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil
-                runtime.receiveInvitation(link, origin: .externalLink)
                 showPairing = true
             }
             .sheet(item: $settingsCapture.releasingFeedbackScreenshot, onDismiss: { externalLaunchDismissal = false }) { capture in
@@ -425,7 +452,7 @@ struct CompanionAppRoot: View {
                     .companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
             .companionFeedbackShake(runtime.feedbackPresenter, enabled: shakeFeedbackEnabled,
-                                    suppressed: showPairing || runtime.restoreError != nil || runtime.isRestoring,
+                                    suppressed: showPairing || runtime.restoreError != nil || runtime.networkError != nil || runtime.isRestoring,
                                     captureScreen: shakeAttachesScreenshot)
             .overlay(alignment: .top) {
                 // Cached computers, or a cached Dispatcher on the visible Dispatch tab, already show their own state;
@@ -438,9 +465,13 @@ struct CompanionAppRoot: View {
                         .accessibilityIdentifier("restoring-computers")
                 }
             }
-            .alert("Could not restore computers", isPresented: Binding(get: { runtime.restoreError != nil }, set: { if !$0 { runtime.acknowledgeRestoreError() } })) {
-                Button("OK", action: runtime.acknowledgeRestoreError)
+            // One alert per error, each acknowledged in one place (its dismissal), so one OK can't clear both.
+            .alert("Could not restore computers", isPresented: Binding(get: { runtime.showsRestoreError }, set: { if !$0 { runtime.acknowledgeRestoreError() } })) {
+                Button("OK") {}
             } message: { Text(runtime.restoreError ?? "") }
+            .alert("Couldn't update your computers", isPresented: Binding(get: { runtime.showsNetworkError }, set: { if !$0 { runtime.acknowledgeNetworkError() } })) {
+                Button("OK") {}
+            } message: { Text(runtime.networkError ?? "") }
             .task {
                 await runtime.start()
                 #if DEBUG
@@ -477,7 +508,7 @@ struct CompanionAppRoot: View {
                 while !Task.isCancelled {
                     await feedback.tick()
                     runtime.appTelemetry?.tick()
-                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                    do { try await AnnexClock.live.sleep(.seconds(15)) } catch { return }
                 }
             }
             // A recreated root must apply its current phase to the surviving runtime,
@@ -565,7 +596,7 @@ struct CompanionSettingsSheet: View {
                     }
                 }
             }
-        } message: { Text("This removes access from this device. Computer trust remains until you disconnect this device in computer settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
+        } message: { Text("This removes access from this device. Unsent messages and attachments for it, and its finished list, are discarded. Computer trust remains until you disconnect this device in computer settings or stop Annex for a session-only pairing. Running agents are unaffected.") }
         .confirmationDialog("End this session pairing?", isPresented: Binding(get: { hostToEnd != nil }, set: { if !$0 { hostToEnd = nil } }), titleVisibility: .visible) {
             if let host = hostToEnd {
                 Button("End session pairing", role: .destructive) {

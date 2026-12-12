@@ -207,7 +207,7 @@ struct CompanionChatProjector {
                                    title: data["title"]?.string.flatMap { $0.isEmpty ? nil : $0 },
                                    detail: detail.isEmpty ? Self.inputSummary(data["rawInput"]) : detail, options: options,
                                    toolCallID: data["toolCallId"]?.string, eventReference: CompanionEventReference(event: event),
-                                   requestedAt: time)))
+                                   requestedAt: time, sourceTruncated: (data["truncated"] ?? event["truncated"]) != nil)))
             status = .approval
         case "permission_resolved":
             guard let requestID = data["requestId"]?.string,
@@ -245,6 +245,11 @@ struct CompanionChatProjector {
             let name = data["name"]?.string ?? "Subagent"
             let status = data["status"]?.string ?? "working"
             upsert(.notice(id: "subagent-\(data["subagentId"]?.string ?? String(sequence))", text: "\(name) · \(status)"))
+        case "notice" where data["code"]?.string == "voice_call_summary" && data["voiceCall"]?["callId"]?.string?.isEmpty == false:
+            // The desktop's card for a voice call: its summary replaces the pending card where it stands (#1033).
+            let card = data["voiceCall"]
+            upsert(.voiceCall(.init(callID: card?["callId"]?.string ?? "", title: card?["title"]?.string ?? data["message"]?.string ?? "Voice call",
+                                    state: card?["state"]?.string ?? "pending", summary: card?["summary"]?.string)))
         case "error", "notice":
             if let message = data["message"]?.string { upsert(.notice(id: "event-\(session)-\(sequence)", text: message)) }
             // Only a fatal error the runtime won't retry stops the agent; others are notices.
@@ -475,7 +480,8 @@ struct CompanionChatProjector {
         // An asleep or finished agent asks nothing: a permission request left in the payload is from before it stopped.
         if [.sleeping, .stopped, .completed].contains(lifecycle) { return lifecycle }
         if state == "needs_permission" {
-            let isQuestion = message.lowercased().contains("question") || detailed?["toolName"]?.string == "AskUserQuestion"
+            // The desktop's exact rule (`chat-agent-status.ts`): a permission for `docs/questions.md` is not a question.
+            let isQuestion = message == "Has a question" || detailed?["toolName"]?.string == "AskUserQuestion"
             return isQuestion ? .waiting : .approval
         }
         guard lifecycle == .working else { return lifecycle }
