@@ -74,8 +74,8 @@ struct CompanionConversationPendingDecisions: View {
         }
         .onChange(of: store.host(for: target)?.controlEpoch) { _, _ in resetPresentation() }
         .onChange(of: store.conversationChrome(for: target).sessionID) { _, _ in resetPresentation() }
-        .onChange(of: pendingIDs, initial: true) { old, new in
-            if let added = old == new ? new.first : new.first(where: { !old.contains($0) }),
+        .onChange(of: pendingIDs, initial: true) { _, new in
+            if let added = store.takeDecisionAnnouncement(new, for: target),
                let decision = CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems).first(where: { $0.id == added }) {
                 AccessibilityNotification.Announcement("\(isApproval(decision) ? "Approval" : "Question") needed: \(decision.summary). Review above the message box.").post()
             }

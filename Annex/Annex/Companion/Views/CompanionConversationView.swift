@@ -404,7 +404,7 @@ struct CompanionConversationView: View, Equatable {
             Button("Cancel", role: .cancel) {}
         } message: { Text("The current turn will be interrupted. You can then send a new direction in the same conversation.") }
         .sheet(isPresented: $showDispatcherRecovery) { CompanionDispatcherRecoveryView(store: store, target: target) }
-        .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store)
+        .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store, when: showsActions && isVisible != false && !isPrewarming, shared: true)
         .modifier(CompanionSleepConfirmation(store: store, target: target, isPresented: $confirmSleep))
         }
         // The transcript's viewport can end inside an overflowing glass footer. Draw one
@@ -1061,8 +1061,11 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                     readingViewport.isRestoring = false
                     saveReadingPosition(metrics)
                 } else if readingViewport.isRestoring || abs(offset - (readingViewport.metrics?.normalizedOffset ?? offset)) > 1 {
-                    readingViewport.isRestoring = true
+                    readingViewport.holdForScroll()
                     readingViewport.restoreOffset = offset
+                    #if DEBUG
+                    guard CompanionReadingRestoreProbe.deliver?(conversation.historyRevision, 0, offset, { _ in }) ?? true else { return }
+                    #endif
                     readingScrollPosition.scrollTo(y: offset)
                 }
             }
@@ -1234,7 +1237,7 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
         setFollowing(false, reason: .earlier)
         if let metrics = readingViewport.metrics { saveReadingPosition(metrics) }
         // Guard geometry saves BEFORE either State value can prepend content.
-        readingViewport.isRestoring = true
+        readingViewport.holdForScroll()
         readingViewport.restoreOffset = nil
         if let start = openingWindowStartID {
             // A stale/oldest boundary has no predecessor: fall back to the normal widened window.

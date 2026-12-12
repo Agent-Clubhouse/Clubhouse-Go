@@ -29,7 +29,7 @@ struct CompanionAttachButton: View {
     var body: some View {
         Group {
             if Self.usesSampleImages {
-                Button { Task { await add([CompanionSampleImage.png(index: store.attachmentDrafts[target]?.count ?? 0)]) } } label: { icon }
+                Button { Task { await add([CompanionSampleImage.png(index: store.attachmentDrafts[target]?.count ?? 0)]) { $0 } } } label: { icon }
             } else {
                 PhotosPicker(selection: $selection, maxSelectionCount: max(1, remaining), selectionBehavior: .ordered,
                              matching: .images, preferredItemEncoding: .current) { icon }
@@ -58,19 +58,13 @@ struct CompanionAttachButton: View {
     }
 
     private func load(_ items: [PhotosPickerItem]) async {
-        var data: [Data] = []
-        var unreadable = 0
-        processing = true
-        for item in items.prefix(remaining) {
-            if let value = try? await item.loadTransferable(type: Data.self) { data.append(value) } else { unreadable += 1 }
-        }
-        await add(data, alreadyFailed: unreadable)
+        await add(Array(items.prefix(remaining))) { try? await $0.loadTransferable(type: Data.self) }
     }
 
-    private func add(_ sources: [Data], alreadyFailed: Int = 0) async {
+    private func add<Source>(_ sources: [Source], load: @MainActor (Source) async -> Data?) async {
         processing = true
         defer { processing = false }
-        let processed = await CompanionImageProcessor.processAll(sources, limits: limits, alreadyFailed: alreadyFailed)
+        let processed = await CompanionImageProcessor.processAll(sources, limits: limits, load: load)
         store.addAttachments(processed.images, to: target)
         if let problem = processed.problem { store.reportAttachmentProblem(problem, target: target) }
     }

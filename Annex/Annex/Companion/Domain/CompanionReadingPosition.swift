@@ -155,6 +155,23 @@ struct CompanionReadingPosition: Equatable, Sendable {
         #endif
     }
 
+    private var scrollHold: UUID?
+
+    /// Waits for a scroll that has no `restoration` of its own, for no longer than a restoration may take. A dropped
+    /// or equal `scrollTo(y:)` produces no geometry change, which left the flag set until a touch (#833).
+    func holdForScroll(timeout: Duration = .seconds(CompanionReadingRestoration.maximumDuration)) {
+        guard !isRestoring else { return }
+        isRestoring = true
+        let hold = UUID()
+        scrollHold = hold
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, scrollHold == hold, restoration == nil || restoration?.outcome != nil else { return }
+            isRestoring = false
+            restoreOffset = nil
+        }
+    }
+
     /// Geometry belongs to one mounted transcript; the entry-relative bookmark survives unmounting.
     func clearGeometry() {
         finishRestoration(.unmounted)

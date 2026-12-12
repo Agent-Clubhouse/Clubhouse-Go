@@ -1775,7 +1775,7 @@ struct CompanionNeedsYouView: View {
         .task(id: items.map(\.id)) {
             for item in items where !store.conversation(for: item.agent.id).isLoaded { await store.load(item.agent.id) }
         }
-        .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store)
+        .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store, shared: true)
     }
 
     private var connectionSummary: String? {

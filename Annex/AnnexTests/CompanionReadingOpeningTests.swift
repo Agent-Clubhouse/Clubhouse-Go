@@ -113,6 +113,28 @@ import UIKit
         }
     }
 
+    @Test func aDroppedReadingScrollStopsHoldingWithinItsBound() async throws {
+        let f = try await Fixture()
+        defer { f.navigation.jump = nil; f.close() }
+        f.finishStreamingTail()
+        let target = f.agents[0].id
+        let viewport = f.store.readingBookmark(for: target).viewport
+        var samples: [CompanionReadingOpeningProbe.Sample] = []
+        CompanionReadingOpeningProbe.record = { samples.append($0) }
+        f.mount()
+        try await f.wait { samples.contains { $0.phase == .geometry } }
+        f.navigation.jump = CompanionDecisionChatJump(itemID: "message:reading-100")
+        try await f.wait { viewport.restoration?.outcome == .arrived && !viewport.isRestoring }
+        var dropped = 0
+        CompanionReadingRestoreProbe.deliver = { _, _, _, _ in dropped += 1; return false }
+        // A taller row above the reading position asks the preference path for a new offset.
+        f.store.apply(.upsert(target, .message(.init(id: "reading-99", role: .assistant,
+            text: String(repeating: "A later, longer paragraph.\n\n", count: 6))), sequence: nil))
+        try await f.wait { dropped > 0 }
+        #expect(viewport.isRestoring, "Waiting for the scroll that was dropped")
+        try await f.wait { !viewport.isRestoring }
+    }
+
     @Test func nativeTopRepairSynchronizesTheRequestedBookmarkPosition() async throws {
         let f = try await Fixture()
         defer { f.close() }
