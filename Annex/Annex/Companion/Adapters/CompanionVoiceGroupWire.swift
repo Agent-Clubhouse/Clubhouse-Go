@@ -188,10 +188,10 @@ nonisolated enum CompanionVoiceGroupWire {
         guard let id = identifier(json["id"]), let kind = json["kind"]?.string.flatMap(CompanionGroupCallNotice.Kind.init(rawValue:)),
               let participant = identifier(json["participantId"]), let label = text(json["label"], 64) else { return nil }
         let at: Double = switch json["at"] { case .number(let value)?: value; case .integer(let value)?: Double(value); default: 0 }
-        // §19: a hand-off names `to` as its participant; `from` is whose turn ended. One without `from` is dropped.
+        // §19: a hand-off names `to` as its participant; `from` is whose turn ended. One without valid `from` and matching `to` is dropped.
         var fromID: String?
         if kind == .handoff {
-            guard let from = identifier(json["from"]), identifier(json["to"]) ?? participant == participant else { return nil }
+            guard let from = identifier(json["from"]), let to = identifier(json["to"]), to == participant else { return nil }
             fromID = from
         }
         return .init(id: id, kind: kind, participantID: participant, label: label, at: at, fromID: fromID)

@@ -28,6 +28,14 @@ import XCTest
         XCTAssertEqual(snapshot.notices.first?.text(in: snapshot.participants), "Nova joined")
     }
 
+    func testAHandoffRequiresAValidMatchingToWithoutDroppingTheSnapshot() throws {
+        for to in ["", #","to":null"#, #","to":12"#, #","to":"bad id""#, #","to":"a""#] {
+            let raw = base + #","notices":[{"id":"bad","kind":"handoff","from":"a","participantId":"n","label":"Nova""# + to + #"},{"id":"ok","kind":"joined","participantId":"n","label":"Nova"}]}"#
+            let snapshot = try XCTUnwrap(CompanionVoiceGroupWire.snapshot(try json(raw)), "a bad to never drops the snapshot")
+            XCTAssertEqual(snapshot.notices.map(\.id), ["ok"], "to must be a valid identifier matching participantId: \(to)")
+        }
+    }
+
     func testTheMockPlansAndCompletesAHandoffOnce() async throws {
         let mock = CompanionMockGroupCallTransport()
         let consent = try await mock.prepareAdd(primaryHostID: "mock-host-a", sessionID: "s1", hostID: "mock-host-b")
