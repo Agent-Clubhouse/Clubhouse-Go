@@ -492,12 +492,16 @@ struct CompanionChatProjector {
             return .init(id: id, label: label, kind: kind, scope: value["scope"]?.string)
         }
         let detail = data["content"].arrayValue.map { contentText($0) }.joined(separator: "\n")
-        return .init(id: requestID, toolName: data["toolName"]?.string ?? "Approval request",
-                     summary: data["description"]?.string ?? data["title"]?.string ?? "Review the requested action",
-                     title: data["title"]?.string.flatMap { $0.isEmpty ? nil : $0 },
-                     detail: detail.isEmpty ? inputSummary(data["rawInput"]) : detail, options: options,
-                     toolCallID: data["toolCallId"]?.string, eventReference: CompanionEventReference(event: event),
-                     requestedAt: time, sourceTruncated: (data["truncated"] ?? event["truncated"]) != nil)
+        let toolName = data["toolName"]?.string ?? "Approval request"
+        let summary = data["description"]?.string ?? data["title"]?.string ?? "Review the requested action"
+        let title = data["title"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        let approvalDetail = detail.isEmpty ? inputSummary(data["rawInput"]) : detail
+        let toolCallID = data["toolCallId"]?.string
+        let eventReference = CompanionEventReference(event: event)
+        let sourceTruncated = (data["truncated"] ?? event["truncated"]) != nil
+        return CompanionApproval(id: requestID, toolName: toolName, summary: summary, title: title,
+                                 detail: approvalDetail, options: options, toolCallID: toolCallID,
+                                 eventReference: eventReference, requestedAt: time, sourceTruncated: sourceTruncated)
     }
     /// A desktop agent status (`running`, `sleeping`, `waking`, `creating`, `spawning`, `error`) or a chat
     /// session state (`starting`, `idle`, `running`, `waiting_permission`, `waiting_input`, `sleeping`, `error`).
