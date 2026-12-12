@@ -229,35 +229,54 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     }
     /// History returns directly, but agent status arrives through Store's separate
     /// event consumer. Join the published value, not an assumed success status.
+    /// The join's own subscription first gives the service's current state (a snapshot, not an emission), then
+    /// every later emission. The store must hold the LATEST of these: the service may publish again while the join
+    /// waits, and the store applies buffered reports back to back, so an earlier value may never be observable (#1179).
     func waitForPublishedAgent() async throws {
-        var reports = service.events().makeAsyncIterator()
-        guard case .hosts(let hosts)? = await reports.next(),
-              let expected = hosts.first(where: { $0.id == target.hostID })?.agent(for: target) else {
-            Issue.record("Recovery service did not publish the target agent")
-            throw AnnexTransportError.disconnected
-        }
+        enum Signal: Sendable { case report([CompanionHost]), storeChanged, deadline }
+        let (signals, signal) = AsyncStream<Signal>.makeStream()
+        let reports = service.events()
         try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { [self, expected] in try await observePublishedAgent(expected) }
+            defer { group.cancelAll(); signal.finish() }
+            group.addTask {
+                for await case .hosts(let hosts) in reports { signal.yield(.report(hosts)) }
+            }
             group.addTask {
                 try await Task.sleep(for: .seconds(5))
-                Issue.record("Store did not consume the published recovery agent within 5 seconds")
-                throw AnnexTransportError.disconnected
+                signal.yield(.deadline)
             }
-            defer { group.cancelAll() }
-            try await group.next()
-        }
-    }
-
-    private func observePublishedAgent(_ expected: CompanionAgent) async throws {
-        let (changes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        defer { wake.finish() }
-        var iterator = changes.makeAsyncIterator()
-        while true {
-            let received = withObservationTracking {
-                host?.agent(for: target) == expected
-            } onChange: { wake.yield(()) }
-            if received { return }
-            guard await iterator.next() != nil else { throw CancellationError() }
+            var snapshot: CompanionAgent?, latest: CompanionAgent?, emissions = 0
+            for await next in signals {
+                switch next {
+                case .report(let hosts):
+                    let agent = hosts.first(where: { $0.id == target.hostID })?.agent(for: target)
+                    if snapshot == nil {
+                        guard let agent else {
+                            Issue.record("Recovery service did not publish the target agent")
+                            throw AnnexTransportError.disconnected
+                        }
+                        snapshot = agent
+                    } else {
+                        emissions += 1
+                    }
+                    latest = agent
+                case .storeChanged:
+                    break
+                case .deadline:
+                    let store = host?.agent(for: target)
+                    print("WIRE_JOIN timeout emissionsDuringJoin=\(emissions) latestIsSnapshot=\(latest == snapshot) "
+                        + "storeIsLatest=\(store == latest) snapshot=\(String(describing: snapshot)) "
+                        + "latest=\(String(describing: latest)) store=\(String(describing: store))")
+                    Issue.record("Store did not consume the published recovery agent within 5 seconds")
+                    throw AnnexTransportError.disconnected
+                }
+                guard snapshot != nil else { continue }
+                let received = withObservationTracking {
+                    host?.agent(for: target) == latest
+                } onChange: { signal.yield(.storeChanged) }
+                if received { return }
+            }
+            throw CancellationError()
         }
     }
 
