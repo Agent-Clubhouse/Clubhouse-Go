@@ -16,6 +16,22 @@ struct CompanionPairingLink: Equatable, Sendable {
     var pin: String
     var name: String?
 
+    /// What the sheet and the scanner say for a link this version can't read yet.
+    static let needsUpdateMessage = "Update Clubhouse Go to pair with this computer."
+
+    /// A pairing link whose contract version is newer than the one this app reads. Its other fields may have
+    /// changed too, so only the version is looked at.
+    static func needsNewerApp(url: URL) -> Bool {
+        guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == "pair",
+              let version = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                  .first(where: { $0.name == "v" })?.value.flatMap(Int.init) else { return false }
+        return version > 1
+    }
+
+    static func needsNewerApp(string: String) -> Bool {
+        URL(string: string.trimmingCharacters(in: .whitespacesAndNewlines)).map { needsNewerApp(url: $0) } ?? false
+    }
+
     init?(url: URL) {
         guard url.scheme?.lowercased() == Self.scheme, url.host?.lowercased() == "pair",
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
