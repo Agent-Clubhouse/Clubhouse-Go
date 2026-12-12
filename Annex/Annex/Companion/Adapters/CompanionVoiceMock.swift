@@ -82,6 +82,12 @@ import ClubhouseTransport
         levelReads += 1
         return level ?? (0.35 + 0.3 * sin(Date().timeIntervalSinceReferenceDate * 6))
     }
+    /// The drain monitor's reads, counted apart from the activity ring's.
+    private(set) var outputLevelReads = 0
+    func remoteOutputLevel() async -> Double {
+        outputLevelReads += 1
+        return level ?? (0.35 + 0.3 * sin(Date().timeIntervalSinceReferenceDate * 6))
+    }
     var onClose: (() -> Void)?
     func close() { closed = true; closeCount += 1; microphoneEnabled = false; remoteAudioEnabled = false; onClose?() }
     func drop() { onStateChange?(.disconnected) }
