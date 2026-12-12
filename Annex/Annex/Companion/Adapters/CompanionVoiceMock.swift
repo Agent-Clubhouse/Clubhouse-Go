@@ -4,7 +4,7 @@ import Foundation
 import ClubhouseTransport
 #endif
 
-// DEBUG-only fakes for the voice prototype (#1024): the whole call flow, every broker error and the
+// DEBUG-only fakes for voice calls (#1024): the whole call flow, every broker error and the
 // network-switch path run in unit tests and the simulator with no computer, key or real audio.
 
 /// Scripted broker. Each call pops the next scripted result; an empty script succeeds.
@@ -88,7 +88,8 @@ import ClubhouseTransport
         outputLevelReads += 1
         return level ?? (0.35 + 0.3 * sin(Date().timeIntervalSinceReferenceDate * 6))
     }
-    func close() { closed = true; closeCount += 1; microphoneEnabled = false; remoteAudioEnabled = false }
+    var onClose: (() -> Void)?
+    func close() { closed = true; closeCount += 1; microphoneEnabled = false; remoteAudioEnabled = false; onClose?() }
     func drop() { onStateChange?(.disconnected) }
     /// Group calls (#5189): every close is counted, so teardown can be proven exactly once.
     private(set) var closeCount = 0
@@ -124,7 +125,8 @@ import ClubhouseTransport
         activations += 1
         active = true
     }
-    func deactivate() { active = false; systemPrepared = false; deactivations += 1 }
+    var onDeactivate: (() -> Void)?
+    func deactivate() { active = false; systemPrepared = false; deactivations += 1; onDeactivate?() }
     func setSpeaker(_ on: Bool) { route = on ? .speaker : .receiver }
     func send(_ event: CompanionVoiceAudioEvent) { onEvent?(event) }
     // System call UI path (#1040).
@@ -260,6 +262,7 @@ import ClubhouseTransport
             disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: arguments.contains("--voice-mock-accepted") ? CompanionVoiceController.disclosureVersion : 0),
             summarySource: CompanionMockVoiceSummarySource.scenario(),
             settings: CompanionVoiceSettingsModel(source: CompanionMockVoiceCatalogSource()))
+        controller.deferRelease = CompanionVoiceController.releaseAfterDismissal
         broker.onStarted = { [weak controller] hostID, session in
             Task { @MainActor in
                 let script: [CompanionVoiceEvent] = [

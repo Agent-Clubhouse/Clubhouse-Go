@@ -4,7 +4,7 @@ import Observation
 import ClubhouseTransport
 #endif
 
-// Voice prototype (#1024). The phone owns mic, speaker and one WebRTC peer connection straight to the voice
+// Voice calls (#1024). The phone owns mic, speaker and one WebRTC peer connection straight to the voice
 // service. The paired computer keeps the provider key and brokers each session: only SDP crosses the paired
 // Annex connection. Voice never answers approvals; it can only raise the normal tap-only approval UI.
 
@@ -275,6 +275,18 @@ protocol CompanionVoiceAudio: AnyObject {
     @MainActor func systemAudioDeactivated()
 }
 
+/// One media release waiting its turn; running it again does nothing.
+@MainActor final class CompanionVoicePendingRelease {
+    private var work: (@MainActor () -> Void)?
+    init(_ work: @escaping @MainActor () -> Void) { self.work = work }
+    nonisolated deinit {}
+    func run() {
+        let run = work
+        work = nil
+        run?()
+    }
+}
+
 /// What the system call UI (CallKit on iOS) asks of the call, or reports about its audio session (#1040).
 nonisolated enum CompanionVoiceSystemCallAction: Equatable, Sendable {
     /// Inside the system's start action: configure the audio session. The system activates it afterwards.
@@ -436,6 +448,17 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     var onAttention: (@MainActor (CompanionVoiceAttention) -> Void)?
     /// The call stopped holding the mic and audio session (ended, failed or dismissed).
     var onReleased: (@MainActor () -> Void)?
+    /// How the slow part of releasing media (the peer's close, and the in-app audio session's deactivation) is put
+    /// off, so End dismisses the call screen first (#1079). It runs once, in that order. Nil releases inline.
+    var deferRelease: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
+    private var pendingRelease: CompanionVoicePendingRelease?
+    /// Just after the call screen has gone. Still on the main actor, where the media graph lives.
+    static let releaseAfterDismissal: @MainActor (@escaping @MainActor () -> Void) -> Void = { work in
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(100))
+            work()
+        }
+    }
     /// After-call finalization. Called exactly once per call that really ended: hang-up, a desktop end, a failure,
     /// an interruption or route loss that ends it, unpair, the setting turned off, or orderly app termination.
     /// Hide, navigation, mute, approvals, backgrounding a call and network switches never call it.
@@ -444,7 +467,7 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
 
     /// The after-call card. Reads the computer's summary for a finalized call; unavailable in shipped builds.
     let afterCall: CompanionVoiceAfterCall
-    /// Experimental voice choices. Read once when a call starts, so a change never affects a call in progress.
+    /// Voice choices. Read once when a call starts, so a change never affects a call in progress.
     let settings: CompanionVoiceSettingsModel
     /// The voice this call uses, fixed at its start (resumes keep it).
     private(set) var callVoiceID: String?
@@ -693,13 +716,17 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     }
     func sceneForegrounded() { inBackground = false }
     /// The app is terminating: best-effort hang-up, then release everything.
-    func terminate() { stopOnPhone() }
+    func terminate() {
+        stopOnPhone()
+        flushPendingRelease()
+    }
 
     /// Explicit owner teardown; fences permission, broker and peer callbacks before releasing the graph.
     func shutdown() {
         stopOnPhone()
         attempt += 1
         releaseMedia()
+        flushPendingRelease()
         audio.onEvent = nil
         pathMonitor.onChange = nil
     }
@@ -756,6 +783,8 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         attempt += 1
         let current = attempt
         phase = .connecting
+        // The last call's release, if still waiting, must not land on this one's audio.
+        flushPendingRelease()
         guard await audio.requestMicrophone() else {
             guard current == attempt else { return }
             finish(.failed(.microphoneDenied)); return
@@ -1198,13 +1227,25 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
     }
 
     private func releaseMedia() {
+        flushPendingRelease()
         connectDeadline?.cancel(); connectDeadline = nil
         drainDetector?.reset()
         stopHeartbeat()
         pathMonitor.stop()
         peer?.onStateChange = nil
-        peer?.close(); peer = nil
-        audio.deactivate()
+        // Nothing is captured or played from here on, even while the close is still to come.
+        peer?.setMicrophoneEnabled(false)
+        peer?.setRemoteAudioEnabled(false)
+        let closing = peer
+        peer = nil
+        // Under the system call UI this only releases WebRTC's audio, and that stays ahead of the system's End (#1073).
+        let audio = audio
+        let ownsSession = !usesSystemCall
+        if !ownsSession { audio.deactivate() }
+        release {
+            closing?.close()
+            if ownsSession { audio.deactivate() }
+        }
         isInterrupted = false
         isOnHold = false
         isMuted = false
@@ -1212,5 +1253,18 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
         groupLines = nil
         // A group's other legs end with the call that carries them (one call, one CallKit call).
         onGroupReleased?()
+    }
+
+    private func release(_ work: @escaping @MainActor () -> Void) {
+        guard let deferRelease else { work(); return }
+        let pending = CompanionVoicePendingRelease(work)
+        pendingRelease = pending
+        deferRelease { pending.run() }
+    }
+
+    /// Runs a release that is still waiting. Needed before the audio session is used again, and before the app goes.
+    private func flushPendingRelease() {
+        pendingRelease?.run()
+        pendingRelease = nil
     }
 }

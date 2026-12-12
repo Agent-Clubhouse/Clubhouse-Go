@@ -1,17 +1,27 @@
 import AVKit
 import SwiftUI
 
-// Voice prototype UI (#1024). Off by default behind Settings > Experimental > Voice (prototype).
-// The voice speaks as the computer's Dispatcher, so every label uses that Dispatcher's name.
+// Voice calls UI (#1024). On by default under Settings > Voice; the call button still shows only when the computer
+// offers voice. The voice speaks as the computer's Dispatcher, so every label uses that Dispatcher's name.
 
 enum CompanionVoiceSetting {
+    /// The stored key keeps its original name, so a choice made while Voice was experimental carries over.
     static let key = "companion.voice.prototype"
-    /// For code outside a view; views watch `key` through `@AppStorage`.
+    /// The switch's label, in one place: it matches the desktop's wording.
+    static let label = "Voice"
+    /// On unless the person turned it off. Only an explicitly stored value overrides this.
+    static let defaultValue = true
+    /// A stored `true` or `false` is kept as it is; a phone that never touched the switch has nothing stored, which
+    /// means on. `bool(forKey:)` alone reads a missing key as off, so presence is checked first.
+    static func isEnabled(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: key) == nil ? defaultValue : defaults.bool(forKey: key)
+    }
+    /// For code outside a view; views watch `key` through `@AppStorage` with `defaultValue`.
     static var isEnabled: Bool {
         #if DEBUG
         if CompanionVoiceMockScenario.isRequested { return true }
         #endif
-        return UserDefaults.standard.bool(forKey: key)
+        return isEnabled(in: .standard)
     }
 }
 
@@ -48,7 +58,7 @@ struct CompanionVoiceProbeModifier<Watched: Equatable>: ViewModifier {
 
 extension EnvironmentValues {
     @Entry var companionVoiceStart: CompanionVoiceStartAction? = nil
-    /// The app's voice controller, for the experimental settings.
+    /// The app's voice controller, for the voice settings.
     @Entry var companionVoiceController: CompanionVoiceController? = nil
     @Entry var companionVoiceReturn: CompanionVoiceReturnAffordance? = nil
     /// Mounted layout tests read the unclipped window frames of the return capsule and the controls it must clear.
@@ -93,13 +103,13 @@ private struct CompanionLayoutProbeModifier: ViewModifier {
 
 struct CompanionVoiceSettingsSection: View {
     @Bindable var store: CompanionStore
-    @AppStorage(CompanionVoiceSetting.key) private var enabled = false
+    @AppStorage(CompanionVoiceSetting.key) private var enabled = CompanionVoiceSetting.defaultValue
     @Environment(\.companionVoiceController) private var voice
 
     var body: some View {
         Section {
-            Toggle("Voice (prototype)", isOn: $enabled)
-                .accessibilityIdentifier("settings-voice-prototype")
+            Toggle(CompanionVoiceSetting.label, isOn: $enabled)
+                .accessibilityIdentifier("settings-voice-calls")
             // Only when the computer offers a voice catalog (DEBUG mock today); otherwise nothing more shows.
             // Group calls (#5189): only while Voice is on.
             if enabled { CompanionVoiceGroupSettingToggle() }
@@ -108,9 +118,9 @@ struct CompanionVoiceSettingsSection: View {
                                       hostID: voice.hostID ?? store.hosts.first?.id)
             }
         } header: {
-            Text("Experimental")
+            Text("Voice")
         } footer: {
-            Text("Adds a call button to your Dispatcher. Your computer keeps the voice service key and starts each call; audio goes from this device straight to the voice service. Approvals still need a tap.")
+            Text("Talk with your Dispatcher by voice. Calls start from the waveform button beside Send. The microphone is used only during a call. Your computer keeps the voice service key and starts each call; audio goes from this device straight to the voice service. Approvals still need a tap.")
         }
     }
 }

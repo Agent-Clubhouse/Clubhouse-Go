@@ -1,7 +1,7 @@
 import SwiftUI
 
-// Group calls UI (Agent-Clubhouse/Clubhouse#5189). Off by default behind Settings > Experimental > Group calls, which
-// needs Voice on. The only entry point is the call screen's Add control: a live 1:1 call adds one more Dispatcher
+// Group calls UI (Agent-Clubhouse/Clubhouse#5189). Experimental and off by default behind Settings > Voice > Group calls,
+// which needs Voice on. The only entry point is the call screen's Add control: a live 1:1 call adds one more Dispatcher
 // in place. There is no separate start, banner or bar.
 
 enum CompanionVoiceGroupSetting {
@@ -21,13 +21,17 @@ extension EnvironmentValues {
     @Entry var companionGroupCall: CompanionGroupCallController? = nil
 }
 
-/// The "Group calls" switch, under Voice. Shown only while Voice is on.
+/// The "Group calls" switch, under Voice. Shown only while Voice is on. It is still experimental; Voice itself isn't.
 struct CompanionVoiceGroupSettingToggle: View {
     @AppStorage(CompanionVoiceGroupSetting.key) private var enabled = false
     var body: some View {
         Toggle(isOn: $enabled) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Group calls")
+                HStack(spacing: 6) {
+                    Text("Group calls")
+                    Text("Experimental").font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(.quaternary, in: .capsule)
+                }
                 Text("Adds an Add button to a call, to bring in one more Dispatcher. You confirm where your audio goes first.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
