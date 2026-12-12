@@ -585,14 +585,9 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
                 break
             }
         }
-        // Every exit path (success, throw, cancellation) drains the recorder before the test returns.
-        do {
-            #expect(h.store.conversation(for: h.target).lastSequence == 7)
-            #expect(await h.io.sockets.count == 1)
-        } catch {
-            await h.stop()
-            throw error
-        }
+        // Nothing below can throw, so every exit path (including cancellation) reaches stop() before return.
+        #expect(h.store.conversation(for: h.target).lastSequence == 7)
+        #expect(await h.io.sockets.count == 1)
         await h.stop()
     }
 
