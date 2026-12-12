@@ -148,6 +148,12 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         "agents": .object(["project": .array([.object(["id": .string("agent"), "name": .string("Agent"), "status": .string("running")])])]),
         "quickAgents": .object(["project": .array(fresh ? [quick] : [])]), "helperRequests": .array(fresh ? [] : [helper])]), lastSeq: seq, epoch: "epoch")
 }
+/// The target agent in every hosts report the service actually emitted, in emission order (#1179).
+/// A subscription's synchronous first value is the service's current state, not an emission, so it is skipped.
+@Observable @MainActor private final class PublishedAgentLog {
+    private(set) var emitted: [CompanionAgent?] = []
+    func record(_ agent: CompanionAgent?) { emitted.append(agent) }
+}
 @MainActor private struct RecoveryHarness {
     let io: RecoveryIO
     let transport: AnnexTransport
@@ -156,6 +162,8 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     let target: CompanionTarget
     let clock: AnnexManualClock
     let monitor: AsyncThrowingStream<AnnexTransportEvent, Error>
+    let publications: PublishedAgentLog
+    let publicationFeed: Task<Void, Never>
     var host: CompanionHost? { store.hosts.first }
     static func start(liveClock: Bool = false, oversizeWindow: TimeInterval? = nil, terminalAckBytes: Int? = nil,
                       beforeInitialHistory: (@MainActor (Self) async throws -> Void)? = nil) async throws -> Self {
@@ -175,12 +183,30 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         let transport = AnnexTransport(host: host, credentials: credentials, io: io, eventCapacity: 2048, telemetry: AnnexTelemetry(), clock: liveClock ? .live : clock.clock)
         let monitor = await transport.events()
         let service = CompanionLiveService(), store = CompanionStore(service: service)
+        let target = CompanionTarget(hostID: id, projectID: "project", agentID: "agent")
+        // Opened before registration, so it records every emission the store's consumer receives, in the same order.
+        let publications = PublishedAgentLog(), reports = service.events()
+        let publicationFeed = Task { @MainActor in
+            var current = true
+            for await case .hosts(let hosts) in reports {
+                if current { current = false; continue }
+                publications.record(hosts.first { $0.id == target.hostID }?.agent(for: target))
+            }
+        }
         store.start()
         await service.register(.init(host: host, alias: "Fixture", transport: transport))
-        let result = Self(io: io, transport: transport, service: service, store: store, target: .init(hostID: id, projectID: "project", agentID: "agent"), clock: clock, monitor: monitor)
-        try await result.wait { await io.sockets.count == 1 }
-        try await beforeInitialHistory?(result)
-        if terminalAckBytes != nil { try await result.waitForInitialCatalog() }
+        let result = Self(io: io, transport: transport, service: service, store: store, target: target, clock: clock, monitor: monitor,
+                          publications: publications, publicationFeed: publicationFeed)
+        do {
+            try await result.wait { await io.sockets.count == 1 }
+            try await beforeInitialHistory?(result)
+            if terminalAckBytes != nil { try await result.waitForInitialCatalog() }
+        } catch {
+            // A failed start never reaches stop(): end the recorder here and observe that it has finished.
+            publicationFeed.cancel()
+            await publicationFeed.value
+            throw error
+        }
         await store.load(result.target)
         #expect(store.conversation(for: result.target).lastSequence == 7)
         return result
@@ -229,54 +255,51 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
     }
     /// History returns directly, but agent status arrives through Store's separate
     /// event consumer. Join the published value, not an assumed success status.
-    /// The join's own subscription first gives the service's current state (a snapshot, not an emission), then
-    /// every later emission. The store must hold the LATEST of these: the service may publish again while the join
-    /// waits, and the store applies buffered reports back to back, so an earlier value may never be observable (#1179).
+    /// `expected` is the service's state when the join starts, which may not have been emitted yet. It counts only
+    /// once it has been emitted: as the last recorded emission before the join, or any emission after it. The store
+    /// must then hold the LATEST emission, because the service may publish again while the join waits and the store
+    /// applies buffered reports back to back, so an earlier value may never be observable (#1179).
     func waitForPublishedAgent() async throws {
-        enum Signal: Sendable { case report([CompanionHost]), storeChanged, deadline }
-        let (signals, signal) = AsyncStream<Signal>.makeStream()
-        let reports = service.events()
+        var reports = service.events().makeAsyncIterator()
+        guard case .hosts(let hosts)? = await reports.next(),
+              let expected = hosts.first(where: { $0.id == target.hostID })?.agent(for: target) else {
+            Issue.record("Recovery service did not publish the target agent")
+            throw AnnexTransportError.disconnected
+        }
+        let mark = publications.emitted.count
         try await withThrowingTaskGroup(of: Void.self) { group in
-            defer { group.cancelAll(); signal.finish() }
-            group.addTask {
-                for await case .hosts(let hosts) in reports { signal.yield(.report(hosts)) }
-            }
-            group.addTask {
+            group.addTask { [self, expected] in try await observePublishedAgent(expected, since: mark) }
+            group.addTask { [self, expected] in
                 try await Task.sleep(for: .seconds(5))
-                signal.yield(.deadline)
-            }
-            var snapshot: CompanionAgent?, latest: CompanionAgent?, emissions = 0
-            for await next in signals {
-                switch next {
-                case .report(let hosts):
-                    let agent = hosts.first(where: { $0.id == target.hostID })?.agent(for: target)
-                    if snapshot == nil {
-                        guard let agent else {
-                            Issue.record("Recovery service did not publish the target agent")
-                            throw AnnexTransportError.disconnected
-                        }
-                        snapshot = agent
-                    } else {
-                        emissions += 1
-                    }
-                    latest = agent
-                case .storeChanged:
-                    break
-                case .deadline:
-                    let store = host?.agent(for: target)
-                    print("WIRE_JOIN timeout emissionsDuringJoin=\(emissions) latestIsSnapshot=\(latest == snapshot) "
-                        + "storeIsLatest=\(store == latest) snapshot=\(String(describing: snapshot)) "
-                        + "latest=\(String(describing: latest)) store=\(String(describing: store))")
-                    Issue.record("Store did not consume the published recovery agent within 5 seconds")
-                    throw AnnexTransportError.disconnected
+                await MainActor.run {
+                    // Indicators, not proof of cause. expectedEmitted=false: the join-entry state was not recorded as
+                    // emitted. storeIsLatest=false: the store does not hold the latest recorded emission.
+                    let emitted = publications.emitted, store = host?.agent(for: target)
+                    Issue.record("Store did not consume the published recovery agent within 5 seconds; "
+                        + "expectedEmitted=\(emitted[max(0, mark - 1)...].contains { $0 == expected }) "
+                        + "emissionsSinceJoin=\(emitted.count - mark) storeIsLatest=\(store == emitted.last) "
+                        + "expected=\(expected) latest=\(String(describing: emitted.last)) store=\(String(describing: store))")
                 }
-                guard snapshot != nil else { continue }
-                let received = withObservationTracking {
-                    host?.agent(for: target) == latest
-                } onChange: { signal.yield(.storeChanged) }
-                if received { return }
+                throw AnnexTransportError.disconnected
             }
-            throw CancellationError()
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+    }
+
+    private func observePublishedAgent(_ expected: CompanionAgent, since mark: Int) async throws {
+        let (changes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { wake.finish() }
+        var iterator = changes.makeAsyncIterator()
+        while true {
+            let received = withObservationTracking { () -> Bool in
+                let emitted = publications.emitted
+                // Phase boundary: an emission older than the last recorded one before the join can't vouch for `expected`.
+                guard emitted[max(0, mark - 1)...].contains(where: { $0 == expected }), let latest = emitted.last else { return false }
+                return host?.agent(for: target) == latest
+            } onChange: { wake.yield(()) }
+            if received { return }
+            guard await iterator.next() != nil else { throw CancellationError() }
         }
     }
 
@@ -291,7 +314,11 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
         #expect(host?.projects.first?.agents.filter { $0.id.agentID == "q5" }.count == 1)
         #expect(host?.helperRequests.isEmpty == true)
     }
-    func stop() async { await transport.disconnect(); store.stop(); service.remove(hostID: target.hostID) }
+    func stop() async {
+        publicationFeed.cancel()
+        await publicationFeed.value   // observed termination: the recorder has finished before the harness stops
+        await transport.disconnect(); store.stop(); service.remove(hostID: target.hostID)
+    }
 }
 
 @Suite @MainActor struct DesktopWireRecoveryTests {
