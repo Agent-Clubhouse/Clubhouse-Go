@@ -30,6 +30,16 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         if let error = nextGroupRolePostError { nextGroupRolePostError = nil; throw error }
     }
 
+    /// One `permission-response` POST for a Dispatcher helper.
+    struct HelperPermissionPost: Sendable, Equatable { var agentID: String; var requestID: String; var allow: Bool }
+    private(set) var helperPermissionPosts: [HelperPermissionPost] = []
+    private var nextHelperPermissionError: AnnexTransportError?
+    func failNextHelperPermissionPost(_ error: AnnexTransportError) { nextHelperPermissionError = error }
+    func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws {
+        helperPermissionPosts.append(.init(agentID: agentID, requestID: requestID, allow: allow))
+        if let error = nextHelperPermissionError { nextHelperPermissionError = nil; throw error }
+    }
+
     // An async actor initializer avoids the coverage compiler rejecting a synchronous
     // initializer as implicitly nonisolated when used by the resume-preemption fixtures.
     init() async {}

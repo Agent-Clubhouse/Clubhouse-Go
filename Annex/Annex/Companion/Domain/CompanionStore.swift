@@ -124,6 +124,8 @@ import Observation
     private var consumedHelperRequests: Set<String> = []
     /// Grant requests being answered, and why an answer didn't go through, by `CompanionGrantRequest.slot`.
     private(set) var grantRequestsInFlight: Set<String> = []
+    /// Dispatcher helper permission answers being sent, by `CompanionDispatcherHelperPermission.slot`.
+    private(set) var dispatcherHelperPermissionsInFlight: Set<String> = []
     /// Which mounted screen presents each shared alert: the one that claimed it last (#833). SwiftUI cannot present the
     /// same alert from two screens that are mounted at once.
     private(set) var noticeAlertOwners: [CompanionNotice.Key: CompanionNoticeOwners] = [:]
@@ -1395,6 +1397,40 @@ import Observation
     }
     private func removeGrantRequest(_ request: CompanionGrantRequest) {
         if let index = hosts.firstIndex(where: { $0.id == request.hostID }) { hosts[index].grantRequests.removeAll { $0.id == request.id } }
+    }
+
+    func canAnswer(_ permission: CompanionDispatcherHelperPermission) -> Bool {
+        guard !isShutDown, let host = hosts.first(where: { $0.id == permission.hostID }) else { return false }
+        return host.connection.canOperate && !dispatcherHelperPermissionsInFlight.contains(permission.slot)
+            && host.dispatcherHelperPermissions.contains { $0.slot == permission.slot }
+    }
+
+    /// Allow or deny a Dispatcher helper's permission request. A cut request is deny-only (#512); one the desktop no
+    /// longer has drops, as a gone grant request does.
+    func answer(_ permission: CompanionDispatcherHelperPermission, allow: Bool) async {
+        guard !isShutDown else { return }
+        let action = CompanionDecisionNotice.Action.helper(permission.slot)
+        let label = allow ? permission.allowLabel : permission.denyLabel
+        if blockDecisionWhileReconnecting(action, hostID: permission.hostID, label: "\(label) for \(permission.label)") { return }
+        guard canAnswer(permission), !allow || permission.canAllow else { return }
+        dismissDecisionNotice(hostID: permission.hostID, action: action)
+        dispatcherHelperPermissionsInFlight.insert(permission.slot)
+        notices[.helperAnswer(slot: permission.slot)] = nil
+        defer { dispatcherHelperPermissionsInFlight.remove(permission.slot) }
+        do {
+            try await service.answerDispatcherHelperPermission(permission, allow: allow)
+            removeDispatcherHelperPermission(permission)
+        } catch CompanionGrantRequestError.gone(let message) {
+            notices[.grantRequestGone] = message
+            removeDispatcherHelperPermission(permission)
+        } catch {
+            notices[.helperAnswer(slot: permission.slot)] = error.localizedDescription
+        }
+    }
+    private func removeDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission) {
+        if let index = hosts.firstIndex(where: { $0.id == permission.hostID }) {
+            hosts[index].dispatcherHelperPermissions.removeAll { $0.slot == permission.slot }
+        }
     }
 
     func isAlreadyCheckingAppUpdate(hostID: String) -> Bool {
@@ -2897,6 +2933,7 @@ import Observation
         helperRequestsInFlight = helperRequestsInFlight.filter { !isThisHost($0) }
         consumedHelperRequests = consumedHelperRequests.filter { !isThisHost($0) }
         grantRequestsInFlight = grantRequestsInFlight.filter { !isThisHost($0) }
+        dispatcherHelperPermissionsInFlight = dispatcherHelperPermissionsInFlight.filter { !isThisHost($0) }
         grantAnswerAttempts = grantAnswerAttempts.filter { !isThisHost($0.key) }
         appUpdateInFlight.remove(hostID)
         appUpdateChecksInFlight.remove(hostID)
