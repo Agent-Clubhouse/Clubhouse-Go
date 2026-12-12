@@ -81,6 +81,9 @@ import WebRTC
         return 0
     }
 
+    /// One stats read, as `remoteAudioLevel`; the hang-up drain monitor's own entry point.
+    func remoteOutputLevel() async -> Double { await remoteAudioLevel() }
+
     func close() {
         disconnectGrace?.cancel(); disconnectGrace = nil
         track.isEnabled = false
