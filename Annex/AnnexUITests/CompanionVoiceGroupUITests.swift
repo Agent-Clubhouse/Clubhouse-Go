@@ -126,7 +126,7 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         XCTAssertTrue(warning.waitForExistence(timeout: 5), "the desktop's warning")
         XCTAssertTrue(element(app, "voice-group-end-confirm").exists)
         XCTAssertEqual(element(app, "voice-group-end-confirm").label, "End call")
-        app.buttons["Keep"].tap()
+        element(app, "voice-group-end-keep").tap()
         XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
         XCTAssertTrue(element(app, "voice-group-status").exists, "Keep keeps the call")
 
