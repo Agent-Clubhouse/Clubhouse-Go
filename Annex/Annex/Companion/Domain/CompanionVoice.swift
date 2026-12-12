@@ -175,10 +175,12 @@ nonisolated enum CompanionVoiceEvent: Equatable, Sendable {
     case ending(sessionID: String)
     case ended(CompanionVoiceEndReason, sessionID: String?)
     case attention(agentID: String, sessionID: String?)
+    /// `voice.attention` kind `cleared`: nothing at all waits on the person any more.
+    case attentionCleared(sessionID: String?)
 
     var sessionID: String? {
         switch self {
-        case .transcript(_, _, _, _, let id), .mode(_, let id), .ended(_, let id), .attention(_, let id): id
+        case .transcript(_, _, _, _, let id), .mode(_, let id), .ended(_, let id), .attention(_, let id), .attentionCleared(let id): id
         case .ending(let id): id
         }
     }
@@ -760,6 +762,9 @@ nonisolated final class CompanionVoiceDefaultsDisclosure: CompanionVoiceDisclosu
             let item = CompanionVoiceAttention(hostID: eventHost, agentID: agentID)
             if !attention.contains(item) { attention.append(item) }
             onAttention?(item)
+        case .attentionCleared:
+            // Every card goes, not just the named agent's: the host may name only the last one answered.
+            attention = []
         }
     }
 
