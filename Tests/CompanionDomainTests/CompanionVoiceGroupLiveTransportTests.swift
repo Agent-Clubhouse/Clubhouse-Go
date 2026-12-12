@@ -106,7 +106,7 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
             }
         }
         let consent = try await transport.prepareAdd(primaryHostID: "host-a", sessionID: "s_1", hostID: "peer:laptop")
-        return try await transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 offer")
+        return try await transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 offer", relayToken: nil)
     }
 }
 
@@ -241,8 +241,9 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
 
     @Test func everyControlEncodesAsTheDesktopParsesIt() {
         let cases: [(CompanionGroupCallControl, String)] = [
-            (.address(legID: "l"), #"{"action":"address","legId":"l"}"#), (.mute(legID: "l"), #"{"action":"mute","legId":"l"}"#),
-            (.unmute(legID: "l"), #"{"action":"unmute","legId":"l"}"#), (.interrupt, #"{"action":"interrupt"}"#),
+            (.address(legID: "l", scope: .turn), #"{"action":"address","legId":"l","scope":"turn"}"#),
+            (.address(legID: "l", scope: .keep), #"{"action":"address","legId":"l","scope":"keep"}"#), (.auto, #"{"action":"auto"}"#), (.mute(legID: "l"), #"{"action":"mute","legId":"l"}"#),
+            (.unmute(legID: "l"), #"{"action":"unmute","legId":"l"}"#),
             (.drained(legID: "l"), #"{"action":"drained","legId":"l"}"#), (.mediaLost(legID: "l"), #"{"action":"media_lost","legId":"l"}"#),
             (.endLeg(legID: "l"), #"{"action":"end_leg","legId":"l"}"#), (.endAll, #"{"action":"end_all"}"#),
         ]
@@ -293,19 +294,19 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
     @Test func aConsentIsUsedOnceAndOnlyIfThisTransportListedIt() async throws {
         let w = Wire()
         await #expect(throws: CompanionGroupCallError.noConsent) {
-            _ = try await w.transport.add(primaryHostID: "host-a", consentID: "consent-1", offerSDP: "v=0 o")
+            _ = try await w.transport.add(primaryHostID: "host-a", consentID: "consent-1", offerSDP: "v=0 o", relayToken: nil)
         }
         #expect(w.sent.isEmpty)
         _ = try await w.addNova()
         await #expect(throws: CompanionGroupCallError.noConsent) {
-            _ = try await w.transport.add(primaryHostID: "host-a", consentID: "consent-1", offerSDP: "v=0 o")
+            _ = try await w.transport.add(primaryHostID: "host-a", consentID: "consent-1", offerSDP: "v=0 o", relayToken: nil)
         }
         #expect(w.sent.filter { $0.route == .groupAdd }.count == 1)
         // A refused Add uses it up too.
         w.answer = { route, _ in route == .groupPrepareAdd ? reply(200, Desktop.consent(upgradeOf: "s_1")) : reply(409, Desktop.refusal("host_offline")) }
         let consent = try await w.transport.prepareAdd(primaryHostID: "host-a", sessionID: "s_1", hostID: "peer:laptop")
-        await #expect(throws: CompanionGroupCallError.hostOffline) { _ = try await w.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0") }
-        await #expect(throws: CompanionGroupCallError.noConsent) { _ = try await w.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0") }
+        await #expect(throws: CompanionGroupCallError.hostOffline) { _ = try await w.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0", relayToken: nil) }
+        await #expect(throws: CompanionGroupCallError.noConsent) { _ = try await w.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0", relayToken: nil) }
     }
 
     @Test func aStartedGroupCanAlwaysBeResyncedAndEnded() async throws {
@@ -519,12 +520,12 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         let h = TwoHosts()
         let consent = try await h.transport.prepareAdd(primaryHostID: "host-a", sessionID: "s_1", hostID: "peer:laptop")
         await #expect(throws: CompanionGroupCallError.noConsent) {
-            _ = try await h.transport.add(primaryHostID: "host-b", consentID: consent.id, offerSDP: "v=0 fixture")
+            _ = try await h.transport.add(primaryHostID: "host-b", consentID: consent.id, offerSDP: "v=0 fixture", relayToken: nil)
         }
         #expect(!h.sent(to: "host-b", .groupAdd), "A's consent and offer never go to B")
         // And it was used up: it can't then be used on A either.
         await #expect(throws: CompanionGroupCallError.noConsent) {
-            _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture")
+            _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture", relayToken: nil)
         }
         #expect(!h.sent(to: "host-a", .groupAdd))
     }
@@ -532,7 +533,7 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
     @Test func aCallIsPulledAndControlledOnlyOnItsHost() async throws {
         let h = TwoHosts()
         let consent = try await h.transport.prepareAdd(primaryHostID: "host-a", sessionID: "s_1", hostID: "peer:laptop")
-        _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture")
+        _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture", relayToken: nil)
         await #expect(throws: CompanionGroupCallError.notActive) { try await h.transport.control(primaryHostID: "host-b", callID: "s_1", .endAll) }
         await #expect(throws: CompanionGroupCallError.notActive) { _ = try await h.transport.snapshot(primaryHostID: "host-b", callID: "s_1") }
         #expect(!h.sent(to: "host-b", .groupControl(callID: "s_1")) && !h.sent(to: "host-b", .groupSnapshot(callID: "s_1")))
@@ -543,7 +544,7 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
     @Test func anotherHostsPushNeverReplacesACallsRecord() async throws {
         let h = TwoHosts()
         let consent = try await h.transport.prepareAdd(primaryHostID: "host-a", sessionID: "s_1", hostID: "peer:laptop")
-        _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture")
+        _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture", relayToken: nil)
         // B pushes a snapshot naming A's call id, for one of B's own sessions.
         h.transport.receive(hostID: "host-b", payload: json(Desktop.event("s_other", Desktop.snapshot("s_1", seq: 999, delta: true))))
         try await h.transport.control(primaryHostID: "host-a", callID: "s_1", .endAll)
@@ -557,7 +558,7 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         let h = TwoHosts()
         h.sessions["host-a"] = ["s_1", "s_2"]
         let consent = try await h.transport.prepareAdd(primaryHostID: "host-a", sessionID: "s_1", hostID: "peer:laptop")
-        _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture")
+        _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture", relayToken: nil)
         h.transport.receive(hostID: "host-a", payload: json(Desktop.event("s_2", Desktop.snapshot("s_1", seq: 2, delta: true))))
         // s_1's record stands: dropping s_1 (not s_2) makes the call unreachable.
         h.sessions["host-a"] = ["s_2"]
@@ -585,7 +586,7 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         _ = try await broker.start(hostID: initial.hostID, .init(offerSDP: "v=0 fixture", clientSessionID: "client-2", disclosureVersion: 2, resumeOf: nil))
         #expect(broker.pairing(hostID: "host-a", sessionID: "s_1") == current, "the id now names the new pairing's session")
         await #expect(throws: CompanionGroupCallError.noConsent) {
-            _ = try await transport.add(primaryHostID: initial.hostID, consentID: consent.id, offerSDP: "v=0 fixture")
+            _ = try await transport.add(primaryHostID: initial.hostID, consentID: consent.id, offerSDP: "v=0 fixture", relayToken: nil)
         }
         #expect(!sent.contains { $0.1 == .groupAdd }, "a pre-repair consent is never sent")
     }
@@ -593,7 +594,7 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
     @Test func aCallFromBeforeARepairIsNeverControlledOnTheNewPairing() async throws {
         let h = TwoHosts()
         let consent = try await h.transport.prepareAdd(primaryHostID: "host-a", sessionID: "s_1", hostID: "peer:laptop")
-        _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture")
+        _ = try await h.transport.add(primaryHostID: "host-a", consentID: consent.id, offerSDP: "v=0 fixture", relayToken: nil)
         let before = h.sent.count
         h.pairings["host-a"] = .init(hostID: "host-a", incarnation: UUID(), epoch: UUID())
         await #expect(throws: CompanionGroupCallError.notActive) { try await h.transport.control(primaryHostID: "host-a", callID: "s_1", .endAll) }
