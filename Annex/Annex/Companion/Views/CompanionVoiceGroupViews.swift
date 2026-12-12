@@ -365,6 +365,8 @@ struct CompanionVoiceGroupLegChip: View {
     private var isAddressed: Bool { group.snapshot?.addressedID == participant.id }
     /// §17: kept answering each time until a new pick, Back to auto, or it's muted or leaves.
     private var isPinned: Bool { group.snapshot?.pinnedID == participant.id }
+    /// §19: answers when the one speaking finishes.
+    private var answersNext: Bool { group.snapshot?.nextID == participant.id }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -466,7 +468,8 @@ struct CompanionVoiceGroupLegChip: View {
         case .speaking: "Speaking"
         default: participant.status.label
         }
-        return isPinned ? "\(base), answers each time" : base
+        let next = answersNext ? "\(base), answers next" : base
+        return isPinned ? "\(next), answers each time" : next
     }
 
     private var icon: String {
@@ -523,7 +526,7 @@ struct CompanionVoiceGroupTranscript: View {
                         .accessibilityLabel("\(entry.speaker): \(entry.text)")
                         .accessibilityIdentifier("voice-group-line-\(entry.id)")
                     case .notice(let notice):
-                        Text(notice.text)
+                        Text(notice.text(in: group.participants))
                             .font(.footnote).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
                             .accessibilityIdentifier("voice-group-notice-\(notice.id)")
