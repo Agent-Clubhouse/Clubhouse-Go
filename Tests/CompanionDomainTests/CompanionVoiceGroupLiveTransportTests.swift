@@ -434,7 +434,7 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         group.address("\(session)-2")
         await settle()
         let control = try #require(sent.last)
-        #expect(control.0 == .groupControl(callID: session) && control.1 == json(#"{"action":"address","legId":"\#(session)-2"}"#))
+        #expect(control.0 == .groupControl(callID: session) && control.1 == json(#"{"action":"address","legId":"\#(session)-2","scope":"turn"}"#))
     }
 }
 
