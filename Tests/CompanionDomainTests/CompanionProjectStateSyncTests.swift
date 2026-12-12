@@ -148,7 +148,7 @@ struct CompanionSharedLayoutTests {
         #expect(service.sent == ["pinned:a:true"])
         #expect(store.pendingProjectStates.isEmpty)
         #expect(store.hosts[0].projectState?["a"]?.pinned == true, "The confirmed state stays until the next snapshot")
-        #expect(store.projectStateError == nil)
+        #expect(store.notices[.projectState] == nil)
     }
 
     @Test func refusalRollsBackAndExplains() async {
@@ -158,7 +158,7 @@ struct CompanionSharedLayoutTests {
         await store.setProject(target("a"), inactive: true)
         #expect(service.sent == ["inactive:a:true"])
         #expect(store.sharedProjectState(target("a")) == .init(pinned: true), "The desktop's state returns")
-        #expect(store.projectStateError == "Unpin this project before marking it inactive.")
+        #expect(store.notices[.projectState] == "Unpin this project before marking it inactive.")
     }
 
     @Test func markActiveIsSentAsInactiveFalse() async {
@@ -181,7 +181,7 @@ struct CompanionSharedLayoutTests {
         let store = store(host(connection: .reconnecting), service: service)
         await store.setProject(target("a"), pinned: true)
         #expect(service.sent.isEmpty)
-        #expect(store.projectStateError == "Reconnect to your computer to change this project.")
+        #expect(store.notices[.projectState] == "Reconnect to your computer to change this project.")
     }
 
     @Test func liveServiceRefusesWithoutTheCapability() async {
@@ -264,7 +264,7 @@ struct CompanionSharedLayoutTests {
         #expect(layout(store).idle.count == 1)
         service.release(); await task.value
         #expect(layout(store).idle.isEmpty && store.linkedProjectState(entry)?.inactive == false)
-        #expect(store.projectStateError == "Unpin this project before marking it inactive.")
+        #expect(store.notices[.projectState] == "Unpin this project before marking it inactive.")
     }
 
     @Test func inactiveToActiveIsOneCommandThenEachCopyReportsItsOwnActivity() async throws {
@@ -324,7 +324,7 @@ struct CompanionSharedLayoutTests {
         store.apply(.hosts(changed)); service.release(); await task.value
         #expect(store.projectEntries.count == (changesLink ? 2 : 1))
         #expect(store.hosts.allSatisfy { $0.projectState?["copy"]?.pinned == false })
-        #expect(store.projectStateError == nil, "A stale refusal cannot attach to the replacement group or desktop")
+        #expect(store.notices[.projectState] == nil, "A stale refusal cannot attach to the replacement group or desktop")
     }
 
     @Test func linkedPinClearsInactiveWhileOrdinaryIdleAndActivityStayPerCopy() {
@@ -355,7 +355,7 @@ struct CompanionSharedLayoutTests {
         let task = Task { await store.setLinkedProject(entry, pinned: true) }
         while service.gate == nil { await Task.yield() }
         store.shutdown(); service.release(); await task.value
-        #expect(!store.canChangeLinkedProjectState(entry) && store.projectStateError == nil)
+        #expect(!store.canChangeLinkedProjectState(entry) && store.notices[.projectState] == nil)
         #expect(store.hosts.allSatisfy { $0.projectState?["copy"]?.pinned == false })
         let count = service.sent.count
         await store.setLinkedProject(entry, inactive: true)

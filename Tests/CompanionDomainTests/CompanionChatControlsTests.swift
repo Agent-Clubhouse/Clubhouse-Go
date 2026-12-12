@@ -460,7 +460,7 @@ struct CompanionChatControlsGatingTests {
         service.failure = .rejected(CompanionChatControlError.message(code: "level_not_live")!)
         let store = makeStore(service, controls: controls)
         await store.setLevel(.plan, target: target)
-        #expect(store.operationErrors[target] == CompanionChatControlError.message(code: "level_not_live"))
+        #expect(store.notices[.operation(target)] == CompanionChatControlError.message(code: "level_not_live"))
         #expect(service.historyLoads == 1)
         #expect(!store.pendingCommands.contains(target))
     }
