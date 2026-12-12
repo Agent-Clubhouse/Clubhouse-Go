@@ -3,7 +3,7 @@ import Foundation
 import ClubhouseTransport
 #endif
 
-// Group voice calls (Agent-Clubhouse/Clubhouse#5189), phone side. Experimental, off by default, and only while voice
+// Group voice calls (Agent-Clubhouse/Clubhouse#5189), phone side. Experimental (unlike Voice itself), off by default, and only while voice
 // itself is on. A group call is never started on its own: the person starts an ordinary 1:1 call and adds one more
 // Dispatcher from inside it (the call screen's Add). The 1:1 call upgrades in place: same call id, same CallKit
 // call, same transcript, and its host becomes the PRIMARY. The primary's coordinator owns the floor, the addressed

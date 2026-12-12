@@ -67,7 +67,7 @@ struct CompanionPreviewRoot: View {
         ? CompanionFeedbackPresenter(model: FramebriarShakePreview.fixtureModel(enrolled: true).0) : nil
     @State private var settingsCapture: CompanionFeedbackSettingsCapture?
     @State private var desktopToForget: CompanionHost?
-    /// `--voice-mock`: the voice prototype against the DEBUG fake broker, with an approval for River mid-call.
+    /// `--voice-mock`: voice calls against the DEBUG fake broker, with an approval for River mid-call.
     @State private var voice: CompanionVoiceController? = CompanionVoiceMockScenario.isRequested
         ? CompanionVoiceMockScenario.makeController(emitAttentionFor: CompanionPreviewService.target.agentID) : nil
     @State private var voiceAvailability = CompanionVoiceMockScenario.makeAvailability()
