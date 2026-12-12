@@ -154,7 +154,7 @@ import ClubhouseTransport
     /// Membership arrives only over the host's authenticated transport.
     var onNetwork: ((String, AnnexNetworkSnapshot) async -> Void)?
     var onNetworkRefusal: ((String) async -> Void)?
-    /// Voice prototype events (#1024), already decoded by the voice wire adapter. Text only, never logged.
+    /// Voice call events (#1024), already decoded by the voice wire adapter. Text only, never logged.
     var onVoiceEvent: ((String, CompanionVoiceEvent) -> Void)?
     /// Group calls (#5189): a live `voice.group.snapshot` event's payload, for the group transport to decode. Never logged.
     var onVoiceGroupSnapshot: ((String, AnnexJSON) -> Void)?
