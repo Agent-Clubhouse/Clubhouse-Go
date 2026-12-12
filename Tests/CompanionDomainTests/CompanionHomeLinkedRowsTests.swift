@@ -7,7 +7,7 @@ struct CompanionHomeLinkedRowsTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func entries(_ hosts: [CompanionHost]) -> [CompanionProjectEntry] {
-        CompanionLinkedProjects.entries(hosts: hosts, links: hosts[0].projectLinks!.projectLinks)
+        CompanionProjectCatalog(hosts: hosts, links: hosts[0].projectLinks!.projectLinks).entries
     }
 
     private func layout(_ entries: [CompanionProjectEntry], sort: CompanionProjectSort = .recent,
@@ -36,7 +36,7 @@ struct CompanionHomeLinkedRowsTests {
             .init(machine: "preview-laptop", projectId: "notes"),
             .init(machine: "preview-studio", projectId: "docs")
         ])]
-        let entry = try #require(CompanionLinkedProjects.entries(hosts: hosts, links: links).first)
+        let entry = try #require(CompanionProjectCatalog(hosts: hosts, links: links).entries.first)
         let studio = CompanionProjectTarget(hostID: "preview-studio", projectID: "clubhouse")
         let docs = CompanionProjectTarget(hostID: "preview-studio", projectID: "docs")
         let travel = CompanionProjectTarget(hostID: "preview-laptop", projectID: "notes")

@@ -12,7 +12,7 @@ import Observation
     }
     /// Initial empty storage is unknown; an actual empty report is authoritative.
     private(set) var hasReceivedHostReport = false
-    @ObservationIgnored private(set) var cachedProjectEntries: [CompanionProjectEntry] = []
+    @ObservationIgnored private(set) var cachedProjectCatalog: CompanionProjectCatalog = .init()
     private(set) var projectCatalogRevision: UInt64 = 0
     private var projectLinksSourceID: String? {
         didSet { if oldValue != projectLinksSourceID { rebuildProjectCatalog() } }
@@ -20,7 +20,7 @@ import Observation
 
     /// Build at snapshot mutation time, outside SwiftUI's deep List/context-menu accumulation.
     private func rebuildProjectCatalog() {
-        cachedProjectEntries = CompanionLinkedProjects.entries(hosts: hosts, links: projectLinks?.projectLinks ?? [])
+        cachedProjectCatalog = .init(hosts: hosts, links: projectLinks?.projectLinks ?? [])
         projectCatalogRevision &+= 1
     }
     var projectLinks: AnnexProjectLinks? {

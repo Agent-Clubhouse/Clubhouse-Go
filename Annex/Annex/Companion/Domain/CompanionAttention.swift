@@ -386,12 +386,12 @@ enum CompanionTimelineFolding {
 extension CompanionStore {
     /// Keep the queue's first occurrence order, so the project with the first item stays first.
     func attentionProjects(_ items: [CompanionAttentionItem]) -> [CompanionAttentionProject] {
-        let entries = projectEntries
+        let catalog = projectCatalog
         var groups: [CompanionAttentionProject] = []
         var positions: [CompanionProjectTarget: Int] = [:]
         for item in items {
             let target = CompanionProjectTarget(hostID: item.agent.id.hostID, projectID: item.agent.id.projectID)
-            let entry = entries.first { $0.members.contains { $0.id == target } }
+            let entry = catalog.entry(containing: target)
             let id = entry?.id ?? target
             if let index = positions[id] { groups[index].items.append(item) }
             else {
