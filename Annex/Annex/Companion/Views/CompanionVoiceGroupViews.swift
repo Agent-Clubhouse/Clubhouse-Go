@@ -276,24 +276,21 @@ struct CompanionVoiceGroupCallContent: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
-        .confirmationDialog(endTitle, isPresented: Binding(get: { confirmingEnd != nil }, set: { if !$0 { confirmingEnd = nil } }),
-                            titleVisibility: .visible, presenting: confirmingEnd) { participant in
+        .alert(confirmingEnd.map { group.endingEndsCall($0.id) ? "End call?" : "Remove \($0.label)?" } ?? "End call?",
+               isPresented: Binding(get: { confirmingEnd != nil }, set: { if !$0 { confirmingEnd = nil } }),
+               presenting: confirmingEnd) { participant in
             Button(group.endingEndsCall(participant.id) ? "End call" : "End \(participant.label)", role: .destructive) {
                 group.endLeg(participant.id)
             }
             .accessibilityIdentifier("voice-group-end-confirm")
-            // A cancel-role action is omitted in a regular-width popover; Keep must remain available there too.
-            Button("Keep") { confirmingEnd = nil }
+            Button("Keep", role: .cancel) { confirmingEnd = nil }
                 .accessibilityIdentifier("voice-group-end-keep")
+        } message: { participant in
+            Text(Self.endTitle(participant.label, endsCall: group.endingEndsCall(participant.id)))
         }
         .onChange(of: group.isDegraded) { _, degraded in
             if degraded { AccessibilityNotification.Announcement("Reconnecting to the group call").post() }
         }
-    }
-
-    private var endTitle: String {
-        guard let participant = confirmingEnd else { return "" }
-        return Self.endTitle(participant.label, endsCall: group.endingEndsCall(participant.id))
     }
 
     /// The desktop's wording when removing the starting computer ends the call.
