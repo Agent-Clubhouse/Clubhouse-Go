@@ -619,8 +619,8 @@ private actor LiveTestTransport: AnnexTransporting {
     }
 
     /// Events apply in wire order, so once this last one shows, every event before it has. Statuses alone can't say
-    /// so: two events in a row may mean the same status with a different detail or time. The catalog's `fence` row
-    /// still says idle, so only the event can show it running.
+    /// so: two events in a row may mean the same status with a different detail or time. The fence is idle until this
+    /// event, and nothing else in the sequence changes it.
     /// `catalog` is what the fixture serves from now on, with the fence running: the catalog says so before the event
     /// is sent, as a desktop's would. A pass that starts after the event (a lifecycle change's, #1094) then reads
     /// running too, instead of putting back a stale idle that the wait below can miss under load and never see again.
