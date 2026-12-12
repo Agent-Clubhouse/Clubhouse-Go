@@ -37,6 +37,23 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         }
     }
 
+    /// UIKit can expose a native alert action through more than one AX node. Count distinct visible hit targets.
+    private func removalActions(_ dialog: XCUIElement) throws -> (keep: XCUIElement, end: XCUIElement) {
+        let nodes = dialog.buttons.allElementsBoundByIndex
+        let details = nodes.map { "label=\($0.label) id=\($0.identifier) frame=\($0.frame) hittable=\($0.isHittable)" }.joined(separator: "\n")
+        let tree = XCTAttachment(string: dialog.debugDescription + "\n" + details)
+        print("GROUP_REMOVAL_ALERT_TREE \(dialog.debugDescription)"); print("GROUP_REMOVAL_BUTTONS\n" + details)
+        tree.name = "group-removal-alert-actions"; tree.lifetime = .keepAlways; self.add(tree)
+        let shot = XCTAttachment(screenshot: dialog.screenshot())
+        shot.name = "group-removal-alert"; shot.lifetime = .keepAlways; self.add(shot)
+        let visible = nodes.filter { $0.isHittable && !$0.frame.isEmpty }
+        let positions = Set(visible.map { "\($0.label)@\(Int($0.frame.midX.rounded())):\(Int($0.frame.midY.rounded()))" })
+        XCTAssertEqual(Set(visible.map(\.label)), Set(["Keep", "End call"]), "only the two intended visible actions")
+        XCTAssertEqual(positions.count, 2, "two physical actions, regardless of duplicate AX nodes")
+        XCTAssertEqual(dialog.buttons.matching(NSPredicate(format: "label == 'Cancel'")).count, 0, "no automatic Cancel")
+        return (try XCTUnwrap(visible.first { $0.label == "Keep" }), try XCTUnwrap(visible.first { $0.label == "End call" }))
+    }
+
     private func liveCall(_ extra: [String]) -> XCUIApplication {
         let app = launchApp(["--companion-preview", "--companion-preview-dispatcher", "--companion-preview-start-dispatch",
                              "--voice-mock", "--voice-mock-accepted"] + extra, attempts: 1)
@@ -53,7 +70,7 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         element(app, "voice-end").tap()
     }
 
-    func testTwoLegMockCallAddsInPlaceAddressesAndEndsAll() {
+    func testTwoLegMockCallAddsInPlaceAddressesAndEndsAll() throws {
         let app = liveCall(["--voice-group-mock"])
         let add = element(app, "voice-add")
         XCTAssertTrue(add.waitForExistence(timeout: 5))
@@ -126,18 +143,16 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         XCTAssertTrue(dialog.waitForExistence(timeout: 5), "the same two-action alert in every size class")
         let warning = dialog.staticTexts.matching(NSPredicate(format: "label ENDSWITH 'ends the call for everyone.' AND label BEGINSWITH 'Removing '")).firstMatch
         XCTAssertTrue(warning.exists, "the desktop's warning")
-        XCTAssertEqual(dialog.buttons.count, 2, "Keep and End call only; no automatic Cancel")
-        XCTAssertTrue(dialog.buttons["Keep"].exists)
-        XCTAssertTrue(dialog.buttons["End call"].exists)
-        dialog.buttons["Keep"].tap()
+        let actions = try removalActions(dialog)
+        actions.keep.tap()
         XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
         XCTAssertTrue(element(app, "voice-group-status").exists, "Keep keeps the call")
 
         // Removing the primary ends every leg only after the destructive answer.
         endPrimary.tap()
         XCTAssertTrue(dialog.waitForExistence(timeout: 5))
-        XCTAssertEqual(dialog.buttons.count, 2)
-        dialog.buttons["End call"].tap()
+        let confirmed = try removalActions(dialog)
+        confirmed.end.tap()
         XCTAssertTrue(element(app, "voice-group-status").waitForNonExistence(timeout: 5))
         XCTAssertTrue(element(app, "voice-mic").waitForExistence(timeout: 10))
     }
