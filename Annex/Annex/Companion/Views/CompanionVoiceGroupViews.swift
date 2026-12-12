@@ -275,7 +275,9 @@ struct CompanionVoiceGroupCallContent: View {
                 group.endLeg(participant.id)
             }
             .accessibilityIdentifier("voice-group-end-confirm")
-            Button("Keep", role: .cancel) {}
+            // A cancel-role action is omitted in a regular-width popover; Keep must remain available there too.
+            Button("Keep") { confirmingEnd = nil }
+                .accessibilityIdentifier("voice-group-end-keep")
         }
         .onChange(of: group.isDegraded) { _, degraded in
             if degraded { AccessibilityNotification.Announcement("Reconnecting to the group call").post() }
