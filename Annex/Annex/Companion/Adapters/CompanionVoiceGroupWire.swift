@@ -78,8 +78,8 @@ nonisolated enum CompanionVoiceGroupWire {
     /// §18. Anything malformed (a bad token, a missing, blank or over-long line) is no offer: the line isn't shown, the
     /// token isn't echoed, and the call goes on without a relay. The line is never cut, since it is shown verbatim.
     static func relayOffer(_ json: AnnexJSON?) -> CompanionGroupCallRelayOffer? {
-        guard let json, let token = identifier(json["token"]), let raw = json["line"]?.string, raw.count <= 300,
-              let line = text(json["line"], 300) else { return nil }
+        guard let json, let token = identifier(json["token"]), let line = json["line"]?.string, line.count <= 300,
+              !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return .init(token: token, line: line)
     }
 

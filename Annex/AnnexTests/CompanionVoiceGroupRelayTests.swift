@@ -13,6 +13,13 @@ import XCTest
         XCTAssertEqual(offer, .init(token: "r.1:a-b_c", line: line))
     }
 
+    func testOfferWhitespaceIsKeptVerbatim() {
+        let line = "  Atlas and Nova  hear each other.\nWhat one says reaches the other's provider.  "
+        let offer = CompanionVoiceGroupWire.relayOffer(.object(["token": .string("r1"), "line": .string(line)]))
+        XCTAssertEqual(offer?.line, line, "plain text keeps the host's spacing and line breaks")
+        XCTAssertNil(CompanionVoiceGroupWire.relayOffer(.object(["token": .string("r1"), "line": .string(" \n\t ")])) )
+    }
+
     func testAMalformedOfferIsNoOffer() throws {
         let line = String(repeating: "a", count: 301)
         for raw in [#"{"token":"bad token","line":"x"}"#, #"{"line":"x"}"#, #"{"token":"t","line":"  "}"#,
