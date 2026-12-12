@@ -241,7 +241,8 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
 
     @Test func everyControlEncodesAsTheDesktopParsesIt() {
         let cases: [(CompanionGroupCallControl, String)] = [
-            (.address(legID: "l"), #"{"action":"address","legId":"l"}"#), (.mute(legID: "l"), #"{"action":"mute","legId":"l"}"#),
+            (.address(legID: "l", scope: .turn), #"{"action":"address","legId":"l","scope":"turn"}"#),
+            (.address(legID: "l", scope: .keep), #"{"action":"address","legId":"l","scope":"keep"}"#), (.auto, #"{"action":"auto"}"#), (.mute(legID: "l"), #"{"action":"mute","legId":"l"}"#),
             (.unmute(legID: "l"), #"{"action":"unmute","legId":"l"}"#),
             (.drained(legID: "l"), #"{"action":"drained","legId":"l"}"#), (.mediaLost(legID: "l"), #"{"action":"media_lost","legId":"l"}"#),
             (.endLeg(legID: "l"), #"{"action":"end_leg","legId":"l"}"#), (.endAll, #"{"action":"end_all"}"#),
@@ -433,7 +434,7 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
         group.address("\(session)-2")
         await settle()
         let control = try #require(sent.last)
-        #expect(control.0 == .groupControl(callID: session) && control.1 == json(#"{"action":"address","legId":"\#(session)-2"}"#))
+        #expect(control.0 == .groupControl(callID: session) && control.1 == json(#"{"action":"address","legId":"\#(session)-2","scope":"turn"}"#))
     }
 }
 

@@ -298,7 +298,7 @@ import Testing
         // Address B: only the indicator moves.
         h.group.address(h.legB)
         await h.settle()
-        #expect(h.sent.contains(.address(legID: h.legB)))
+        #expect(h.sent.contains(.address(legID: h.legB, scope: .turn)))
         #expect(h.group.snapshot?.addressedID == h.legB)
         #expect(h.primaryPeer.microphoneEnabled && h.legPeer.microphoneEnabled, "addressing never gates the mic")
         // Self-mute closes every leg's mic; unmute opens them all again.
@@ -1075,10 +1075,10 @@ import Testing
         h.group.address(h.legB)
         h.group.setMuted(h.legA, muted: true)
         await h.settle()
-        #expect(h.sent == [.address(legID: h.legB)], "the second waits for the first's answer")
+        #expect(h.sent == [.address(legID: h.legB, scope: .turn)], "the second waits for the first's answer")
         h.transport.releaseControl()
         await h.settle()
-        #expect(h.transport.controlsAnswered == [.address(legID: h.legB), .mute(legID: h.legA)])
+        #expect(h.transport.controlsAnswered == [.address(legID: h.legB, scope: .turn), .mute(legID: h.legA)])
     }
 
     @Test func aRefusedControlResyncsFromAFullSnapshot() async throws {
@@ -1127,10 +1127,10 @@ import Testing
         h.group.address(h.legB)
         h.group.setMuted(h.legA, muted: true)
         await h.settle()
-        #expect(h.sent == [.address(legID: h.legB)])
+        #expect(h.sent == [.address(legID: h.legB, scope: .turn)])
         let pulls = h.transport.pulls
         await h.advance(milliseconds: 10_500, step: 500)
-        #expect(h.sent == [.address(legID: h.legB), .mute(legID: h.legA)], "the next control goes after the timeout")
+        #expect(h.sent == [.address(legID: h.legB, scope: .turn), .mute(legID: h.legA)], "the next control goes after the timeout")
         #expect(h.transport.pulls > pulls, "resynced")
     }
 

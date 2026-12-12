@@ -407,11 +407,20 @@ import ClubhouseTransport
 
     // MARK: Floor controls (sent only when valid)
 
-    /// Talk to this participant: it gets the microphone and speaks next.
-    func address(_ legID: String) {
-        guard isGroup, let participant = participants.first(where: { $0.id == legID }),
-              participant.status.isReachable, snapshot?.addressedID != legID else { return }
-        send(.address(legID: legID))
+    /// Ask this participant: `turn` for its next answer only, `sticky` to keep asking it (§17).
+    func address(_ legID: String, scope: CompanionGroupAddressScope = .turn) {
+        guard isGroup, let participant = participants.first(where: { $0.id == legID }), participant.status.isReachable else { return }
+        switch scope {
+        case .turn: guard snapshot?.addressedID != legID || snapshot?.pinnedID == legID else { return }
+        case .keep: guard snapshot?.pinnedID != legID else { return }
+        }
+        send(.address(legID: legID, scope: scope))
+    }
+
+    /// Back to automatic turn-taking: ends a sticky pin (§17).
+    func backToAuto() {
+        guard isGroup, snapshot?.pinnedID != nil else { return }
+        send(.auto)
     }
 
     func setMuted(_ legID: String, muted: Bool) {

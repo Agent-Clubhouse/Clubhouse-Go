@@ -116,6 +116,18 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         address.tap()
         XCTAssertTrue(waitFor(atlasLeg, NSPredicate(format: "label CONTAINS 'Listening'"), timeout: 5))
 
+        // Keep asking Atlas (§17): Atlas answers each time until Back to auto.
+        let pin = element(app, "voice-group-pin-mock-session-1-2")
+        for _ in 0..<4 where !pin.isHittable { app.swipeUp() }
+        pin.tap()
+        XCTAssertTrue(waitFor(atlasLeg, NSPredicate(format: "label CONTAINS 'answers each time'"), timeout: 5))
+        let auto = element(app, "voice-group-auto")
+        XCTAssertTrue(auto.waitForExistence(timeout: 5))
+        XCTAssertFalse(element(app, "voice-group-pin-mock-session-1-2").exists, "already kept")
+        auto.tap()
+        XCTAssertTrue(waitFor(atlasLeg, NSPredicate(format: "NOT (label CONTAINS 'answers each time')"), timeout: 5))
+        XCTAssertTrue(element(app, "voice-group-auto").waitForNonExistence(timeout: 5))
+
         // Removing the computer that started the call asks first, in the desktop's words; Keep keeps the call.
         let endPrimary = element(app, "voice-group-end-mock-session-1-1")
         for _ in 0..<4 where !endPrimary.isHittable { app.swipeUp() }

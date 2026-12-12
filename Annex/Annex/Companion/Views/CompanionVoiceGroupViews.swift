@@ -351,6 +351,8 @@ struct CompanionVoiceGroupLegChip: View {
 
     private var isFloorHolder: Bool { group.snapshot?.audibleID == participant.id && participant.status == .speaking }
     private var isAddressed: Bool { group.snapshot?.addressedID == participant.id }
+    /// §17: kept answering each time until a new pick, Back to auto, or it's muted or leaves.
+    private var isPinned: Bool { group.snapshot?.pinnedID == participant.id }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -417,10 +419,19 @@ struct CompanionVoiceGroupLegChip: View {
     }
 
     @ViewBuilder private var actions: some View {
-        if participant.status.isReachable, !isAddressed {
-            Button("Talk to \(participant.label)") { group.address(participant.id) }
+        if participant.status.isReachable, !isAddressed || isPinned {
+            Button("Talk to \(participant.label)") { group.address(participant.id, scope: .turn) }
                 .accessibilityIdentifier("voice-group-address-\(participant.id)")
-                .accessibilityHint("Marks \(participant.label) as the one you're talking to. Everyone in the call hears you.")
+                .accessibilityHint("\(participant.label) answers next, then turns go back to auto. Everyone in the call hears you.")
+        }
+        if participant.status.isReachable, !isPinned {
+            Button("Keep asking \(participant.label)") { group.address(participant.id, scope: .keep) }
+                .accessibilityIdentifier("voice-group-pin-\(participant.id)")
+                .accessibilityHint("\(participant.label) answers each time until you pick someone else or go back to auto.")
+        }
+        if isPinned {
+            Button("Back to auto") { group.backToAuto() }
+                .accessibilityIdentifier("voice-group-auto")
         }
         if participant.status == .muted {
             Button("Unmute") { group.setMuted(participant.id, muted: false) }
@@ -438,11 +449,12 @@ struct CompanionVoiceGroupLegChip: View {
     }
 
     private var statusText: String {
-        switch participant.status {
+        let base = switch participant.status {
         case .listening: "Listening, you're talking to them"
         case .speaking: "Speaking"
         default: participant.status.label
         }
+        return isPinned ? "\(base), answers each time" : base
     }
 
     private var icon: String {

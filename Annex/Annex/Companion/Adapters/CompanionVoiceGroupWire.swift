@@ -20,10 +20,12 @@ nonisolated enum CompanionVoiceGroupWire {
         encode(["consentId": .string(consentID), "offerSdp": .string(offerSDP)])
     }
 
-    /// `{action}` or `{action, legId}`: exactly as the contract's control parser takes it.
+    /// `{action}`, `{action, legId}` or `{action: 'address', legId, scope}`: exactly as the contract's control parser
+    /// takes it.
     static func controlBody(_ control: CompanionGroupCallControl) -> Data {
         var body: [String: AnnexJSON] = ["action": .string(control.action)]
         if let legID = control.legID { body["legId"] = .string(legID) }
+        if let scope = control.scope { body["scope"] = .string(scope.rawValue) }
         return encode(body)
     }
 
@@ -143,7 +145,8 @@ nonisolated enum CompanionVoiceGroupWire {
                      participants: participants,
                      addressedID: identifier(json["addressedId"]), audibleID: identifier(json["audibleId"]),
                      transcript: words.compactMap(entry), transcriptDelta: json["transcriptDelta"] == .bool(true),
-                     notices: notices, remainingSeconds: Int(json["remainingS"]?.int ?? 0))
+                     notices: notices, remainingSeconds: Int(json["remainingS"]?.int ?? 0),
+                     pinnedID: identifier(json["pinnedId"]))
     }
 
     private static func participant(_ json: AnnexJSON) -> CompanionGroupParticipant? {
