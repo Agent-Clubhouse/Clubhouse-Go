@@ -138,6 +138,78 @@ nonisolated public enum AnnexReadRoute: Sendable {
     case gitDiff(projectID: String, filePath: String, staged: Bool)
 }
 
+/// The voice broker routes on the paired computer. Only SDP travels here; the provider key stays
+/// on the computer and audio goes from the phone straight to the voice service. Bodies are opaque to the
+/// transport (the Companion voice wire adapter owns their shape) and are never logged or traced.
+nonisolated public enum AnnexVoiceRoute: Sendable, Equatable {
+    /// `POST /api/v1/mobile/voice/session`
+    case start
+    /// `PUT /api/v1/mobile/voice/session/{id}/offer`, an ICE-restart re-offer.
+    case reoffer(sessionID: String)
+    /// `DELETE /api/v1/mobile/voice/session/{id}`
+    case hangUp(sessionID: String)
+    /// `GET /api/v1/mobile/voice/catalog`: whether this computer can take a call now (#1061).
+    case catalog
+    /// The catalog with `?capabilities=provider_reason,group_call`: the provider reason and `availability.group`.
+    case catalogWithProviderReason
+    /// Group calls (voice-group-v1 §6), on the phone's own 1:1 session with this computer.
+    /// `GET /api/v1/mobile/voice/group/hosts?sessionId=`
+    case groupHosts(sessionID: String)
+    /// `POST /api/v1/mobile/voice/group/prepare-add` `{sessionId, hostId}`
+    case groupPrepareAdd
+    /// `POST /api/v1/mobile/voice/group/add` `{consentId, offerSdp}`
+    case groupAdd
+    /// `GET /api/v1/mobile/voice/group/{callId}/snapshot`: the whole call.
+    case groupSnapshot(callID: String)
+    /// `POST /api/v1/mobile/voice/group/{callId}/control` `{action, legId?}`
+    case groupControl(callID: String)
+
+    public static let maximumBodyBytes = 64 * 1024
+    public static let maximumResponseBytes = 128 * 1024
+    /// A group snapshot pull carries the whole transcript: the phone keeps the newest 200 entries, each up to the
+    /// desktop's 4,000-character delta cap (4 bytes per character at most), plus the rest of the snapshot.
+    public static let maximumGroupSnapshotBytes = 4 * 1024 * 1024
+
+    var method: String {
+        switch self {
+        case .start, .groupPrepareAdd, .groupAdd, .groupControl: "POST"
+        case .reoffer: "PUT"
+        case .hangUp: "DELETE"
+        case .catalog, .catalogWithProviderReason, .groupHosts, .groupSnapshot: "GET"
+        }
+    }
+    var path: [String]? {
+        let base = ["api", "v1", "mobile", "voice", "session"]
+        let group = ["api", "v1", "mobile", "voice", "group"]
+        switch self {
+        case .start: return base
+        case .reoffer(let id): return Self.validSessionID(id) ? base + [id, "offer"] : nil
+        case .hangUp(let id): return Self.validSessionID(id) ? base + [id] : nil
+        case .catalog, .catalogWithProviderReason: return ["api", "v1", "mobile", "voice", "catalog"]
+        case .groupHosts(let id): return Self.validSessionID(id) ? group + ["hosts"] : nil
+        case .groupPrepareAdd: return group + ["prepare-add"]
+        case .groupAdd: return group + ["add"]
+        case .groupSnapshot(let id): return Self.validSessionID(id) ? group + [id, "snapshot"] : nil
+        case .groupControl(let id): return Self.validSessionID(id) ? group + [id, "control"] : nil
+        }
+    }
+    var query: [URLQueryItem] {
+        switch self {
+        case .catalogWithProviderReason: [URLQueryItem(name: "capabilities", value: "provider_reason,group_call")]
+        case .groupHosts(let id): [URLQueryItem(name: "sessionId", value: id)]
+        default: []
+        }
+    }
+    var maximumResponseBytes: Int {
+        if case .groupSnapshot = self { return Self.maximumGroupSnapshotBytes }
+        return Self.maximumResponseBytes
+    }
+    static func validSessionID(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 256 && id.unicodeScalars.allSatisfy { $0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0) || "-_.:".unicodeScalars.contains($0)) }
+            && id != "." && id != ".."
+    }
+}
+
 /// A gateway can implement this interface later without weakening direct-host trust.
 nonisolated public protocol AnnexTransporting: Sendable {
     func events() async -> AsyncThrowingStream<AnnexTransportEvent, Error>
@@ -168,6 +240,10 @@ nonisolated public protocol AnnexTransporting: Sendable {
     /// answer isn't known (not connected, or capabilities not read yet), which is not "no".
     func desktopClientInfo() async -> AnnexPeerClientInfo?
     func supportsShellReattach() async -> Bool?
+    /// One voice broker request with an opaque JSON body. Returns the raw response, including 4xx, for the caller to map.
+    func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse
+    /// One `voice.heartbeat` for a live voice session, over the paired event WebSocket. The host never answers.
+    func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws
     /// The capability document this connection read just before opening its WebSocket, handed out once per
     /// connection so the first catalog refresh needn't read it again. Nil once taken, after the connection
     /// changed, or when the desktop's control epoch has moved since; the caller then reads it itself.
@@ -199,6 +275,32 @@ nonisolated public extension AnnexTransporting {
     func terminalEvents() async -> AsyncStream<AnnexTerminalEvent> { AsyncStream { $0.finish() } }
     func sendTerminal(_ frame: AnnexTerminalFrame) async throws { throw AnnexTransportError.unsupportedCapability("terminal") }
     func supportsShellReattach() async -> Bool? { false }
+    func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse { throw AnnexTransportError.unsupportedCapability("voice") }
+    func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws { throw AnnexTransportError.unsupportedCapability("voice") }
+    func sendVoiceHeartbeat(sessionID: String, seq: Int) async throws {
+        try await sendVoiceHeartbeat(sessionID: sessionID, seq: seq, playbackDrained: false)
+    }
+}
+
+/// `{"type":"voice.heartbeat","payload":{"type":"voice.heartbeat","sessionId":…,"seq":…}}` (plus optional
+/// `"playbackDrained":true` on the single post-goodbye drain beat; any other key makes the host ignore the frame).
+/// Desktop contract voice-broker-v1 §7 + #1062.
+nonisolated enum AnnexVoiceHeartbeat {
+    static let type = "voice.heartbeat"
+    /// The host's range for `seq`.
+    static let seqRange = 1...2_147_483_647
+
+    /// Nil for a value the host would not count: `seq` outside its range or a session id that isn't a plain token.
+    static func frame(sessionID: String, seq: Int, playbackDrained: Bool = false) -> Data? {
+        guard seqRange.contains(seq), (1...128).contains(sessionID.utf8.count),
+              sessionID.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "-") })
+        else { return nil }
+        var body: [String: AnnexJSON] = ["type": .string(type), "sessionId": .string(sessionID), "seq": .integer(Int64(seq))]
+        if playbackDrained {
+            body["playbackDrained"] = .bool(true)
+        }
+        return try? JSONEncoder().encode(AnnexJSON.object(["type": .string(type), "payload": .object(body)]))
+    }
 }
 
 nonisolated extension AnnexReadRoute {

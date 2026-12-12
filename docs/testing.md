@@ -26,6 +26,15 @@ xcodebuild -project Annex/Annex.xcodeproj -scheme ClubhouseGo \
   -derivedDataPath /tmp/clubhouse-go-dd CODE_SIGNING_ALLOWED=NO test
 ```
 
+`AnnexNetworkLockedSyncTests` and hosted `CompanionNetworkTests` cover locked-only pairing-store
+deferral, retained revocations and unlock/foreground retries. Unlocked background failures and
+credential-store failures still surface. Option A applies locked revocations after unlock, not
+immediately; immediate in-memory retirement is tracked in #1057. The package races cover
+snapshots, re-pairing, forgetting, restore and route-only changes during a retry, drain order in
+both directions, revocations from several desktops, the bounded union, a leave interrupted
+partway and a retry once a busy desktop is released; `CompanionDeinitTests` covers an unlock
+observer queued just before its runtime owner is released.
+
 The synthetic `CompanionChatHeaderVisualUITests` matrix checks screen-centered identity with and without a Back
 button, long names and accessibility text, plus light/dark and Catppuccin Latte/Mocha desktop palettes. Header
 actions share one capsule; the context percentage remains in its accessibility value rather than its visible label.

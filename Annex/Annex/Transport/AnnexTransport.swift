@@ -658,6 +658,36 @@ public actor AnnexTransport: AnnexTransporting {
         }
     }
 
+    /// Voice broker requests over the same pinned, authenticated request path as commands. Never retried here:
+    /// a lost reply may already have started a session, and the voice controller owns retry and resume.
+    /// The SDP body is not recorded: the HTTP span keeps only status and byte counts.
+    /// Voice heartbeats go on the connected event socket, like terminal frames. Nothing is queued or retried: a
+    /// beat that can't go now is dropped and the next one follows (the host counts any higher `seq`). Old hosts
+    /// ignore unknown messages.
+    public func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool = false) async throws {
+        guard let frame = AnnexVoiceHeartbeat.frame(sessionID: sessionID, seq: seq, playbackDrained: playbackDrained) else {
+            throw AnnexTransportError.commandNotSent
+        }
+        guard state == .connected, let socket else { throw AnnexTransportError.disconnected }
+        try await socket.send(frame)
+    }
+
+    public func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse {
+        guard let path = route.path else { throw AnnexTransportError.invalidEndpoint }
+        guard (body?.count ?? 0) <= AnnexVoiceRoute.maximumBodyBytes else { throw AnnexTransportError.commandTooLarge }
+        let requestedGeneration = generation
+        var request = try await authorizedRequest(path: path, query: route.query)
+        guard generation == requestedGeneration else { throw AnnexTransportError.disconnected }
+        try Task.checkCancellation()
+        request.httpMethod = route.method
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        request.timeoutInterval = 20
+        return try await io.perform(request, maximumBytes: route.maximumResponseBytes)
+    }
+
     /// `POST /api/v1/agents/:agentId/permission-response` with `{requestId, decision}`. Refusals keep their codes:
     /// 404 `request_not_found`, 409 `incomplete_representation`; 403 reads as `forbidden`.
     public func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws {

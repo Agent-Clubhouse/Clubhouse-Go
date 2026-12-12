@@ -63,6 +63,7 @@ struct CompanionConversationComposer: View {
     @Environment(\.companionPermissionMenuKeyboardVisible) private var permissionMenuKeyboardVisible
     @Environment(\.companionDispatcherFocus) private var externalDispatcherFocus
     @Environment(\.companionPalette) private var palette
+    @Environment(\.companionVoiceStart) private var voiceStart
     /// A generous estimate of the composer's line height, so one line can be centred in the send row at every text size.
     @ScaledMetric(relativeTo: .body) private var composerLineHeight: CGFloat = 24
 
@@ -171,6 +172,25 @@ struct CompanionConversationComposer: View {
                     }
                     chatControls.frame(height: actionRowHeight)
                     Spacer(minLength: 0)
+                    if let voiceStart, store.isDispatcher(target),
+                       voiceStart.availability.showsCallButton(hostID: target.hostID, enabledLocally: true) {
+                        // Voice calls (#1024): only on the Dispatcher, only with the setting on, and only
+                        // while its computer says it can take the call (#1061).
+                        if let subtitle = voiceStart.availability.callSubtitle(hostID: target.hostID) {
+                            VStack {
+                                CompanionVoiceMicButton(target: target, name: agent.displayName, action: voiceStart)
+                                    .frame(height: actionRowHeight)
+                                Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .disabled(true)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel(Text(verbatim: "Talk to \(agent.displayName). \(subtitle)"))
+                            .accessibilityIdentifier("voice-mic")
+                        } else {
+                            CompanionVoiceMicButton(target: target, name: agent.displayName, action: voiceStart)
+                                .frame(height: actionRowHeight)
+                        }
+                    }
                     HStack(alignment: .bottom, spacing: dynamicTypeSize.isAccessibilitySize ? 0 : 6) {
                         if agent.status == .working {
                             // Interrupt remains a separate confirmed action beside Send, never a replacement for it.
@@ -239,6 +259,11 @@ struct CompanionConversationComposer: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("companion-composer-region")
+        .companionLayoutProbe("companion-composer-region")
+        // Opening a Dispatcher chat, and its connection coming or going, asks whether it can take a call (#1061).
+        .modifier(CompanionVoiceProbeModifier(availability: voiceStart?.availability,
+                                              hostID: store.isDispatcher(target) ? target.hostID : nil,
+                                              watched: connection == .connected))
         .confirmationDialog(pendingLevel.map { "Switch to \($0.label)?" } ?? "", isPresented: Binding(get: { pendingLevel != nil }, set: { if !$0 { pendingLevel = nil } }),
                             titleVisibility: .visible, presenting: pendingLevel) { level in
             Button("Switch to \(level.label)") { Task { await store.setLevel(level, target: target) } }

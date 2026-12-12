@@ -8,6 +8,7 @@ struct CompanionDiagnosticsView: View {
     init(exporter: AnnexOTLPExporter? = nil) { self.exporter = exporter }
     @State private var settings = AnnexDiagnosticSettings.shared
     @State private var snapshot = AnnexTelemetry.shared.snapshot()
+    @State private var callStarts = CompanionSystemCallReceiptLog.entries
     @State private var reviewedExport: String?
     @State private var exportError = false
     var body: some View {
@@ -72,6 +73,20 @@ struct CompanionDiagnosticsView: View {
                     }
                 }
             }
+            // #1073: local only. Not part of the export above, the collector or developer feedback.
+            Section {
+                if callStarts.isEmpty {
+                    Text("No voice call started since the app opened.").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(callStarts.reversed(), id: \.attempt) { receipt in
+                    Text(receipt.readout).font(.caption.monospaced()).textSelection(.enabled)
+                        .accessibilityIdentifier("diagnostics.call-start.\(receipt.attempt)")
+                }
+            } header: {
+                Text("Call start receipts")
+            } footer: {
+                Text("How each voice call's start went with the system call screen since the app opened. Only fixed steps, reasons and error codes. Kept on this device in memory, never exported or sent.")
+            }
         }
         .navigationTitle("Diagnostics")
         .toolbar {
@@ -105,6 +120,7 @@ struct CompanionDiagnosticsView: View {
     }
     private func refresh() {
         snapshot = AnnexTelemetry.shared.snapshot()
+        callStarts = CompanionSystemCallReceiptLog.entries
         Task { exportHealth = await exporter?.health() }
     }
 }

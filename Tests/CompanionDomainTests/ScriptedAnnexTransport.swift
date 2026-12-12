@@ -143,6 +143,41 @@ actor ScriptedAnnexTransport: AnnexTransporting {
     }
     func disconnect() { disconnectCount += 1; emit(.connection(.disconnected)) }
     func emit(_ event: AnnexTransportEvent) { continuation?.yield(event) }
+
+    // MARK: Voice
+
+    /// Every voice request this transport (one pairing at one route) received, in order.
+    private(set) var voiceRoutes: [AnnexVoiceRoute] = []
+    private var voiceTag = "scripted"
+    private var voiceScript: [AnnexHTTPResponse] = []
+    private var voiceHoldAt: Int?
+    private var heldVoice: CheckedContinuation<Void, Never>?
+    var isVoiceHeld: Bool { heldVoice != nil }
+    /// Session ids and answer SDPs from this transport carry the tag, so tests can tell pairings and routes apart.
+    func setVoiceTag(_ tag: String) { voiceTag = tag }
+    /// Responses used before the defaults, in order.
+    func scriptVoice(_ responses: [AnnexHTTPResponse]) { voiceScript += responses }
+    /// Holds the n-th voice request (1-based) after it is recorded, until `releaseVoice`.
+    func holdVoiceRequest(number: Int) { voiceHoldAt = number }
+    func releaseVoice() { heldVoice?.resume(); heldVoice = nil }
+    func voice(_ route: AnnexVoiceRoute, body: Data?) async throws -> AnnexHTTPResponse {
+        voiceRoutes.append(route)
+        let number = voiceRoutes.count
+        if voiceHoldAt == number { voiceHoldAt = nil; await withCheckedContinuation { heldVoice = $0 } }
+        if !voiceScript.isEmpty { return voiceScript.removeFirst() }
+        switch route {
+        case .start: return .init(status: 200, data: Data(#"{"sessionId":"\#(voiceTag)-\#(number)","answerSdp":"v=0 \#(voiceTag)-answer-\#(number)"}"#.utf8))
+        case .reoffer: return .init(status: 200, data: Data(#"{"answerSdp":"v=0 \#(voiceTag)-reanswer-\#(number)"}"#.utf8))
+        case .hangUp: return .init(status: 204, data: Data())
+        case .catalog, .catalogWithProviderReason, .groupHosts, .groupPrepareAdd, .groupAdd, .groupSnapshot, .groupControl:
+            return .init(status: 404, data: Data())
+        }
+    }
+    /// `voice.heartbeat` frames this transport was asked to send (session id, seq, playbackDrained).
+    private(set) var voiceHeartbeats: [(sessionID: String, seq: Int, playbackDrained: Bool)] = []
+    func sendVoiceHeartbeat(sessionID: String, seq: Int, playbackDrained: Bool) async throws {
+        voiceHeartbeats.append((sessionID, seq, playbackDrained))
+    }
     /// Ends the event stream, as when the socket closes underneath the subscription.
     func finishEvents(throwing error: Error? = nil) {
         if let error { continuation?.finish(throwing: error) } else { continuation?.finish() }
