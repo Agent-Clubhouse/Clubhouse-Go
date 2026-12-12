@@ -366,6 +366,54 @@ struct CompanionSharedLayoutTests {
 
 
 @MainActor struct CompanionLargeCatalogRegressionTests {
+    @Test func projectStatePassAvoidsCatalogWideSearches() throws {
+        var hosts = CompanionLargeCatalogFixture.hosts()
+        for h in hosts.indices {
+            for p in hosts[h].projects.indices { hosts[h].projects[p].agents[0].status = .waiting }
+        }
+        let store = CompanionStore(service: ProjectStateService())
+        defer { store.shutdown() }
+        store.apply(.hosts(hosts))
+        let targets = store.projectEntries.flatMap { $0.members.map(\.id) }
+        let first = try #require(targets.first)
+        let front = Array(repeating: first, count: targets.count)
+        let clock = ContinuousClock()
+        func sample(_ projects: [CompanionProjectTarget]) -> Duration {
+            var hits = 0
+            let elapsed = clock.measure {
+                for target in projects where store.projectEntry(containing: target) != nil { hits += 1 }
+            }
+            #expect(hits == projects.count)
+            return elapsed
+        }
+        // Same number of hits and returned entries. A full scan per lookup makes the
+        // all-members pass much slower than repeated hits at the front of the catalog.
+        var allTimes: [Duration] = [], frontTimes: [Duration] = []
+        for _ in 0..<5 {
+            frontTimes.append(sample(front))
+            allTimes.append(sample(targets))
+        }
+        let all = allTimes.sorted()[2], bestCase = frontTimes.sorted()[2]
+        print("CATALOG_LOOKUP members=\(targets.count) front=\(bestCase) all=\(all)")
+        #expect(all < bestCase * 10)
+        if ProcessInfo.processInfo.environment["CLUBHOUSE_PROFILE_CATALOG"] == "1" {
+            for _ in 0..<5 {
+                var states = 0, items: [CompanionAttentionItem] = [], groups: [CompanionAttentionProject] = []
+                let shared = clock.measure {
+                    for target in targets where store.sharedProjectState(target) != nil { states += 1 }
+                }
+                let attention = clock.measure {
+                    items = store.homeAttentionItems()
+                    groups = store.attentionProjects(items)
+                }
+                print("CATALOG_PASS states=\(states) items=\(items.count) groups=\(groups.count) shared=\(shared) attention=\(attention)")
+                #expect(states == targets.count)
+                #expect(items.count == targets.count)
+                #expect(groups.count == store.projectEntries.count)
+            }
+        }
+    }
+
     @Test func repeatedMenuReadsShareOnePrebuiltCatalogAndDoNotAllocateNewEntryBuffers() throws {
         let hosts = CompanionLargeCatalogFixture.hosts(hostCount: 16, projectsPerHost: 64, agentsPerProject: 24)
         let store = CompanionStore(service: ProjectStateService())

@@ -229,6 +229,9 @@ nonisolated public protocol AnnexTransporting: Sendable {
     func revokeSessionPairing() async throws
     /// Uploads one image's raw bytes for a later `chat.send`. Not idempotent: each call returns a new id.
     func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload
+    /// Answers a Dispatcher helper's permission request (`agentState.dispatcherHelpers` v1). Helpers have no chat
+    /// session or command routes, so this is its own POST rather than `chat.permission`.
+    func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws
     /// Terminal frames and connection changes, on their own stream so a busy shell can't overflow `events()`.
     func terminalEvents() async -> AsyncStream<AnnexTerminalEvent>
     /// Sends one terminal message over the WebSocket. `pty:input` longer than the desktop's cap is split.
@@ -265,6 +268,9 @@ nonisolated public extension AnnexTransporting {
     func revokeSessionPairing() async throws { throw AnnexTransportError.unsupportedCapability("session-revocation") }
     func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload {
         throw AnnexTransportError.unsupportedCapability("attachments")
+    }
+    func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws {
+        throw AnnexTransportError.unsupportedCapability("dispatcherHelpers")
     }
     func terminalEvents() async -> AsyncStream<AnnexTerminalEvent> { AsyncStream { $0.finish() } }
     func sendTerminal(_ frame: AnnexTerminalFrame) async throws { throw AnnexTransportError.unsupportedCapability("terminal") }

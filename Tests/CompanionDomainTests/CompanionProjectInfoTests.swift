@@ -55,10 +55,10 @@ struct CompanionProjectInfoTests {
         let b = CompanionHost(id: "b", name: "Laptop", endpoint: "b", connection: .connected,
                               projects: [.init(id: "q", name: "Copy", agents: [], path: "/Users/me/app")])
         let link = AnnexProjectLinks.Group(id: "linked", projects: [.init(machine: "a", projectId: "p"), .init(machine: "b", projectId: "q")])
-        let entry = CompanionLinkedProjects.entries(hosts: [a, b], links: [link]).first
+        let entry = CompanionProjectCatalog(hosts: [a, b], links: [link]).entries.first
         #expect(entry?.members.map(\.project.path) == ["/work/app", "/Users/me/app"])
         #expect(entry?.members.map(\.host.name) == ["Studio", "Laptop"])
-        let single = CompanionLinkedProjects.entries(hosts: [a], links: []).first
+        let single = CompanionProjectCatalog(hosts: [a], links: []).entries.first
         #expect(single?.members.map(\.project.path) == ["/work/app"])
     }
 }

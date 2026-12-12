@@ -87,6 +87,8 @@ import ClubhouseTransport
     /// Grant requests this connection saw resolved or answered, by host. A snapshot read before the answer can't bring
     /// one back; only its `grant_request:opened` (a lasting Allow that couldn't be saved) does. Cleared on reconnect.
     private var resolvedGrantRequests: [String: Set<String>] = [:]
+    /// The latest Dispatcher helper read per host. An older read that lands later is dropped.
+    private var helperPermissionReads: [String: UUID] = [:]
 
     init(iconStore: CompanionIconStore = .shared, appearanceCache: CompanionAppearanceCache = .init()) {
         self.iconStore = iconStore
@@ -1117,6 +1119,82 @@ import ClubhouseTransport
             if let error = Self.receiptError(receipt) { throw error }
         }
     }
+    func answerDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission, allow: Bool) async throws {
+        guard capabilities[permission.hostID]?.supportsDispatcherHelpers == true else {
+            throw CompanionServiceError.unavailable(CompanionDispatcherHelperPermission.updateDesktop)
+        }
+        // Helpers have no full-review route, so a cut request can't be reviewed here before allowing (#512).
+        guard !allow || permission.canAllow else { throw CompanionServiceError.incompleteRepresentation(CompanionDispatcherHelperPermission.denyOnlyReason) }
+        let desktop = try transport(for: permission.hostID)
+        do {
+            try await desktop.respondToHelperPermission(agentID: permission.agentID, requestID: permission.requestID, allow: allow)
+        } catch let error as AnnexTransportError {
+            switch error {
+            case .rejected(status: 404, code: .some("request_not_found"), message: _):
+                // Answered elsewhere, withdrawn, or the helper ended: drop it and read what still waits.
+                dropDispatcherHelperPermission(permission)
+                scheduleDispatcherHelperPermissionRead(hostID: permission.hostID)
+                throw CompanionGrantRequestError.gone(CompanionGrantRequestError.goneMessage)
+            case .rejected(status: 409, code: .some("incomplete_representation"), message: _):
+                throw CompanionServiceError.incompleteRepresentation(CompanionDispatcherHelperPermission.denyOnlyReason)
+            case .forbidden:
+                // `agent_mismatch`: the request isn't this helper's any more. Read the current list.
+                scheduleDispatcherHelperPermissionRead(hostID: permission.hostID)
+                throw CompanionServiceError.rejected("The computer refused this answer. The request may have changed; check Needs you again.")
+            default:
+                throw CompanionServiceError.rejected(Self.readableError(error))
+            }
+        }
+        dropDispatcherHelperPermission(permission)
+        // The helper may already be waiting on its next request.
+        scheduleDispatcherHelperPermissionRead(hostID: permission.hostID)
+    }
+    private func dropDispatcherHelperPermission(_ permission: CompanionDispatcherHelperPermission) {
+        guard hosts[permission.hostID]?.dispatcherHelperPermissions.contains(where: { $0.slot == permission.slot }) == true else { return }
+        hosts[permission.hostID]?.dispatcherHelperPermissions.removeAll { $0.slot == permission.slot }
+        emitHosts()
+    }
+    /// Dispatcher helpers have no chat: their waiting permission requests come only from the bulk `agentState` read,
+    /// and only when the desktop advertises `agentState.dispatcherHelpers`. Without it the rows are ignored entirely.
+    /// A failed read keeps the last list.
+    private func readDispatcherHelperPermissions(hostID: String) async {
+        guard capabilities[hostID]?.supportsDispatcherHelpers == true else {
+            if hosts[hostID]?.dispatcherHelperPermissions.isEmpty == false {
+                hosts[hostID]?.dispatcherHelperPermissions = []
+                emitHosts()
+            }
+            return
+        }
+        guard !isSuspended, let transport = transports[hostID], let generation = eventGenerations[hostID] else { return }
+        let read = UUID()
+        helperPermissionReads[hostID] = read
+        guard let state = try? await transport.read(.agentState) else { return }
+        guard helperPermissionReads[hostID] == read, eventGenerations[hostID] == generation, !isSuspended, hosts[hostID] != nil,
+              capabilities[hostID]?.supportsDispatcherHelpers == true else { return }
+        helperPermissionReads[hostID] = nil
+        let permissions = CompanionDispatcherHelperPermission.list(from: state, hostID: hostID)
+        guard hosts[hostID]?.dispatcherHelperPermissions != permissions else { return }
+        hosts[hostID]?.dispatcherHelperPermissions = permissions
+        emitHosts()
+    }
+    /// Hosts with a helper read already scheduled: a burst of permission events coalesces into one read, and an event
+    /// during that read asks for exactly one more after it.
+    private var helperPermissionReadsQueued: [String: Bool] = [:]
+    private func scheduleDispatcherHelperPermissionRead(hostID: String) {
+        guard capabilities[hostID]?.supportsDispatcherHelpers == true else { return }
+        if let again = helperPermissionReadsQueued[hostID] {
+            if !again { helperPermissionReadsQueued[hostID] = true }
+            return
+        }
+        helperPermissionReadsQueued[hostID] = false
+        Task { [weak self] in
+            while let self {
+                await self.readDispatcherHelperPermissions(hostID: hostID)
+                guard self.helperPermissionReadsQueued[hostID] == true else { self.helperPermissionReadsQueued[hostID] = nil; return }
+                self.helperPermissionReadsQueued[hostID] = false
+            }
+        }
+    }
     func requestAppUpdate(hostID: String, clientCommandID: String) async throws {
         try await appUpdateCommand(.requestAppUpdate, hostID: hostID, id: clientCommandID)
     }
@@ -1439,6 +1517,7 @@ import ClubhouseTransport
             hosts[id]?.controlEpoch = nil
             hosts[id]?.canAnswerGrantRequests = false
             hosts[id]?.grantRequests.removeAll()
+            hosts[id]?.dispatcherHelperPermissions.removeAll()
         }
         emitHosts()
     }
@@ -1871,6 +1950,7 @@ import ClubhouseTransport
                     appearanceCache.remember(hostID: hostID, theme: theme, icons: icons)
                 }
                 emitHosts()
+                scheduleDispatcherHelperPermissionRead(hostID: hostID)
                 if dispatcherChanged { await refreshDispatcherSettings(hostID: hostID) }
             case "project-links:changed":
                 applyProjectLinks(payload, hostID: hostID)
@@ -1950,6 +2030,9 @@ import ClubhouseTransport
             case "dispatcher:presence":
                 applyDispatcherPresence(payload, hostID: hostID)
                 emitHosts()
+            case "permission:request", "permission:response":
+                // A Dispatcher helper's requests are known only from `agentState`; read it again.
+                scheduleDispatcherHelperPermissionRead(hostID: hostID)
             default:
                 // Replayed voice events describe a call that may be long over; only live ones count.
                 if envelope.replayed == true { break }
@@ -2047,6 +2130,7 @@ import ClubhouseTransport
                 hosts[hostID]?.providerStartV2 = newCapabilities?.supportsProviderStartV2 == true ? newCapabilities?.providerStartV2 : nil
                 hosts[hostID]?.canAnswerHelperRequests = newCapabilities?.supportsHelperRequests == true
                 hosts[hostID]?.canAnswerGrantRequests = newCapabilities?.supportsGrantRequests == true
+                if newCapabilities?.supportsDispatcherHelpers != true { hosts[hostID]?.dispatcherHelperPermissions = [] }
                 hosts[hostID]?.canSyncProjectState = newCapabilities?.supportsProjectState == true
                 hosts[hostID]?.canSyncLinkedProjectState = newCapabilities?.supportsLinkedProjectState == true
                 hosts[hostID]?.canLinkProjects = newCapabilities?.supportsProjectLinks == true
@@ -2127,6 +2211,10 @@ import ClubhouseTransport
                 guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
                 guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
                 if caughtUp { needsCatchUp.remove(hostID) }
+            }
+            if newCapabilities?.supportsDispatcherHelpers == true {
+                await readDispatcherHelperPermissions(hostID: hostID)
+                guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
             }
             guard projectionOrder[hostID]?.token == refreshToken else { refreshAgain.insert(hostID); return }
             hosts[hostID]?.connection = .connected
@@ -3490,6 +3578,9 @@ nonisolated final class CompanionLeasedTransport: AnnexTransporting, @unchecked 
     }
     func execute(_ command: AnnexCommand) async throws -> AnnexCommandReceipt { try await current().execute(command) }
     func recoverCommandReceipt(_ command: AnnexCommand) async throws -> AnnexCommandReceipt { try await current().recoverCommandReceipt(command) }
+    func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) async throws {
+        try await current().respondToHelperPermission(agentID: agentID, requestID: requestID, allow: allow)
+    }
     func submitGroupRole(_ change: AnnexGroupRoleChange, epoch: String) async throws { try await current().submitGroupRole(change, epoch: epoch) }
     func revokeSessionPairing() async throws { try await current().revokeSessionPairing() }
     func upload(agentID: String, data: Data, mimeType: String) async throws -> AnnexAttachmentUpload {

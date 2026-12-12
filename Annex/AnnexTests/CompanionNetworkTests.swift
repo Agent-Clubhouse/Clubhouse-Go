@@ -12,6 +12,7 @@ private actor NetworkServiceTransport: AnnexTransporting {
     private var continuation: AsyncThrowingStream<AnnexTransportEvent, Error>.Continuation?
     var offersNetwork: Bool
     private(set) var networkReads = 0
+    private(set) var helperPermissionResponses: [String] = []
     let network: AnnexNetworkSnapshot
     init(offersNetwork: Bool, network: AnnexNetworkSnapshot) { self.offersNetwork = offersNetwork; self.network = network }
     func events() -> AsyncThrowingStream<AnnexTransportEvent, Error> {
@@ -34,6 +35,9 @@ private actor NetworkServiceTransport: AnnexTransporting {
             return try JSONDecoder().decode(AnnexJSON.self, from: JSONEncoder().encode(network))
         default: return .object(["projects": .array([])])
         }
+    }
+    func respondToHelperPermission(agentID: String, requestID: String, allow: Bool) {
+        helperPermissionResponses.append("\(agentID)|\(requestID)|\(allow)")
     }
     func execute(_ command: AnnexCommand) throws -> AnnexCommandReceipt { throw AnnexTransportError.disconnected }
 }
@@ -430,6 +434,24 @@ extension CompanionNetworkTests {
 
 /// Exercises the actual Runtime pairing completion and mounted AppRoot/Root handoff after a failed restore.
 @MainActor final class CompanionDispatcherLaunchRecoveryTests: XCTestCase {
+    func testHelperPermissionResponseForwardsOnlyThroughALiveLease() async throws {
+        let base = NetworkServiceTransport(offersNetwork: false, network: .init(version: 1, joined: true, members: [], removals: []))
+        let lease = CompanionLeasedTransport(base)
+        try await lease.respondToHelperPermission(agentID: "helper", requestID: "request", allow: true)
+        let forwarded = await base.helperPermissionResponses
+        XCTAssertEqual(forwarded, ["helper|request|true"])
+        lease.retire()
+        do {
+            try await lease.respondToHelperPermission(agentID: "helper", requestID: "stale", allow: false)
+            XCTFail("A retired lease must refuse helper permission responses")
+        } catch AnnexTransportError.credentialMissing {
+        } catch {
+            XCTFail("Unexpected retired-lease failure: \(error)")
+        }
+        let afterRetirement = await base.helperPermissionResponses
+        XCTAssertEqual(afterRetirement, forwarded, "Retired permission responses must not reach the transport")
+    }
+
     private func cachedHost(id: String = "cached-studio", name: String = "Cached Navi") -> CompanionHost {
         var agent = CompanionAgent(id: .init(hostID: id, projectID: CompanionDispatcher.defaultProjectID, agentID: "dispatcher"),
                                    name: name, subtitle: "", status: .idle)

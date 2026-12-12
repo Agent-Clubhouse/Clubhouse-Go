@@ -185,29 +185,8 @@ struct CompanionChatProjector {
             upsert(.tool(.init(id: toolID, name: name, summary: input ?? old?.summary ?? "", output: combined, state: state, images: images,
                                kind: kind, location: location, hasChanges: changes, awaitsApproval: awaitsApproval, exitCode: exitCode, subagentID: data["subagentId"]?.string ?? old?.subagentID, cutEvents: cutEvents)))
         case "permission_request":
-            guard let requestID = data["requestId"]?.string else { return }
-            let options = data["options"].arrayValue.compactMap { value -> CompanionApprovalOption? in
-                guard let id = value["optionId"]?.string, let label = value["label"]?.string else { return nil }
-                let kind: CompanionApprovalOption.Kind
-                switch value["kind"]?.string {
-                case "allow_once": kind = .allowOnce
-                case "reject_once": kind = .rejectOnce
-                case "cancel_turn": kind = .cancelTurn
-                // Persistent changes are listed, as on the desktop, but are answered there.
-                case "allow_session": kind = .allowSession
-                case "allow_always": kind = .allowAlways
-                case "reject_always": kind = .rejectAlways
-                default: kind = .other
-                }
-                return .init(id: id, label: label, kind: kind, scope: value["scope"]?.string)
-            }
-            let detail = data["content"].arrayValue.map { Self.contentText($0) }.joined(separator: "\n")
-            upsert(.approval(.init(id: requestID, toolName: data["toolName"]?.string ?? "Approval request",
-                                   summary: data["description"]?.string ?? data["title"]?.string ?? "Review the requested action",
-                                   title: data["title"]?.string.flatMap { $0.isEmpty ? nil : $0 },
-                                   detail: detail.isEmpty ? Self.inputSummary(data["rawInput"]) : detail, options: options,
-                                   toolCallID: data["toolCallId"]?.string, eventReference: CompanionEventReference(event: event),
-                                   requestedAt: time, sourceTruncated: (data["truncated"] ?? event["truncated"]) != nil)))
+            guard let approval = Self.approval(from: event) else { return }
+            upsert(.approval(approval))
             status = .approval
         case "permission_resolved":
             guard let requestID = data["requestId"]?.string,
@@ -490,6 +469,39 @@ struct CompanionChatProjector {
         case "idle": return message == "Thinking" ? .working : .idle
         default: return .working
         }
+    }
+    /// A `permission_request` event as an approval. Also read for Dispatcher helpers, whose oldest waiting request
+    /// arrives in `agentState` rather than a chat (no session or sequence there, so no event reference).
+    static func approval(from event: AnnexJSON) -> CompanionApproval? {
+        let data = event["data"] ?? .object([:])
+        guard let requestID = data["requestId"]?.string else { return nil }
+        let time = event["ts"]?.integer.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        let options = data["options"].arrayValue.compactMap { value -> CompanionApprovalOption? in
+            guard let id = value["optionId"]?.string, let label = value["label"]?.string else { return nil }
+            let kind: CompanionApprovalOption.Kind
+            switch value["kind"]?.string {
+            case "allow_once": kind = .allowOnce
+            case "reject_once": kind = .rejectOnce
+            case "cancel_turn": kind = .cancelTurn
+            // Persistent changes are listed, as on the desktop, but are answered there.
+            case "allow_session": kind = .allowSession
+            case "allow_always": kind = .allowAlways
+            case "reject_always": kind = .rejectAlways
+            default: kind = .other
+            }
+            return .init(id: id, label: label, kind: kind, scope: value["scope"]?.string)
+        }
+        let detail = data["content"].arrayValue.map { contentText($0) }.joined(separator: "\n")
+        let toolName = data["toolName"]?.string ?? "Approval request"
+        let summary = data["description"]?.string ?? data["title"]?.string ?? "Review the requested action"
+        let title = data["title"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        let approvalDetail = detail.isEmpty ? inputSummary(data["rawInput"]) : detail
+        let toolCallID = data["toolCallId"]?.string
+        let eventReference = CompanionEventReference(event: event)
+        let sourceTruncated = (data["truncated"] ?? event["truncated"]) != nil
+        return CompanionApproval(id: requestID, toolName: toolName, summary: summary, title: title,
+                                 detail: approvalDetail, options: options, toolCallID: toolCallID,
+                                 eventReference: eventReference, requestedAt: time, sourceTruncated: sourceTruncated)
     }
     /// A desktop agent status (`running`, `sleeping`, `waking`, `creating`, `spawning`, `error`) or a chat
     /// session state (`starting`, `idle`, `running`, `waiting_permission`, `waiting_input`, `sleeping`, `error`).

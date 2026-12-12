@@ -17,7 +17,7 @@ struct CompanionQRScannerView: View {
             Color.black.ignoresSafeArea()
             if access == .authorized && DataScannerViewController.isSupported {
                 CompanionCodeScanner { handle($0) }.ignoresSafeArea()
-            } else if access == .notDetermined {
+            } else if access == .notDetermined && DataScannerViewController.isSupported {
                 ProgressView().tint(.white)
             } else {
                 ContentUnavailableView {
@@ -61,7 +61,8 @@ struct CompanionQRScannerView: View {
             }
         }
         .task {
-            guard access == .notDetermined else { return }
+            // A device that can't scan has no use for the camera, so it isn't asked for.
+            guard access == .notDetermined, DataScannerViewController.isSupported else { return }
             _ = await AVCaptureDevice.requestAccess(for: .video)
             access = AVCaptureDevice.authorizationStatus(for: .video)
         }
