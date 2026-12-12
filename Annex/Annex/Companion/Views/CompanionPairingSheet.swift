@@ -27,6 +27,8 @@ struct CompanionPairingSheet: View {
 
     init(runtime: CompanionRuntime) {
         self.runtime = runtime
+        // A pairing link already waiting for review is what this sheet is for; the camera would cover it.
+        _scanning = State(initialValue: runtime.pairingInvitation == nil)
         #if DEBUG
         // The manual-pairing fixture fills the form's fields.
         if ProcessInfo.processInfo.environment["CLUBHOUSE_COMPANION_MANUAL_TEST"] == "1" { _scanning = State(initialValue: false) }
@@ -44,6 +46,8 @@ struct CompanionPairingSheet: View {
             }
         }
         .companionTelemetryScreen(.pairing)
+        // A link opened from outside while the camera is up comes to the front for review.
+        .onChange(of: runtime.pairingInvitation?.id) { _, id in if id != nil { scanning = false } }
         .fullScreenCover(isPresented: $scanning) {
             CompanionQRScannerView(onFound: { link in runtime.receiveInvitation(link, origin: .camera); scanning = false }, onCancel: { scanning = false })
         }

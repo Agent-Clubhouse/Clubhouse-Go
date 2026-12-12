@@ -25,8 +25,10 @@ import XCTest
             XCTAssertTrue(scrollTo(home, in: app, maxSwipes: 3))
             home.tap()
             XCTAssertTrue(scanner.waitForExistence(timeout: 10))
-            if useManual { waitAndTap(app.buttons["Pair manually"], until: sheet, timeout: 10) }
-            else { app.buttons["Cancel"].tap(); XCTAssertTrue(sheet.waitForExistence(timeout: 10)) }
+            // The form is up once the camera is gone.
+            if useManual { waitAndTap(app.buttons["Pair manually"], untilGone: scanner, timeout: 10) }
+            else { app.buttons["Cancel"].tap(); XCTAssertTrue(scanner.waitForNonExistence(timeout: 10)) }
+            XCTAssertTrue(sheet.waitForExistence(timeout: 10))
             sheet.buttons["Cancel"].tap()
             XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
         }
