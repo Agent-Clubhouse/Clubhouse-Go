@@ -2920,6 +2920,14 @@ import Observation
         dispatcherResetting.remove(hostID)
     }
 
+    /// "Forget computer" also drops that computer's saved "Finished, waiting on you" list, with the same explicit-Forget-only
+    /// rule as `discardUnsent`. The list is saved on this device, so it would otherwise come back on pairing again (#823).
+    func discardFinished(hostID: String) {
+        var runs = finishedRuns
+        runs.removeAll(hostID: hostID)
+        if runs != finishedRuns { finishedRuns = runs }
+    }
+
     /// Compare listed identities once per host. Status broadcasts never scan every cached conversation,
     /// and a conversation opened before its agent is listed cannot be mistaken for a deletion.
     private func clearRemovedChats(in incoming: [CompanionHost]) {

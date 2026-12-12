@@ -69,6 +69,7 @@ struct CompanionQRScannerView: View {
 
     private func handle(_ payload: String) {
         if let link = CompanionPairingLink(string: payload) { onFound(link) }
+        else if CompanionPairingLink.needsNewerApp(string: payload) { message = CompanionPairingLink.needsUpdateMessage }
         else { message = "That isn't a Clubhouse pairing code. Use the one in Settings → Annex." }
     }
 }
