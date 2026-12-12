@@ -360,7 +360,7 @@ extension CompanionLiveServiceFailureTests {
         await h.transport.enqueue(.thrown(.commandNotSent))
         await h.store.sleepAgent(h.target)
         #expect(!h.store.sleepRequests.contains(h.target) && h.store.canOperate(h.target))
-        #expect(h.store.operationErrors[h.target]?.contains("Nothing was sent") == true)
+        #expect(h.store.notices[.operation(h.target)]?.contains("Nothing was sent") == true)
         #expect(await h.transport.executed.count == 1, "A known not-sent result never retries automatically")
         #expect(AnnexDiagnosticFailure.classify(AnnexTransportError.commandNotSent) == .connection)
     }

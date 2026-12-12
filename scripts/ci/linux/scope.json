@@ -49,6 +49,7 @@
     "Annex/Annex/Companion/Domain/CompanionModels.swift",
     "Annex/Annex/Companion/Domain/CompanionNavigation.swift",
     "Annex/Annex/Companion/Domain/CompanionNoticeOwners.swift",
+    "Annex/Annex/Companion/Domain/CompanionNotice.swift",
     "Annex/Annex/Companion/Domain/CompanionOrchestration.swift",
     "Annex/Annex/Companion/Domain/CompanionPendingDecisions.swift",
     "Annex/Annex/Companion/Domain/CompanionPlanLimits.swift",

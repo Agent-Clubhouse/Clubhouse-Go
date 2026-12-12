@@ -266,29 +266,3 @@ struct CompanionGrantReviewSheet<Content: View>: View {
         }
     }
 }
-
-/// The one "no longer waiting" alert. Several mounted screens can show grant requests; only the one that
-/// appeared last presents it, because SwiftUI cannot present the same alert from two of them (#833).
-struct CompanionGrantRequestNoticeAlert: ViewModifier {
-    let store: CompanionStore
-    var isActive = true
-    @State private var id = UUID()
-    @State private var isOnScreen = false
-
-    func body(content: Content) -> some View {
-        content
-            .onAppear { isOnScreen = true; update() }
-            .onDisappear { isOnScreen = false; update() }
-            .onChange(of: isActive) { update() }
-            .alert("Request no longer waiting", isPresented: Binding(
-                get: { store.grantRequestNotice != nil && store.grantNoticeOwners.current == id },
-                set: { if !$0 { store.grantRequestNotice = nil } })) {
-                Button("OK", role: .cancel) { }
-            } message: { Text(store.grantRequestNotice ?? "") }
-    }
-
-    private func update() {
-        if isActive && isOnScreen { store.grantNoticeOwners.claim(id) }
-        else { store.grantNoticeOwners.release(id) }
-    }
-}

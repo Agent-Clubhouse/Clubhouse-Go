@@ -106,21 +106,27 @@ import Observation
     private(set) var agentAccessDefaults: [CompanionTarget: CompanionPermissionLevel] = [:]
     /// A reply cannot cross a disconnect, pairing replacement, desktop epoch or catalog replacement.
     @ObservationIgnored private var accessDefaultGenerations: [String: UUID] = [:]
-    private(set) var operationErrors: [CompanionTarget: String] = [:]
+    /// Every error and notice this store shows, one per place it belongs (#1131). One property serves every place that
+    /// draws a notice, so a write that changes nothing (clearing a notice that isn't there, as most actions do on
+    /// start) must not invalidate them all: only a real change notifies.
+    var notices: CompanionNotices {
+        get { access(keyPath: \.notices); return storedNotices }
+        set {
+            guard newValue != storedNotices else { return }
+            withMutation(keyPath: \.notices) { storedNotices = newValue }
+        }
+    }
+    @ObservationIgnored private var storedNotices = CompanionNotices()
     /// The `wrong_machine` refusal behind a chat's error, while it shows.
     private(set) var wrongMachines: [CompanionTarget: CompanionWrongMachine] = [:]
     /// Helper requests being answered, and why an answer failed, by `CompanionHelperRequest.slot`.
     private(set) var helperRequestsInFlight: Set<String> = []
-    var helperRequestNotice: String?
-    var helperStartWarning: CompanionHelperStartWarning?
     private var consumedHelperRequests: Set<String> = []
-    private(set) var helperRequestErrors: [String: String] = [:]
     /// Grant requests being answered, and why an answer didn't go through, by `CompanionGrantRequest.slot`.
     private(set) var grantRequestsInFlight: Set<String> = []
-    private(set) var grantRequestErrors: [String: String] = [:]
-    /// Why a request left before its answer landed (expired, answered elsewhere): shown once.
-    var grantRequestNotice: String?
-    var grantNoticeOwners = CompanionNoticeOwners()
+    /// Which mounted screen presents each shared alert: the one that claimed it last (#833). SwiftUI cannot present the
+    /// same alert from two screens that are mounted at once.
+    private(set) var noticeAlertOwners: [CompanionNotice.Key: CompanionNoticeOwners] = [:]
     @ObservationIgnored private var announcedDecisions: [CompanionTarget: Set<String>] = [:]
 
     /// The first of `ids` not yet announced in this conversation. Remembered across mounts, so returning
@@ -134,12 +140,9 @@ import Observation
     /// replays its receipt instead of answering twice.
     private var grantAnswerAttempts: [String: (answer: CompanionGrantRequest.Answer, mode: AnnexUpdateMode?, commandID: String)] = [:]
     private(set) var appUpdateInFlight: Set<String> = []
-    private(set) var appUpdateErrors: [String: String] = [:]
     private(set) var appUpdateChecksInFlight: Set<String> = []
-    private(set) var appUpdateCheckErrors: [String: String] = [:]
     private var appUpdateCheckAttempts: [String: (epoch: String?, commandID: String)] = [:]
     private var appUpdateChecksAlreadyRunning: [String: UUID] = [:]
-    private(set) var decisionNotices: [String: [CompanionDecisionNotice]] = [:]
     private struct AppUpdateAttemptKey: Hashable {
         var hostID: String
         var epoch: String?
@@ -154,10 +157,8 @@ import Observation
     }
     private var appUpdateAttempts: [AppUpdateAttemptKey: AppUpdateAttempt] = [:]
     private(set) var spawnInProgress = false
-    var spawnError: String?
     private(set) var uncertainSpawnRequest: CompanionSpawnRequest?
     private(set) var createInProgress = false
-    var createError: String?
     private(set) var uncertainCreateRequest: CompanionCreateRequest?
     /// The durable agent just created from this phone, so its chat can offer "Wake with a message".
     var justCreated: CompanionTarget?
@@ -173,22 +174,15 @@ import Observation
     }
     /// Pin and inactive changes sent to a desktop, shown until it confirms them.
     private(set) var pendingProjectStates: [CompanionProjectTarget: CompanionProjectState] = [:]
-    /// Why the last pin or inactive change didn't reach the desktop.
-    var projectStateError: String?
     private var pendingLinkedProjectStates: [String: CompanionProjectState] = [:]
     private var linkedProjectStateSources: [String: CompanionProjectTarget] = [:]
     /// Finished runs dismissed or cleared on a desktop, hidden until it confirms.
     private(set) var pendingFinishedRemovals: Set<CompanionTarget> = []
-    /// Why the last Dismiss or Clear all didn't reach the desktop.
-    var finishedError: String?
     private var fetchedReviews: [CompanionTarget: [String: CompanionFullReview]] = [:]
     var fullReviews: [CompanionTarget: [String: CompanionFullReview]] = [:]
-    private var fullFetchFailures: [CompanionTarget: [String: String]] = [:]
-    var fullReviewFailures: [CompanionTarget: [String: String]] = [:]
     @ObservationIgnored private let service: any CompanionService
     @ObservationIgnored private let draftPersistence: (any CompanionDraftPersistence)?
     @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
-    @ObservationIgnored private var draftSaveGeneration: UInt64 = 0
     @ObservationIgnored private var draftsNeedSaving = false
     @ObservationIgnored private var draftEditTarget: CompanionTarget?
     @ObservationIgnored private var didRestoreDrafts = false
@@ -288,17 +282,7 @@ import Observation
         guard draftPersistence != nil else { return }
         draftsNeedSaving = true
         draftSaveTask?.cancel()
-        draftSaveGeneration &+= 1
-        let generation = draftSaveGeneration
-        let clock = clock
-        draftSaveTask = Task { [weak self] in
-            do {
-                try Task.checkCancellation()
-                try await clock.sleep(.milliseconds(500))
-            } catch { return }
-            guard !Task.isCancelled, let self, self.draftSaveGeneration == generation else { return }
-            self.flushDrafts()
-        }
+        draftSaveTask = clock.after(.milliseconds(500)) { [weak self] in self?.flushDrafts() }
     }
 
     /// Synchronous durability boundary: backgrounding, leaving a chat, sending, or stopping.
@@ -306,7 +290,6 @@ import Observation
     func flushDrafts() {
         draftSaveTask?.cancel()
         draftSaveTask = nil
-        draftSaveGeneration &+= 1
         guard draftsNeedSaving else { return }
         draftsNeedSaving = false
         draftPersistence?.save(drafts)
@@ -327,21 +310,22 @@ import Observation
         providerV2Flows.removeAll()
         appUpdateAttempts.removeAll()
         appUpdateInFlight.removeAll()
-        appUpdateErrors.removeAll()
+        notices.removeAll { key, _ in
+            switch key {
+            case .appUpdate, .appUpdateCheck, .notSent, .grantAnswer, .grantRequestGone: true
+            default: false
+            }
+        }
         pendingPolicyUpdates.removeAll()
         pendingRemoteWorkflows.removeAll(); remoteWorkflowOwners.removeAll()
         appUpdateChecksInFlight.removeAll()
-        appUpdateCheckErrors.removeAll()
         appUpdateCheckAttempts.removeAll()
         appUpdateChecksAlreadyRunning.removeAll()
-        decisionNotices.removeAll()
         pendingCommandOwners.removeAll()
         approvalResponseOwners.removeAll()
         approvalAttempts.removeAll()
         grantAnswerAttempts.removeAll()
         grantRequestsInFlight.removeAll()
-        grantRequestErrors.removeAll()
-        grantRequestNotice = nil
         for index in hosts.indices {
             hosts[index].canUpdateApp = false
             hosts[index].canCheckAppUpdate = false
@@ -433,7 +417,7 @@ import Observation
         if !conversation(for: target).isLoaded { await load(target) }
         guard canWake(target) else { return }
         guard let commandOwner = reserveCommand(target) else { return }
-        operationErrors.removeValue(forKey: target)
+        notices[.operation(target)] = nil
         defer { releaseCommand(target, owner: commandOwner) }
         do {
             try await service.wake(target, resume: choice.resume, clientCommandID: UUID().uuidString)
@@ -734,7 +718,7 @@ import Observation
     func removeAttachment(_ id: String, from target: CompanionTarget) {
         attachmentDrafts[target]?.removeAll { $0.id == id }
     }
-    func reportAttachmentProblem(_ text: String, target: CompanionTarget) { operationErrors[target] = text }
+    func reportAttachmentProblem(_ text: String, target: CompanionTarget) { notices[.operation(target)] = text }
 
     /// The bytes behind a message image: the phone's own copy, or the desktop's when its Rich chat content is on.
     func imageData(_ image: CompanionMessageImage, target: CompanionTarget) async -> Data? {
@@ -897,7 +881,7 @@ import Observation
         let attachments = attachmentDrafts[target] ?? []
         guard !text.isEmpty || !attachments.isEmpty, canSend(target) else { return }
         guard attachments.isEmpty || attachmentLimits(for: target) != nil else {
-            operationErrors[target] = CompanionAttachmentError.imagesNotSupported.localizedDescription
+            notices[.operation(target)] = CompanionAttachmentError.imagesNotSupported.localizedDescription
             return
         }
         let commandID = UUID().uuidString
@@ -919,7 +903,7 @@ import Observation
             let current = attachmentDrafts[target] ?? []
             let restored = Set(attachments.map(\.id))
             attachmentDrafts[target] = attachments + current.filter { !restored.contains($0.id) }
-            operationErrors[target] = refusal
+            notices[.operation(target)] = refusal
         }
     }
 
@@ -946,7 +930,7 @@ import Observation
             updateDelivery(commandID, target: target, delivery: .failed(detail))
             return detail
         }
-        operationErrors[target] = nil
+        notices[.operation(target)] = nil
         updateDelivery(commandID, target: target, delivery: .sending)
         defer { releaseCommand(target, owner: commandOwner) }
         do {
@@ -1049,7 +1033,7 @@ import Observation
         guard canSleep(target), let commandOwner = reserveCommand(target) else { return }
         sleepRequests.insert(target)
         retiredSleepConfirmations.remove(target)
-        operationErrors[target] = nil
+        notices[.operation(target)] = nil
         defer { releaseCommand(target, owner: commandOwner) }
         do {
             if host(for: target)?.providerApplyV2?.isSupported == true {
@@ -1078,7 +1062,7 @@ import Observation
         if let id = confirmedSleepCommands[target] {
             do {
                 try await service.sleepAndWait(target, clientCommandID: id)
-                confirmedSleepCommands[target] = nil; sleepRequests.remove(target); operationErrors[target] = nil
+                confirmedSleepCommands[target] = nil; sleepRequests.remove(target); notices[.operation(target)] = nil
             }
             catch is CompanionSleepConfirmationExpired {
                 confirmedSleepCommands[target] = nil
@@ -1104,7 +1088,7 @@ import Observation
     func cancel(_ target: CompanionTarget) async {
         guard canOperate(target), !pendingCommands.contains(target), agent(for: target)?.capabilities.contains(.cancel) == true else { return }
         guard let commandOwner = reserveCommand(target) else { return }
-        operationErrors[target] = nil
+        notices[.operation(target)] = nil
         defer { releaseCommand(target, owner: commandOwner) }
         do { try await service.cancel(target, clientCommandID: UUID().uuidString) }
         catch {
@@ -1191,7 +1175,7 @@ import Observation
         upsert(.approval(submitted), target: target)
         let owner = decisionPresentation(.approval(submitted), target: target)
         approvalResponseOwners[target] = attemptID
-        operationErrors[target] = nil
+        notices[.operation(target)] = nil
         defer {
             if approvalResponseOwners[target] == attemptID {
                 approvalResponseOwners[target] = nil
@@ -1207,7 +1191,7 @@ import Observation
             guard ownsApprovalResponse(owner) else { return .attempted }
             fullReviews[target]?[approval.id] = nil
             if option.allows, case CompanionServiceError.incompleteRepresentation = error {
-                fullReviewFailures[target, default: [:]][approval.id] = "Review the full request before allowing it, or review it on the computer."
+                notices[.fullReview(target, approvalID: approval.id)] = "Review the full request before allowing it, or review it on the computer."
             }
             if case CompanionServiceError.rejected = error {
                 upsert(.approval(approval), target: target)
@@ -1240,19 +1224,21 @@ import Observation
                   case .approval(let current) = item, current.resolution == .pending,
                   current.eventReference == reference, conversation(for: target).sessionID == reference.sessionID else { return false }
         }
-        guard fullReviewFailures[target]?[approval.id] == nil else { return false }
+        guard notices[.fullReview(target, approvalID: approval.id)] == nil else { return false }
         guard approval.isIncomplete else { return true }
-        return fullReviews[target]?[approval.id]?.reference == approval.eventReference
-            && conversation(for: target).sessionID == approval.eventReference?.sessionID
+        // A full review is bound to the request's session and sequence; without them there is nothing to review here (#512).
+        guard let reference = approval.eventReference else { return false }
+        return fullReviews[target]?[approval.id]?.reference == reference
+            && conversation(for: target).sessionID == reference.sessionID
     }
     private func clearFullReviews(_ target: CompanionTarget) {
-        fullReviews[target] = nil; fetchedReviews[target] = nil; fullReviewFailures[target] = nil; fullFetchFailures[target] = nil
+        fullReviews[target] = nil; fetchedReviews[target] = nil; removeFullReviewNotices { $0 == target }
     }
     func fullReviewReason(_ approval: CompanionApproval, target: CompanionTarget) -> String? {
         guard approval.resolution == .pending else { return nil }
         if !canOperate(target) { return "Reconnect and refresh this conversation before answering the request." }
         if canApprove(approval, target: target) { return nil }
-        return fullReviewFailures[target]?[approval.id] ?? fullFetchFailures[target]?[approval.id] ?? "Incomplete request. Review the full request before allowing it, or deny it here."
+        return notices[.fullReview(target, approvalID: approval.id)] ?? notices[.fullReviewFetch(target, approvalID: approval.id)] ?? "Incomplete request. Review the full request before allowing it, or deny it here."
     }
     func fetchFullEvent(_ reference: CompanionEventReference, target: CompanionTarget) async throws -> AnnexFullEvent {
         guard canOperate(target) else { throw CompanionServiceError.rejected("Reconnect to the computer, then review this event again.") }
@@ -1264,7 +1250,7 @@ import Observation
             if let id { fetchedReviews[target, default: [:]][id] = .init(reference: reference, digest: full.digest) }
             return full
         } catch {
-            if let id { fullFetchFailures[target, default: [:]][id] = CompanionFullReview.reason(error) }
+            if let id { notices[.fullReviewFetch(target, approvalID: id)] = CompanionFullReview.reason(error) }
             throw error
         }
     }
@@ -1276,8 +1262,8 @@ import Observation
               case .approval(let pending) = item, pending.resolution == .pending, pending.eventReference == reference,
               conversation(for: target).sessionID == reference.sessionID else { return false }
         fullReviews[target, default: [:]][id] = .init(reference: reference, digest: full.digest)
-        fullReviewFailures[target]?[id] = nil
-        fullFetchFailures[target]?[id] = nil
+        notices[.fullReview(target, approvalID: id)] = nil
+        notices[.fullReviewFetch(target, approvalID: id)] = nil
         return true
     }
 
@@ -1310,7 +1296,7 @@ import Observation
     /// The change shows when the session's own event arrives. A refusal means the phone's view was stale, so read it again.
     private func runChatControl(_ target: CompanionTarget, _ command: (String) async throws -> Void) async {
         guard let commandOwner = reserveCommand(target) else { return }
-        operationErrors[target] = nil
+        notices[.operation(target)] = nil
         defer { releaseCommand(target, owner: commandOwner) }
         do { try await command(UUID().uuidString) }
         catch {
@@ -1343,7 +1329,7 @@ import Observation
         dismissDecisionNotice(hostID: request.hostID, action: action, target: request.agentTarget)
         let force = approve && request.kind == .dispose && request.dispose?.workAtRisk == true
         helperRequestsInFlight.insert(request.slot)
-        helperRequestErrors[request.slot] = nil
+        notices[.helperAnswer(slot: request.slot)] = nil
         defer { helperRequestsInFlight.remove(request.slot) }
         do {
             try await service.answerHelperRequest(request, approve: approve, force: force, clientCommandID: UUID().uuidString)
@@ -1353,10 +1339,10 @@ import Observation
             }
         } catch let error as CompanionHelperRequestConsumed {
             consumedHelperRequests.insert(request.slot)
-            helperRequestNotice = error.message
+            notices[.helperRequestRefused] = error.message
             if let index = hosts.firstIndex(where: { $0.id == request.hostID }) { hosts[index].helperRequests.removeAll { $0.id == request.id } }
         } catch {
-            helperRequestErrors[request.slot] = error.localizedDescription
+            notices[.helperAnswer(slot: request.slot)] = error.localizedDescription
         }
     }
 
@@ -1377,14 +1363,14 @@ import Observation
                                           label: "\(label) for \(request.agentName)") { return }
         guard canAnswer(request), request.answers.contains(answer) else { return }
         guard (request.isAppUpdate && answer == .allowOnce) == (updateMode != nil) else {
-            grantRequestErrors[request.slot] = "Choose Restart now or When idle before allowing an update."
+            notices[.grantAnswer(slot: request.slot)] = "Choose Restart now or When idle before allowing an update."
             return
         }
         dismissDecisionNotice(hostID: request.hostID, action: action, target: request.agentTarget)
         let attempt = grantAnswerAttempts[request.slot].flatMap { $0.answer == answer && $0.mode == updateMode ? $0.commandID : nil } ?? UUID().uuidString
         grantAnswerAttempts[request.slot] = (answer, updateMode, attempt)
         grantRequestsInFlight.insert(request.slot)
-        grantRequestErrors[request.slot] = nil
+        notices[.grantAnswer(slot: request.slot)] = nil
         defer { grantRequestsInFlight.remove(request.slot) }
         do {
             try await service.answerGrantRequest(request, answer: answer, updateMode: updateMode, clientCommandID: attempt)
@@ -1394,17 +1380,17 @@ import Observation
         } catch CompanionGrantRequestError.gone(let message) {
             guard grantAnswerAttempts[request.slot]?.commandID == attempt else { return }
             grantAnswerAttempts[request.slot] = nil
-            grantRequestNotice = message
+            notices[.grantRequestGone] = message
             removeGrantRequest(request)
         } catch let error as CompanionServiceError {
             guard grantAnswerAttempts[request.slot]?.commandID == attempt else { return }
             // Only a lost reply keeps the command id: the same answer again replays the desktop's receipt.
             if case .uncertain = error {} else { grantAnswerAttempts[request.slot] = nil }
-            grantRequestErrors[request.slot] = error.localizedDescription
+            notices[.grantAnswer(slot: request.slot)] = error.localizedDescription
         } catch {
             guard grantAnswerAttempts[request.slot]?.commandID == attempt else { return }
             grantAnswerAttempts[request.slot] = nil
-            grantRequestErrors[request.slot] = error.localizedDescription
+            notices[.grantAnswer(slot: request.slot)] = error.localizedDescription
         }
     }
     private func removeGrantRequest(_ request: CompanionGrantRequest) {
@@ -1417,21 +1403,21 @@ import Observation
     func checkAppUpdate(hostID: String) async {
         guard !isShutDown else { return }
         guard let host = hosts.first(where: { $0.id == hostID }), host.canCheckAppUpdate else {
-            appUpdateCheckErrors[hostID] = "This computer cannot check for updates from your device."
+            notices[.appUpdateCheck(hostID: hostID)] = "This computer cannot check for updates from your device."
             return
         }
         guard host.connection.canOperate else {
-            appUpdateCheckErrors[hostID] = "Checking was blocked while reconnecting. Check again after the computer reconnects."
+            notices[.appUpdateCheck(hostID: hostID)] = "Checking was blocked while reconnecting. Check again after the computer reconnects."
             return
         }
         guard !appUpdateChecksInFlight.contains(hostID), !isAlreadyCheckingAppUpdate(hostID: hostID) else {
-            appUpdateCheckErrors[hostID] = "Already checking."
+            notices[.appUpdateCheck(hostID: hostID)] = "Already checking."
             return
         }
         let attempt = appUpdateCheckAttempts[hostID] ?? (epoch: host.controlEpoch, commandID: UUID().uuidString)
         appUpdateCheckAttempts[hostID] = attempt
         appUpdateChecksInFlight.insert(hostID)
-        appUpdateCheckErrors[hostID] = nil
+        notices[.appUpdateCheck(hostID: hostID)] = nil
         defer { appUpdateChecksInFlight.remove(hostID) }
         do {
             try await service.checkAppUpdate(hostID: hostID, clientCommandID: attempt.commandID)
@@ -1448,7 +1434,7 @@ import Observation
             case CompanionServiceError.uncertain: break
             default: appUpdateCheckAttempts[hostID] = nil
             }
-            appUpdateCheckErrors[hostID] = error.localizedDescription
+            notices[.appUpdateCheck(hostID: hostID)] = error.localizedDescription
         }
     }
     func requestAppUpdate(hostID: String) async {
@@ -1472,20 +1458,34 @@ import Observation
         await changeAppUpdate(host, requestID: request.requestId)
     }
     var attentionDecisionNotices: [CompanionDecisionNotice] {
-        hosts.flatMap { decisionNotices[$0.id] ?? [] }
+        hosts.flatMap { notices.decisions(hostID: $0.id) }
     }
     func decisionNotices(for target: CompanionTarget) -> [CompanionDecisionNotice] {
-        (decisionNotices[target.hostID] ?? []).filter { $0.target == target }
+        notices.decisions(hostID: target.hostID).filter { $0.target == target }
     }
     func decisionNotices(for request: CompanionGrantRequest) -> [CompanionDecisionNotice] {
         decisionNotices(for: request.agentTarget).filter { $0.action == .grant(request.id, epoch: request.controlEpoch) }
+    }
+    /// The "Not sent" notices of one computer, oldest first.
+    func decisionNotices(hostID: String) -> [CompanionDecisionNotice] { notices.decisions(hostID: hostID) }
+    /// Takes a notice down: the person dismissed it, or the place that showed it closed.
+    func dismissNotice(_ key: CompanionNotice.Key) { notices[key] = nil }
+    /// A mounted screen claims, or gives up, presenting the shared alert for `key`.
+    func claimNoticeAlert(_ key: CompanionNotice.Key, _ id: UUID) {
+        var owners = noticeAlertOwners[key] ?? CompanionNoticeOwners()
+        owners.claim(id)
+        noticeAlertOwners[key] = owners
+    }
+    func releaseNoticeAlert(_ key: CompanionNotice.Key, _ id: UUID) {
+        guard var owners = noticeAlertOwners[key] else { return }
+        owners.release(id)
+        noticeAlertOwners[key] = owners.current == nil ? nil : owners
     }
     func dismissDecisionNotice(_ notice: CompanionDecisionNotice) {
         dismissDecisionNotice(hostID: notice.hostID, action: notice.action, target: notice.target)
     }
     private func dismissDecisionNotice(hostID: String, action: CompanionDecisionNotice.Action, target: CompanionTarget? = nil) {
-        decisionNotices[hostID]?.removeAll { $0.id == .init(hostID: hostID, target: target, action: action) }
-        if decisionNotices[hostID]?.isEmpty == true { decisionNotices[hostID] = nil }
+        notices[.notSent(CompanionDecisionNotice.ID(hostID: hostID, target: target, action: action))] = nil
     }
     private func recordDecisionNotice(_ action: CompanionDecisionNotice.Action, hostID: String, target: CompanionTarget? = nil,
                                       label: String, detail: String = "was blocked while reconnecting. Answer again.",
@@ -1494,7 +1494,7 @@ import Observation
             epoch: hosts.first { $0.id == hostID }?.controlEpoch, sessionID: target.flatMap { conversations[$0]?.sessionID },
             label: label, detail: detail)
         dismissDecisionNotice(notice)
-        decisionNotices[hostID, default: []].append(notice)
+        notices.set(CompanionNotice(notice), for: .notSent(notice.id))
     }
     private func blockDecisionWhileReconnecting(_ action: CompanionDecisionNotice.Action, hostID: String,
                                                 target: CompanionTarget? = nil, label: String) -> Bool {
@@ -1532,11 +1532,10 @@ import Observation
             initialVersion: host.appUpdate?.currentVersion,
             targetVersion: requestID == nil ? host.appUpdate?.availableVersion : host.appUpdate?.request?.version)
         appUpdateAttempts[key] = attempt
-        appUpdateInFlight.insert(hostID); appUpdateErrors[hostID] = nil
+        appUpdateInFlight.insert(hostID); notices[.appUpdate(hostID: hostID)] = nil
         defer {
             appUpdateInFlight.remove(hostID)
-            decisionNotices[hostID]?.removeAll { $0.cause == .updateInFlight }
-            if decisionNotices[hostID]?.isEmpty == true { decisionNotices[hostID] = nil }
+            notices.removeAll { _, notice in notice.decision.map { $0.hostID == hostID && $0.cause == .updateInFlight } ?? false }
         }
         do {
             if let requestID { try await service.cancelAppUpdate(hostID: hostID, requestID: requestID, clientCommandID: attempt.commandID) }
@@ -1551,7 +1550,7 @@ import Observation
             if case CompanionServiceError.uncertain = error {
                 guard appUpdateAttempts[key] != nil else { return }
             } else { appUpdateAttempts[key] = nil }
-            appUpdateErrors[hostID] = error.localizedDescription
+            notices[.appUpdate(hostID: hostID)] = error.localizedDescription
         }
     }
     private func reconcileAppUpdateAttempts(in incoming: [CompanionHost]) {
@@ -1561,7 +1560,7 @@ import Observation
             if let update = host.appUpdate {
                 if let initial = attempt.initialVersion, let target = attempt.targetVersion,
                    update.currentVersion == target, initial != target {
-                    appUpdateErrors[key.hostID] = nil
+                    notices[.appUpdate(hostID: key.hostID)] = nil
                     continue
                 }
                 // A repeated terminal row from before this attempt does not identify its new request.
@@ -1570,7 +1569,7 @@ import Observation
                 }
                 if let requestID = attempt.requestID,
                    update.request?.requestId != requestID || update.request?.isActive != true {
-                    appUpdateErrors[key.hostID] = nil
+                    notices[.appUpdate(hostID: key.hostID)] = nil
                     continue
                 }
             }
@@ -1593,7 +1592,7 @@ import Observation
         guard let commandOwner = reserveCommand(target) else { return }
         upsert(.question(submitted), target: target)
         let owner = decisionPresentation(.question(submitted), target: target)
-        operationErrors[target] = nil
+        notices[.operation(target)] = nil
         defer { releaseCommand(target, owner: commandOwner) }
         do {
             try await service.answer(question.id, answers: answers, target: target, clientCommandID: UUID().uuidString)
@@ -1647,12 +1646,12 @@ import Observation
 
     func acknowledgeReviewedSpawn() {
         guard !spawnInProgress else { return }
-        uncertainSpawnRequest = nil; spawnError = nil
+        uncertainSpawnRequest = nil; notices[.spawn] = nil
     }
 
     private func dispatchSpawn(_ request: CompanionSpawnRequest) async -> Bool {
         spawnInProgress = true
-        spawnError = nil
+        notices[.spawn] = nil
         defer { spawnInProgress = false }
         do {
             let receipt = try await service.spawn(request)
@@ -1662,7 +1661,7 @@ import Observation
         } catch {
             if case CompanionServiceError.rejected = error { uncertainSpawnRequest = nil }
             else { uncertainSpawnRequest = request }
-            spawnError = error.localizedDescription
+            notices[.spawn] = error.localizedDescription
             return false
         }
     }
@@ -1708,12 +1707,12 @@ import Observation
 
     func acknowledgeReviewedCreate() {
         guard !createInProgress else { return }
-        uncertainCreateRequest = nil; createError = nil
+        uncertainCreateRequest = nil; notices[.create] = nil
     }
 
     private func dispatchCreate(_ request: CompanionCreateRequest) async -> Bool {
         createInProgress = true
-        createError = nil
+        notices[.create] = nil
         defer { createInProgress = false }
         do {
             let receipt = try await service.create(request)
@@ -1725,7 +1724,7 @@ import Observation
         } catch {
             if case CompanionServiceError.rejected = error { uncertainCreateRequest = nil }
             else { uncertainCreateRequest = request }
-            createError = error.localizedDescription
+            notices[.create] = error.localizedDescription
             return false
         }
     }
@@ -2043,34 +2042,44 @@ import Observation
 
     private func clearAlreadyCheckingAppUpdate(hostID: String) {
         guard appUpdateChecksAlreadyRunning.removeValue(forKey: hostID) != nil else { return }
-        appUpdateCheckErrors[hostID] = nil
+        notices[.appUpdateCheck(hostID: hostID)] = nil
     }
 
     // MARK: Dispatcher (#2533)
 
     /// Hosts whose Dispatcher is being turned on or off, and why the last change failed.
     private(set) var dispatcherSwitching: Set<String> = []
-    var dispatcherErrors: [String: String] = [:]
     /// Turns a desktop's Dispatcher on or off. Its row appears or goes when the desktop's snapshot follows.
     func setDispatcher(enabled: Bool, hostID: String) async {
         guard let host = hosts.first(where: { $0.id == hostID }), let dispatcher = host.dispatcher, !dispatcherSwitching.contains(hostID) else { return }
-        guard host.connection.canOperate else { dispatcherErrors[hostID] = "Reconnect to your computer to change the Dispatcher."; return }
-        if enabled, let blocker = dispatcher.turnOnBlocker { dispatcherErrors[hostID] = blocker; return }
+        guard host.connection.canOperate else { notices[.dispatcher(hostID: hostID)] = "Reconnect to your computer to change the Dispatcher."; return }
+        if enabled, let blocker = dispatcher.turnOnBlocker { notices[.dispatcher(hostID: hostID)] = blocker; return }
         dispatcherSwitching.insert(hostID)
-        dispatcherErrors[hostID] = nil
+        notices[.dispatcher(hostID: hostID)] = nil
         defer { dispatcherSwitching.remove(hostID) }
         do { try await service.setDispatcher(enabled: enabled, hostID: hostID, clientCommandID: UUID().uuidString) }
-        catch { dispatcherErrors[hostID] = error.localizedDescription }
+        catch { notices[.dispatcher(hostID: hostID)] = error.localizedDescription }
     }
 
     // MARK: Settings > Dispatcher (#338)
 
     /// A Clear chat or Forget everything waiting on the person. Shown as its own confirmation.
     var dispatcherResetPrompt: CompanionDispatcherResetPrompt?
+    /// Changes when the person leaves a screen that asks for a reset. A destructive confirmation appears only
+    /// right after their own tap, on the screen and the connection they tapped it on (#921).
+    @ObservationIgnored private var dispatcherResetVisit = UUID()
+    private func dispatcherResetStillWanted(hostID: String) -> () -> Bool {
+        let visit = dispatcherResetVisit, epoch = hosts.first { $0.id == hostID }?.controlEpoch
+        return { [unowned self] in
+            !isShutDown && dispatcherResetVisit == visit && hosts.first { $0.id == hostID }?.controlEpoch == epoch
+        }
+    }
+    func leaveDispatcherReset() {
+        dispatcherResetVisit = UUID()
+        dispatcherResetPrompt = nil
+    }
     /// Hosts with a reset on its way to the desktop.
     private(set) var dispatcherResetting: Set<String> = []
-    /// What the last reset did, or why it didn't, per host.
-    var dispatcherResetNotices: [String: String] = [:]
     private(set) var dispatcherRecoveryPreparing: Set<CompanionTarget> = []
     /// A read cannot establish whether a lost clear-chat command ran. Never retry it with a new ID.
     private(set) var dispatcherRecoveryUnknown: Set<CompanionTarget> = []
@@ -2102,14 +2111,14 @@ import Observation
     func confirmDispatcherChatAction(_ claim: UUID) async {
         guard let prompt = claimedDispatcherChatActions.removeValue(forKey: claim) else { return }
         guard releaseCommand(prompt.target, owner: claim) else {
-            if !isShutDown { operationErrors[prompt.target] = "This chat changed. Review its current state before another action." }
+            if !isShutDown { notices[.operation(prompt.target)] = "This chat changed. Review its current state before another action." }
             return
         }
         guard let recovery = dispatcherRecovery(for: prompt.target),
               host(for: prompt.target)?.controlEpoch == prompt.epoch,
               conversation(for: prompt.target).sessionID == prompt.sessionID,
               prompt.action == .interrupt ? recovery.canInterrupt : recovery.canStop else {
-            operationErrors[prompt.target] = "This chat changed. Review its current state before another action."
+            notices[.operation(prompt.target)] = "This chat changed. Review its current state before another action."
             return
         }
         switch prompt.action {
@@ -2140,10 +2149,12 @@ import Observation
     func askDispatcherRecoveryNewChat(_ target: CompanionTarget) async {
         guard dispatcherRecovery(for: target)?.canStartNewChat == true else { return }
         dispatcherRecoveryPreparing.insert(target)
-        dispatcherResetNotices[target.hostID] = nil
+        notices[.dispatcherReset(hostID: target.hostID)] = nil
         defer { dispatcherRecoveryPreparing.remove(target) }
+        let stillWanted = dispatcherResetStillWanted(hostID: target.hostID)
         do {
             let settings = try await service.dispatcherSettings(hostID: target.hostID)
+            guard stillWanted() else { return }
             guard !isShutDown, isDispatcher(target), settings.agentID == target.agentID,
                   canOperate(target), !pendingCommands.contains(target),
                   !dispatcherResetting.contains(target.hostID),
@@ -2152,7 +2163,7 @@ import Observation
                 throw CompanionServiceError.unavailable("This Dispatcher changed. Reopen its recovery controls and review it again.")
             }
             dispatcherResetPrompt = prompt
-        } catch { dispatcherResetNotices[target.hostID] = error.localizedDescription }
+        } catch { notices[.dispatcherReset(hostID: target.hostID)] = error.localizedDescription }
     }
 
     func claimDispatcherRecoveryNewChat(_ prompt: CompanionDispatcherResetPrompt, target: CompanionTarget) -> UUID? {
@@ -2168,11 +2179,11 @@ import Observation
     func confirmDispatcherRecoveryNewChat(_ claim: UUID) async {
         guard let (prompt, target) = claimedDispatcherNewChats.removeValue(forKey: claim) else { return }
         guard releaseCommand(target, owner: claim) else {
-            if !isShutDown { dispatcherResetNotices[target.hostID] = "This Dispatcher changed. Review its current state before starting a new chat." }
+            if !isShutDown { notices[.dispatcherReset(hostID: target.hostID)] = "This Dispatcher changed. Review its current state before starting a new chat." }
             return
         }
         guard dispatcherRecovery(for: target)?.canStartNewChat == true else {
-            dispatcherResetNotices[target.hostID] = "This Dispatcher changed. Review its current state before starting a new chat."
+            notices[.dispatcherReset(hostID: target.hostID)] = "This Dispatcher changed. Review its current state before starting a new chat."
             return
         }
         guard let commandOwner = reserveCommand(target) else { return }
@@ -2181,7 +2192,7 @@ import Observation
         do {
             let outcome = try await service.resetDispatcher(prompt, clientCommandID: UUID().uuidString)
             guard ownsCommand(target, owner: commandOwner) else { return }
-            dispatcherResetNotices[target.hostID] = outcome.message
+            notices[.dispatcherReset(hostID: target.hostID)] = outcome.message
         } catch CompanionDispatcherSettingsError.stale(let fresh) {
             guard ownsCommand(target, owner: commandOwner), isDispatcher(target), fresh.agentID == target.agentID else { return }
             dispatcherResetPrompt = CompanionDispatcherResetPrompt(.clearChat, settings: fresh, hostID: target.hostID,
@@ -2189,7 +2200,7 @@ import Observation
         } catch {
             guard ownsCommand(target, owner: commandOwner) else { return }
             if case CompanionServiceError.uncertain = error { dispatcherRecoveryUnknown.insert(target) }
-            dispatcherResetNotices[target.hostID] = error.localizedDescription
+            notices[.dispatcherReset(hostID: target.hostID)] = error.localizedDescription
         }
     }
 
@@ -2260,18 +2271,20 @@ import Observation
     /// Reads the settings right before asking, so the confirmation is as fresh as it can be, then asks.
     func askDispatcherReset(_ reset: CompanionDispatcherReset, hostID: String) async {
         guard !dispatcherResetting.contains(hostID) else { return }
-        dispatcherResetNotices[hostID] = nil
+        notices[.dispatcherReset(hostID: hostID)] = nil
+        let stillWanted = dispatcherResetStillWanted(hostID: hostID)
         do {
             try requireDispatcherConnection(hostID)
             let settings = try await service.dispatcherSettings(hostID: hostID)
+            guard stillWanted() else { return }
             // A provider/recovery action may have taken ownership during this read.
             try requireDispatcherConnection(hostID)
             guard let prompt = CompanionDispatcherResetPrompt(reset, settings: settings, hostID: hostID) else {
-                dispatcherResetNotices[hostID] = "This computer didn't offer a confirmation for \(reset.action). Try again."
+                notices[.dispatcherReset(hostID: hostID)] = "This computer didn't offer a confirmation for \(reset.action). Try again."
                 return
             }
             dispatcherResetPrompt = prompt
-        } catch { dispatcherResetNotices[hostID] = error.localizedDescription }
+        } catch { notices[.dispatcherReset(hostID: hostID)] = error.localizedDescription }
     }
     func cancelDispatcherReset() { dispatcherResetPrompt = nil }
     /// Sends the confirmed reset once. A stale confirmation did nothing: the person is asked again with what changed.
@@ -2279,6 +2292,7 @@ import Observation
         let hostID = prompt.hostID
         guard !dispatcherResetting.contains(hostID) else { return }
         let asked = dispatcherSettings(hostID: hostID)
+        let stillWanted = dispatcherResetStillWanted(hostID: hostID)
         do {
             try requireDispatcherConnection(hostID)
             if dispatcherResetPrompt?.id == prompt.id { dispatcherResetPrompt = nil }
@@ -2287,13 +2301,13 @@ import Observation
             defer { dispatcherResetting.remove(hostID) }
             let outcome = try await service.resetDispatcher(prompt, clientCommandID: UUID().uuidString)
             invalidateDispatcherSettings(hostID: hostID)
-            dispatcherResetNotices[hostID] = outcome.message
+            notices[.dispatcherReset(hostID: hostID)] = outcome.message
         } catch CompanionDispatcherSettingsError.stale(let fresh) {
             let changed = CompanionDispatcherResetPrompt.changes(prompt.reset, from: asked, to: fresh)
-            if let again = CompanionDispatcherResetPrompt(prompt.reset, settings: fresh, hostID: hostID, changed: changed) {
+            if stillWanted(), let again = CompanionDispatcherResetPrompt(prompt.reset, settings: fresh, hostID: hostID, changed: changed) {
                 dispatcherResetPrompt = again
-            } else { dispatcherResetNotices[hostID] = changed }
-        } catch { dispatcherResetNotices[hostID] = error.localizedDescription }
+            } else { notices[.dispatcherReset(hostID: hostID)] = changed }
+        } catch { notices[.dispatcherReset(hostID: hostID)] = error.localizedDescription }
     }
 
     // MARK: Project page (#158)
@@ -2328,10 +2342,10 @@ import Observation
                                 send: (String) async throws -> [CompanionFinishedRun], local: (inout CompanionFinishedRuns) -> Void) async {
         guard sharesFinished(project) else { local(&finishedRuns); return }
         guard hosts.first(where: { $0.id == project.hostID })?.connection.canOperate == true else {
-            finishedError = "Reconnect to your computer to change its finished list."
+            notices[.finished] = "Reconnect to your computer to change its finished list."
             return
         }
-        finishedError = nil
+        notices[.finished] = nil
         pendingFinishedRemovals.formUnion(targets)
         defer { pendingFinishedRemovals.subtract(targets) }
         do {
@@ -2342,7 +2356,7 @@ import Observation
             // The catalog may still list an exited agent for a minute; this keeps it from coming back.
             local(&finishedRuns)
         } catch {
-            finishedError = error.localizedDescription
+            notices[.finished] = error.localizedDescription
         }
     }
 
@@ -2359,7 +2373,7 @@ import Observation
         guard !text.isEmpty, !isShutDown, !Task.isCancelled else { return }
         guard host(for: target)?.connection.canOperate == true else {
             if agent(for: target) != nil { selection = target }
-            operationErrors[target] = "Wake message wasn't sent. Reconnect to your computer and try again."
+            notices[.operation(target)] = "Wake message wasn't sent. Reconnect to your computer and try again."
             return
         }
         // Own the needed read before opening: selection's observer must not start a
@@ -2371,13 +2385,13 @@ import Observation
         guard !isShutDown, !Task.isCancelled else { return }
         guard canSend(target) else {
             let conversation = conversation(for: target)
-            if let error = conversation.error { operationErrors[target] = "Wake message wasn't sent because conversation history couldn't be loaded: \(error)" }
-            else if host(for: target)?.connection.canOperate != true { operationErrors[target] = "Wake message wasn't sent. Reconnect to your computer and try again." }
-            else if conversation.isLoading { operationErrors[target] = "Wake message wasn't sent because history is still loading. Try again when it finishes." }
-            else if conversation.requiresResync { operationErrors[target] = "Wake message wasn't sent because the conversation needs to refresh. Try again after it refreshes." }
-            else if !canOperate(target) || pendingCommands.contains(target) { operationErrors[target] = "Wake message wasn't sent. Wait for the current action to finish before trying again." }
-            else if agent(for: target) == nil { operationErrors[target] = "Wake message wasn't sent because this agent is no longer available." }
-            else { operationErrors[target] = "Wake message wasn't sent. This agent doesn't support messages from your device. Open it on your computer." }
+            if let error = conversation.error { notices[.operation(target)] = "Wake message wasn't sent because conversation history couldn't be loaded: \(error)" }
+            else if host(for: target)?.connection.canOperate != true { notices[.operation(target)] = "Wake message wasn't sent. Reconnect to your computer and try again." }
+            else if conversation.isLoading { notices[.operation(target)] = "Wake message wasn't sent because history is still loading. Try again when it finishes." }
+            else if conversation.requiresResync { notices[.operation(target)] = "Wake message wasn't sent because the conversation needs to refresh. Try again after it refreshes." }
+            else if !canOperate(target) || pendingCommands.contains(target) { notices[.operation(target)] = "Wake message wasn't sent. Wait for the current action to finish before trying again." }
+            else if agent(for: target) == nil { notices[.operation(target)] = "Wake message wasn't sent because this agent is no longer available." }
+            else { notices[.operation(target)] = "Wake message wasn't sent. This agent doesn't support messages from your device. Open it on your computer." }
             return
         }
         // This action owns a separate text-only message. The composer's draft, images and
@@ -2387,7 +2401,7 @@ import Observation
                                         timestamp: Date(), delivery: .sending, clientCommandID: commandID)
         conversations[target, default: .init()].items.append(.message(outgoing))
         if let refusal = await submit(outgoing, to: target, wakeChoice: choice ?? firstMessageChoice(for: target)) {
-            operationErrors[target] = refusal
+            notices[.operation(target)] = refusal
         }
     }
 
@@ -2467,7 +2481,7 @@ import Observation
         guard !isShutDown, let link = entry.linkID, let currentEntry = projectEntry(containing: entry.id), currentEntry.linkID == link,
               let current = linkedProjectState(currentEntry), pendingLinkedProjectStates[link] == nil else { return }
         guard let source = linkedProjectStateSource(currentEntry, connectedOnly: true) else {
-            projectStateError = linkedProjectStateConnectionHint(currentEntry)
+            notices[.projectState] = linkedProjectStateConnectionHint(currentEntry)
             return
         }
         let epoch = source.host.controlEpoch
@@ -2475,7 +2489,7 @@ import Observation
         let previousSource = linkedProjectStateSources[link]
         linkedProjectStateSources[link] = source.id
         pendingLinkedProjectStates[link] = change(current)
-        projectStateError = nil
+        notices[.projectState] = nil
         defer { pendingLinkedProjectStates[link] = nil }
         do {
             let confirmed = try await send(source.id, UUID().uuidString)
@@ -2489,7 +2503,7 @@ import Observation
             guard !isShutDown, projectEntry(containing: source.id)?.linkID == link,
                   hosts.contains(where: { $0.id == source.host.id && $0.controlEpoch == epoch }) else { return }
             linkedProjectStateSources[link] = previousSource
-            projectStateError = error.localizedDescription
+            notices[.projectState] = error.localizedDescription
         }
     }
     /// Pins or unpins a project on its desktop: shown at once, then confirmed by the desktop.
@@ -2514,10 +2528,10 @@ import Observation
                                     send: (String) async throws -> CompanionProjectState) async {
         guard let current = sharedProjectState(project) else { return }
         guard host(for: .init(hostID: project.hostID, projectID: project.projectID, agentID: ""))?.connection.canOperate == true else {
-            projectStateError = "Reconnect to your computer to change this project."
+            notices[.projectState] = "Reconnect to your computer to change this project."
             return
         }
-        projectStateError = nil
+        notices[.projectState] = nil
         let snapshotRevision = hosts.first { $0.id == project.hostID }?.projectStateRevision
         pendingProjectStates[project] = change(current)
         defer { pendingProjectStates[project] = nil }
@@ -2527,7 +2541,7 @@ import Observation
                 hosts[index].projectState?[project.projectID] = confirmed
             }
         } catch {
-            projectStateError = error.localizedDescription
+            notices[.projectState] = error.localizedDescription
         }
     }
 
@@ -2550,7 +2564,7 @@ import Observation
                 }
                 conversations[target, default: .init()].items = items
             } else {
-                operationErrors[target] = "This message has already left the computer queue. Refreshing its status."
+                notices[.operation(target)] = "This message has already left the computer queue. Refreshing its status."
                 await load(target, force: true)
             }
         } catch {
@@ -2561,17 +2575,17 @@ import Observation
             }
         }
     }
-    func dismissError(for target: CompanionTarget) { operationErrors[target] = nil; wrongMachines[target] = nil }
+    func dismissError(for target: CompanionTarget) { notices[.operation(target)] = nil; wrongMachines[target] = nil }
 
     /// Shows a command's failure on the agent's chat, keeping a `wrong_machine` refusal's other machine.
     private func fail(_ error: Error, for target: CompanionTarget) {
-        operationErrors[target] = error.localizedDescription
+        notices[.operation(target)] = error.localizedDescription
         if case CompanionServiceError.wrongMachine(let refusal) = error { wrongMachines[target] = refusal }
         else { wrongMachines[target] = nil }
     }
     /// The agent on another machine that the error showing on this chat says to use instead.
     func otherMachineTarget(for target: CompanionTarget) -> CompanionTarget? {
-        guard operationErrors[target] != nil, let other = wrongMachines[target]?.target, agent(for: other) != nil else { return nil }
+        guard notices[.operation(target)] != nil, let other = wrongMachines[target]?.target, agent(for: other) != nil else { return nil }
         return other
     }
     /// Opens the agent on the machine a `wrong_machine` refusal named. Nothing is sent there.
@@ -2636,7 +2650,7 @@ import Observation
     }
     private func applyEvent(_ event: CompanionEvent) {
         switch event {
-        case .helperStartWarning(let warning): helperStartWarning = warning
+        case .helperStartWarning(let warning): notices.set(CompanionNotice(warning), for: .helperStartWarning)
         case .hosts(let incoming):
             hasReceivedHostReport = true
             reconcileAccessDefaults(in: incoming)
@@ -2657,8 +2671,8 @@ import Observation
                 if let oldEpoch = hosts.first(where: { $0.id == host.id })?.controlEpoch, host.controlEpoch != oldEpoch {
                     let prefix = "\(host.id):"
                     grantAnswerAttempts = grantAnswerAttempts.filter { !$0.key.hasPrefix(prefix) }
-                    grantRequestErrors = grantRequestErrors.filter { !$0.key.hasPrefix(prefix) }
-                    appUpdateErrors[host.id] = nil
+                    notices.removeAll { key, _ in if case .grantAnswer(let slot) = key { slot.hasPrefix(prefix) } else { false } }
+                    notices[.appUpdate(hostID: host.id)] = nil
                     // A new epoch resolves the retired stop through its current catalog.
                     retiredSleepConfirmations.formUnion(confirmedSleepCommands.keys.filter { $0.hostID == host.id })
                     confirmedSleepCommands = confirmedSleepCommands.filter { $0.key.hostID != host.id }
@@ -2667,7 +2681,7 @@ import Observation
                 if previous?.controlEpoch != host.controlEpoch || !host.canCheckAppUpdate {
                     appUpdateCheckAttempts[host.id] = nil
                     appUpdateChecksAlreadyRunning[host.id] = nil
-                    appUpdateCheckErrors[host.id] = nil
+                    notices[.appUpdateCheck(hostID: host.id)] = nil
                 } else if let revision = appUpdateChecksAlreadyRunning[host.id],
                           revision != host.appUpdateRevision || previous?.connection != host.connection {
                     clearAlreadyCheckingAppUpdate(hostID: host.id)
@@ -2676,7 +2690,7 @@ import Observation
             let incomingIDs = Set(incoming.map(\.id))
             appUpdateCheckAttempts = appUpdateCheckAttempts.filter { incomingIDs.contains($0.key) }
             appUpdateChecksAlreadyRunning = appUpdateChecksAlreadyRunning.filter { incomingIDs.contains($0.key) }
-            appUpdateCheckErrors = appUpdateCheckErrors.filter { incomingIDs.contains($0.key) }
+            notices.removeAll { key, _ in if case .appUpdateCheck(let hostID) = key { !incomingIDs.contains(hostID) } else { false } }
             reconcileAppUpdateAttempts(in: incoming)
             for host in incoming where !host.connection.canOperate
                 && self.hosts.first(where: { $0.id == host.id })?.connection.canOperate == true {
@@ -2690,8 +2704,7 @@ import Observation
                 }
                 fullReviews = fullReviews.filter { $0.key.hostID != host.id }
                 fetchedReviews = fetchedReviews.filter { $0.key.hostID != host.id }
-                fullReviewFailures = fullReviewFailures.filter { $0.key.hostID != host.id }
-                fullFetchFailures = fullFetchFailures.filter { $0.key.hostID != host.id }
+                removeFullReviewNotices { $0.hostID == host.id }
             }
             let hosts = incoming.map { host in
                 var host = host
@@ -2716,12 +2729,12 @@ import Observation
                 let sleeping: Bool?
                 sleeping = agent(for: target)?.isSleepingOnDesktop
                 if sleeping == true {
-                    sleepRequests.remove(target); operationErrors[target] = nil
+                    sleepRequests.remove(target); notices[.operation(target)] = nil
                     retiredSleepConfirmations.remove(target)
                 } else if sleeping == false, host.controlEpoch?.isEmpty == false,
                           retiredSleepConfirmations.remove(target) != nil {
                     sleepRequests.remove(target)
-                    operationErrors[target] = "Sleep didn't complete; check the computer."
+                    notices[.operation(target)] = "Sleep didn't complete; check the computer."
                 }
             }
             var runs = finishedRuns
@@ -2768,8 +2781,7 @@ import Observation
             clearAlreadyCheckingAppUpdate(hostID: hostID)
             fullReviews = fullReviews.filter { $0.key.hostID != hostID }
             fetchedReviews = fetchedReviews.filter { $0.key.hostID != hostID }
-            fullReviewFailures = fullReviewFailures.filter { $0.key.hostID != hostID }
-            fullFetchFailures = fullFetchFailures.filter { $0.key.hostID != hostID }
+            removeFullReviewNotices { $0.hostID == hostID }
             for target in conversations.keys where target.hostID == hostID {
                 conversations[target]?.requiresResync = true
             }
@@ -2790,10 +2802,21 @@ import Observation
         }
     }
 
+    /// Clears the full-review notices of every chat `matches` picks.
+    private func removeFullReviewNotices(_ matches: (CompanionTarget) -> Bool) {
+        notices.removeAll { key, _ in
+            switch key {
+            case .fullReview(let target, _), .fullReviewFetch(let target, _): matches(target)
+            default: false
+            }
+        }
+    }
+
     private func reconcileDecisionNotices(authoritativeTarget: CompanionTarget? = nil) {
-        for (hostID, notices) in decisionNotices {
-            guard let host = hosts.first(where: { $0.id == hostID }) else { decisionNotices[hostID] = nil; continue }
-            let pending = notices.filter { notice in
+        var settled: Set<CompanionDecisionNotice.ID> = []
+        for notice in notices.notices(where: { if case .notSent = $0 { true } else { false } }).compactMap(\.decision) {
+            guard let host = hosts.first(where: { $0.id == notice.hostID }) else { settled.insert(notice.id); continue }
+            let pending: Bool = {
                 guard notice.epoch == host.controlEpoch else { return false }
                 switch notice.action {
                 case .grant(let id, let epoch):
@@ -2820,9 +2843,67 @@ import Observation
                     }
                     return authoritativeTarget != target
                 }
-            }
-            decisionNotices[hostID] = pending.isEmpty ? nil : pending
+            }()
+            if !pending { settled.insert(notice.id) }
         }
+        for id in settled { notices[.notSent(id)] = nil }
+    }
+
+    /// "Forget computer": drops what this device was still holding to send to that computer (typed drafts, picked
+    /// images and sends not yet confirmed), with the errors and locks that went with them. Only the explicit Forget
+    /// calls this: a computer that merely drops out of a report, and "End session pairing", keep their drafts.
+    func discardUnsent(hostID: String) {
+        func keeping<Value>(_ values: [CompanionTarget: Value]) -> [CompanionTarget: Value] {
+            values.filter { $0.key.hostID != hostID }
+        }
+        func keeping(_ targets: Set<CompanionTarget>) -> Set<CompanionTarget> { targets.filter { $0.hostID != hostID } }
+
+        // Uploaded-image ids are keyed by the phone's own image ids, so collect those before their owners go.
+        var imageIDs = Set(attachmentDrafts.filter { $0.key.hostID == hostID }.values.flatMap { $0.map(\.id) })
+        for target in conversations.keys where target.hostID == hostID {
+            for case .message(let message) in conversations[target]?.items ?? [] { imageIDs.formUnion(message.images.map(\.id)) }
+        }
+        uploadedAttachmentIDs = uploadedAttachmentIDs.filter { !imageIDs.contains($0.key) }
+        sendRequests = sendRequests.filter { $0.value.target.hostID != hostID }
+
+        drafts = keeping(drafts)
+        flushDrafts()
+        attachmentDrafts = keeping(attachmentDrafts)
+
+        let slotPrefixes = ["\(hostID):", "start:\(hostID):", "dispose:\(hostID):"]
+        func isThisHost(_ slot: String) -> Bool { slotPrefixes.contains { slot.hasPrefix($0) } }
+        notices.removeAll { key, _ in
+            switch key {
+            case .operation(let target): target.hostID == hostID
+            case .dispatcher(let host), .appUpdate(let host), .appUpdateCheck(let host): host == hostID
+            case .helperAnswer(let slot), .grantAnswer(let slot): isThisHost(slot)
+            default: false
+            }
+        }
+        wrongMachines = keeping(wrongMachines)
+        imagesRefused = keeping(imagesRefused)
+
+        // Removing a command's lease also stops a send still in flight from putting its draft back.
+        pendingCommandOwners = keeping(pendingCommandOwners)
+        approvalResponseOwners = keeping(approvalResponseOwners)
+        settingsMutationOwners = keeping(settingsMutationOwners)
+        providerV2Flows = keeping(providerV2Flows)
+        sleepRequests = keeping(sleepRequests)
+        sleepRefreshes = keeping(sleepRefreshes)
+        confirmedSleepCommands = keeping(confirmedSleepCommands)
+        retiredSleepConfirmations = keeping(retiredSleepConfirmations)
+        dispatcherRecoveryPreparing = keeping(dispatcherRecoveryPreparing)
+        dispatcherRecoveryUnknown = keeping(dispatcherRecoveryUnknown)
+        helperRequestsInFlight = helperRequestsInFlight.filter { !isThisHost($0) }
+        consumedHelperRequests = consumedHelperRequests.filter { !isThisHost($0) }
+        grantRequestsInFlight = grantRequestsInFlight.filter { !isThisHost($0) }
+        grantAnswerAttempts = grantAnswerAttempts.filter { !isThisHost($0.key) }
+        appUpdateInFlight.remove(hostID)
+        appUpdateChecksInFlight.remove(hostID)
+        appUpdateCheckAttempts[hostID] = nil
+        appUpdateChecksAlreadyRunning[hostID] = nil
+        dispatcherSwitching.remove(hostID)
+        dispatcherResetting.remove(hostID)
     }
 
     /// Compare listed identities once per host. Status broadcasts never scan every cached conversation,

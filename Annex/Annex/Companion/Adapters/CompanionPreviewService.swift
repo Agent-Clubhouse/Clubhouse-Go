@@ -8,6 +8,11 @@ import ClubhouseTransport
 /// DEBUG in-memory acceptance fixtures. Those never contact or configure a host.
 @MainActor final class CompanionPreviewService: CompanionService {
     #if DEBUG
+    /// Tests hold or interrupt a Dispatcher settings read or reset.
+    var beforeDispatcherSettings: (() -> Void)?
+    var beforeDispatcherReset: (() throws -> Void)?
+    #endif
+    #if DEBUG
     #if canImport(UIKit)
     // Explicit sample-desktop launch fixture only; all state is in memory and contacts no host.
     private var previewGroupCreates: [String: AnnexGroupCreate] = [:]
@@ -495,7 +500,7 @@ import ClubhouseTransport
     private func streamToolUpdates() async {
         var step = 0
         while true {
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await AnnexClock.live.sleep(.milliseconds(400))
             step += 1
             #if DEBUG
             if Self.showsPinnedDecisions, let previous = pinnedDecisionStep {
@@ -957,7 +962,7 @@ import ClubhouseTransport
     /// The desktop's advertised limits, so the attach button shows. Uploads are kept on the phone; the send then fails as above.
     static let attachments = CompanionAttachmentLimits(imageTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"], maxImageBytes: 3_932_160, maxCount: 10)
     func upload(_ image: CompanionImageAttachment, target: CompanionTarget) async throws -> String {
-        try await Task.sleep(for: .milliseconds(200))
+        try await AnnexClock.live.sleep(.milliseconds(200))
         return "preview-\(image.id)"
     }
     private func recordPreviewRead(_ route: String) {
@@ -973,7 +978,7 @@ import ClubhouseTransport
         #if DEBUG && canImport(UIKit)
         if CompanionContentAcceptanceFixture.enabled {
             if ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
-                while !CompanionContentAcceptanceFixture.statReleased { try await Task.sleep(for: .milliseconds(20)) }
+                while !CompanionContentAcceptanceFixture.statReleased { try await AnnexClock.live.sleep(.milliseconds(20)) }
                 return Set(paths.filter { $0 == "sample.md" ||
                     (ProcessInfo.processInfo.arguments.contains("--companion-preview-bare-file-stat") && $0 == CompanionContentAcceptanceFixture.barePath) })
             }
@@ -1018,7 +1023,7 @@ import ClubhouseTransport
         if target == Self.target, let source = CompanionHTMLSamplePages.sources[sampleName] {
             return .init(kind: "text", name: sampleName, mimeType: "text/html", size: source.utf8.count, text: source)
         }
-        try await Task.sleep(for: .milliseconds(300))
+        try await AnnexClock.live.sleep(.milliseconds(300))
         let name = (path as NSString).lastPathComponent
         return .init(kind: "text", name: name, mimeType: "text/plain", text: "// \(name) · sample preview\nstruct Conversation {\n    var target: ConversationTarget\n    var draft = \"\"\n}")
     }
@@ -1030,7 +1035,7 @@ import ClubhouseTransport
             return CompanionContentAcceptanceFixture.resolve(href)
         }
         #endif
-        try await Task.sleep(for: .milliseconds(200))
+        try await AnnexClock.live.sleep(.milliseconds(200))
         let name = ((href.components(separatedBy: "#").first ?? href).removingPercentEncoding ?? href) as NSString
         return .file(path: "/Users/river/clubhouse/" + (name as String), name: name.lastPathComponent, kind: "text", size: nil)
     }
@@ -1284,7 +1289,7 @@ import ClubhouseTransport
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-app-update-check-running") {
             throw CompanionAppUpdateCheckRunning(message: "A desktop update check is already running.")
         }
-        try await Task.sleep(for: .seconds(3))
+        try await AnnexClock.live.sleep(.seconds(3))
         let version = update.availableVersion ?? "1.1.0"
         for (state, progress, delay) in [(AnnexAppUpdate.State.downloading, 0.0, 4), (.downloading, 50.0, 1), (.ready, 100.0, 0)] {
             sentHosts[index].appUpdate = .init(state: state, currentVersion: update.currentVersion,
@@ -1292,7 +1297,7 @@ import ClubhouseTransport
             sentHosts[index].appUpdateRevision = UUID()
             sentHosts[index].appUpdateEventRevision = UUID()
             continuation?.yield(.hosts(sentHosts))
-            if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+            if delay > 0 { try await AnnexClock.live.sleep(.seconds(delay)) }
         }
     }
     func cancelAppUpdate(hostID: String, requestID: String, clientCommandID: String) async throws {
@@ -1552,7 +1557,7 @@ import ClubhouseTransport
     static let savedAccess = CompanionSavedAccess(value: .ask, editable: .sleeping, choices: accessChoices, startsAt: .ask, defaultLevel: .ask)
     /// The project root's changes: one of each status, with a long line to scroll sideways.
     func changes(for project: CompanionProjectTarget) async throws -> CompanionChanges {
-        try await Task.sleep(for: .milliseconds(200))
+        try await AnnexClock.live.sleep(.milliseconds(200))
         return .init(isRepository: true, branch: "main", files: [
             .init(path: "Sources/Companion/Conversation.swift", code: "M", staged: false),
             .init(path: "Sources/Companion/ProjectPage.swift", code: "??", staged: false),
@@ -1561,7 +1566,7 @@ import ClubhouseTransport
         ], ahead: 2)
     }
     func diff(of file: CompanionChangedFile, in project: CompanionProjectTarget) async throws -> CompanionFileDiff {
-        try await Task.sleep(for: .milliseconds(200))
+        try await AnnexClock.live.sleep(.milliseconds(200))
         switch file.status {
         case .added: return .make(path: file.path, original: "", modified: "struct ProjectPage {\n    var finished: [Run]\n}\n")
         case .deleted: return .make(path: file.path, original: "# Old notes\n\nNothing to keep.\n", modified: nil)
@@ -1638,6 +1643,9 @@ extension CompanionPreviewService {
         }
     }
     func dispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
+        #if DEBUG
+        beforeDispatcherSettings?()
+        #endif
         #if DEBUG && canImport(UIKit)
         try CompanionComposerInputFixture.read()
         #endif
@@ -1697,6 +1705,9 @@ extension CompanionPreviewService {
     }
     /// Nothing leaves the phone; a reset spends its confirmation, as the desktop's does.
     func resetDispatcher(_ prompt: CompanionDispatcherResetPrompt, clientCommandID: String) async throws -> CompanionDispatcherResetOutcome {
+        #if DEBUG
+        try beforeDispatcherReset?()
+        #endif
         guard var settings = previewDispatcher, prompt.expectedState == prompt.reset.confirmation(in: settings).expectedState else {
             throw CompanionServiceError.rejected("This changed since you were asked. Check again and confirm.")
         }

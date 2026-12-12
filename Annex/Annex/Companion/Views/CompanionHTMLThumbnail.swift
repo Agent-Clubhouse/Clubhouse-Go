@@ -32,6 +32,7 @@ import CryptoKit
         let key = key(path: path, source: source, dark: dark)
         if let hit = cache[key] { remember(hit, for: key); return hit }
         // Admission is bounded separately; other cards do not spend this card's execution budget.
+        // Every wait here polls on ContinuousClock: cancellation, retirement, takeover and the deadline have no callback.
         let queueDeadline = ContinuousClock.now.advanced(by: .seconds(queueTimeout))
         while active != nil {
             guard !Task.isCancelled, ContinuousClock.now < queueDeadline else { return nil }

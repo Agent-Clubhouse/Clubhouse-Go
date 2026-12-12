@@ -18,9 +18,7 @@ struct CompanionAppUpdateCheckAction: View {
                 .accessibilityIdentifier("app-update-check")
                 .disabled(!host.connection.canOperate || checking || alreadyChecking)
             }
-            if let error = store.appUpdateCheckErrors[host.id] {
-                Text(error).foregroundStyle(.red).accessibilityIdentifier("app-update-check-error")
-            }
+            CompanionNoticeLabel.at(.appUpdateCheck(hostID: host.id), in: store, style: .red, identifier: "app-update-check-error")
         }
     }
 }
@@ -69,7 +67,7 @@ struct CompanionAppUpdateView: View {
     let hostID: String
     private var host: CompanionHost? { store.hosts.first { $0.id == hostID } }
     var body: some View {
-        let notices = (store.decisionNotices[hostID] ?? []).filter { $0.target == nil }
+        let notices = store.decisionNotices(hostID: hostID).filter { $0.target == nil }
         List {
             if !notices.isEmpty { CompanionDecisionNoticesView(store: store, notices: notices) }
             if let host, host.canUpdateApp {
@@ -132,7 +130,7 @@ struct CompanionAppUpdateView: View {
                                         .disabled(!host.connection.canOperate || store.dispatcherSwitching.contains(hostID))
                                     }
                                 }
-                                if let error = store.dispatcherErrors[hostID] { Text(error).foregroundStyle(.red) }
+                                CompanionNoticeLabel.at(.dispatcher(hostID: hostID), in: store, style: .red)
                             }
                         }
                         if let outcome = host.appUpdateOutcome { Text(outcome) }
@@ -150,8 +148,8 @@ struct CompanionAppUpdateView: View {
                         Text("Requesting shows your restart choices here. It does not check for or download updates, enable the Dispatcher, or run a paid prompt.")
                     }
                 }
-                if let error = store.appUpdateErrors[hostID] ?? host.appUpdateError {
-                    Text(error).foregroundStyle(.red).accessibilityIdentifier("app-update-error")
+                if let error = store.notices[.appUpdate(hostID: hostID)] ?? host.appUpdateError {
+                    CompanionNoticeLabel(error, style: .red).accessibilityIdentifier("app-update-error")
                 }
                 if !host.connection.canOperate { Text(host.connection.detail) }
             } else {

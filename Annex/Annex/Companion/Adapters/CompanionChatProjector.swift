@@ -207,7 +207,7 @@ struct CompanionChatProjector {
                                    title: data["title"]?.string.flatMap { $0.isEmpty ? nil : $0 },
                                    detail: detail.isEmpty ? Self.inputSummary(data["rawInput"]) : detail, options: options,
                                    toolCallID: data["toolCallId"]?.string, eventReference: CompanionEventReference(event: event),
-                                   requestedAt: time)))
+                                   requestedAt: time, sourceTruncated: (data["truncated"] ?? event["truncated"]) != nil)))
             status = .approval
         case "permission_resolved":
             guard let requestID = data["requestId"]?.string,
@@ -475,7 +475,8 @@ struct CompanionChatProjector {
         // An asleep or finished agent asks nothing: a permission request left in the payload is from before it stopped.
         if [.sleeping, .stopped, .completed].contains(lifecycle) { return lifecycle }
         if state == "needs_permission" {
-            let isQuestion = message.lowercased().contains("question") || detailed?["toolName"]?.string == "AskUserQuestion"
+            // The desktop's exact rule (`chat-agent-status.ts`): a permission for `docs/questions.md` is not a question.
+            let isQuestion = message == "Has a question" || detailed?["toolName"]?.string == "AskUserQuestion"
             return isQuestion ? .waiting : .approval
         }
         guard lifecycle == .working else { return lifecycle }

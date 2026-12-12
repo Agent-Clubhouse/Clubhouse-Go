@@ -63,6 +63,21 @@ import Testing
         #expect(owners.current == nil)
     }
 
+    @Test func theStoreKeepsOneOwnerPerSharedNotice() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        let inbox = UUID(), chat = UUID()
+        store.claimNoticeAlert(.grantRequestGone, inbox)
+        store.claimNoticeAlert(.grantRequestGone, chat)
+        #expect(store.noticeAlertOwners[.grantRequestGone]?.current == chat)
+        store.claimNoticeAlert(.projectState, inbox)
+        #expect(store.noticeAlertOwners[.projectState]?.current == inbox, "Another notice has its own owner")
+        store.releaseNoticeAlert(.grantRequestGone, chat)
+        #expect(store.noticeAlertOwners[.grantRequestGone]?.current == inbox)
+        store.releaseNoticeAlert(.grantRequestGone, inbox)
+        #expect(store.noticeAlertOwners[.grantRequestGone] == nil, "Nothing left to present")
+        store.releaseNoticeAlert(.grantRequestGone, chat)
+    }
+
     @Test func picturesAreLoadedOneAtATimeAndUnreadableOnesAreCounted() async throws {
         let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))

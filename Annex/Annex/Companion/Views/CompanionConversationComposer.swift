@@ -323,7 +323,7 @@ struct CompanionConversationComposer: View {
         // Quick refreshes finish before the indicator would appear, so they don't flash.
         .task(id: conversation.isLoading) {
             guard conversation.isLoading else { showRefreshing = false; return }
-            guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+            guard (try? await AnnexClock.live.sleep(.milliseconds(300))) != nil else { return }
             showRefreshing = true
         }
         .layoutValue(key: CompanionComposerFlexibleHeight.self, value: !matches.isEmpty || fitsGrantFooter)
@@ -954,10 +954,7 @@ struct CompanionComposerApprovalReviewSheet: View {
                             Text("This approval is no longer available.")
                                 .accessibilityIdentifier("companion-approval-review-unavailable")
                         }
-                        if let error = store.operationErrors[target] {
-                            Label(error, systemImage: "exclamationmark.circle")
-                                .foregroundStyle(Color(palette.warning))
-                        }
+                        CompanionNoticeLabel.at(.operation(target), in: store, style: .composerWarning)
                     }
                     .padding()
                     // Keep keyboard-driven detent changes from proposing the error's

@@ -26,9 +26,20 @@
       "reason": "UIView retains the page's CompanionMediaPlayback owner and the exact AVPlayer shown by this mount, plus a Bool removal marker. Both references require MainActor destruction, as does the UIKit superclass. Constructor receives those owners directly with no closures, tasks or callback captures. Dismantle clears only the matching current player on MainActor; synthesized isolated teardown is retained, with no ARC-only exemption."
     },
     "CompanionMediaPlayback": {
-      "policy": "main_actor",
+      "policy": "main_actor_task",
       "source": "Annex/Annex/Companion/Views/CompanionContentView.swift",
-      "reason": "Preview page owner of an AVPlayer and its protected temporary media file (#1032). Matching mounted-player dismantle explicitly pauses the player, clears its item and deletes its file on MainActor; isolated deinit retains cleanup as a fallback. Keep isolated teardown."
+      "reason": "Preview page owner of an AVPlayer and its protected temporary media file (#1032). Matching mounted-player dismantle explicitly pauses the player, clears its item and deletes its file on MainActor. The deinit fallback must not be isolated: iOS 26.0 aborts releasing an isolated-deinit class inside a task-local scope with no current task (#1129). A nonisolated deinit moves the player, file URL and owner key into a real MainActor Task, which pauses the player, clears its item, deletes the file and releases all three there. The task captures no self. Exact fields and deinit body are gated.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {},
+        "properties": {
+          "file": "URL ?",
+          "owner": "AnyHashable ?",
+          "player": "AVPlayer ?"
+        },
+        "storageMacros": []
+      },
+      "deinit": "nonisolated deinit { Task { @ MainActor [ player , file , owner ] in Self . release ( player , file ) withExtendedLifetime ( owner ) { } } }"
     },
     "CompanionStore": {
       "policy": "arc_only",
@@ -76,10 +87,8 @@
           "announcedDecisions": "[ CompanionTarget : Set < String > ]",
           "appUpdateAttempts": "[ AppUpdateAttemptKey : AppUpdateAttempt ]",
           "appUpdateCheckAttempts": "[ String : ( epoch : String ? , commandID : String ) ]",
-          "appUpdateCheckErrors": "[ String : String ]",
           "appUpdateChecksAlreadyRunning": "[ String : UUID ]",
           "appUpdateChecksInFlight": "Set < String >",
-          "appUpdateErrors": "[ String : String ]",
           "appUpdateInFlight": "Set < String >",
           "attachmentDrafts": "[ CompanionTarget : [ CompanionImageAttachment ] ]",
           "cachedProjectEntries": "[ CompanionProjectEntry ]",
@@ -90,36 +99,24 @@
           "consumedHelperRequests": "Set < String >",
           "contentRoots": "[ CompanionTarget : CompanionContentRoots ]",
           "conversations": "CompanionConversations",
-          "createError": "String ?",
           "createInProgress": "Bool",
-          "decisionNotices": "[ String : [ CompanionDecisionNotice ] ]",
           "dispatcherChatPrompt": "CompanionDispatcherChatPrompt ?",
-          "dispatcherErrors": "[ String : String ]",
           "dispatcherRecoveryPreparing": "Set < CompanionTarget >",
           "dispatcherRecoveryUnknown": "Set < CompanionTarget >",
-          "dispatcherResetNotices": "[ String : String ]",
           "dispatcherResetPrompt": "CompanionDispatcherResetPrompt ?",
+          "dispatcherResetVisit": "UUID",
           "dispatcherResetting": "Set < String >",
           "dispatcherSwitching": "Set < String >",
           "draftPersistence": "( any CompanionDraftPersistence ) ?",
           "drafts": "[ CompanionTarget : String ]",
           "fetchedReviews": "[ CompanionTarget : [ String : CompanionFullReview ] ]",
-          "finishedError": "String ?",
           "finishedPersistence": "( any CompanionFinishedPersistence ) ?",
           "finishedRuns": "CompanionFinishedRuns",
-          "fullFetchFailures": "[ CompanionTarget : [ String : String ] ]",
-          "fullReviewFailures": "[ CompanionTarget : [ String : String ] ]",
           "fullReviews": "[ CompanionTarget : [ String : CompanionFullReview ] ]",
           "grantAnswerAttempts": "[ String : ( answer : CompanionGrantRequest . Answer , mode : AnnexUpdateMode ? , commandID : String ) ]",
-          "grantNoticeOwners": "CompanionNoticeOwners",
-          "grantRequestErrors": "[ String : String ]",
-          "grantRequestNotice": "String ?",
           "grantRequestsInFlight": "Set < String >",
           "hasReceivedHostReport": "Bool",
-          "helperRequestErrors": "[ String : String ]",
-          "helperRequestNotice": "String ?",
           "helperRequestsInFlight": "Set < String >",
-          "helperStartWarning": "CompanionHelperStartWarning ?",
           "historyGenerations": "[ CompanionTarget : HistoryLoadOwner ]",
           "homeDecisionItems": "[ CompanionTarget : [ CompanionTimelineItem ] ]",
           "hosts": "[ CompanionHost ]",
@@ -129,14 +126,14 @@
           "linkedProjectStateSources": "[ String : CompanionProjectTarget ]",
           "listeningTask": "Task < Void , Never > ?",
           "narrowConversationUpdate": "( target : CompanionTarget , update : CompanionConversationState . NarrowUpdate ) ?",
-          "operationErrors": "[ CompanionTarget : String ]",
+          "noticeAlertOwners": "[ CompanionNotice . Key : CompanionNoticeOwners ]",
+          "storedNotices": "CompanionNotices",
           "pendingFinishedRemovals": "Set < CompanionTarget >",
           "pendingLinkedProjectStates": "[ String : CompanionProjectState ]",
           "pendingProjectStates": "[ CompanionProjectTarget : CompanionProjectState ]",
           "projectAccessDefaults": "[ CompanionProjectTarget : CompanionPermissionLevel ]",
           "projectCatalogRevision": "UInt64",
           "projectLinksSourceID": "String ?",
-          "projectStateError": "String ?",
           "readingBookmarks": "[ CompanionTarget : CompanionReadingBookmark ]",
           "remoteImageOrder": "[ String ]",
           "remoteImages": "[ String : CompanionImageBytes ]",
@@ -147,7 +144,6 @@
           "retiredSleepConfirmations": "Set < CompanionTarget >",
           "sleepRefreshes": "Set < CompanionTarget >",
           "sleepRequests": "Set < CompanionTarget >",
-          "spawnError": "String ?",
           "spawnInProgress": "Bool",
           "timelineProjections": "[ CompanionTarget : CompanionTimelineProjection ]",
           "transcriptExpansions": "[ TranscriptKey : CompanionTranscriptExpansion ]",
@@ -170,7 +166,6 @@
           "pendingRemoteWorkflows": "[ CompanionRemoteWorkflow : PendingRemoteWorkflow ]",
           "remoteWorkflowOwners": "[ CompanionRemoteWorkflow : UUID ]",
           "draftSaveTask": "Task < Void , Never > ?",
-          "draftSaveGeneration": "UInt64",
           "draftsNeedSaving": "Bool",
           "draftEditTarget": "CompanionTarget ?",
           "didRestoreDrafts": "Bool",
@@ -697,13 +692,15 @@
     "CompanionPreviewService": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Adapters/CompanionPreviewService.swift",
-      "reason": "Boolean preview flags, including empty/keyboard-interaction fixtures and multiple Dispatchers, and Sendable AsyncStream continuation; no UI object/callback fields. Reviewed #387 addition: pinnedDecisionStep is an optional Int counting synthetic updates after history opens, without callbacks or UI references. Reviewed #344 additions: editedHelperPresets is optional CompanionHelperRouting (a Sendable graph of value structs, Strings, Bools, numbers, Dates, arrays and dictionaries); showsAutoQuota is Bool. Neither stores callbacks or UI references, and constructor/capture sites are unchanged. Reviewed #338 addition: sentHosts is an array of CompanionHost value structs (the hosts last yielded), used to re-yield Dispatcher settings changes, and showsDispatcherSettings is a Bool; no callbacks or UI references. Reviewed #610 DEBUG/UIKit-only in-memory Apply additions: providerApplySaved is String, providerApplyStarts is Set<String>, and providerApplyReceipts is [String: AnnexProviderChangeResult]. The Sendable receipt enum contains only AnnexProviderOutcome/AnnexProviderPreview value structs, whose transitive fields are Strings, Bools, closed enums and String arrays. No callbacks, UI, transport, process or native-session owners are stored; ARC-only teardown and existing capture sites stay unchanged. V2 DEBUG/UIKit fixture adds two Bools, two Set<String> identifiers and optional CompanionProviderV2Applied with that same closed Sendable receipt value graph. No network/process/session or UI owner is created. Execution-policy preview (#760) adds previewPolicyReadCount (Int), previewExecutionPolicy (optional nonisolated Sendable policy value: String metadata and optional raw-value policy/editability enums), and previewPolicyUnknown (optional commandID String plus CompanionSettingsChange). The change is a Sendable value graph of optional Strings, Bools, Ints, raw-value enums and orchestration value fields; it owns no callback, task, service, UI object or teardown resource. The empty ARC-only deinit and constructor captures are unchanged. DEBUG policy-fixture test injection adds only executionPolicyPreview, a nonisolated Sendable enum with four payload-free cases. Its default derives from the same explicit launch flags; instance overrides configure synthetic unit fixtures only. It owns no UI, callback, task, transport, service, process or teardown resource. The empty nonisolated deinit and constructor captures remain unchanged. The explicit DEBUG/UIKit remote-workflow sample flag adds four in-memory dictionaries of String operation IDs to immutable Sendable group-create/role-change DTOs, raw-value role modes and handoff tool-result values. Their transitive fields are Strings, Bool, arrays and closed enums. They own no transport, callback, task, UI object, host pairing or teardown resource; the synthetic methods never contact a desktop. Empty nonisolated deinit and existing constructor captures are unchanged. Cleanup #810 removes the three retired v1 preview fixture stores; current v2 fixture value stores and teardown classification remain unchanged.",
+      "reason": "Boolean preview flags, including empty/keyboard-interaction fixtures and multiple Dispatchers, and Sendable AsyncStream continuation; no UI object/callback fields. Reviewed #387 addition: pinnedDecisionStep is an optional Int counting synthetic updates after history opens, without callbacks or UI references. Reviewed #344 additions: editedHelperPresets is optional CompanionHelperRouting (a Sendable graph of value structs, Strings, Bools, numbers, Dates, arrays and dictionaries); showsAutoQuota is Bool. Neither stores callbacks or UI references, and constructor/capture sites are unchanged. Reviewed #338 addition: sentHosts is an array of CompanionHost value structs (the hosts last yielded), used to re-yield Dispatcher settings changes, and showsDispatcherSettings is a Bool; no callbacks or UI references. Reviewed #610 DEBUG/UIKit-only in-memory Apply additions: providerApplySaved is String, providerApplyStarts is Set<String>, and providerApplyReceipts is [String: AnnexProviderChangeResult]. The Sendable receipt enum contains only AnnexProviderOutcome/AnnexProviderPreview value structs, whose transitive fields are Strings, Bools, closed enums and String arrays. No callbacks, UI, transport, process or native-session owners are stored; ARC-only teardown and existing capture sites stay unchanged. V2 DEBUG/UIKit fixture adds two Bools, two Set<String> identifiers and optional CompanionProviderV2Applied with that same closed Sendable receipt value graph. No network/process/session or UI owner is created. Execution-policy preview (#760) adds previewPolicyReadCount (Int), previewExecutionPolicy (optional nonisolated Sendable policy value: String metadata and optional raw-value policy/editability enums), and previewPolicyUnknown (optional commandID String plus CompanionSettingsChange). The change is a Sendable value graph of optional Strings, Bools, Ints, raw-value enums and orchestration value fields; it owns no callback, task, service, UI object or teardown resource. The empty ARC-only deinit and constructor captures are unchanged. DEBUG policy-fixture test injection adds only executionPolicyPreview, a nonisolated Sendable enum with four payload-free cases. Its default derives from the same explicit launch flags; instance overrides configure synthetic unit fixtures only. It owns no UI, callback, task, transport, service, process or teardown resource. The empty nonisolated deinit and constructor captures remain unchanged. The explicit DEBUG/UIKit remote-workflow sample flag adds four in-memory dictionaries of String operation IDs to immutable Sendable group-create/role-change DTOs, raw-value role modes and handoff tool-result values. Their transitive fields are Strings, Bool, arrays and closed enums. They own no transport, callback, task, UI object, host pairing or teardown resource; the synthetic methods never contact a desktop. Empty nonisolated deinit and existing constructor captures are unchanged. Cleanup #810 removes the three retired v1 preview fixture stores; current v2 fixture value stores and teardown classification remain unchanged. Reviewed #921 addition: beforeDispatcherSettings and beforeDispatcherReset are DEBUG-only test hooks that neither the product nor the preview UI assigns. Tests that assign one clear it before returning, so a closure capturing Store forms no cycle that outlives the test and none is released at teardown.",
       "surface": {
         "bases": [
           "CompanionService"
         ],
         "nestedValueProperties": {},
         "properties": {
+          "beforeDispatcherReset": "( ( ) throws -> Void ) ?",
+          "beforeDispatcherSettings": "( ( ) -> Void ) ?",
           "continuation": "AsyncStream < CompanionEvent > . Continuation ?",
           "appUpdateInitialState": "AnnexAppUpdate . State ?",
           "pinnedDecisionStep": "Int ?",
@@ -897,6 +894,7 @@
           "frames": "[ String : ClosedRange < Double > ]",
           "gesture": "CompanionReadingGesture",
           "hasInitialized": "Bool",
+          "hasLaterEntries": "Bool",
           "historyRevision": "UUID ?",
           "isInteracting": "Bool",
           "isRestoring": "Bool",
@@ -1284,9 +1282,25 @@
       }
     },
     "CompanionHTMLSandbox.Document": {
-      "policy": "main_actor",
+      "policy": "main_actor_task",
       "source": "Annex/Annex/Companion/Views/CompanionHTMLSandboxView.swift",
-      "reason": "WKURLSchemeHandler lifetime is owned by WebKit configuration. Retain synthesized MainActor teardown for this NSObject delegate; URL, Data, CSP and served Bool storage do not justify weakening the SDK delegate affinity. Retired compiled-rule identifier strings remain owned until this configuration-retained handler is destroyed; its isolated deinit removes only those owned compiled lists through the MainActor WebKit store."
+      "reason": "WKURLSchemeHandler lifetime is owned by WebKit configuration. Stored state is values only: URL, Data, CSP, served Bool and retired compiled-rule identifier Strings; no view, callback or UI owner. The deinit must not be isolated: WebKit releases this handler from view teardown, where iOS 26.0 aborts an isolated deinit (#1129). A nonisolated deinit moves only the identifiers into a real MainActor Task, which removes those owned compiled lists through the MainActor WebKit store. The identifiers remain owned until the configuration-retained handler is destroyed. Exact fields and deinit body are gated.",
+      "surface": {
+        "bases": [
+          "NSObject",
+          "WKURLSchemeHandler"
+        ],
+        "nestedValueProperties": {},
+        "properties": {
+          "csp": "String",
+          "data": "Data ?",
+          "retiredRuleIdentifiers": "[ String ]",
+          "served": "Bool",
+          "url": "URL ?"
+        },
+        "storageMacros": []
+      },
+      "deinit": "nonisolated deinit { Task { @ MainActor [ retiredRuleIdentifiers ] in for identifier in retiredRuleIdentifiers { WKContentRuleListStore . default ( ) . removeContentRuleList ( forIdentifier : identifier ) { _ in } } } }"
     },
     "CompanionHTMLSandbox.Coordinator": {
       "policy": "main_actor",
@@ -1345,12 +1359,13 @@
     "CompanionConversationState": {
       "policy": "arc_only",
       "source": "Annex/Annex/Companion/Domain/CompanionConversationState.swift",
-      "reason": "Only optional CompanionConversation COW/Sendable value snapshots, UInt64 revision and a value-only chrome projection (metadata, approval/question values, tool-name String and message-ID/Bool dictionary). No UIKit, tasks, closures, mutable native resources or teardown work. Observation bookkeeping follows the existing value-state owner policy. Store constructs and retains the target identity without callback captures; clearing a target publishes an empty snapshot and releases its timeline values.",
+      "reason": "Only optional CompanionConversation COW/Sendable value snapshots, UInt64 revision and a value-only chrome projection (metadata, approval/question values, tool-name String and message-ID/Bool dictionary). No UIKit, tasks, closures, mutable native resources or teardown work. Observation bookkeeping follows the existing value-state owner policy. Store constructs and retains the target identity without callback captures; clearing a target publishes an empty snapshot and releases its timeline values. The separately observed newest message time (#838) adds one optional Date.",
       "surface": {
         "bases": [],
         "nestedValueProperties": {},
         "properties": {
           "chrome": "CompanionConversationChrome",
+          "latestMessageAt": "Date ?",
           "revision": "UInt64",
           "value": "CompanionConversation ?"
         },
@@ -1401,7 +1416,6 @@
           "appearanceInFlight": "Bool",
           "canDismiss": "Bool",
           "clock": "AnnexClock",
-          "clockIsInjected": "Bool",
           "closeRequested": "@ MainActor ( ) -> Bool",
           "content": "AnyView",
           "dismissalProgress": "CGFloat",

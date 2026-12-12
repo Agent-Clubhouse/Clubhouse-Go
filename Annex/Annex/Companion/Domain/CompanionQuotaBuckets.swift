@@ -256,6 +256,7 @@ nonisolated extension CompanionHelperQuota {
 
     /// Computer clock plus continuous elapsed time since receipt, or nil when no server clock was supplied.
     /// The phone's wall clock never determines freshness.
+    /// `ContinuousClock` ages the reading (counting time asleep); nothing waits on it.
     static func serverNow(serverTime: Date?, receivedAt: ContinuousClock.Instant?,
                           currentInstant: ContinuousClock.Instant = .now) -> Date? {
         guard let serverTime, let receivedAt else { return nil }
@@ -274,6 +275,7 @@ nonisolated extension CompanionHelperQuota {
     /// - `asOf` only when `receivedAt != nil`, `serverTime != nil`, and `!showsReadingDate`.
     /// - Otherwise `readAt` when `asOf` is present.
     /// - Otherwise `ageUnavailable` for live readings without a timestamp, or `nil` for undated historical readings.
+    /// `ContinuousClock` ages the reading (counting time asleep); nothing waits on it.
     static func timestampLine(asOf: Date?, serverTime: Date?, receivedAt: ContinuousClock.Instant?,
                               showsReadingDate: Bool, currentInstant: ContinuousClock.Instant = .now,
                               locale: Locale = .current, timeZone: TimeZone = .current) -> TimestampDisplay? {
