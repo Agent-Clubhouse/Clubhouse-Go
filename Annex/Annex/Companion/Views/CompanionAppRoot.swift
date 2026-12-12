@@ -258,6 +258,20 @@ import ClubhouseTransport
         CompanionVoiceNotifications.requestPermission()
     }
 
+    /// SwiftUI can retain presentation values after the root is unmounted. Those values own the
+    /// call graph, but must not extend the app runtime's lifetime or keep its feedback/transport work alive.
+    func makeVoiceHost(enabled: Bool) -> CompanionVoiceHost {
+        CompanionVoiceHost(voice: voice, store: store, enabled: enabled,
+                           target: Binding(get: { [weak self] in self?.voiceTarget },
+                                           set: { [weak self] in self?.voiceTarget = $0 }),
+                           minimized: Binding(get: { [weak self] in self?.voiceMinimized ?? false },
+                                              set: { [weak self] in self?.voiceMinimized = $0 }),
+                           availability: voiceAvailability,
+                           willStart: { [weak self] in self?.voiceWillStart() },
+                           didGoLive: { [weak self] in self?.voiceDidGoLive() },
+                           group: groupCall)
+    }
+
     private func wireVoice() {
         voice.deferRelease = CompanionVoiceController.releaseAfterDismissal
         service.onVoiceEvent = { [weak self] hostID, event in self?.voice.handle(event, hostID: hostID) }
@@ -685,12 +699,7 @@ struct CompanionAppRoot: View {
                                 && settingsCapture == nil && !showPairing && !showDemo && !externalLaunchDismissal,
                               externalLaunchRestoreFailed: runtime.externalLaunchRestorationFailed)
                 .environment(\.companionDispatcherLaunchDiagnostics, runtime.externalLaunchDiagnosticJSON)
-                .modifier(CompanionVoiceHost(voice: runtime.voice, store: runtime.store, enabled: voiceEnabled || Self.voiceMockEnabled,
-                                             target: Binding(get: { runtime.voiceTarget }, set: { runtime.voiceTarget = $0 }),
-                                             minimized: Binding(get: { runtime.voiceMinimized }, set: { runtime.voiceMinimized = $0 }),
-                                             availability: runtime.voiceAvailability,
-                                             willStart: runtime.voiceWillStart, didGoLive: runtime.voiceDidGoLive,
-                                             group: runtime.groupCall))
+                .modifier(runtime.makeVoiceHost(enabled: voiceEnabled || Self.voiceMockEnabled))
                 .companionFeedbackEntryPoints(runtime.feedbackPresenter)
             if showsWelcome && !welcomeDone && runtime.store.hosts.isEmpty && !runtime.isRestoring {
                 CompanionWelcomeView(onPair: { welcomeDone = true; showPairing = true }, onDemo: { showDemo = true })
