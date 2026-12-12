@@ -242,7 +242,7 @@ private func json(_ text: String) -> AnnexJSON { try! JSONDecoder().decode(Annex
     @Test func everyControlEncodesAsTheDesktopParsesIt() {
         let cases: [(CompanionGroupCallControl, String)] = [
             (.address(legID: "l"), #"{"action":"address","legId":"l"}"#), (.mute(legID: "l"), #"{"action":"mute","legId":"l"}"#),
-            (.unmute(legID: "l"), #"{"action":"unmute","legId":"l"}"#), (.interrupt, #"{"action":"interrupt"}"#),
+            (.unmute(legID: "l"), #"{"action":"unmute","legId":"l"}"#),
             (.drained(legID: "l"), #"{"action":"drained","legId":"l"}"#), (.mediaLost(legID: "l"), #"{"action":"media_lost","legId":"l"}"#),
             (.endLeg(legID: "l"), #"{"action":"end_leg","legId":"l"}"#), (.endAll, #"{"action":"end_all"}"#),
         ]

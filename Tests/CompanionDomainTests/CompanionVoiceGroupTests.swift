@@ -431,10 +431,10 @@ import Testing
         #expect(h.group.participants[0].status == .speaking)
         #expect(h.group.participants[1].queued == 1)
         #expect(!h.legPeer.remoteAudioEnabled && h.primaryPeer.remoteAudioEnabled)
-        h.group.interrupt()
+        h.transport.floorFreed() // the primary ends the turn; the phone never cuts it locally
         await h.settle()
-        #expect(h.sent.contains(.interrupt))
-        #expect(h.group.snapshot?.audibleID == nil, "no auto-advance after an interrupt")
+        #expect(h.sent.isEmpty)
+        #expect(h.group.snapshot?.audibleID == nil, "the phone never advances a queued reply itself")
     }
 
     @Test func controlsAreSentOnlyWhenValid() async throws {
@@ -442,7 +442,6 @@ import Testing
         await h.added()
         h.group.address(h.legA)       // already addressed
         h.group.setMuted(h.legA, muted: false)  // not muted
-        h.group.interrupt()           // nobody audible
         await h.settle()
         #expect(h.sent.isEmpty)
     }
@@ -1093,27 +1092,21 @@ import Testing
         #expect(h.transport.pulls == pulls + 1)
     }
 
-    @Test func anInterruptedTurnIsNeverReportedDrained() async throws {
+    @Test func aTurnEndedByThePrimaryIsNeverReportedDrained() async throws {
         let h = GroupHarness()
         await h.added()
         h.transport.speak(h.legB, "Atlas here.")
         await h.settle()
         h.legPeer.level = 0.5
         await h.advance(milliseconds: 200)
-        h.transport.holdNextControl = true
-        h.group.interrupt()
+        h.transport.floorFreed()
         await h.settle()
-        // The primary hasn't taken the interrupt yet: its keepalive still names Atlas audible.
+        #expect(!h.legPeer.remoteAudioEnabled, "playback follows the primary's floor snapshot")
         h.transport.keepalive()
         await h.settle()
-        h.legPeer.level = 0.5
-        await h.advance(milliseconds: 200)
         h.legPeer.level = 0
         await h.advance(milliseconds: 1_500)
-        #expect(!h.sent.contains(.drained(legID: h.legB)))
-        h.transport.releaseControl()
-        await h.settle()
-        #expect(!h.sent.contains(.drained(legID: h.legB)))
+        #expect(!h.sent.contains(.drained(legID: h.legB)), "a turn already ended by the primary needs no drain")
     }
 
     @Test func aHungControlNeverBlocksEndAll() async throws {
@@ -1165,12 +1158,12 @@ import Testing
         h.transport.releaseControl()
     }
 
-    @Test func aLaterTurnOfAnInterruptedLegStillDrains() async throws {
+    @Test func aLaterTurnAfterThePrimaryFreesTheFloorStillDrains() async throws {
         let h = GroupHarness()
         await h.added()
         h.transport.speak(h.legB, "Atlas here.")
         await h.settle()
-        h.group.interrupt()
+        h.transport.floorFreed()
         await h.settle()
         #expect(h.group.snapshot?.audibleID == nil)
         h.transport.speak(h.legB, "Next turn.")
@@ -1182,32 +1175,30 @@ import Testing
         #expect(h.sent.filter { $0 == .drained(legID: h.legB) }.count == 1)
     }
 
-    @Test func aNewTurnOfTheSameLegDrainsEvenIfTheFreeFloorWasNeverSeen() async throws {
+    @Test func moreWordsFromTheFloorHolderRestartTheQuietWindowAndDrainInOrder() async throws {
         let h = GroupHarness()
         await h.added()
         h.transport.speak(h.legB, "Atlas here.")
         await h.settle()
-        h.transport.holdNextControl = true   // the primary hasn't taken the interrupt: Atlas stays audible
-        h.group.interrupt()
-        await h.settle()
         h.legPeer.level = 0.5
         await h.advance(milliseconds: 200)
-        h.legPeer.level = 0
-        await h.advance(milliseconds: 1_000)
-        #expect(!h.sent.contains(.drained(legID: h.legB)), "the interrupted turn never drains")
-        // A new reply from Atlas (the free floor in between was coalesced away): a new turn.
-        h.transport.speak(h.legB, "Second reply.")
+        h.transport.holdNextControl = true
+        h.group.setMuted(h.legA, muted: true)
         await h.settle()
-        h.legPeer.level = 0.5
-        await h.advance(milliseconds: 200)
+        #expect(h.legPeer.remoteAudioEnabled, "a pending control never cuts the floor holder's playback")
         h.legPeer.level = 0
-        await h.advance(milliseconds: 1_000)
-        h.transport.releaseControl()          // drained queues behind the interrupt, in order
+        await h.advance(milliseconds: 500)
+        h.transport.speak(h.legB, "More words.")
         await h.settle()
+        await h.advance(milliseconds: 500)
+        h.transport.releaseControl()
+        await h.settle()
+        #expect(!h.sent.contains(.drained(legID: h.legB)), "the new words restart the quiet window")
+        await h.advance(milliseconds: 500)
         #expect(h.sent.filter { $0 == .drained(legID: h.legB) }.count == 1)
-        let interruptAt = try #require(h.sent.firstIndex(of: .interrupt))
+        let muteAt = try #require(h.sent.firstIndex(of: .mute(legID: h.legA)))
         let drainedAt = try #require(h.sent.firstIndex(of: .drained(legID: h.legB)))
-        #expect(interruptAt < drainedAt)
+        #expect(muteAt < drainedAt)
     }
 
     @Test func addsHintSaysWhyItIsDimmed() async throws {
