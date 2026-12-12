@@ -93,7 +93,8 @@ import Testing
         let row = try #require(scoped.first)
         #expect(row.id == copy && !row.isLinked)
         #expect(frozen.entry(containing: row.id)?.id == leader)
-        #expect(store.attentionProjects(store.homeAttentionItems()).first?.items.map(\.agent.id.hostID) == [a, b])
+        let waiting = store.homeAttentionItems()
+        #expect(store.attentionProjects(waiting).first?.items.map(\.agent.id.hostID) == [a, b])
 
         hosts.reverse()
         store.apply(.hosts(hosts))
@@ -107,6 +108,10 @@ import Testing
         hosts.removeLast()
         store.apply(.hosts(hosts))
         #expect(store.projectEntry(containing: copy) == nil)
+        // A request outside the current project catalog still gets its own section.
+        let fallback = try #require(store.attentionProjects(waiting).first)
+        #expect(fallback.id == copy && fallback.name == "Together")
+        #expect(fallback.items.map(\.agent.id.hostID) == [a])
         #expect(frozen.entry(containing: copy)?.project.name == "Together")
         #expect(frozen.entry(containing: leader)?.members.map(\.id) == [leader, copy])
     }

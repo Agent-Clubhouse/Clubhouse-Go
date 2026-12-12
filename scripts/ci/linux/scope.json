@@ -53,6 +53,7 @@
     "Annex/Annex/Companion/Domain/CompanionPendingDecisions.swift",
     "Annex/Annex/Companion/Domain/CompanionPlanLimits.swift",
     "Annex/Annex/Companion/Domain/CompanionProjectAgentSections.swift",
+    "Annex/Annex/Companion/Domain/CompanionProjectCatalog.swift",
     "Annex/Annex/Companion/Domain/CompanionProjectInfo.swift",
     "Annex/Annex/Companion/Domain/CompanionProjectOrdering.swift",
     "Annex/Annex/Companion/Domain/CompanionProviderIdentity.swift",
