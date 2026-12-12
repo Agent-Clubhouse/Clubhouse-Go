@@ -126,6 +126,18 @@ import Observation
     private(set) var grantRequestsInFlight: Set<String> = []
     /// Dispatcher helper permission answers being sent, by `CompanionDispatcherHelperPermission.slot`.
     private(set) var dispatcherHelperPermissionsInFlight: Set<String> = []
+    /// Which mounted screen presents each shared alert: the one that claimed it last (#833). SwiftUI cannot present the
+    /// same alert from two screens that are mounted at once.
+    private(set) var noticeAlertOwners: [CompanionNotice.Key: CompanionNoticeOwners] = [:]
+    @ObservationIgnored private var announcedDecisions: [CompanionTarget: Set<String>] = [:]
+
+    /// The first of `ids` not yet announced in this conversation. Remembered across mounts, so returning
+    /// to a tab does not repeat the announcement (#833).
+    func takeDecisionAnnouncement(_ ids: [String], for target: CompanionTarget) -> String? {
+        let added = ids.first { announcedDecisions[target]?.contains($0) != true }
+        announcedDecisions[target, default: []].formUnion(ids)
+        return added
+    }
     /// An answer whose outcome is unknown, by slot. Sending the same answer again reuses its command id, so the desktop
     /// replays its receipt instead of answering twice.
     private var grantAnswerAttempts: [String: (answer: CompanionGrantRequest.Answer, mode: AnnexUpdateMode?, commandID: String)] = [:]
@@ -1494,6 +1506,17 @@ import Observation
     func decisionNotices(hostID: String) -> [CompanionDecisionNotice] { notices.decisions(hostID: hostID) }
     /// Takes a notice down: the person dismissed it, or the place that showed it closed.
     func dismissNotice(_ key: CompanionNotice.Key) { notices[key] = nil }
+    /// A mounted screen claims, or gives up, presenting the shared alert for `key`.
+    func claimNoticeAlert(_ key: CompanionNotice.Key, _ id: UUID) {
+        var owners = noticeAlertOwners[key] ?? CompanionNoticeOwners()
+        owners.claim(id)
+        noticeAlertOwners[key] = owners
+    }
+    func releaseNoticeAlert(_ key: CompanionNotice.Key, _ id: UUID) {
+        guard var owners = noticeAlertOwners[key] else { return }
+        owners.release(id)
+        noticeAlertOwners[key] = owners.current == nil ? nil : owners
+    }
     func dismissDecisionNotice(_ notice: CompanionDecisionNotice) {
         dismissDecisionNotice(hostID: notice.hostID, action: notice.action, target: notice.target)
     }

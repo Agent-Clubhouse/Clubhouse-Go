@@ -1753,7 +1753,7 @@ struct CompanionNeedsYouView: View {
             // A Dispatcher helper has no chat to load.
             for item in items where item.dispatcherHelperPermission == nil && !store.conversation(for: item.agent.id).isLoaded { await store.load(item.agent.id) }
         }
-        .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store)
+        .companionNoticeAlert("Request no longer waiting", .grantRequestGone, store: store, shared: true)
     }
 
     private var connectionSummary: String? {

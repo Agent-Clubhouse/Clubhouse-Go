@@ -84,6 +84,7 @@
         "properties": {
           "accessDefaultGenerations": "[ String : UUID ]",
           "agentAccessDefaults": "[ CompanionTarget : CompanionPermissionLevel ]",
+          "announcedDecisions": "[ CompanionTarget : Set < String > ]",
           "appUpdateAttempts": "[ AppUpdateAttemptKey : AppUpdateAttempt ]",
           "appUpdateCheckAttempts": "[ String : ( epoch : String ? , commandID : String ) ]",
           "appUpdateChecksAlreadyRunning": "[ String : UUID ]",
@@ -126,6 +127,7 @@
           "linkedProjectStateSources": "[ String : CompanionProjectTarget ]",
           "listeningTask": "Task < Void , Never > ?",
           "narrowConversationUpdate": "( target : CompanionTarget , update : CompanionConversationState . NarrowUpdate ) ?",
+          "noticeAlertOwners": "[ CompanionNotice . Key : CompanionNoticeOwners ]",
           "storedNotices": "CompanionNotices",
           "pendingFinishedRemovals": "Set < CompanionTarget >",
           "pendingLinkedProjectStates": "[ String : CompanionProjectState ]",
@@ -909,7 +911,8 @@
           "preserveBookmarkUntilUserAction": "Bool",
           "previousMetrics": "CompanionScrollMetrics ?",
           "restoration": "CompanionReadingRestoration ?",
-          "restoreOffset": "Double ?"
+          "restoreOffset": "Double ?",
+          "scrollHold": "UUID ?"
         },
         "storageMacros": []
       }
