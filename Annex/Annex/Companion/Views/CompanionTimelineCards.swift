@@ -827,3 +827,29 @@ struct CompanionApprovalActions: View {
         if option.needsConfirmation { confirming = option } else { respond(option) }
     }
 }
+
+/// A voice call's card in the Dispatcher chat, as the desktop shows it: the call's title and its summary, or that the
+/// summary is pending or couldn't be written. Display only. The desktop offers View transcript only on the computer
+/// that ran the call, so this card has none (#1033).
+struct CompanionVoiceCallCardView: View {
+    let card: CompanionVoiceCallCard
+    @Environment(\.companionPalette) private var palette
+    var body: some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordVoiceCall?(card)
+        #endif
+        VStack(alignment: .leading, spacing: 4) {
+            Text(card.title).font(.subheadline.weight(.medium))
+                .accessibilityIdentifier("companion-voice-call-title")
+            Text(card.text).font(.subheadline)
+                .foregroundStyle(card.isWritten ? .secondary : .tertiary)
+                .accessibilityIdentifier("companion-voice-call-summary")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Color(palette.card), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.primary.opacity(0.07)))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("companion-voice-call-card-\(card.callID)")
+    }
+}
