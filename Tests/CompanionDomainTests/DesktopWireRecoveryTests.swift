@@ -275,10 +275,10 @@ private func recoverySnapshot(_ seq: Int64, fresh: Bool = true, name: String = "
                     // Indicators, not proof of cause. expectedEmitted=false: the join-entry state was not recorded as
                     // emitted. storeIsLatest=false: the store does not hold the latest recorded emission.
                     let emitted = publications.emitted, store = host?.agent(for: target)
-                    Issue.record("Store did not consume the published recovery agent within 5 seconds; "
-                        + "expectedEmitted=\(emitted[max(0, mark - 1)...].contains { $0 == expected }) "
+                    let indicators = "expectedEmitted=\(emitted[max(0, mark - 1)...].contains { $0 == expected }) "
                         + "emissionsSinceJoin=\(emitted.count - mark) storeIsLatest=\(store == emitted.last) "
-                        + "expected=\(expected) latest=\(String(describing: emitted.last)) store=\(String(describing: store))")
+                        + "expected=\(expected) latest=\(String(describing: emitted.last)) store=\(String(describing: store))"
+                    Issue.record("Store did not consume the published recovery agent within 5 seconds; \(indicators)")
                 }
                 throw AnnexTransportError.disconnected
             }
