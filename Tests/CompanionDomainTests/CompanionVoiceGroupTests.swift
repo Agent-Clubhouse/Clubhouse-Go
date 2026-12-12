@@ -1241,8 +1241,8 @@ import Testing
     func prepareAdd(primaryHostID: String, sessionID: String, hostID: String) async throws -> CompanionGroupCallConsentRequest {
         try await inner.prepareAdd(primaryHostID: primaryHostID, sessionID: sessionID, hostID: hostID)
     }
-    func add(primaryHostID: String, consentID: String, offerSDP: String) async throws -> CompanionGroupCallStarted {
-        let started = try await inner.add(primaryHostID: primaryHostID, consentID: consentID, offerSDP: offerSDP)
+    func add(primaryHostID: String, consentID: String, offerSDP: String, relayToken: String?) async throws -> CompanionGroupCallStarted {
+        let started = try await inner.add(primaryHostID: primaryHostID, consentID: consentID, offerSDP: offerSDP, relayToken: relayToken)
         return .init(callID: started.callID, legs: started.legs.filter { !$0.adopted })
     }
     func snapshot(primaryHostID: String, callID: String) async throws -> CompanionGroupCallSnapshot {
