@@ -5,11 +5,14 @@ import ClubhouseTransport
 
 /// Detects when a host-initiated voice goodbye has finished playing (#1062).
 ///
-/// After `voice.ending` arrives for the active session, polls the remote audio level on a bounded
-/// interval. Playback is considered drained only after remote audio rises above `nearSilenceFloor`,
-/// followed by `quietWindow` (~400 ms) of continuous near-silence with no new transcript delta and
-/// without the call being paused/on hold. Fires `onDrain` at most once per session; if no audio is
-/// heard after `voice.ending`, sends nothing so the host's 8 s cap handles it.
+/// While the call is live, a slow monitor keeps the time of the last audible remote output
+/// (`monitorInterval`). After `voice.ending` arrives for the active session, polls the remote audio level
+/// on a bounded interval. Playback is considered drained only after remote audio was heard (above
+/// `nearSilenceFloor`) — either after `voice.ending`, or within `lookBack` before it (a short goodbye that
+/// finished before, or just as, the event arrived) — followed by `quietWindow` (~400 ms) of continuous
+/// near-silence after arming, with no new transcript delta and without the call being paused/on hold. Fires
+/// `onDrain` at most once per session; if no audio is heard in either window, sends nothing so the host's cap
+/// handles it.
 @MainActor final class CompanionVoicePlaybackDrainDetector {
     /// Remote audio levels at or below this floor count as near-silence (matches the indicator's silence floor).
     static let defaultNearSilenceFloor: Double = 0.04
@@ -17,6 +20,15 @@ import ClubhouseTransport
     static let defaultQuietWindow: Duration = .milliseconds(400)
     /// Bounded sampling interval while waiting for the goodbye to finish.
     static let defaultPollInterval: Duration = .milliseconds(50)
+    /// Sampling interval of the live monitor that keeps the last audible output's time. A goodbye ("Bye!") lasts
+    /// at least ~300 ms, so a 200 ms sample can't miss one; one stats read every 200 ms is cheap.
+    static let defaultMonitorInterval: Duration = .milliseconds(200)
+    /// How far before `voice.ending` audible output still counts as the goodbye. The host sends `voice.ending`
+    /// when its goodbye STARTS, and a word-for-word "Bye!" (well under a second) can finish playing on the phone
+    /// before, or just as, the event arrives: 1.5 s covers that goodbye plus event latency (desktop owner's
+    /// figure). It stays short so an earlier reply that ended well before the hang-up doesn't count. The host
+    /// never ends sooner than its drain floor from the goodbye's start (1.5 s, cap 4 s, desktop #5480).
+    static let defaultLookBack: Duration = .milliseconds(1_500)
 
     private nonisolated final class TaskBox: @unchecked Sendable {
         private let lock = NSLock()
@@ -39,6 +51,8 @@ import ClubhouseTransport
             }
         }
 
+        var isIdle: Bool { lock.withLock { task == nil } }
+
         func cancel() {
             let previous: Task<Void, Never>? = lock.withLock {
                 let old = task
@@ -54,11 +68,14 @@ import ClubhouseTransport
     // Cancels any active polling task on release without introducing an isolated deinit.
     nonisolated deinit {
         taskBox.cancel()
+        monitorBox.cancel()
     }
 
     let nearSilenceFloor: Double
     let quietWindow: Duration
     let pollInterval: Duration
+    let monitorInterval: Duration
+    let lookBack: Duration
     #if DEBUG
     /// Negative-control seam: skips the audio-heard gate so tests can prove they fail if drain fires before audio is heard.
     var bypassAudioHeardGateForTesting = false
@@ -69,6 +86,10 @@ import ClubhouseTransport
     private let isPaused: @MainActor () -> Bool
     private let onDrain: @MainActor (String) async -> Void
     private let taskBox = TaskBox()
+    private let monitorBox = TaskBox()
+    /// Monotonic time of the last audible remote output seen by the live monitor (this session only).
+    private(set) var lastAudibleAt: TimeInterval?
+    private var monitorGeneration: UInt64 = 0
 
     private(set) var armedSessionID: String?
     private(set) var audioHeard = false
@@ -82,6 +103,8 @@ import ClubhouseTransport
         nearSilenceFloor: Double = defaultNearSilenceFloor,
         quietWindow: Duration = defaultQuietWindow,
         pollInterval: Duration = defaultPollInterval,
+        monitorInterval: Duration = defaultMonitorInterval,
+        lookBack: Duration = defaultLookBack,
         readLevel: @escaping @MainActor () async -> Double,
         isPaused: @escaping @MainActor () -> Bool = { false },
         onDrain: @escaping @MainActor (String) async -> Void
@@ -90,6 +113,8 @@ import ClubhouseTransport
         self.nearSilenceFloor = nearSilenceFloor
         self.quietWindow = quietWindow
         self.pollInterval = pollInterval
+        self.monitorInterval = monitorInterval
+        self.lookBack = lookBack
         self.readLevel = readLevel
         self.isPaused = isPaused
         self.onDrain = onDrain
@@ -105,10 +130,12 @@ import ClubhouseTransport
         generation &+= 1
         let current = generation
         armedSessionID = sessionID
+        // A goodbye heard just before (or as) the event arrived counts; the quiet window starts at arming either way.
+        let heardBefore = lastAudibleAt.map { self.clock.monotonicNow() - $0 <= Self.seconds(lookBack) + 1e-6 } ?? false
         #if DEBUG
-        audioHeard = bypassAudioHeardGateForTesting
+        audioHeard = bypassAudioHeardGateForTesting || heardBefore
         #else
-        audioHeard = false
+        audioHeard = heardBefore
         #endif
         quietSince = nil
         deltaCount = 0
@@ -141,9 +168,43 @@ import ClubhouseTransport
         quietSince = nil
     }
 
-    /// Clears any accumulated quiet window when playback is paused or put on hold.
+    /// Clears any accumulated quiet window when playback is paused or put on hold. Output heard before the pause
+    /// was not heard as the goodbye: it no longer counts.
     func notePaused() {
         quietSince = nil
+        lastAudibleAt = nil
+    }
+
+    /// The call is live: keep the last audible output's time until `stopMonitoring` (not while paused or armed).
+    func startMonitoring() {
+        guard monitorBox.isIdle else { return }
+        monitorGeneration &+= 1
+        let current = monitorGeneration
+        let clock = clock
+        let interval = monitorInterval
+        let task = Task { [weak self, weak monitorBox] in
+            defer { monitorBox?.clearIfCurrent(id: current) }
+            while !Task.isCancelled {
+                guard let self, self.monitorGeneration == current else { return }
+                await self.sampleOnce(generation: current)
+                do { try await clock.sleep(interval) } catch { return }
+            }
+        }
+        monitorBox.set(task, id: current)
+    }
+
+    /// The call left live: no more samples. What was heard is kept for this session until `reset`.
+    func stopMonitoring() {
+        monitorGeneration &+= 1
+        monitorBox.cancel()
+    }
+
+    private func sampleOnce(generation expected: UInt64) async {
+        // The armed poll reads the level itself; paused output isn't heard.
+        guard armedSessionID == nil, !isPaused() else { return }
+        let level = await readLevel()
+        guard expected == monitorGeneration, !Task.isCancelled, armedSessionID == nil, !isPaused() else { return }
+        if level.isFinite, min(1, max(0, level)) > nearSilenceFloor { lastAudibleAt = clock.monotonicNow() }
     }
 
     /// Cancels active polling and clears armed state while retaining the per-session fired guard.
@@ -156,10 +217,12 @@ import ClubhouseTransport
         deltaCount = 0
     }
 
-    /// Clears all detector state (including the per-session fired guard) and cancels any polling task.
+    /// Clears all detector state (including the per-session fired guard and what the monitor heard) and cancels
+    /// any polling task. The live monitor keeps running if the call is still live.
     func reset() {
         cancel()
         firedSessionID = nil
+        lastAudibleAt = nil
     }
 
     private func pollOnce(sessionID: String, generation expected: UInt64) async -> Bool {
@@ -184,6 +247,7 @@ import ClubhouseTransport
         let level = rawLevel.isFinite ? min(1, max(0, rawLevel)) : 0
         if level > nearSilenceFloor {
             audioHeard = true
+            lastAudibleAt = clock.monotonicNow()
             quietSince = nil
             return false
         }

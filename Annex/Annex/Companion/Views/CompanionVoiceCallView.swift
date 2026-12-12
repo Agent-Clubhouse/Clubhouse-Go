@@ -209,7 +209,7 @@ struct CompanionVoiceMicButton: View {
     }
 }
 
-/// Full-screen call UI. It is on screen whenever the mic can capture, except after Hide or Open in chat;
+/// Full-screen call UI. It is on screen whenever the mic can capture, except after Minimize or Open in chat;
 /// then the return bar stays visible above the app.
 struct CompanionVoiceCallView: View {
     @Bindable var voice: CompanionVoiceController
@@ -253,7 +253,7 @@ struct CompanionVoiceCallView: View {
             .toolbar {
                 if voice.phase.holdsMicrophone {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("Hide", action: minimize).accessibilityIdentifier("voice-minimize")
+                        Button("Minimize", action: minimize).accessibilityIdentifier("voice-minimize")
                             .accessibilityHint("Keeps the call going and shows the app.")
                     }
                 }
@@ -273,7 +273,7 @@ struct CompanionVoiceCallView: View {
         switch voice.phase {
         case .connecting: "Connecting…"
         case .reconnecting: "Reconnecting…"
-        case .live: voice.isOnHold ? "On hold" : voice.isInterrupted ? "Paused for another call" : voice.isStandby ? "Standby" : voice.isMuted ? "Muted" : "Live"
+        case .live: voice.isHangingUp ? "Hanging up…" : voice.isOnHold ? "On hold" : voice.isInterrupted ? "Paused for another call" : voice.isStandby ? "Standby" : voice.isMuted ? "Muted" : "Live"
         default: ""
         }
     }
@@ -1196,7 +1196,7 @@ struct CompanionVoiceHost: ViewModifier {
             .onChange(of: minimized) { _, _ in syncCover(animated: true) }
     }
 
-    /// Hide and Return keep the system's cover animation; starting and ending a call don't.
+    /// Minimize and Return keep the system's cover animation; starting and ending a call don't.
     private func syncCover(animated: Bool) {
         let show = voice.isPresented && !minimized
         guard show != coverShown else { return }

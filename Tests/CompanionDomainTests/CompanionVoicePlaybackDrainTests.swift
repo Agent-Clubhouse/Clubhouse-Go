@@ -367,4 +367,185 @@ import Testing
         for _ in 0..<20 { await Task.yield() }
         #expect(drainedAfterDeinit.isEmpty)
     }
+
+    // MARK: A goodbye that finished before voice.ending (look-back, 1.5 s)
+
+    /// Live, then `heard` ms of goodbye audio, then `quietBefore` ms of quiet, then voice.ending.
+    private func goodbye(heard: Int = 600, quietBefore: Int, _ h: DrainHarness) async {
+        await h.start()
+        h.currentPeer.level = 0.4
+        await h.advance(milliseconds: heard)
+        h.currentPeer.level = 0
+        await h.advance(milliseconds: quietBefore)
+        h.controller.handle(.ending(sessionID: "mock-session-1"), hostID: "host-a")
+        await h.settle()
+    }
+
+    /// The desktop's case: "Bye!" finished ~1 s before voice.ending arrived. Drained once, 400 ms after arming.
+    @Test func aGoodbyeFinishedAboutASecondBeforeEndingDrainsPromptly() async {
+        let h = DrainHarness()
+        await goodbye(quietBefore: 1_000, h)
+        #expect(h.controller.isHangingUp, "the call shows Hanging up… until voice.ended")
+        await h.advance(milliseconds: 350)
+        #expect(h.drainBeats.isEmpty, "the quiet window starts at arming")
+        await h.advance(milliseconds: 100)
+        #expect(h.drainBeats == [.init(hostID: "host-a", sessionID: "mock-session-1", seq: 2, playbackDrained: true)])
+        await h.advance(milliseconds: 3_000)
+        #expect(h.drainBeats.count == 1)
+        // voice.ended ends it at once, as before.
+        h.controller.handle(.ended(.hangup, sessionID: "mock-session-1"), hostID: "host-a")
+        await h.settle()
+        #expect(h.controller.phase == .ended(.hangup) && h.currentPeer.closed)
+        await h.start()
+        #expect(!h.controller.isHangingUp, "a new call starts without it")
+        h.controller.end()
+    }
+
+    /// Finishing just as the event arrives (still audible within the last sample) counts the same.
+    @Test func aGoodbyeEndingJustAsTheEventArrivesDrains() async {
+        let h = DrainHarness()
+        await goodbye(quietBefore: 0, h)
+        await h.advance(milliseconds: 500)
+        #expect(h.drainBeats.count == 1)
+        h.controller.end()
+    }
+
+    /// Audio that ended 2 s before voice.ending is outside the look-back: no drain from it (the host's cap ends it).
+    @Test func audioThatEndedTwoSecondsBeforeEndingIsNotTheGoodbye() async {
+        let h = DrainHarness()
+        await goodbye(quietBefore: 2_000, h)
+        await h.advance(milliseconds: 5_000)
+        #expect(h.drainBeats.isEmpty)
+        h.controller.end()
+    }
+
+    /// Audio that starts only after voice.ending: drained 400 ms after it goes quiet (the original path).
+    @Test func audioStartingAfterEndingDrainsAfterItGoesQuiet() async {
+        let h = DrainHarness()
+        await goodbye(heard: 0, quietBefore: 3_000, h)
+        await h.advance(milliseconds: 600)
+        #expect(h.drainBeats.isEmpty, "nothing heard yet")
+        h.currentPeer.level = 0.4
+        await h.advance(milliseconds: 800)
+        #expect(h.drainBeats.isEmpty)
+        h.currentPeer.level = 0
+        await h.advance(milliseconds: 500)
+        #expect(h.drainBeats.count == 1)
+        h.controller.end()
+    }
+
+    /// A goodbye heard before the event, then more audio after it: drained only once that goes quiet too.
+    @Test func moreAudioAfterArmingWaitsForItsQuiet() async {
+        let h = DrainHarness()
+        await goodbye(quietBefore: 500, h)
+        await h.advance(milliseconds: 200)
+        h.currentPeer.level = 0.4
+        await h.advance(milliseconds: 1_000)
+        #expect(h.drainBeats.isEmpty)
+        h.currentPeer.level = 0
+        await h.advance(milliseconds: 500)
+        #expect(h.drainBeats.count == 1)
+        h.controller.end()
+    }
+
+    /// Audio that never goes quiet never drains.
+    @Test func audioThatNeverGoesQuietNeverDrains() async {
+        let h = DrainHarness()
+        await h.start()
+        h.currentPeer.level = 0.4
+        await h.advance(milliseconds: 600)
+        h.controller.handle(.ending(sessionID: "mock-session-1"), hostID: "host-a")
+        await h.advance(milliseconds: 8_000)
+        #expect(h.drainBeats.isEmpty)
+        h.controller.end()
+    }
+
+    /// A transcript delta after arming restarts the quiet window, look-back or not.
+    @Test func aTranscriptDeltaAfterArmingRestartsTheQuietWindow() async {
+        let h = DrainHarness()
+        await goodbye(quietBefore: 800, h)
+        await h.advance(milliseconds: 300)
+        h.controller.handle(.transcript(speaker: .voice, text: "Okay, I'll hang up now.", itemID: "g1", isFinal: false,
+                                        sessionID: "mock-session-1"), hostID: "host-a")
+        await h.advance(milliseconds: 300)
+        #expect(h.drainBeats.isEmpty, "the delta restarted the window")
+        await h.advance(milliseconds: 200)
+        #expect(h.drainBeats.count == 1)
+        h.controller.end()
+    }
+
+    /// Audio heard before a hold isn't the goodbye; nothing drains while on hold either.
+    @Test func audioHeardBeforeAHoldDoesNotCount() async {
+        let h = DrainHarness()
+        await h.start()
+        h.currentPeer.level = 0.4
+        await h.advance(milliseconds: 600)
+        h.audio.send(.interruptionBegan)
+        h.currentPeer.level = 0
+        await h.settle()
+        #expect(h.controller.isInterrupted)
+        // Ending while on hold: no drain.
+        h.controller.handle(.ending(sessionID: "mock-session-1"), hostID: "host-a")
+        await h.advance(milliseconds: 1_000)
+        #expect(h.drainBeats.isEmpty)
+        // Back from hold, still quiet: the pre-hold audio doesn't count.
+        h.controller.resumeAfterInterruption()
+        await h.advance(milliseconds: 2_000)
+        #expect(h.drainBeats.isEmpty)
+        h.controller.end()
+    }
+
+    /// The monitor doesn't record output while on hold.
+    @Test func outputDuringAHoldIsNotHeard() async {
+        let h = DrainHarness()
+        await h.start()
+        h.audio.send(.interruptionBegan)
+        await h.settle()
+        h.currentPeer.level = 0.4
+        await h.advance(milliseconds: 600)
+        h.currentPeer.level = 0
+        h.controller.resumeAfterInterruption()
+        await h.settle()
+        h.controller.handle(.ending(sessionID: "mock-session-1"), hostID: "host-a")
+        await h.advance(milliseconds: 2_000)
+        #expect(h.drainBeats.isEmpty)
+        h.controller.end()
+    }
+
+    /// A duplicate voice.ending after a look-back drain never sends a second frame.
+    @Test func aDuplicateEndingAfterALookBackDrainSendsNothingMore() async {
+        let h = DrainHarness()
+        await goodbye(quietBefore: 1_000, h)
+        await h.advance(milliseconds: 450)
+        #expect(h.drainBeats.count == 1)
+        h.controller.handle(.ending(sessionID: "mock-session-1"), hostID: "host-a")
+        await h.advance(milliseconds: 1_000)
+        #expect(h.drainBeats.count == 1)
+        h.controller.end()
+    }
+
+    /// A new session (startHeartbeat resets the detector) starts with nothing heard; stopping the monitor leaves
+    /// no sleeper behind.
+    @Test func aResetForgetsWhatTheMonitorHeardAndStopLeavesNoSleeper() async {
+        let clock = AnnexManualClock(origin: Date(timeIntervalSince1970: 1_800_000_000))
+        var level = 0.4
+        var drained: [String] = []
+        let detector = CompanionVoicePlaybackDrainDetector(clock: clock.clock, readLevel: { level }, onDrain: { drained.append($0) })
+        func tick(_ ms: Int) async {
+            for _ in 0..<(ms / 50) { clock.advance(by: .milliseconds(50)); for _ in 0..<10 { await Task.yield() } }
+        }
+        detector.startMonitoring()
+        await tick(400)
+        #expect(detector.lastAudibleAt != nil)
+        level = 0
+        detector.reset()
+        #expect(detector.lastAudibleAt == nil)
+        detector.arm(sessionID: "s2")
+        await tick(1_000)
+        #expect(drained.isEmpty)
+        detector.reset()
+        detector.stopMonitoring()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(clock.sleeperCount == 0)
+    }
 }

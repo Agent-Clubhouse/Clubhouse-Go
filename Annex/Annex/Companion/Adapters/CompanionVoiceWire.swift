@@ -218,6 +218,7 @@ nonisolated enum CompanionVoiceWire {
             return .ended(endReason(reason), sessionID: session)
         case "attention":
             let kind = first(payload, ["kind", "type"])?.string?.lowercased() ?? "approval"
+            if kind == "cleared" { return .attentionCleared(sessionID: session) }
             guard kind == "approval" || kind == "permission",
                   let agent = first(payload, ["agentId", "agentID", "agent_id", "agent"])?.string, !agent.isEmpty, agent.utf8.count <= 256 else { return nil }
             return .attention(agentID: agent, sessionID: session)
