@@ -5,7 +5,8 @@ import ClubhouseTransport
 
 struct CompanionPairingSheet: View {
     let runtime: CompanionRuntime
-    @State private var scanning = false
+    /// Pairing opens on the camera, full screen as before; the form behind it is the way in for anyone who can't scan (#871).
+    @State private var scanning = true
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var port = ""
@@ -24,7 +25,15 @@ struct CompanionPairingSheet: View {
     @FocusState private var focused: Field?
     private enum Field { case address, pin }
 
-    init(runtime: CompanionRuntime) { self.runtime = runtime }
+    init(runtime: CompanionRuntime) {
+        self.runtime = runtime
+        // A pairing link already waiting for review is what this sheet is for; the camera would cover it.
+        _scanning = State(initialValue: runtime.pairingInvitation == nil)
+        #if DEBUG
+        // The manual-pairing fixture fills the form's fields.
+        if ProcessInfo.processInfo.environment["CLUBHOUSE_COMPANION_MANUAL_TEST"] == "1" { _scanning = State(initialValue: false) }
+        #endif
+    }
 
     var body: some View {
         NavigationStack {
@@ -37,7 +46,10 @@ struct CompanionPairingSheet: View {
             }
         }
         .companionTelemetryScreen(.pairing)
-        .alert("Couldn't pair this computer", isPresented: Binding(get: { runtime.pairingLinkNeedsUpdate && !scanning },
+        // A link opened from outside while the camera is up comes to the front for review.
+        .onChange(of: runtime.pairingInvitation?.id) { _, id in if id != nil { scanning = false } }
+        // Shown over the camera too: a link this version can't read is news whichever screen is up.
+        .alert("Couldn't pair this computer", isPresented: Binding(get: { runtime.pairingLinkNeedsUpdate },
                                                                   set: { if !$0 { runtime.pairingLinkNeedsUpdate = false } })) {
             Button("OK") { runtime.pairingLinkNeedsUpdate = false }
         } message: { Text(CompanionPairingLink.needsUpdateMessage) }
