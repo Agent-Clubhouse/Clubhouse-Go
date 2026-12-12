@@ -650,6 +650,7 @@ struct CompanionConversationView: View, Equatable {
             Text(text).font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("companion-notice-\(item.id)")
+        case .voiceCall(let card): CompanionVoiceCallCardView(card: card)
         }
     }
 
