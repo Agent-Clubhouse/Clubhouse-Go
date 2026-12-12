@@ -313,7 +313,7 @@ extension CompanionNetworkTests {
         try await runtime.pair(host: memberA.trustedHost(), pin: "123456", name: "Studio", remember: true)
         #expect(await eventually { runtime.store.hosts.count == 2 && runtime.store.hosts.allSatisfy { $0.connection == .connected } })
         #expect(runtime.restoreError == nil)
-        #expect(runtime.networkSyncError == nil)
+        #expect(runtime.networkError == nil)
 
         // Simulate screen sleep / locked Keychain while a call keeps the connection alive.
         protectedDataAvailable = false
@@ -324,7 +324,7 @@ extension CompanionNetworkTests {
         try await ioA.change(removed)
         #expect(await eventually { await registry.hasDeferredNetworkSync() })
         #expect(runtime.restoreError == nil)
-        #expect(runtime.networkSyncError == nil)
+        #expect(runtime.networkError == nil)
         // Option A boundary: persist-before-delete keeps B registered until unlock.
         #expect(await registry.transport(for: memberB.fingerprint) != nil)
 
@@ -332,7 +332,7 @@ extension CompanionNetworkTests {
         try await ioA.change(initial)
         try? await Task.sleep(for: .milliseconds(200))
         #expect(runtime.restoreError == nil)
-        #expect(runtime.networkSyncError == nil)
+        #expect(runtime.networkError == nil)
         #expect(await registry.hasDeferredNetworkSync())
 
         // Device unlocks: protectedDataDidBecomeAvailable re-applies once without needing another snapshot.
@@ -343,22 +343,22 @@ extension CompanionNetworkTests {
         #expect(await registry.transport(for: memberB.fingerprint) == nil)
         #expect(await !registry.hasDeferredNetworkSync())
         #expect(runtime.restoreError == nil)
-        #expect(runtime.networkSyncError == nil)
+        #expect(runtime.networkError == nil)
 
         // Foreground after unlock is a clean no-op with no alert.
         runtime.enterForeground()
         try? await Task.sleep(for: .milliseconds(150))
         #expect(runtime.restoreError == nil)
-        #expect(runtime.networkSyncError == nil)
+        #expect(runtime.networkError == nil)
 
         await runtime.service.suspend()
         runtime.store.stop()
         await registry.disconnectAll()
     }
 
-    /// Real, unlocked, and persistent re-apply failures surface in `networkSyncError` (never launch `restoreError`)
-    /// and never block the launch-only `externalLaunchRestorationReady` gate.
-    @Test func unlockedAndPersistentNetworkSyncFailuresSurfaceInNetworkSyncErrorOnly() async throws {
+    /// Real, unlocked, and persistent re-apply failures surface in `networkError` (never launch `restoreError`).
+    /// Like any visible alert, the network alert fences `externalLaunchRestorationReady` until it is acknowledged (#1154).
+    @Test func unlockedAndPersistentNetworkSyncFailuresSurfaceInNetworkErrorOnly() async throws {
         let a = try AnnexClientIdentity.ephemeral(), b = try AnnexClientIdentity.ephemeral()
         func member(_ identity: AnnexClientIdentity, isSelf: Bool) throws -> AnnexNetworkMember {
             .init(fingerprint: try identity.fingerprint, publicKey: identity.pairingIdentity.publicKeyBase64, name: isSelf ? "Studio" : "Travel", icon: "computer", color: "indigo", kind: "desktop", hosts: ["127.0.0.1"], port: 7432,
@@ -380,27 +380,28 @@ extension CompanionNetworkTests {
         #expect(runtime.externalLaunchRestorationReady)
 
         // 1. Unlocked app in the background (policy is locked-only): even -25308 is not deferred silently;
-        //    it surfaces in networkSyncError, never restoreError, and the view is kept for a retry.
+        //    it surfaces in networkError, never restoreError, and the view is kept for a retry.
         runtime.enterBackground()
         await pairings.setFault(errSecInteractionNotAllowed)
         await runtime.service.onNetwork?(memberA.fingerprint, initial)
-        #expect(runtime.networkSyncError != nil)
+        #expect(runtime.networkError != nil)
         #expect(runtime.restoreError == nil)
+        #expect(!runtime.externalLaunchRestorationReady)
+        runtime.acknowledgeNetworkError()
+        #expect(runtime.networkError == nil)
         #expect(runtime.externalLaunchRestorationReady)
-        runtime.acknowledgeNetworkSyncError()
-        #expect(runtime.networkSyncError == nil)
         await pairings.setFault(nil)
         runtime.enterForeground()
         #expect(await eventually { await !registry.hasDeferredNetworkSync() })
-        #expect(runtime.networkSyncError == nil)
+        #expect(runtime.networkError == nil)
 
-        // 2. Non-lock Keychain failure while locked (errSecIO) surfaces immediately in networkSyncError.
+        // 2. Non-lock Keychain failure while locked (errSecIO) surfaces immediately in networkError.
         protectedDataAvailable = false
         await pairings.setFault(errSecIO)
         try await ioA.change(initial)
-        #expect(await eventually { runtime.networkSyncError != nil })
+        #expect(await eventually { runtime.networkError != nil })
         #expect(runtime.restoreError == nil)
-        runtime.acknowledgeNetworkSyncError()
+        runtime.acknowledgeNetworkError()
 
         // 3. Locked -25308 defers silently; if it STILL fails at unlock it surfaces once and is kept, and the
         //    next foreground applies it.
@@ -408,17 +409,17 @@ extension CompanionNetworkTests {
         try await ioA.change(initial)
         #expect(await eventually { await registry.hasDeferredNetworkSync() })
         try? await Task.sleep(for: .milliseconds(150))
-        #expect(runtime.networkSyncError == nil)
+        #expect(runtime.networkError == nil)
         protectedDataAvailable = true
         notifications.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
-        #expect(await eventually { runtime.networkSyncError != nil })
+        #expect(await eventually { runtime.networkError != nil })
         #expect(runtime.restoreError == nil)
         #expect(await registry.hasDeferredNetworkSync())
-        runtime.acknowledgeNetworkSyncError()
+        runtime.acknowledgeNetworkError()
         await pairings.setFault(nil)
         runtime.enterForeground()
         #expect(await eventually { await !registry.hasDeferredNetworkSync() })
-        #expect(runtime.networkSyncError == nil)
+        #expect(runtime.networkError == nil)
         #expect(runtime.store.hosts.count == 2)
 
         await runtime.service.suspend()
@@ -773,10 +774,166 @@ extension CompanionNetworkTests {
         }
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
+    private func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        _ = try XCTUnwrap(condition() ? true : nil, "The actual runtime and mounted root must advance the recovery handoff")
+        _ = try XCTUnwrap(condition() ? true : nil, "The actual runtime and mounted root must advance the recovery handoff", file: file, line: line)
+    }
+}
+
+extension CompanionDispatcherLaunchRecoveryTests {
+    private func presentedAlert(in window: UIWindow) async throws -> UIAlertController {
+        var found: UIAlertController?
+        try await waitUntil {
+            var controller = window.rootViewController
+            while let next = controller?.presentedViewController { controller = next }
+            found = controller as? UIAlertController
+            return found != nil
+        }
+        return try XCTUnwrap(found)
+    }
+
+    func testANewerPairingLinkTellsTheOpenPairingSheetToUpdate() async throws {
+        let runtime = CompanionRuntime(registry: AnnexTransportRegistry(pairings: MemoryAnnexPairingStore()), persistsDrafts: false)
+        let window = try mount(CompanionPairingSheet(runtime: runtime)) { runtime.store.shutdown(); await runtime.service.shutdown() }
+        XCTAssertFalse(runtime.openPairingURL(try XCTUnwrap(URL(string: "clubhousego://open?v=2"))), "Other links stay ignored")
+        XCTAssertFalse(runtime.pairingLinkNeedsUpdate)
+        XCTAssertTrue(runtime.openPairingURL(try XCTUnwrap(URL(string: "clubhousego://pair?v=2"))))
+        XCTAssertNil(runtime.pairingInvitation)
+        let alert = try await presentedAlert(in: window)
+        XCTAssertEqual(alert.title, "Couldn't pair this computer")
+        XCTAssertEqual(alert.message, "Update Clubhouse Go to pair with this computer.")
+    }
+
+    func testAFailedNetworkSaveIsNotReportedAsAFailedRestore() async throws {
+        let desktop = try AnnexClientIdentity.ephemeral()
+        let member = AnnexNetworkMember(fingerprint: try desktop.fingerprint,
+            publicKey: desktop.pairingIdentity.publicKeyBase64, name: "Studio", icon: "computer", color: "indigo",
+            kind: "desktop", hosts: ["127.0.0.1"], port: 7432, certFingerprint: desktop.certificateFingerprint,
+            certPem: "-----BEGIN CERTIFICATE-----\n" + desktop.certificateDER.base64EncodedString() + "\n-----END CERTIFICATE-----\n",
+            online: true, isSelf: true, joinedAt: "2026-11-08T10:00:00.000Z", pairingId: "desktop")
+        let io = try NetworkRuntimeIO(desktop: desktop, view: .init(version: 1, joined: true, members: [member], removals: []))
+        let pairings = RefusingPairingStore()
+        let registry = AnnexTransportRegistry(credentials: MemoryAnnexCredentialStore(), pairings: pairings, pairingIO: { _, _ in io })
+        let owner = CompanionStateLifetime { CompanionRuntime(registry: registry, persistsDrafts: false) }
+        let runtime = owner.value
+        CompanionSceneTestSupport.restoreRegistrations = { [] }
+        let window = try mountRuntime(owner)
+        try await waitUntil { !runtime.isRestoring && runtime.restoredHostIDs != nil }
+        try await runtime.pair(host: member.trustedHost(), pin: "123456", name: "Studio", remember: true)
+        XCTAssertNil(runtime.networkError)
+        await pairings.refuse()
+        await runtime.service.onNetworkRefusal?(member.fingerprint)
+        XCTAssertNotNil(runtime.networkError)
+        XCTAssertNil(runtime.restoreError)
+        XCTAssertFalse(runtime.externalLaunchRestorationReady, "The visible alert still fences an external request")
+        try pressOK(try await settledAlert(in: window, titled: "Couldn't update your computers"))
+        try await waitUntil { runtime.networkError == nil }
+        XCTAssertTrue(runtime.externalLaunchRestorationReady)
+    }
+}
+
+extension CompanionDispatcherLaunchRecoveryTests {
+    /// The topmost alert once it has finished appearing, other than `previous`.
+    private func settledAlert(in window: UIWindow, after previous: UIAlertController? = nil,
+                              titled title: String, file: StaticString = #filePath, line: UInt = #line) async throws -> UIAlertController {
+        var found: UIAlertController?
+        try await waitUntil(file: file, line: line) {
+            var controller = window.rootViewController
+            while let next = controller?.presentedViewController { controller = next }
+            guard let alert = controller as? UIAlertController, alert !== previous, alert.title == title,
+                  !alert.isBeingPresented, !alert.isBeingDismissed, alert.transitionCoordinator == nil else { return false }
+            found = alert
+            return true
+        }
+        return try XCTUnwrap(found, file: file, line: line)
+    }
+
+    /// What a tap on OK does: UIKit dismisses the alert and runs the button's action.
+    private func pressOK(_ alert: UIAlertController) throws {
+        let action = try XCTUnwrap(alert.actions.first { $0.title == "OK" })
+        typealias Handler = @convention(block) (UIAlertAction) -> Void
+        let block = try XCTUnwrap(action.value(forKey: "handler"))
+        let handler = unsafeBitCast(block as AnyObject, to: Handler.self)
+        alert.dismiss(animated: true) { handler(action) }
+    }
+
+    private func mountedRootWithNoErrors() async throws -> (runtime: CompanionRuntime, window: UIWindow) {
+        let owner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false) }
+        let runtime = owner.value
+        CompanionSceneTestSupport.restoreRegistrations = { [] }
+        let window = try mountRuntime(owner)
+        try await waitUntil { !runtime.isRestoring && runtime.restoredHostIDs != nil }
+        return (runtime, window)
+    }
+
+    func testOneOKAcknowledgesOnlyTheErrorItsAlertShowed() async throws {
+        let (runtime, window) = try await mountedRootWithNoErrors()
+        runtime.restoreError = "Restore failed."
+        runtime.networkError = "Network save failed."
+        let first = try await settledAlert(in: window, titled: "Could not restore computers")
+        try pressOK(first)
+        try await waitUntil { runtime.restoreError == nil }
+        // The second alert really presents, with its own error still there.
+        let second = try await settledAlert(in: window, after: first, titled: "Couldn't update your computers")
+        XCTAssertEqual(second.message, "Network save failed.")
+        XCTAssertEqual(runtime.networkError, "Network save failed.", "Not acknowledged before anyone saw it")
+        try pressOK(second)
+        try await waitUntil { runtime.networkError == nil }
+        // Control: with nothing left, nothing else comes up.
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertNil(window.rootViewController?.presentedViewController)
+    }
+
+    func testARestoreFailureArrivingUnderTheNetworkAlertWaitsForItsTurn() async throws {
+        let (runtime, window) = try await mountedRootWithNoErrors()
+        runtime.networkError = "Network save failed."
+        let network = try await settledAlert(in: window, titled: "Couldn't update your computers")
+        runtime.restoreError = "Restore failed."
+        // The alert that is up stays; swapping it in the same pass would leave the restore alert never shown.
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertTrue(window.rootViewController?.presentedViewController === network)
+        XCTAssertEqual(network.message, "Network save failed.")
+        XCTAssertEqual(runtime.restoreError, "Restore failed.", "Not acknowledged before anyone saw it")
+        try pressOK(network)
+        try await waitUntil { runtime.networkError == nil }
+        let restore = try await settledAlert(in: window, after: network, titled: "Could not restore computers")
+        XCTAssertEqual(restore.message, "Restore failed.")
+        try pressOK(restore)
+        try await waitUntil { runtime.restoreError == nil }
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertNil(window.rootViewController?.presentedViewController)
+    }
+
+    func testANetworkErrorArrivingUnderTheRestoreAlertWaitsForItsTurn() async throws {
+        let (runtime, window) = try await mountedRootWithNoErrors()
+        runtime.restoreError = "Restore failed."
+        let restore = try await settledAlert(in: window, titled: "Could not restore computers")
+        runtime.networkError = "Network save failed."
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertTrue(window.rootViewController?.presentedViewController === restore)
+        try pressOK(restore)
+        try await waitUntil { runtime.restoreError == nil }
+        let network = try await settledAlert(in: window, after: restore, titled: "Couldn't update your computers")
+        XCTAssertEqual(network.message, "Network save failed.")
+        try pressOK(network)
+        try await waitUntil { runtime.networkError == nil }
+    }
+}
+
+/// An in-memory pairing store that starts refusing writes, as a locked Keychain would.
+private actor RefusingPairingStore: AnnexPairingStore {
+    private let inner = MemoryAnnexPairingStore()
+    private var refusing = false
+    func refuse() { refusing = true }
+    func loadAll() async throws -> [AnnexSavedPairing] { await inner.loadAll() }
+    func save(_ pairing: AnnexSavedPairing) async throws {
+        if refusing { throw AnnexTransportError.persistenceFailed(-34018) }
+        await inner.save(pairing)
+    }
+    func remove(hostID: String) async throws {
+        if refusing { throw AnnexTransportError.persistenceFailed(-34018) }
+        await inner.remove(hostID: hostID)
     }
 }
 

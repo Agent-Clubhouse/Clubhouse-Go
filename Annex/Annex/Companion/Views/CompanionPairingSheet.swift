@@ -37,6 +37,10 @@ struct CompanionPairingSheet: View {
             }
         }
         .companionTelemetryScreen(.pairing)
+        .alert("Couldn't pair this computer", isPresented: Binding(get: { runtime.pairingLinkNeedsUpdate && !scanning },
+                                                                  set: { if !$0 { runtime.pairingLinkNeedsUpdate = false } })) {
+            Button("OK") { runtime.pairingLinkNeedsUpdate = false }
+        } message: { Text(CompanionPairingLink.needsUpdateMessage) }
         .fullScreenCover(isPresented: $scanning) {
             CompanionQRScannerView(onFound: { link in runtime.receiveInvitation(link, origin: .camera); scanning = false }, onCancel: { scanning = false })
         }
