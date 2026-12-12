@@ -25,7 +25,7 @@ private func capabilities(_ extra: String = helpersJSON) -> AnnexHTTPResponse {
     return AnnexHTTPResponse(status: 200, data: Data(#"{"version":1,"epoch":"epoch1","controlAuth":"mtls-pinned-client","controlAvailable":true,"commands":["chat.permission"],"idempotency":{"scope":"peer-and-epoch","maxEntries":2048,"ttlMs":3600000}\#(fields)}"#.utf8))
 }
 private func json(_ value: String, status: Int = 200) -> AnnexHTTPResponse { AnnexHTTPResponse(status: status, data: Data(value.utf8)) }
-private func transport(_ io: HelperPermissionIO) async throws -> AnnexTransport {
+private func makeHelperPermissionTransport(_ io: HelperPermissionIO) async throws -> AnnexTransport {
     let host = try TrustedAnnexHost(endpoint: AnnexEndpoint(host: "127.0.0.1", port: 4321), verifiedHostID: "01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef",
                                    verifiedCertificatePin: AnnexCertificatePin(sha256: String(repeating: "ab", count: 32)))
     let credentials = MemoryAnnexCredentialStore()
@@ -44,7 +44,7 @@ private func transport(_ io: HelperPermissionIO) async throws -> AnnexTransport 
 
 @Test func allowAndDenyPostTheDecisionToTheHelpersPermissionResponseRoute() async throws {
     let io = HelperPermissionIO([capabilities(), json(#"{"ok":true}"#), json(#"{"ok":true}"#)])
-    let transport = try await transport(io)
+    let transport = try await makeHelperPermissionTransport(io)
     _ = try await transport.read(.capabilities)
     for (allow, decision) in [(true, "allow"), (false, "deny")] {
         try await transport.respondToHelperPermission(agentID: "helper-1", requestID: "req-\(decision)", allow: allow)
@@ -63,7 +63,7 @@ private func transport(_ io: HelperPermissionIO) async throws -> AnnexTransport 
                                  json(#"{"error":"request_not_found"}"#, status: 404),
                                  json(#"{"error":"incomplete_representation"}"#, status: 409),
                                  json(#"{"error":"agent_mismatch"}"#, status: 403)])
-    let transport = try await transport(io)
+    let transport = try await makeHelperPermissionTransport(io)
     _ = try await transport.read(.capabilities)
     await #expect(throws: AnnexTransportError.rejected(status: 404, code: "request_not_found")) {
         try await transport.respondToHelperPermission(agentID: "h", requestID: "r", allow: false)
@@ -76,7 +76,7 @@ private func transport(_ io: HelperPermissionIO) async throws -> AnnexTransport 
     }
 
     let old = HelperPermissionIO([capabilities(#""agentState":{"version":1}"#)])
-    let oldTransport = try await transport(old)
+    let oldTransport = try await makeHelperPermissionTransport(old)
     _ = try await oldTransport.read(.capabilities)
     await #expect(throws: AnnexTransportError.unsupportedCapability("dispatcherHelpers")) {
         try await oldTransport.respondToHelperPermission(agentID: "h", requestID: "r", allow: false)
