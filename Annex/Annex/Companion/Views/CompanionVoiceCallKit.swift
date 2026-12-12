@@ -1,14 +1,16 @@
 import AVFoundation
 import CallKit
 import Foundation
+import UIKit
 
 // System call UI for OUTGOING voice calls (#1040): lock screen, Dynamic Island, car and Control Center show the call
 // with Mute, Hold and End, kept in sync with the in-app call. No incoming calls, PushKit or VoIP push.
 // No entitlement, capability or PushKit. UIBackgroundModes is `audio` plus `voip`: without `voip` the system refuses the
 // start transaction with CXErrorCodeRequestTransactionError.unentitled (#1073). `audio` stays for the call's media.
 //
-// Privacy: the system UI shows only a generic name and a generic handle. No computer, agent, person or device
-// detail ever reaches CallKit, and calls never appear in Recents.
+// Identity: the system UI names who the person is talking to (the agent's display name, as the chat header shows
+// it; on a group call, the others present too: `CompanionVoiceCallIdentity`). It is updated when that changes. No
+// computer, person, device or id ever reaches CallKit, and calls never appear in Recents.
 
 /// The single switch for the system call UI. Off means every call uses the in-app-only path, exactly as before.
 /// CallKit is not permitted for apps in the China mainland App Store: a later regional rule turns this off there.
@@ -67,8 +69,8 @@ import Foundation
     // ARC-only teardown; the shared instance lives for the app. See docs/isolated-deinit.md.
     nonisolated deinit {}
 
-    /// What the system call UI shows. Generic on purpose: never a computer, agent, person or device name.
-    static let displayName = "Clubhouse voice call"
+    /// What the system call UI shows before the call names anyone (and if the name is blank).
+    static let displayName = CompanionVoiceCallIdentity.fallbackName
     /// How long a start may wait for the system before the call falls back to the in-app path.
     static let startTimeout: Duration = .seconds(5)
 
@@ -79,15 +81,38 @@ import Foundation
         configuration.maximumCallGroups = 1
         configuration.maximumCallsPerCallGroup = 1
         configuration.supportedHandleTypes = [.generic]
+        configuration.iconTemplateImageData = makeIconTemplate()
         return configuration
     }
 
-    static func makeHandle() -> CXHandle { CXHandle(type: .generic, value: displayName) }
+    /// The SF Symbol for the system call UI's button back to the app: the same waveform the voice UI uses.
+    static let iconSymbolName = "waveform"
+    /// CallKit's icon is a 40-point square; only its alpha is used, as a white mask (`iconTemplateImageData`).
+    static let iconSide: CGFloat = 40
 
-    static func makeCallUpdate() -> CXCallUpdate {
+    /// The icon as PNG data: the symbol drawn opaque on a clear 40-point square (@3x). Nil if the symbol is missing.
+    static func makeIconTemplate() -> Data? {
+        let symbol = UIImage.SymbolConfiguration(pointSize: iconSide * 0.6, weight: .semibold)
+        guard let image = UIImage(systemName: iconSymbolName, withConfiguration: symbol)?
+            .withTintColor(.black, renderingMode: .alwaysOriginal) else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        format.opaque = false
+        let side = iconSide
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format)
+        return renderer.pngData { _ in
+            let fit = min(1, (side * 0.8) / max(image.size.width, image.size.height))
+            let size = CGSize(width: image.size.width * fit, height: image.size.height * fit)
+            image.draw(in: CGRect(x: (side - size.width) / 2, y: (side - size.height) / 2, width: size.width, height: size.height))
+        }
+    }
+
+    static func makeHandle(_ name: String = displayName) -> CXHandle { CXHandle(type: .generic, value: name) }
+
+    static func makeCallUpdate(_ name: String = displayName) -> CXCallUpdate {
         let update = CXCallUpdate()
-        update.remoteHandle = makeHandle()
-        update.localizedCallerName = displayName
+        update.remoteHandle = makeHandle(name)
+        update.localizedCallerName = name
         update.hasVideo = false
         update.supportsHolding = true
         update.supportsGrouping = false
@@ -114,6 +139,8 @@ import Foundation
     /// What the system's Mute shows for the live call, to avoid echoing its own action back as a transaction.
     private var systemMuted = false
     private var connectedReported = false
+    /// The name the system call UI shows; the last one reported for the live call.
+    private(set) var callerName = CompanionCallKitVoiceCall.displayName
     /// The nonsecret start receipt for the current call (#1073), kept in the local in-memory receipt log.
     private(set) var receipt: CompanionSystemCallReceipt?
     /// The system's own call list (`CXCallObserver`), subscribed from init, before any start request.
@@ -152,7 +179,7 @@ import Foundation
         callID = id
         systemMuted = false
         connectedReported = false
-        let action = CXStartCallAction(call: id, handle: Self.makeHandle())
+        let action = CXStartCallAction(call: id, handle: Self.makeHandle(callerName))
         action.isVideo = false
         let transaction = CXTransaction(action: action)
         let requester = requester, timeout = startTimeout
@@ -182,7 +209,8 @@ import Foundation
             if receipt?.summary.attempt == attempt { receipt?.fellBack(.cancelled) }
             return false
         }
-        provider.reportCall(id, updated: Self.makeCallUpdate())
+        // The name as it stands now: it may have changed while the system answered the start.
+        provider.reportCall(id, updated: Self.makeCallUpdate(callerName))
         provider.reportOutgoingCall(id, startedConnectingAt: nil)
         return true
     }
@@ -234,6 +262,15 @@ import Foundation
 
     func startRefused(_ reason: CompanionSystemCallFallback, error: Error?) {
         if let error { receipt?.fellBack(reason, error: error) } else { receipt?.fellBack(reason) }
+    }
+
+    func updateCallerName(_ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.displayName : name
+        guard name != callerName else { return }
+        callerName = name
+        // Before the start, or while the system answers it: the start's own handle and update carry it.
+        guard let id = callID, pendingStart == nil else { return }
+        provider.reportCall(id, updated: Self.makeCallUpdate(name))
     }
 
     func reportMuted(_ muted: Bool) {

@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-// Voice settings (#1024, experimental): which voice service and which voice the NEXT call uses, plus a
+// Voice settings (#1024): which voice service and which voice the NEXT call uses, plus a
 // "Test this voice" intro. The computer owns the list; the phone hardcodes no providers, voices or capabilities.
 //
 // TODO(contract): shaped on a PROPOSED broker contract that isn't agreed yet:
@@ -60,7 +60,7 @@ protocol CompanionVoiceCatalogSource: AnyObject {
     }
 }
 
-/// The experimental voice settings. Choices apply to the next call only, never to one in progress.
+/// The voice settings. Choices apply to the next call only, never to one in progress.
 @MainActor @Observable final class CompanionVoiceSettingsModel {
     // ARC-only teardown: values plus a source reference; no tasks or observers; see docs/isolated-deinit.md.
     nonisolated deinit {}

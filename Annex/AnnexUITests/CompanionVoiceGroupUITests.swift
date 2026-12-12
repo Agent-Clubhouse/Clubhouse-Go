@@ -8,13 +8,14 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
-    /// The switch itself: under Voice, off by default, shown only while Voice is on. Restores what it changed.
+    /// The Group calls switch: under the Voice switch, off by default, shown only while Voice is on. Restores what it changed.
     func testGroupCallsToggleSitsUnderVoiceAndNeedsIt() {
         let app = launchApp(["--companion-preview", "--companion-preview-start-home", "--companion-preview-dispatcher"], attempts: 1)
         waitAndTap(app.buttons["Settings"], until: app.buttons["settings-close"])
-        let voice = app.switches["settings-voice-prototype"]
+        let voice = app.switches["settings-voice-calls"]
         for _ in 0..<10 where !voice.isHittable { app.swipeUp() }
         XCTAssertTrue(voice.isHittable)
+        XCTAssertEqual(voice.label, "Voice", "Voice is a normal setting, not a prototype; the desktop's wording")
         func flip(_ toggle: XCUIElement) { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
         func isOn(_ toggle: XCUIElement) -> Bool { (toggle.value as? String) == "1" }
         let voiceWasOn = isOn(voice)

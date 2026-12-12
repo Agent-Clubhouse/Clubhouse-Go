@@ -1,6 +1,6 @@
 import XCTest
 
-/// Voice prototype (#1024) against the DEBUG fake broker and peer (`--voice-mock`): no computer, key or audio.
+/// Voice calls (#1024) against the DEBUG fake broker and peer (`--voice-mock`): no computer, key or audio.
 /// The preview Dispatcher's composer offers the mic; the scripted call talks back, then raises an approval for River.
 @MainActor
 final class CompanionVoiceUITests: ReliableUITestCase {
