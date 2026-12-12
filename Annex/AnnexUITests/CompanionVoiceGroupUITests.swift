@@ -103,16 +103,22 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         let endPrimary = element(app, "voice-group-end-mock-session-1-1")
         for _ in 0..<4 where !endPrimary.isHittable { app.swipeUp() }
         endPrimary.tap()
-        let warning = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH 'ends the call for everyone.' AND label BEGINSWITH 'Removing '")).firstMatch
-        XCTAssertTrue(warning.waitForExistence(timeout: 5), "the desktop's warning")
-        XCTAssertTrue(element(app, "voice-group-end-confirm").exists)
-        XCTAssertEqual(element(app, "voice-group-end-confirm").label, "End call")
-        element(app, "voice-group-end-keep").tap()
+        let dialog = app.alerts.firstMatch
+        XCTAssertTrue(dialog.waitForExistence(timeout: 5), "the same two-action alert in every size class")
+        let warning = dialog.staticTexts.matching(NSPredicate(format: "label ENDSWITH 'ends the call for everyone.' AND label BEGINSWITH 'Removing '")).firstMatch
+        XCTAssertTrue(warning.exists, "the desktop's warning")
+        XCTAssertEqual(dialog.buttons.count, 2, "Keep and End call only; no automatic Cancel")
+        XCTAssertTrue(dialog.buttons["Keep"].exists)
+        XCTAssertTrue(dialog.buttons["End call"].exists)
+        dialog.buttons["Keep"].tap()
         XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
         XCTAssertTrue(element(app, "voice-group-status").exists, "Keep keeps the call")
 
-        // End all: one tap ends every leg and the call.
-        element(app, "voice-end").tap()
+        // Removing the primary ends every leg only after the destructive answer.
+        endPrimary.tap()
+        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+        XCTAssertEqual(dialog.buttons.count, 2)
+        dialog.buttons["End call"].tap()
         XCTAssertTrue(element(app, "voice-group-status").waitForNonExistence(timeout: 5))
         XCTAssertTrue(element(app, "voice-mic").waitForExistence(timeout: 10))
     }
