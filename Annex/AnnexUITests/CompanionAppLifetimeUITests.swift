@@ -27,7 +27,13 @@ import XCTest
             XCTAssertTrue(scanner.waitForExistence(timeout: 10))
             // The form is up once the camera is gone.
             if useManual { waitAndTap(app.buttons["Pair manually"], untilGone: scanner, timeout: 10) }
-            else { app.buttons["Cancel"].tap(); XCTAssertTrue(scanner.waitForNonExistence(timeout: 10)) }
+            else {
+                // The form's own Cancel sits under the full-screen camera, so tap the one that can be hit: the camera's.
+                let cameraCancel = app.buttons.matching(identifier: "Cancel").allElementsBoundByIndex.first { $0.isHittable }
+                XCTAssertNotNil(cameraCancel)
+                cameraCancel?.tap()
+                XCTAssertTrue(scanner.waitForNonExistence(timeout: 10))
+            }
             XCTAssertTrue(sheet.waitForExistence(timeout: 10))
             sheet.buttons["Cancel"].tap()
             XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
