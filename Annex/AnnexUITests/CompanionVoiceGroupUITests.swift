@@ -96,12 +96,19 @@ final class CompanionVoiceGroupUITests: ReliableUITestCase {
         let cap = element(app, "voice-group-consent-cap")
         for _ in 0..<4 where !cap.exists { app.swipeUp() }
         XCTAssertTrue(cap.exists, "the cap is part of the consent")
+        // §18: the host's relay line, word for word.
+        let relayLine = element(app, "voice-group-consent-relay")
+        for _ in 0..<4 where !relayLine.exists { app.swipeUp() }
+        XCTAssertTrue(relayLine.exists, "both legs can take a relay: the line is part of the consent")
+        XCTAssertTrue(relayLine.label.hasSuffix("hear each other: what one says is sent, as text, to the other's provider."))
         XCTAssertFalse(element(app, "voice-group-status").exists, "still a 1:1 call until confirmed")
         element(app, "voice-group-confirm").tap()
 
         // The same call, now a group: both legs, the one transcript, Atlas joining.
         let status = element(app, "voice-group-status")
         XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitFor(status, NSPredicate(format: "label ENDSWITH ' · Hear each other'"), timeout: 10),
+                      "the line was shown, so the token went back and they hear each other")
         let atlasLeg = element(app, "voice-group-leg-mock-session-1-2")
         XCTAssertTrue(atlasLeg.waitForExistence(timeout: 10))
         XCTAssertTrue(element(app, "voice-group-leg-mock-session-1-1").exists)

@@ -63,7 +63,11 @@ import ClubhouseTransport
 
     private(set) var hostsRequests: [(host: String, session: String)] = []
     private(set) var prepares: [(session: String, host: String)] = []
-    private(set) var adds: [(consentID: String, offer: String)] = []
+    private(set) var adds: [(consentID: String, offer: String, relayToken: String?)] = []
+    /// §18: the relay is on (its token was echoed) while the two confirmed hosts are present.
+    private var relayOn = false
+    /// §18: offer a relay when both legs can take one (no Azure leg). Off to test a call without the offer.
+    var offersRelay = true
     private(set) var pulls = 0
     private(set) var controls: [CompanionGroupCallControl] = []
     /// Controls in the order their answers came back.
@@ -121,17 +125,23 @@ import ClubhouseTransport
         guard state != .active || legs.filter({ $0.phase.isPresent && !$0.primary }).isEmpty else { throw CompanionGroupCallError.tooMany }
         consentCount += 1
         let existing = (state == .active ? legs.first(where: \.primary)?.candidate : nil) ?? primaryCandidate(primaryHostID)
+        let relay: CompanionGroupCallRelayOffer? = offersRelay && !existing.requiresDataChannel && !candidate.requiresDataChannel
+            ? .init(token: "relay-\(consentCount)",
+                    line: "\(existing.label) and \(candidate.label) hear each other: what one says is sent, as text, to the other's provider.")
+            : nil
         let request = CompanionGroupCallConsentRequest(id: "consent-\(consentCount)", participants: [existing, candidate],
                                                        capSeconds: CompanionGroupCall.defaultCapSeconds,
-                                                       upgradeOf: callID == nil ? sessionID : nil)
+                                                       upgradeOf: callID == nil ? sessionID : nil, relay: relay)
         consents[request.id] = (sessionID, request)
         return request
     }
 
-    func add(primaryHostID: String, consentID: String, offerSDP: String) async throws -> CompanionGroupCallStarted {
-        adds.append((consentID, offerSDP))
+    func add(primaryHostID: String, consentID: String, offerSDP: String, relayToken: String?) async throws -> CompanionGroupCallStarted {
+        adds.append((consentID, offerSDP, relayToken))
         // Used once, whatever the outcome.
         guard let consent = consents.removeValue(forKey: consentID) else { throw CompanionGroupCallError.noConsent }
+        // A missing or wrong token is no relay, never a refusal.
+        relayOn = relayToken != nil && relayToken == consent.request.relay?.token
         if holdAdd { await withCheckedContinuation { heldAdd = $0 } }
         if let addFailure { throw addFailure }
         guard offerSDP.hasPrefix("v=0") else { throw CompanionGroupCallError.badMedia }
@@ -312,7 +322,8 @@ import ClubhouseTransport
                      addressedID: state == .active ? addressedID : nil, audibleID: state == .active ? audibleID : nil,
                      transcript: delta ? transcript.filter { ids.contains($0.id) } : transcript, transcriptDelta: delta,
                      notices: notices, remainingSeconds: state == .active ? CompanionGroupCall.defaultCapSeconds : 0,
-                     pinnedID: state == .active ? pinnedID : nil)
+                     pinnedID: state == .active ? pinnedID : nil,
+                     relay: state == .active && relayOn && legs.filter(\.phase.isPresent).count == 2)
     }
 
     private func push() {

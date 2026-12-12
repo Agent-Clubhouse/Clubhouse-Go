@@ -16,8 +16,10 @@ nonisolated enum CompanionVoiceGroupWire {
         encode(["sessionId": .string(sessionID), "hostId": .string(hostID)])
     }
 
-    static func addBody(consentID: String, offerSDP: String) -> Data {
-        encode(["consentId": .string(consentID), "offerSdp": .string(offerSDP)])
+    static func addBody(consentID: String, offerSDP: String, relayToken: String? = nil) -> Data {
+        var body: [String: AnnexJSON] = ["consentId": .string(consentID), "offerSdp": .string(offerSDP)]
+        if let relayToken { body["relayToken"] = .string(relayToken) }
+        return encode(body)
     }
 
     /// `{action}`, `{action, legId}` or `{action: 'address', legId, scope}`: exactly as the contract's control parser
@@ -69,7 +71,16 @@ nonisolated enum CompanionVoiceGroupWire {
         let participants = list.compactMap(candidate)
         // Every destination must be shown: one that can't be read fails the whole listing.
         guard participants.count == list.count, !participants.isEmpty else { throw CompanionGroupCallError.failed }
-        return .init(id: id, participants: participants, capSeconds: Int(cap), upgradeOf: identifier(body["upgradeOf"]))
+        return .init(id: id, participants: participants, capSeconds: Int(cap), upgradeOf: identifier(body["upgradeOf"]),
+                     relay: relayOffer(body["relay"]))
+    }
+
+    /// §18. Anything malformed (a bad token, a missing, blank or over-long line) is no offer: the line isn't shown, the
+    /// token isn't echoed, and the call goes on without a relay. The line is never cut, since it is shown verbatim.
+    static func relayOffer(_ json: AnnexJSON?) -> CompanionGroupCallRelayOffer? {
+        guard let json, let token = identifier(json["token"]), let line = json["line"]?.string, line.count <= 300,
+              !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return .init(token: token, line: line)
     }
 
     static func started(from response: AnnexHTTPResponse) throws -> CompanionGroupCallStarted {
@@ -146,7 +157,7 @@ nonisolated enum CompanionVoiceGroupWire {
                      addressedID: identifier(json["addressedId"]), audibleID: identifier(json["audibleId"]),
                      transcript: words.compactMap(entry), transcriptDelta: json["transcriptDelta"] == .bool(true),
                      notices: notices, remainingSeconds: Int(json["remainingS"]?.int ?? 0),
-                     pinnedID: identifier(json["pinnedId"]))
+                     pinnedID: identifier(json["pinnedId"]), relay: json["relay"] == .bool(true))
     }
 
     private static func participant(_ json: AnnexJSON) -> CompanionGroupParticipant? {
@@ -243,7 +254,8 @@ nonisolated enum CompanionVoiceGroupWire {
     private let catalog: @MainActor (_ hostID: String) -> CompanionGroupCallCapability?
     private let isEnabled: @MainActor () -> Bool
     /// The listed consent (at most one: one Add at a time) and where it came from.
-    private var consent: (id: String, witness: Witness)?
+    /// The listed consent, with its relay token if it offered one (§18).
+    private var consent: (id: String, witness: Witness, relayToken: String?)?
     /// Each group call this phone is in, per host: the session it upgraded and that session's pairing.
     private var calls: [CallKey: Witness] = [:]
 
@@ -274,11 +286,11 @@ nonisolated enum CompanionVoiceGroupWire {
         let response = try await request(witness, .groupPrepareAdd,
                                          CompanionVoiceGroupWire.prepareAddBody(sessionID: sessionID, hostID: hostID))
         let listed = try CompanionVoiceGroupWire.consent(from: response)
-        consent = (listed.id, witness)
+        consent = (listed.id, witness, listed.relay?.token)
         return listed
     }
 
-    func add(primaryHostID: String, consentID: String, offerSDP: String) async throws -> CompanionGroupCallStarted {
+    func add(primaryHostID: String, consentID: String, offerSDP: String, relayToken: String?) async throws -> CompanionGroupCallStarted {
         // Used once, whatever the outcome; only the consent this transport listed, on the host and pairing it came
         // from. A consent from another host, or from before a re-pair, sends nothing.
         guard let listed = consent, listed.id == consentID else { throw CompanionGroupCallError.noConsent }
@@ -286,7 +298,8 @@ nonisolated enum CompanionVoiceGroupWire {
         let witness = listed.witness
         guard witness.hostID == primaryHostID, isCurrent(witness) else { throw CompanionGroupCallError.noConsent }
         try requireAdmitted(primaryHostID)
-        let response = try await request(witness, .groupAdd, CompanionVoiceGroupWire.addBody(consentID: consentID, offerSDP: offerSDP))
+        let response = try await request(witness, .groupAdd, CompanionVoiceGroupWire.addBody(consentID: consentID, offerSDP: offerSDP,
+                                                                                          relayToken: listed.relayToken.flatMap { $0 == relayToken ? $0 : nil }))
         let started = try CompanionVoiceGroupWire.started(from: response)
         calls[CallKey(hostID: primaryHostID, callID: started.callID)] = witness
         return started
