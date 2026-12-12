@@ -25,8 +25,10 @@ import Testing
         for _ in 0..<(seconds / 5) {
             if synced {
                 // Bounded: a loop that never sleeps (missing or broken) fails here instead of hanging the run.
+                // While live the hang-up drain monitor (#1116) sleeps on the same clock: wait for both loops.
+                let loops = controller.phase == .live ? 2 : 1
                 var asleep = false
-                for _ in 0..<5_000 { if clock.sleeperCount >= 1 { asleep = true; break }; await Task.yield() }
+                for _ in 0..<5_000 { if clock.sleeperCount >= loops { asleep = true; break }; await Task.yield() }
                 guard asleep else { Issue.record("No heartbeat loop asleep to advance"); return }
             }
             clock.advance(by: .seconds(5)); await settle()
