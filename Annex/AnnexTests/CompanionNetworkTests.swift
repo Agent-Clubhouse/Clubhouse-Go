@@ -820,8 +820,9 @@ extension CompanionNetworkTests {
         XCTAssertEqual(voice.phase, .ended(.stoppedOnPhone))
         XCTAssertTrue(voice.lines.isEmpty)
         XCTAssertEqual(records.count, 1)
-        XCTAssertFalse(audio.active || path.running)
-        XCTAssertTrue(peers.allSatisfy { $0.closed && !$0.microphoneEnabled })
+        // The peer's close and the audio release run just after the end, once the call screen has gone (#1166).
+        let released = await eventually { !(audio.active || path.running) && peers.allSatisfy { $0.closed && !$0.microphoneEnabled } }
+        XCTAssertTrue(released, "Capture and audio are released and every peer is closed")
         for _ in 0..<20 { await Task.yield() }
         XCTAssertEqual(broker.hangUps, hangUpsBefore, "The re-pair end sends no DELETE")
         XCTAssertEqual(broker.starts.count, 1, "No automatic fresh call or resume")
@@ -841,7 +842,9 @@ extension CompanionNetworkTests {
         XCTAssertTrue(syncedRepair)
         XCTAssertEqual(records.count, 2)
         XCTAssertEqual(records.last?.hostID, memberB.fingerprint)
-        XCTAssertFalse(audio.active || path.running)
+        // The peer's close and the audio release run just after the end, once the call screen has gone (#1166).
+        let releasedB = await eventually { !(audio.active || path.running) && peers.allSatisfy { $0.closed && !$0.microphoneEnabled } }
+        XCTAssertTrue(releasedB, "Capture and audio are released and every peer is closed")
         XCTAssertEqual(broker.starts.count, 2)
     }
 }
@@ -1050,8 +1053,9 @@ private struct TaggedRuntimeSocket: AnnexWebSocket {
         XCTAssertEqual(voice.phase, .ended(.stoppedOnPhone))
         XCTAssertTrue(voice.lines.isEmpty)
         XCTAssertEqual(records, 1)
-        XCTAssertFalse(audio.active || path.running)
-        XCTAssertTrue(peers.allSatisfy { $0.closed && !$0.microphoneEnabled })
+        // The peer's close and the audio release run just after the end, once the call screen has gone (#1166).
+        let released = await eventually { !(audio.active || path.running) && peers.allSatisfy { $0.closed && !$0.microphoneEnabled } }
+        XCTAssertTrue(released, "Capture and audio are released and every peer is closed")
 
         // Everything that could still act for the old session.
         voice.end()
