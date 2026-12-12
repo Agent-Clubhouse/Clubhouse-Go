@@ -62,6 +62,7 @@ struct CompanionConversationPendingDecisions: View {
                 .padding(.horizontal, 16).padding(.vertical, usesTightAccessibilityRows ? 0 : 4)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("companion-pinned-decision")
+                .companionLayoutProbe("companion-pinned-decision")
                 .accessibilityValue(usesReviewOnlyRow ? "Review-only request controls"
                     : isCompactPresentation ? "Compact request controls" : "Expanded request controls")
             }

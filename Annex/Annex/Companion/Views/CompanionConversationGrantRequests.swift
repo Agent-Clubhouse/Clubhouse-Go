@@ -11,6 +11,10 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
     let target: CompanionTarget
     let maximumHeight: CGFloat
     var showInChat: (String) -> Void = { _ in }
+    /// Height the content must fit for a minimized-call capsule to stack below it; nil without one.
+    /// Only a change of fit is reported, so typing never rebuilds the conversation (#1041).
+    var stackLimit: CGFloat? = nil
+    var onExceedsStackLimit: (Bool) -> Void = { _ in }
     @ViewBuilder var composer: Composer
     @State private var idealComposerHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
@@ -57,6 +61,7 @@ struct CompanionConversationGrantFooter<Composer: View>: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
         .scrollDisabled(footerHeight <= maximumHeight)
+        .onChange(of: stackLimit.map { footerHeight > $0 + 0.5 } ?? false, initial: true) { _, exceeds in onExceedsStackLimit(exceeds) }
         .scrollDismissesKeyboard(.never)
         .scrollBounceBehavior(.basedOnSize)
         // A fixed-content container, not a reading surface. Its frame reaches under the keyboard and tab bar,

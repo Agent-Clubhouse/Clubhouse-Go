@@ -67,6 +67,14 @@ struct CompanionPreviewRoot: View {
         ? CompanionFeedbackPresenter(model: FramebriarShakePreview.fixtureModel(enrolled: true).0) : nil
     @State private var settingsCapture: CompanionFeedbackSettingsCapture?
     @State private var desktopToForget: CompanionHost?
+    /// `--voice-mock`: voice calls against the DEBUG fake broker, with an approval for River mid-call.
+    @State private var voice: CompanionVoiceController? = CompanionVoiceMockScenario.isRequested
+        ? CompanionVoiceMockScenario.makeController(emitAttentionFor: CompanionPreviewService.target.agentID) : nil
+    @State private var voiceAvailability = CompanionVoiceMockScenario.makeAvailability()
+    @State private var voiceTarget: CompanionTarget?
+    @State private var voiceMinimized = false
+    /// `--voice-group-mock`: group calls against the DEBUG mock primary (#5189).
+    @State private var groupCall: CompanionGroupCallController?
     var body: some View {
         if ProcessInfo.processInfo.arguments.contains("--companion-preview-html-gallery") {
             CompanionHTMLFixtureGallery()
@@ -84,7 +92,19 @@ struct CompanionPreviewRoot: View {
         } else {
             // `--companion-preview-dark` / `-light`: that appearance for this launch only. Changing the simulator's
             // appearance from a UI test doesn't reliably reach the app on every runtime.
-            normalPreview.preferredColorScheme(Self.forcedColorScheme)
+            if let voice {
+                normalPreview
+                    .modifier(CompanionVoiceHost(voice: voice, store: store, enabled: true, target: $voiceTarget, minimized: $voiceMinimized,
+                                                 availability: voiceAvailability, group: groupCall))
+                    .preferredColorScheme(Self.forcedColorScheme)
+                    .onAppear {
+                        if groupCall == nil, CompanionVoiceGroupMockScenario.isRequested {
+                            groupCall = CompanionVoiceGroupMockScenario.makeController(voice: voice, isEnabled: { CompanionVoiceGroupSetting.isEnabled })
+                        }
+                    }
+            } else {
+                normalPreview.preferredColorScheme(Self.forcedColorScheme)
+            }
         }
     }
 

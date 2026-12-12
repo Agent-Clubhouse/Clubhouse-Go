@@ -64,6 +64,110 @@ private enum DeinitTestLocal { @TaskLocal static var marker = 0 }
         }
     }
 
+    /// The real root owner disappears while voice is suspended or live. Retain only voice to deliver
+    /// hostile late callbacks: cleanup must come from Runtime, not the controller's ARC lifetime.
+    func testVoiceOwnerReleaseFencesLateCallbacks() async throws {
+        for scenario in ["permission", "start", "live", "resume"] {
+            let broker = CompanionMockVoiceBroker()
+            let audio = CompanionMockVoiceAudio()
+            let path = CompanionMockVoicePath()
+            var peers: [CompanionMockVoicePeer] = []
+            let voice = CompanionVoiceController(broker: broker, makePeer: {
+                let peer = CompanionMockVoicePeer(); peers.append(peer); return peer
+            }, audio: audio, pathMonitor: path,
+               disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion))
+            var records: [CompanionVoiceCallRecord] = []
+            voice.onFinalized = { records.append($0) }
+            var owner: CompanionStateLifetime<CompanionRuntime>? = CompanionStateLifetime {
+                CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false, voice: voice)
+            }
+            weak var runtime = owner?.value
+            audio.permissionNotDetermined = scenario == "permission"
+            broker.holdStart = scenario == "start"
+            let starting = Task { await voice.start(hostID: "host-a", hostName: "Mac", targetName: "Dispatcher") }
+            for _ in 0..<500 {
+                if audio.isAskingPermission || broker.heldCount > 0 || voice.phase == .live { break }
+                await Task.yield()
+            }
+            if scenario == "permission" { XCTAssertTrue(audio.isAskingPermission) }
+            if scenario == "start" { XCTAssertEqual(broker.heldCount, 1) }
+            if scenario == "live" || scenario == "resume" { XCTAssertEqual(voice.phase, .live) }
+            var resuming: Task<Void, Never>?
+            if scenario == "resume" {
+                await starting.value
+                broker.reofferResults = [.fail(.renegotiateUnsupported)]
+                broker.holdStart = true
+                resuming = Task { await voice.reconnect() }
+                for _ in 0..<500 where broker.heldCount == 0 { await Task.yield() }
+                XCTAssertEqual(broker.heldCount, 1)
+            }
+            let latePeer = peers.last?.onStateChange
+            let latePath = path.onChange
+            let lateAudio = audio.onEvent
+            owner = nil
+            for _ in 0..<500 where records.isEmpty { await Task.yield() }
+            XCTAssertNil(runtime, scenario)
+            XCTAssertEqual(records.count, 1, scenario)
+            XCTAssertFalse(audio.active, scenario)
+            XCTAssertFalse(path.running, scenario)
+            XCTAssertTrue(peers.allSatisfy { $0.closed && !$0.microphoneEnabled }, scenario)
+            audio.answerPermission(true)
+            broker.release()
+            await starting.value
+            await resuming?.value
+            latePeer?(.connected); latePeer?(.failed); latePath?()
+            lateAudio?(.reset)
+            voice.handle(.transcript(speaker: .person, text: "late", itemID: nil, isFinal: true, sessionID: nil), hostID: "host-a")
+            voice.shutdown()
+            for _ in 0..<20 { await Task.yield() }
+            XCTAssertEqual(records.count, 1, scenario)
+            XCTAssertFalse(audio.active, scenario)
+            XCTAssertFalse(path.running, scenario)
+            XCTAssertTrue(voice.lines.isEmpty, scenario)
+            XCTAssertTrue(peers.allSatisfy { $0.closed && !$0.microphoneEnabled }, scenario)
+            if scenario == "permission" { XCTAssertTrue(broker.starts.isEmpty) }
+            if scenario == "start" { XCTAssertEqual(broker.hangUps, ["mock-session-1"]) }
+            if scenario == "resume" { XCTAssertEqual(Set(broker.hangUps), ["mock-session-1", "mock-session-2"]) }
+        }
+    }
+
+    func testVoiceStartedRuntimeRemovesTerminationObserverOnOwnerRelease() async throws {
+        let notifications = VoiceTerminationNotifications()
+        let broker = CompanionMockVoiceBroker(), audio = CompanionMockVoiceAudio(), path = CompanionMockVoicePath()
+        let peer = CompanionMockVoicePeer()
+        let voice = CompanionVoiceController(broker: broker, makePeer: { peer }, audio: audio, pathMonitor: path,
+            disclosure: CompanionMemoryVoiceDisclosure(acceptedVersion: CompanionVoiceController.disclosureVersion))
+        var records: [CompanionVoiceCallRecord] = []
+        voice.onFinalized = { records.append($0) }
+        var runtime: CompanionRuntime? = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false,
+            voice: voice, terminationNotifications: notifications)
+        await runtime?.start()
+        await runtime?.start() // guarded: one termination and one protected-data observer
+        XCTAssertEqual(notifications.installed, 2)
+        await voice.start(hostID: "host-a", hostName: "Mac", targetName: "Dispatcher")
+        XCTAssertEqual(voice.phase, .live)
+        let latePeer = peer.onStateChange, latePath = path.onChange, lateAudio = audio.onEvent
+        weak var released = runtime
+        // An unlock delivered just before release leaves a re-apply pending; it must not keep the runtime alive.
+        notifications.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        XCTAssertEqual(notifications.delivered, 1)
+        runtime = nil
+        for _ in 0..<500 where notifications.removed < 2 { await Task.yield() }
+        XCTAssertNil(released)
+        XCTAssertEqual(notifications.removed, 2)
+        XCTAssertTrue(notifications.removedOnMain)
+        XCTAssertEqual(records.count, 1)
+        notifications.post(name: UIApplication.willTerminateNotification, object: nil)
+        notifications.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        latePeer?(.connected); latePeer?(.failed); latePath?(); lateAudio?(.reset)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(notifications.delivered, 1, "removed tokens must not deliver the late notifications")
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(broker.starts.count, 1)
+        XCTAssertTrue(peer.closed && !peer.microphoneEnabled)
+        XCTAssertFalse(audio.active || path.running)
+    }
+
     /// #1129: both were isolated deinits, which abort on iOS 26.0 when released like this.
     func testMediaPlaybackReleasedWithoutACurrentTaskStopsPlayingAndDeletesItsFile() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("deinit-media-\(UUID().uuidString).mp4")
@@ -172,4 +276,25 @@ private enum DeinitTestLocal { @TaskLocal static var marker = 0 }
     @State private var lifetime: CompanionStateLifetime<Int>
     init(make: @escaping () -> Int) { _lifetime = State(initialValue: CompanionStateLifetime(make)) }
     var body: some View { Text("Value \(lifetime.value)") }
+}
+
+/// The custom center has no other observers, so removal is directly observable, not just inferred from weak self.
+nonisolated private final class VoiceTerminationNotifications: NotificationCenter, @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts = (installed: 0, removed: 0, delivered: 0, main: true)
+    var installed: Int { lock.withLock { counts.installed } }
+    var removed: Int { lock.withLock { counts.removed } }
+    var delivered: Int { lock.withLock { counts.delivered } }
+    var removedOnMain: Bool { lock.withLock { counts.main } }
+    override func addObserver(forName name: NSNotification.Name?, object obj: Any?, queue: OperationQueue?, using block: @escaping @Sendable (Notification) -> Void) -> NSObjectProtocol {
+        lock.withLock { counts.installed += 1 }
+        return super.addObserver(forName: name, object: obj, queue: queue) { [weak self] note in
+            self?.lock.withLock { self?.counts.delivered += 1 }
+            block(note)
+        }
+    }
+    override func removeObserver(_ observer: Any) {
+        lock.withLock { counts.removed += 1; counts.main = counts.main && Thread.isMainThread }
+        super.removeObserver(observer)
+    }
 }

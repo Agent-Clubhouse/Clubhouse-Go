@@ -506,6 +506,26 @@ import Darwin
         XCTAssertTrue(bridges.allSatisfy { $0.value == nil }, "All telemetry bridges must deallocate after unmounting")
     }
 
+    func testRetainedVoicePresentationDoesNotOwnRuntime() throws {
+        var runtime: CompanionRuntime? = CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
+        weak var previousRuntime = runtime
+        // Presentation callbacks can outlive a root during SwiftUI teardown; keeping the presentation
+        // must not keep the process owner, its feedback presenter, or transport loop alive.
+        var presentation = try XCTUnwrap(runtime).makeVoiceHost(enabled: true)
+        withExtendedLifetime(presentation) {
+            runtime = nil
+            XCTAssertNil(previousRuntime, "A retained voice presentation must not own the app runtime")
+            guard previousRuntime == nil else { return }
+            // An obsolete presentation is harmless after its runtime has gone.
+            presentation.target = CompanionTarget(hostID: "scene-fixture", projectID: "qa", agentID: "retired")
+            presentation.minimized = true
+            XCTAssertNil(presentation.target)
+            XCTAssertFalse(presentation.minimized)
+            presentation.willStart()
+            presentation.didGoLive()
+        }
+    }
+
     func testRuntimeReleaseStopsAnActiveTransportLoop() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
