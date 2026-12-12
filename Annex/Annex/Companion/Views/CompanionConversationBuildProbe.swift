@@ -6,6 +6,8 @@
     enum ChromeKind: Equatable { case composer, header }
     static var recordChrome: ((ChromeKind, CompanionTarget) -> Void)?
     static var recordMessage: ((String) -> Void)?
+    /// A voice call card's body, with the text it shows (#1033).
+    static var recordVoiceCall: ((CompanionVoiceCallCard) -> Void)?
     /// A worker render receipt published to the transcript (#959): snapshot keys only, never source text.
     static var recordRenderReceipt: ((CompanionTarget, [String: CompanionDeferredMarkdown.Input.Key]) -> Void)?
 }

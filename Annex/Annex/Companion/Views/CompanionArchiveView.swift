@@ -174,6 +174,7 @@ private struct CompanionArchivedSessionView: View {
                 ForEach(question.prompts) { Text($0.text) }
             }
         case .notice(_, let text): Text(text).font(.caption).foregroundStyle(.secondary)
+        case .voiceCall(let card): CompanionVoiceCallCardView(card: card)
         }
     }
 
