@@ -590,7 +590,7 @@ struct CompanionHomeView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     private var renderHosts: [CompanionHost] { display?.hosts ?? contentValues?.hosts ?? store.hosts }
-    private var renderEntries: [CompanionProjectEntry] { display?.entries ?? contentValues?.entries ?? store.projectEntries }
+    private var renderCatalog: CompanionProjectCatalog { display?.catalog ?? contentValues?.catalog ?? store.projectCatalog }
     private func renderFinished(_ target: CompanionProjectTarget) -> [CompanionFinishedRun] {
         if let display { return display.finished[target] ?? [] }
         if let contentValues { return contentValues.finished[target] ?? [] }
@@ -844,10 +844,9 @@ struct CompanionHomeView: View {
         #if DEBUG
         CompanionHomeBuildProbe.record?(.contentInputs)
         #endif
-        let hosts = store.hosts, entries = store.projectEntries
+        let hosts = store.hosts, catalog = store.projectCatalog
         let attention = store.homeAttentionItems()
         let shown = layout.projects + (preferences.idleExpanded ? layout.idle : [])
-        let full = Dictionary(entries.map { ($0.orderKey, $0) }, uniquingKeysWith: { first, _ in first })
         var finished: [CompanionProjectTarget: [CompanionFinishedRun]] = [:]
         var states: [CompanionProjectTarget: CompanionProjectMenuDisplay] = [:]
         var linked: [String: CompanionProjectMenuDisplay] = [:]
@@ -857,15 +856,15 @@ struct CompanionHomeView: View {
             for member in group.entry.members { states[member.id] = .init(state: store.sharedProjectState(member.id)) }
         }
         for group in shown {
-            let entry = group.entry, catalog = full[group.entry.orderKey] ?? group.entry
-            linked[entry.orderKey] = .init(state: store.linkedProjectState(catalog),
-                canChange: store.canChangeLinkedProjectState(catalog), connectionHint: store.linkedProjectStateConnectionHint(catalog))
+            let entry = group.entry, full = catalog.entry(containing: group.id) ?? group.entry
+            linked[entry.orderKey] = .init(state: store.linkedProjectState(full),
+                canChange: store.canChangeLinkedProjectState(full), connectionHint: store.linkedProjectStateConnectionHint(full))
             for member in entry.members {
                 finished[member.id] = store.finished(in: member.id)
                 activity[member.id] = projectActivity(member.id)
             }
         }
-        return .init(hosts: hosts, entries: entries, attention: attention,
+        return .init(hosts: hosts, catalog: catalog, attention: attention,
             finished: finished, finishedError: store.notices[.finished], states: states, linkedStates: linked,
             projectActivity: activity)
     }
@@ -877,24 +876,23 @@ struct CompanionHomeView: View {
         #endif
         let layout = layout, scoped = scope
         let values = makeContentValues(layout: layout)
-        let hosts = values.hosts, entries = values.entries
+        let hosts = values.hosts, catalog = values.catalog
         let attention = values.attention.filter { scoped.contains($0.agent.id) }
         let shown = layout.projects + (preferences.idleExpanded ? layout.idle : [])
         var states = values.states
         var terminals: [CompanionTerminalScope: CompanionTerminalAvailability] = [:]
         var wakeProjects: Set<CompanionProjectTarget> = []
         var dispatcherActivity: [CompanionTarget: CompanionCapturedActivity] = [:]
-        let full = Dictionary(entries.map { ($0.orderKey, $0) }, uniquingKeysWith: { first, _ in first })
         // History and permission predicates are read only at this push-time snapshot,
         // never by the live owner's display projection. Execution still resolves live.
         for host in hosts {
             if let agent = host.dispatcherAgent { dispatcherActivity[agent.id] = .init(date: store.lastActivity(of: agent)) }
         }
         for group in shown {
-            let catalog = full[group.entry.orderKey] ?? group.entry
+            let full = catalog.entry(containing: group.id) ?? group.entry
             for member in group.entry.members {
                 states[member.id] = .init(state: values.states[member.id]?.state,
-                    lastActivity: catalog.isLinked ? nil : store.lastActivity(for: member.id))
+                    lastActivity: full.isLinked ? nil : store.lastActivity(for: member.id))
                 terminals[.project(member.id)] = terminal?.availability(.project(member.id)) ?? .hidden
                 if renderCanWake(member) { wakeProjects.insert(member.id) }
             }
@@ -922,7 +920,7 @@ struct CompanionHomeView: View {
         #endif
         return .init(hosts: hosts, palette: palette,
             helperLabels: Dictionary(hosts.map { ($0.id, $0.helperRoutingLabels) }, uniquingKeysWith: { first, _ in first }),
-            entries: entries, layout: layout, attention: attention,
+            catalog: catalog, layout: layout, attention: attention,
             rowContext: .init(hostNames: Dictionary(hosts.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }),
                 impliedHostID: scoped.impliedHostID, projectAccessDefaults: store.projectAccessDefaults, agentAccessDefaults: store.agentAccessDefaults),
             finished: values.finished, finishedError: values.finishedError, states: states, linkedStates: values.linkedStates,
@@ -1006,7 +1004,7 @@ struct CompanionHomeView: View {
         }
     }
 
-    private var listedEntries: [CompanionProjectEntry] { scope.projects(renderEntries).filter { scope.selectedHostID != nil || $0.members.contains { isListed($0.host) } } }
+    private var listedEntries: [CompanionProjectEntry] { scope.projects(renderCatalog.entries).filter { scope.selectedHostID != nil || $0.members.contains { isListed($0.host) } } }
 
     /// Each listed desktop's Dispatcher while it's on: a pinned row above the projects, as on the desktop's sidebar.
     @ViewBuilder private var dispatchers: some View {
@@ -1154,7 +1152,7 @@ struct CompanionHomeView: View {
         #if DEBUG
         // Hosted coverage observes the same pure production value factory; native Menu
         // bodies are lazy. No additional work unless this explicit test observer is set.
-        if hostedProjectMenu != nil { _ = sharedLinkedStateMenu(group) }
+        if hostedProjectMenu != nil { _ = sharedLinkedStateMenu(renderCatalog.entry(containing: entry.id) ?? entry, isIdle: group.isIdle) }
         #endif
         let projectID = "\(entry.host.id)-\(entry.project.id)"
         // Bound the Debug builder's generic value storage. Reuse one erased menu for
@@ -1330,12 +1328,12 @@ struct CompanionHomeView: View {
     /// Home shares Wake/Info with Project; linked state always follows the catalog's group contract.
     @ViewBuilder private func projectContextMenuItems(_ group: CompanionProjectGroup) -> some View {
         let entry = group.entry
-        let catalogEntry = renderEntries.first { $0.members.contains { $0.id == entry.id } } ?? entry
+        let catalogEntry = renderCatalog.entry(containing: entry.id) ?? entry
         CompanionProjectMenuItems(store: store, preferences: preferences, entry: catalogEntry,
             canWake: entry.members.contains { renderCanWake($0) },
             capturedDisplay: display?.states[entry.id],
             onWake: { beginProjectAction(.wake, entry: entry) }, onInfo: { infoProject = entry.id })
-        if let menu = sharedLinkedStateMenu(group) {
+        if let menu = sharedLinkedStateMenu(catalogEntry, isIdle: group.isIdle) {
             menu
         } else if entry.isLinked {
             // Old hosts retain their per-copy state and days-idle rule.
@@ -1361,14 +1359,8 @@ struct CompanionHomeView: View {
         }
     }
 
-    private func sharedLinkedStateMenu(_ group: CompanionProjectGroup) -> CompanionLinkedProjectStateMenuItems? {
-        let entry = group.entry
-        let catalogEntry = renderEntries.first { $0.members.contains { $0.id == entry.id } } ?? entry
-        guard renderLinked(catalogEntry) != nil else { return nil }
-        return linkedStateMenu(entry: catalogEntry, isIdle: group.isIdle)
-    }
-
-    private func linkedStateMenu(entry: CompanionProjectEntry, isIdle: Bool) -> CompanionLinkedProjectStateMenuItems {
+    private func sharedLinkedStateMenu(_ entry: CompanionProjectEntry, isIdle: Bool) -> CompanionLinkedProjectStateMenuItems? {
+        guard renderLinked(entry) != nil else { return nil }
         let menu = CompanionLinkedProjectStateMenuItems(store: store, entry: entry, isIdle: isIdle, capturedDisplay: display?.linkedStates[entry.orderKey])
         #if DEBUG
         hostedProjectMenu?(menu)

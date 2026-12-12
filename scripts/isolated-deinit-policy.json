@@ -91,7 +91,7 @@
           "appUpdateChecksInFlight": "Set < String >",
           "appUpdateInFlight": "Set < String >",
           "attachmentDrafts": "[ CompanionTarget : [ CompanionImageAttachment ] ]",
-          "cachedProjectEntries": "[ CompanionProjectEntry ]",
+          "cachedProjectCatalog": "CompanionProjectCatalog",
           "claimedDispatcherChatActions": "[ UUID : CompanionDispatcherChatPrompt ]",
           "claimedDispatcherNewChats": "[ UUID : ( CompanionDispatcherResetPrompt , CompanionTarget ) ]",
           "clock": "AnnexClock",

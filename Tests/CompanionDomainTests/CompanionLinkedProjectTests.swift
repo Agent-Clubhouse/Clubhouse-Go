@@ -22,7 +22,7 @@ import Testing
 
     @Test func groupsOnlyQualifiedReferencesAndKeepsAgentIdentityAndTreesMachineScoped() throws {
         let hosts = [host(a), host(b), host("unknown")]
-        let entries = CompanionLinkedProjects.entries(hosts: hosts, links: [link([(a, "app"), (b, "app")], name: "Shared app")])
+        let entries = CompanionProjectCatalog(hosts: hosts, links: [link([(a, "app"), (b, "app")], name: "Shared app")]).entries
         #expect(entries.count == 2)
         let group = try #require(entries.first)
         #expect(group.project.name == "Shared app")
@@ -36,22 +36,22 @@ import Testing
 
     @Test func duplicateNamesDoNotLinkAndMissingReferencesDisappearWithoutBrokenEntries() {
         let links = [link([(a, "app"), (b, "app"), ("unpaired", "app"), (a, "missing")])]
-        #expect(CompanionLinkedProjects.entries(hosts: [host(a), host(b)], links: []).count == 2)
-        let group = CompanionLinkedProjects.entries(hosts: [host(a), host(b)], links: links)
+        #expect(CompanionProjectCatalog(hosts: [host(a), host(b)], links: []).entries.count == 2)
+        let group = CompanionProjectCatalog(hosts: [host(a), host(b)], links: links).entries
         #expect(group.count == 1 && group.first?.project.name == "App")
         #expect(group.first?.members.count == 2)
-        let removedMachine = CompanionLinkedProjects.entries(hosts: [host(a)], links: links)
+        let removedMachine = CompanionProjectCatalog(hosts: [host(a)], links: links).entries
         #expect(removedMachine.count == 1 && removedMachine.first?.isLinked == false)
-        let removedProject = CompanionLinkedProjects.entries(hosts: [host(a), host(b, projectID: "other")], links: links)
+        let removedProject = CompanionProjectCatalog(hosts: [host(a), host(b, projectID: "other")], links: links).entries
         #expect(removedProject.count == 2 && removedProject.allSatisfy { !$0.isLinked })
     }
 
     @Test func membersOnOneMachineKeepDistinctProjectLabels() throws {
         var studio = host(a)
         studio.projects.append(.init(id: "docs", name: "Docs", agents: []))
-        let entries = CompanionLinkedProjects.entries(hosts: [studio, host(b)], links: [
+        let entries = CompanionProjectCatalog(hosts: [studio, host(b)], links: [
             link([(a, "app"), (a, "docs"), (b, "app")])
-        ])
+        ]).entries
         let group = try #require(entries.first)
         #expect(entries.count == 1)
         #expect(group.members.map { group.label(for: $0) } == ["Studio · App", "Studio · Docs", "Laptop"])
@@ -76,6 +76,44 @@ import Testing
         hosts[0].projectLinks = .init(projectLinks: [])
         store.apply(.hosts(hosts))
         #expect(store.projectEntries.count == 3 && store.projectEntries.allSatisfy { !$0.isLinked })
+    }
+
+    @Test func scopedMemberKeepsItsCapturedGroupWhileLiveLookupTracksReorderUnlinkAndRemoval() throws {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.shutdown() }
+        var hosts = [host(a), host(b), host("third")]
+        let leader = CompanionProjectTarget(hostID: b, projectID: "app")
+        let copy = CompanionProjectTarget(hostID: a, projectID: "app")
+        hosts[0].canLinkProjects = true
+        // The first desktop in the catalog is the second member in link order.
+        hosts[0].projectLinks = .init(projectLinks: [link([(b, "app"), (a, "app")], name: "Together")])
+        store.apply(.hosts(hosts))
+        let frozen = store.projectCatalog
+        let scoped = CompanionHomeScope(hosts: hosts, selectedHostID: a).projects(frozen.entries)
+        let row = try #require(scoped.first)
+        #expect(row.id == copy && !row.isLinked)
+        #expect(frozen.entry(containing: row.id)?.id == leader)
+        let waiting = store.homeAttentionItems()
+        #expect(store.attentionProjects(waiting).first?.items.map(\.agent.id.hostID) == [a, b])
+
+        hosts.reverse()
+        store.apply(.hosts(hosts))
+        #expect(store.projectEntries.last?.id == leader)
+        #expect(store.projectEntry(containing: copy)?.id == leader)
+        hosts[2].projectLinks = .init(projectLinks: [])
+        store.apply(.hosts(hosts))
+        #expect(store.projectEntry(containing: copy)?.id == copy)
+        #expect(store.projectEntry(containing: leader)?.isLinked == false)
+        #expect(store.resolveProjectActionEntry(containing: copy, expectedLinkID: row.linkID) == nil)
+        hosts.removeLast()
+        store.apply(.hosts(hosts))
+        #expect(store.projectEntry(containing: copy) == nil)
+        // A request outside the current project catalog still gets its own section.
+        let fallback = try #require(store.attentionProjects(waiting).first)
+        #expect(fallback.id == copy && fallback.name == "Together")
+        #expect(fallback.items.map(\.agent.id.hostID) == [a])
+        #expect(frozen.entry(containing: copy)?.project.name == "Together")
+        #expect(frozen.entry(containing: leader)?.members.map(\.id) == [leader, copy])
     }
 
     @Test func usesOneCapableConnectedReplicaNeverAUnionAndFailsOverWithoutResurrectingRemovedLinks() {
@@ -103,10 +141,10 @@ import Testing
     }
 
     @Test func malformedOverlappingGroupsNeverDuplicateOrTransitivelyMergeProjects() {
-        let entries = CompanionLinkedProjects.entries(hosts: [host(a), host(b), host("third")], links: [
+        let entries = CompanionProjectCatalog(hosts: [host(a), host(b), host("third")], links: [
             link([(a, "app"), (b, "app")]),
             link([(b, "app"), ("third", "app")], id: "invalid-overlap")
-        ])
+        ]).entries
         #expect(entries.count == 2)
         #expect(entries.first?.members.map(\.host.id) == [a, b])
         #expect(entries.last?.isLinked == false)
@@ -117,7 +155,7 @@ import Testing
         for index in hosts.indices {
             for agent in hosts[index].projects[0].agents.indices { hosts[index].projects[0].agents[agent].status = .sleeping }
         }
-        let entries = CompanionLinkedProjects.entries(hosts: hosts, links: [link([(a, "app"), (b, "app")])])
+        let entries = CompanionProjectCatalog(hosts: hosts, links: [link([(a, "app"), (b, "app")])]).entries
         let group = try #require(entries.first)
         let layout = CompanionHomeLayout.build(entries, sort: .recent, customOrder: [], rule: .init(),
                                                shared: { .init(pinned: $0.host.id == self.b, idle: $0.host.id == self.a) },
