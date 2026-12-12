@@ -301,6 +301,9 @@ nonisolated struct CompanionGroupParticipant: Equatable, Sendable, Identifiable 
     /// false while connecting, paused, left or ended). REQUIRED on the wire: nil means the snapshot is invalid,
     /// which counts as false for the mic and asks for a full pull.
     var hearsMic: Bool?
+    /// Delta 4 (§13): that host's Dispatcher chat agent id, for its picture. Optional: without it the face falls back
+    /// to initials.
+    var agentID: String? = nil
 }
 
 /// Mirrors `GroupTranscriptEntryView`. Entry ids are stable.
@@ -393,7 +396,6 @@ nonisolated enum CompanionGroupCallControl: Equatable, Sendable {
     case address(legID: String)
     case mute(legID: String)
     case unmute(legID: String)
-    case interrupt
     case drained(legID: String)
     case mediaLost(legID: String)
     case endLeg(legID: String)
@@ -404,7 +406,6 @@ nonisolated enum CompanionGroupCallControl: Equatable, Sendable {
         case .address: "address"
         case .mute: "mute"
         case .unmute: "unmute"
-        case .interrupt: "interrupt"
         case .drained: "drained"
         case .mediaLost: "media_lost"
         case .endLeg: "end_leg"
@@ -415,7 +416,7 @@ nonisolated enum CompanionGroupCallControl: Equatable, Sendable {
     var legID: String? {
         switch self {
         case .address(let id), .mute(let id), .unmute(let id), .drained(let id), .mediaLost(let id), .endLeg(let id): id
-        case .interrupt, .endAll: nil
+        case .endAll: nil
         }
     }
 }

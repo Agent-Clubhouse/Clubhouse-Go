@@ -155,7 +155,7 @@ nonisolated enum CompanionVoiceGroupWire {
         let hearsMic: Bool? = if case .bool(let value)? = json["hearsMic"] { value } else { nil }
         return .init(id: id, hostID: host, label: label, providerLabel: text(json["providerLabel"], 64) ?? "",
                      voiceLabel: text(json["voiceLabel"], 64) ?? "", status: status, queued: Int(max(0, json["queued"]?.int ?? 0)),
-                     isPrimary: json["primary"] == .bool(true), hearsMic: hearsMic)
+                     isPrimary: json["primary"] == .bool(true), hearsMic: hearsMic, agentID: identifier(json["agentId"]))
     }
 
     private static func entry(_ json: AnnexJSON) -> CompanionGroupTranscriptEntry? {

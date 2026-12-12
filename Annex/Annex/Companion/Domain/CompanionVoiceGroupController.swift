@@ -108,9 +108,6 @@ import ClubhouseTransport
     @ObservationIgnored private var addAbandoned = false
     /// The current floor turn: `legID#seq` from when that leg became audible.
     @ObservationIgnored private var floorTurn: (legID: String, key: String)?
-    /// The floor turn the person interrupted, with that leg's transcript entries at the time: no drained is ever
-    /// sent for it. New words from that leg start a new turn even if the floor was never seen free in between.
-    @ObservationIgnored private var interruptedTurn: (key: String, entryIDs: Set<String>)?
     /// New legs of an abandoned add: drawn ended (no problem text) until a snapshot no longer has them present.
     @ObservationIgnored private var abandonedLegIDs: Set<String> = [] { didSet { syncCallerNames() } }
     /// A stable line number per transcript entry id, for the 1:1 layout's lines.
@@ -423,17 +420,6 @@ import ClubhouseTransport
         if !muted, participant.status == .muted { send(.unmute(legID: legID)) }
     }
 
-    /// The person barged in: the primary cancels the audible reply and frees the floor (no auto-advance).
-    func interrupt() {
-        guard isGroup, snapshot?.audibleID != nil else { return }
-        drainDetector?.cancel(); drainTurn = nil
-        if let turn = floorTurn {
-            let spoken = snapshot?.transcript.filter { $0.participantID == turn.legID }.map(\.id) ?? []
-            interruptedTurn = (turn.key, Set(spoken))
-        }
-        send(.interrupt)
-    }
-
     /// Whether ending this participant ends the whole call: the primary's own leg, or the last one present.
     func endingEndsCall(_ legID: String) -> Bool {
         legID == primaryLegID || participants.first(where: { $0.id == legID })?.isPrimary == true || presentCount <= 1
@@ -666,15 +652,6 @@ import ClubhouseTransport
     private func trackFloor(previous: CompanionGroupCallSnapshot?, next: CompanionGroupCallSnapshot) {
         // A turn starts when a leg becomes audible; it lasts while that leg stays audible.
         if next.audibleID != floorTurn?.legID { floorTurn = next.audibleID.map { ($0, "\($0)#\(next.seq)") } }
-        // Only the interrupted turn never drains; a later turn of the same leg does.
-        if let interrupted = interruptedTurn {
-            if let turn = floorTurn, turn.key == interrupted.key {
-                let newWords = next.transcript.contains { $0.participantID == turn.legID && !interrupted.entryIDs.contains($0.id) }
-                guard newWords else { return }
-                floorTurn = (turn.legID, "\(turn.legID)#\(next.seq)")
-            }
-            interruptedTurn = nil
-        }
         guard let turn = floorTurn else {
             if drainTurn != nil { drainDetector?.cancel(); drainTurn = nil }
             return
@@ -699,7 +676,7 @@ import ClubhouseTransport
 
     private func floorTurnDrained(_ key: String) {
         guard let turn = drainTurn, turn.key == key, snapshot?.audibleID == turn.legID,
-              interruptedTurn?.key != key, drainedTurnKey != key else { return }
+              drainedTurnKey != key else { return }
         drainTurn = nil
         drainedTurnKey = key
         send(.drained(legID: turn.legID))
@@ -768,7 +745,6 @@ import ClubhouseTransport
         staleTask?.cancel(); staleTask = nil
         drainDetector?.reset(); drainTurn = nil
         floorTurn = nil
-        interruptedTurn = nil
         drainedTurnKey = nil
         pendingBound = nil
         routesHeld = false

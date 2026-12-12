@@ -193,9 +193,6 @@ import ClubhouseTransport
         case .unmute(let id):
             update(id) { $0.muted = false }
             if addressedID == nil { addressedID = id }
-        case .interrupt:
-            // No auto-advance: the next reply waits for an address or the normal grant rules.
-            audibleID = nil
         case .drained(let id):
             if audibleID == id { audibleID = nil }
         case .mediaLost(let id):
