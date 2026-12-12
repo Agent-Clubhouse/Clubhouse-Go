@@ -35,7 +35,7 @@ import ClubhouseTransport
     let registry: AnnexTransportRegistry
     let lifecycle: CompanionLifecycle
     let preferences: CompanionPreferences
-    /// Voice prototype (#1024). Idle unless the person starts a call from the Dispatcher composer.
+    /// Voice calls (#1024). Idle unless the person starts a call from the Dispatcher composer.
     let voice: CompanionVoiceController
     /// Group calls (#5189): adds a Dispatcher to the live call. Owns only the added leg; idle until Add.
     let groupCall: CompanionGroupCallController
@@ -596,7 +596,7 @@ struct CompanionAppRoot: View {
     @State private var diagnostics = AnnexDiagnosticSettings.shared
     @AppStorage(CompanionFeedback.shakePreferenceKey) private var shakeFeedbackEnabled = true
     @AppStorage(CompanionFeedback.shakeScreenshotPreferenceKey) private var shakeAttachesScreenshot = true
-    @AppStorage(CompanionVoiceSetting.key) private var voiceEnabled = false
+    @AppStorage(CompanionVoiceSetting.key) private var voiceEnabled = CompanionVoiceSetting.defaultValue
     /// Set once someone moves past the welcome screen; deleting the app shows it again.
     @AppStorage("companion.welcomeDone") private var welcomeDone = false
     @State private var showDemo = false
