@@ -273,7 +273,7 @@ struct CompanionVoiceCallView: View {
         switch voice.phase {
         case .connecting: "Connecting…"
         case .reconnecting: "Reconnecting…"
-        case .live: voice.isOnHold ? "On hold" : voice.isInterrupted ? "Paused for another call" : voice.isStandby ? "Standby" : voice.isMuted ? "Muted" : "Live"
+        case .live: voice.isHangingUp ? "Hanging up…" : voice.isOnHold ? "On hold" : voice.isInterrupted ? "Paused for another call" : voice.isStandby ? "Standby" : voice.isMuted ? "Muted" : "Live"
         default: ""
         }
     }
