@@ -71,6 +71,7 @@ struct CompanionConversationPendingDecisions: View {
         .onChange(of: usesTightAccessibilityRows) { updateReviewOnly() }
         .sheet(isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } })) {
             CompanionComposerApprovalReviewSheet(store: store, target: target, selection: $review)
+                .environment(\.companionRootContentPreview, nil)
         }
         .onChange(of: store.host(for: target)?.controlEpoch) { _, _ in resetPresentation() }
         .onChange(of: store.conversationChrome(for: target).sessionID) { _, _ in resetPresentation() }

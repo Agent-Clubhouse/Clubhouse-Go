@@ -47,11 +47,36 @@ private struct CompanionContentPresenterKey: EnvironmentKey {
     static let defaultValue: CompanionContentPresenter? = nil
 }
 
+/// Root-owned preview request so a sheet opened from Dispatcher chat survives
+/// `CompanionDispatcherPresentation`'s child `UIHostingController.rootView` updates (#1058).
+struct CompanionRootContentPreviewRequest: Identifiable {
+    let id = UUID()
+    let reference: CompanionContentReference
+    let target: CompanionTarget
+    let archiveRoots: CompanionContentRoots?
+    let loaded: @MainActor (CompanionContent) async -> Void
+}
+
+struct CompanionRootContentPreviewAction {
+    let open: @MainActor (CompanionRootContentPreviewRequest) -> Void
+    let dismissForTarget: @MainActor (CompanionTarget) -> Void
+}
+
 extension EnvironmentValues {
     var companionContentPresenter: CompanionContentPresenter? {
         get { self[CompanionContentPresenterKey.self] }
         set { self[CompanionContentPresenterKey.self] = newValue }
     }
+    /// Presents content previews at the root container instead of inside a child hosting controller (#1058).
+    /// Modal sheets and covers clear this to nil so they present previews locally over themselves.
+    @Entry var companionRootContentPreview: CompanionRootContentPreviewAction? = nil
+    #if DEBUG
+    /// Negative-control seam (#1058): keep previews on the local conversation sheet, as before the fix.
+    /// Never set by the app.
+    @Entry var companionContentPreviewUsesLocalPresentation = false
+    /// Test-only observation of the mounted conversation's content presenter. Absent in Release builds.
+    @Entry var companionContentPresenterProbe: (@MainActor (CompanionTarget, CompanionContentPresenter) -> Void)? = nil
+    #endif
 }
 
 extension View {
@@ -70,6 +95,10 @@ private struct CompanionContentPreviews: ViewModifier {
     let archiveSessionID: String?
     let renderOnly: Bool
     @Environment(\.openURL) private var openExternalURL
+    @Environment(\.companionRootContentPreview) private var rootPreview
+    #if DEBUG
+    @Environment(\.companionContentPresenterProbe) private var presenterProbe
+    #endif
     @State private var selected: CompanionContentReference?
     @State private var details: [String: CompanionContentChipDetails] = [:]
     @State private var htmlState = CompanionHTMLThumbnailState()
@@ -82,11 +111,19 @@ private struct CompanionContentPreviews: ViewModifier {
             canApprove: { (approval: CompanionApproval) -> Bool in store.canApprove(approval, target: target) },
             reason: { (approval: CompanionApproval) -> String? in store.fullReviewReason(approval, target: target) })
     }
+    private func openPreview(_ reference: CompanionContentReference) {
+        if let rootPreview {
+            rootPreview.open(.init(reference: reference, target: target, archiveRoots: archiveRoots,
+                                   loaded: { await remember($0, for: reference) }))
+        } else {
+            selected = reference
+        }
+    }
     private func linkAction(roots: CompanionContentRoots) -> OpenURLAction {
         OpenURLAction { (url: URL) -> OpenURLAction.Result in
             let reference = CompanionContentReference.link(url.absoluteString)
             if !CompanionContentReference.linkPaths(url.absoluteString, windows: roots.windows).isEmpty {
-                selected = reference
+                openPreview(reference)
                 return .handled
             }
             // External web/mail links keep their system behavior. Anchors,
@@ -97,7 +134,7 @@ private struct CompanionContentPreviews: ViewModifier {
         }
     }
     private func contentPresenter(roots: CompanionContentRoots, scope: CompanionFileStatScope?, requestRevision: Int) -> CompanionContentPresenter {
-        let open: @MainActor (CompanionContentReference) -> Void = { (reference: CompanionContentReference) -> Void in selected = reference }
+        let open: @MainActor (CompanionContentReference) -> Void = { (reference: CompanionContentReference) -> Void in openPreview(reference) }
         let requestStats: @MainActor ([String]) async -> Void = { (paths: [String]) async -> Void in
             guard !renderOnly, let scope else { return }
             await store.requestFileStats(paths, in: scope)
@@ -147,11 +184,15 @@ private struct CompanionContentPreviews: ViewModifier {
         let scope = store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID)
         // Chip tasks are keyed by this presenter's htmlRevision; their loads carry the same revision.
         let requestRevision = htmlState.revision
-        content
+        let presenter = contentPresenter(roots: roots, scope: scope, requestRevision: requestRevision)
+        #if DEBUG
+        if !renderOnly { presenterProbe?(target, presenter) }
+        #endif
+        return content
             .companionMarkdownBlockPreviews()
             .environment(\.companionFullEventPresenter, fullEventPresenter)
             .environment(\.openURL, linkAction(roots: roots))
-            .environment(\.companionContentPresenter, contentPresenter(roots: roots, scope: scope, requestRevision: requestRevision))
+            .environment(\.companionContentPresenter, presenter)
             #if DEBUG
             .overlay(alignment: .topTrailing) {
                 if CompanionContentAcceptanceFixture.enabled && ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
@@ -202,6 +243,7 @@ private struct CompanionContentPreviews: ViewModifier {
         detailsEpoch = UUID()
         details.removeAll()
         selected = nil
+        rootPreview?.dismissForTarget(target)
     }
     private func remember(_ content: CompanionContent, for reference: CompanionContentReference) async {
         let epoch = detailsEpoch

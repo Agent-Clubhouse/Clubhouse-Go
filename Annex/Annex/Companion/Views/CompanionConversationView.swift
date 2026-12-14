@@ -363,7 +363,10 @@ struct CompanionConversationView: View, Equatable {
         }
         .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar(available: available.size) }
         .sheet(isPresented: $showContextSettings) { CompanionConversationUsageSheet(store: store, target: target) }
-        .sheet(isPresented: $showArchive) { CompanionArchiveView(store: store, target: target) }
+        .sheet(isPresented: $showArchive) {
+            CompanionArchiveView(store: store, target: target)
+                .environment(\.companionRootContentPreview, nil)
+        }
         .task(id: CompanionConversationLoadIdentity(target: target, prewarming: isPrewarming)) {
             guard !isPrewarming else { return }
             await store.loadOnOpen(target)
