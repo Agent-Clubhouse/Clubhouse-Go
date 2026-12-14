@@ -4,6 +4,40 @@ import Vision
 @testable import ClubhouseGo
 
 @MainActor final class CompanionPairingAndDemoLayoutTests: XCTestCase {
+    @Observable private final class PresentationState {
+        nonisolated deinit {}
+        var scanning = false
+    }
+
+    private final class SchemeLog {
+        nonisolated deinit {}
+        var values: [ColorScheme] = []
+    }
+
+    private struct LightModeScannerHost: View {
+        @Bindable var state: PresentationState
+        let log: SchemeLog
+        @Environment(\.colorScheme) private var colorScheme
+        var body: some View {
+            let _ = record(colorScheme)
+            VStack(spacing: 16) {
+                Text("Pair a computer").font(.title2.bold())
+                Text("Light host").font(.subheadline)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .companionBackground()
+            .fullScreenCover(isPresented: $state.scanning) {
+                CompanionQRScannerView(onFound: { _ in state.scanning = false }, onCancel: { state.scanning = false })
+            }
+        }
+
+        private func record(_ scheme: ColorScheme) {
+            if log.values.last != scheme {
+                log.values.append(scheme)
+            }
+        }
+    }
+
     private func render<Content: View>(
         _ content: Content,
         windowSize: CGSize,
@@ -97,6 +131,69 @@ import Vision
             XCTAssertFalse(result.ocrText.contains("Point at the code"),
                            "\(name): camera instruction card should not appear when camera is unavailable: \(result.ocrText)")
         }
+    }
+
+    func testQRScannerPresentationKeepsPresentingWindowInLightMode() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 375, height: 667)
+        window.overrideUserInterfaceStyle = .light
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        let state = PresentationState()
+        let log = SchemeLog()
+        let hosting = UIHostingController(rootView: LightModeScannerHost(state: state, log: log).companionTheme(.clubhouse))
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        hosting.view.layoutIfNeeded()
+
+        func capture(_ name: String) throws -> String {
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let cgImage = try XCTUnwrap(image.cgImage)
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            try VNImageRequestHandler(cgImage: cgImage).perform([request])
+            return (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
+        }
+
+        let beforeText = try capture("1200 scanner light host before")
+        XCTAssertTrue(beforeText.contains("Pair a computer"), beforeText)
+        XCTAssertEqual(hosting.traitCollection.userInterfaceStyle, .light)
+        XCTAssertEqual(log.values, [.light])
+
+        state.scanning = true
+        await waitForCondition(timeout: 5, "QR scanner fullScreenCover presented") {
+            hosting.presentedViewController != nil && hosting.presentedViewController?.isBeingPresented == false
+        }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let duringText = try capture("1200 scanner light host during")
+        XCTAssertTrue(duringText.contains("Camera unavailable"), duringText)
+        XCTAssertEqual(hosting.traitCollection.userInterfaceStyle, .light,
+                       "Presenting controller must stay Light while scanner is presented")
+        XCTAssertFalse(log.values.contains(.dark),
+                       "Presenting SwiftUI host must never flip to dark mode: \(log.values)")
+
+        state.scanning = false
+        await waitForCondition(timeout: 5, "QR scanner fullScreenCover dismissed") {
+            hosting.presentedViewController == nil
+        }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let afterText = try capture("1200 scanner light host after")
+        XCTAssertTrue(afterText.contains("Pair a computer"), afterText)
+        XCTAssertEqual(hosting.traitCollection.userInterfaceStyle, .light,
+                       "Presenting controller must stay Light after dismissing scanner")
+        XCTAssertFalse(log.values.contains(.dark),
+                       "Presenting SwiftUI host must never flip to dark mode on dismiss: \(log.values)")
     }
 
     func testDemoBannerStacksCleanlyAtAX5AndMaintains44ptCloseTarget() throws {

@@ -68,7 +68,6 @@ struct CompanionQRScannerView: View {
             }
         }
         .environment(\.colorScheme, .dark)
-        .preferredColorScheme(.dark)
         .task {
             // A device that can't scan has no use for the camera, so it isn't asked for.
             guard access == .notDetermined, DataScannerViewController.isSupported else { return }
