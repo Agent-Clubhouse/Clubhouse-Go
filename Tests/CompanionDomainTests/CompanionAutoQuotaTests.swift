@@ -117,6 +117,118 @@ import Testing
         }
     }
 
+    @Test func staleHostSnapshotAfterWarnedApprovalCannotReenableOrDuplicate() async throws {
+        let caps = try ContractFixtures.body("capabilities.json")
+        let page = try #require(ContractFixtures.json("helper-routing.json")["bare"]?["response"]?["body"])
+        let cases = try ContractFixtures.cases("commands/helper.approve.json")
+        let item = try #require(cases.first { $0["name"]?.string == "accepted start, with a warning" })
+        let receipt = try #require(item["response"]?["body"]).decode(AnnexCommandReceipt.self)
+        let h = try await LiveServiceHarness.start { transport in
+            await transport.setEpoch(caps["epoch"]?.string ?? "")
+            await transport.setCommands(caps["commands"].arrayValue.compactMap(\.string))
+            await transport.setFeature("helperRouting", caps["helperRouting"] ?? .null)
+            await transport.setFeature("helperRequests", caps["helperRequests"] ?? .null)
+            await transport.setRead("helperRouting", page)
+        }
+        defer { h.stop() }
+        let fixture = try ContractFixtures.json("helper-routing-auto.json")
+        guard case .object(var held) = try #require(fixture["heldStart"]) else { Issue.record("Missing held start"); return }
+        held["requestId"] = item["request"]?["requestId"]
+        await h.transport.emit(h.snapshotEvent(["helperRequests": .array([.object(held)])]))
+        try await h.waitUntil { h.host?.helperRequests.count == 1 }
+        let staleHosts = h.store.hosts
+        let request = try #require(h.host?.helperRequests.first)
+
+        await h.transport.enqueue(.receipt(receipt))
+        await h.store.answer(request, approve: true)
+        // Replay both a stale store host report (as buffered in the event stream) and a stale desktop snapshot.
+        h.store.apply(.hosts(staleHosts))
+        await h.transport.emit(h.snapshotEvent(["helperRequests": .array([.object(held)])]))
+        try await h.waitUntil {
+            h.store.notices.notice(.helperStartWarning)?.helperStartWarning?.message == receipt.result?["warning"]?["message"]?.string
+        }
+        #expect(!h.store.canAnswer(request))
+        #expect(h.host?.helperRequests.isEmpty == true)
+        await h.store.answer(request, approve: true)
+        #expect(await h.transport.executed.count == 1)
+    }
+
+    @Test func failedAcceptLeavesHelperRequestAnswerableExactlyOnceMore() async throws {
+        let caps = try ContractFixtures.body("capabilities.json")
+        let page = try #require(ContractFixtures.json("helper-routing.json")["bare"]?["response"]?["body"])
+        let cases = try ContractFixtures.cases("commands/helper.approve.json")
+        let item = try #require(cases.first { $0["name"]?.string == "accepted start, with a warning" })
+        let receipt = try #require(item["response"]?["body"]).decode(AnnexCommandReceipt.self)
+        let h = try await LiveServiceHarness.start { transport in
+            await transport.setEpoch(caps["epoch"]?.string ?? "")
+            await transport.setCommands(caps["commands"].arrayValue.compactMap(\.string))
+            await transport.setFeature("helperRouting", caps["helperRouting"] ?? .null)
+            await transport.setFeature("helperRequests", caps["helperRequests"] ?? .null)
+            await transport.setRead("helperRouting", page)
+        }
+        defer { h.stop() }
+        let fixture = try ContractFixtures.json("helper-routing-auto.json")
+        guard case .object(var held) = try #require(fixture["heldStart"]) else { Issue.record("Missing held start"); return }
+        held["requestId"] = item["request"]?["requestId"]
+        await h.transport.emit(h.snapshotEvent(["helperRequests": .array([.object(held)])]))
+        try await h.waitUntil { h.host?.helperRequests.count == 1 }
+        let request = try #require(h.host?.helperRequests.first)
+
+        // 1. Transport error must not consume the request.
+        await h.transport.enqueue(.thrown(.disconnected))
+        await h.store.answer(request, approve: true)
+        #expect(h.store.canAnswer(request))
+        #expect(h.host?.helperRequests.count == 1)
+        #expect(h.store.notices[.helperAnswer(slot: request.slot)] != nil)
+
+        // 2. Non-consuming refusal must also leave the request answerable.
+        await h.transport.enqueue(.rejected(code: "not_running", message: "Wake the agent before approving."))
+        await h.store.answer(request, approve: true)
+        #expect(h.store.canAnswer(request))
+        #expect(h.host?.helperRequests.count == 1)
+        #expect(h.store.notices[.helperAnswer(slot: request.slot)] == "Wake the agent before approving.")
+
+        // 3. Subsequent accept succeeds and consumes the request so a fourth call cannot duplicate it.
+        await h.transport.enqueue(.receipt(receipt))
+        await h.store.answer(request, approve: true)
+        try await h.waitUntil {
+            h.store.notices.notice(.helperStartWarning)?.helperStartWarning?.message == receipt.result?["warning"]?["message"]?.string
+        }
+        #expect(!h.store.canAnswer(request))
+        await h.store.answer(request, approve: true)
+        #expect(await h.transport.executed.count == 3)
+    }
+
+    @Test func reissuedDisposeWithNewRequestIDRemainsAnswerableAfterEarlierDecline() async throws {
+        let caps = try ContractFixtures.body("capabilities.json")
+        let h = try await LiveServiceHarness.start { transport in
+            await transport.setEpoch(caps["epoch"]?.string ?? "")
+            await transport.setCommands(caps["commands"].arrayValue.compactMap(\.string))
+            await transport.setFeature("helperRequests", caps["helperRequests"] ?? .null)
+        }
+        defer { h.stop() }
+        let requests = try #require(ContractFixtures.json("snapshot-helper-requests.json")["value"]?.arrayValue)
+        guard case .object(var dispose) = try #require(requests.first { $0["kind"]?.string == "dispose" }) else {
+            Issue.record("Missing dispose fixture"); return
+        }
+        dispose["requestId"] = .string("hdispose_first")
+        await h.transport.emit(h.snapshotEvent(["helperRequests": .array([.object(dispose)])]))
+        try await h.waitUntil { h.host?.helperRequests.first?.id == "hdispose_first" }
+        let first = try #require(h.host?.helperRequests.first)
+
+        await h.transport.enqueue(.completed())
+        await h.store.answer(first, approve: false)
+        #expect(!h.store.canAnswer(first))
+
+        // A later dispose for the same helper shares `slot` but carries a new `requestId`.
+        dispose["requestId"] = .string("hdispose_reissued")
+        await h.transport.emit(h.snapshotEvent(["helperRequests": .array([.object(dispose)])]))
+        try await h.waitUntil { h.host?.helperRequests.first?.id == "hdispose_reissued" }
+        let reissued = try #require(h.host?.helperRequests.first)
+        #expect(reissued.slot == first.slot)
+        #expect(h.store.canAnswer(reissued))
+    }
+
     @Test func previewShowsLockedScopesAndHistoricalWarningsWithoutChangingPolicyLocally() async throws {
         let app = CompanionPreviewService.autoQuotaPage(projectID: nil, agentID: nil)
         #expect(app.auto?.effective == true)

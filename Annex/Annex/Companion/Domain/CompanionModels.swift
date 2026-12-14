@@ -334,6 +334,8 @@ struct CompanionHelperRequest: Identifiable, Sendable, Equatable {
     }
     /// Stays the same when a dispose is reissued with new checks, so its error and progress stay with it.
     var slot: String { kind == .dispose ? "dispose:\(hostID):\(helperID ?? id)" : "start:\(hostID):\(id)" }
+    /// Identifies this specific request instance on its host (distinct across reissued disposes) (#1237).
+    var requestKey: String { "\(hostID):\(id)" }
     /// Approving needs a confirmation first: a dispose deletes the helper's folder and branch.
     var approveLabel: String {
         guard kind == .dispose else { return "Approve" }

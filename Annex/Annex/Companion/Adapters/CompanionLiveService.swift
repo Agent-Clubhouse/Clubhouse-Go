@@ -1066,20 +1066,22 @@ import ClubhouseTransport
         guard capabilities[request.hostID]?.supportsHelperRequests == true else {
             throw CompanionServiceError.unavailable("Update Clubhouse on your computer to answer helper requests from your device.")
         }
-        guard !consumedHelperRequests.contains(request.slot) else { throw CompanionServiceError.rejected("This helper request has already been answered.") }
+        guard !consumedHelperRequests.contains(request.requestKey) else { throw CompanionServiceError.rejected("This helper request has already been answered.") }
         let kind: AnnexCommand.Kind = approve ? .helperApprove(requestID: request.id, force: force) : .helperDecline(requestID: request.id)
         let receipt = try await execute(kind, id: clientCommandID, hostID: request.hostID, validateReceipt: false)
         if approve, receipt.status == .rejected, ["no_valid_mapping", "auto_off", "no_candidate"].contains(receipt.error?.code ?? "") {
-            consumedHelperRequests.insert(request.slot)
+            consumedHelperRequests.insert(request.requestKey)
             hosts[request.hostID]?.helperRequests.removeAll { $0.id == request.id }
             emitHosts()
             throw CompanionHelperRequestConsumed(message: Self.rejectionMessage(receipt.error))
         }
         if let error = Self.receiptError(receipt) { throw error }
-        if let warning = CompanionHelperStartWarning(json: receipt.result?["warning"]) { emit(.helperStartWarning(warning)) }
-        // The desktop broadcasts a snapshot without it; drop it now so it can't be answered twice.
+        // The desktop broadcasts a snapshot without it; mark this request instance consumed and drop it now
+        // so neither an in-flight stale snapshot nor a buffered host report can re-enable a duplicate answer (#1237).
+        consumedHelperRequests.insert(request.requestKey)
         hosts[request.hostID]?.helperRequests.removeAll { $0.id == request.id }
         emitHosts()
+        if let warning = CompanionHelperStartWarning(json: receipt.result?["warning"]) { emit(.helperStartWarning(warning)) }
     }
     func answerGrantRequest(_ request: CompanionGrantRequest, answer: CompanionGrantRequest.Answer, clientCommandID: String) async throws {
         try await answerGrantRequest(request, answer: answer, updateMode: nil, clientCommandID: clientCommandID)
@@ -1435,6 +1437,7 @@ import ClubhouseTransport
 
     func remove(hostID: String) {
         registrationIntents.removeValue(forKey: hostID)
+        consumedHelperRequests = consumedHelperRequests.filter { !$0.hasPrefix("\(hostID):") }
         roleOperations = roleOperations.filter { $0.key.hostID != hostID }
         workflowOperations = workflowOperations.filter { $0.key.hostID != hostID }
         policyReads = policyReads.filter { $0.key.target.hostID != hostID }
@@ -1944,7 +1947,7 @@ import ClubhouseTransport
                 statusPatches.removeValue(forKey: hostID)
                 applyCatalog(payload, hostID: hostID)
                 // Only the WebSocket snapshot lists helper requests; a REST refresh keeps the last list.
-                if let requests = payload["helperRequests"] { hosts[hostID]?.helperRequests = Self.helperRequests(from: requests, hostID: hostID).filter { !consumedHelperRequests.contains($0.slot) } }
+                if let requests = payload["helperRequests"] { hosts[hostID]?.helperRequests = Self.helperRequests(from: requests, hostID: hostID).filter { !consumedHelperRequests.contains($0.requestKey) } }
                 hosts[hostID]?.helperRoutingRevision = payload["helperRoutingRevision"]?.string
                 // Sent only after the desktop's one-time migration; without it the phone keeps its own pins.
                 hosts[hostID]?.projectState = CompanionProjectState.map(from: payload["projectState"])
