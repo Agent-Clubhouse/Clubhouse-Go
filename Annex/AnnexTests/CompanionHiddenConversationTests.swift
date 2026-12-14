@@ -290,9 +290,10 @@ import UIKit
             return Double(duration.seconds) * 1_000 + Double(duration.attoseconds) / 1e15
         }
         // Wait for completion, never for the expected offset: a completed restore to the
-        // wrong place must still fail the original two-point assertion below. The old
-        // two 100ms sleeps could sample the mounted scroll view before its restore task ran.
-        while elapsedMs() < 3_000 {
+        // wrong place must still fail the original two-point assertion below. Bound the wait
+        // above the product's pre-layout + delivery budgets so a slow runner is not cut off mid-restore (#1208).
+        let waitCeilingSeconds = CompanionReadingRestoration.maximumLayoutWait + CompanionReadingRestoration.maximumDuration + 1
+        while elapsedMs() < waitCeilingSeconds * 1_000 {
             window.layoutIfNeeded()
             if restorationReady(), firstReadyMs == nil { firstReadyMs = elapsedMs() }
             if elapsedMs() >= 200 {
@@ -304,7 +305,7 @@ import UIKit
         let ready = restorationReady()
         print("HIDDEN_RESTORE_TIMING case=\(hidden.rawValue) firstObservedReadyMs=\(firstReadyMs ?? -1) observedCompletionMs=\(elapsedMs()) ready=\(ready)")
         diagnostic(ready ? "completed" : "timeout")
-        #expect(ready, "Restoration must complete within three seconds; see HIDDEN_RESTORE_DIAGNOSTIC and HIDDEN_RESTORE_TIMING")
+        #expect(ready, "Restoration must complete within \(Int(waitCeilingSeconds)) seconds; see HIDDEN_RESTORE_DIAGNOSTIC and HIDDEN_RESTORE_TIMING")
         if timeoutRestore {
             #expect(bookmark.viewport.restoration?.outcome == .exhausted)
             #expect(!bookmark.viewport.isRestoring)
@@ -316,7 +317,7 @@ import UIKit
             CompanionReadingRestoreProbe.deliver = nil
             navigation.tab = 0
             let retryStarted = clock.now
-            while !restorationReady(), retryStarted.duration(to: clock.now) < .seconds(3) {
+            while !restorationReady(), retryStarted.duration(to: clock.now) < .seconds(waitCeilingSeconds) {
                 window.layoutIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
             }
