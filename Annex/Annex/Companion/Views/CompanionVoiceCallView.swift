@@ -702,25 +702,14 @@ struct CompanionVoiceApprovalCard: View {
         return helperPermission?.approval
     }
 
-    private static func requestTitle(for approval: CompanionApproval) -> String {
-        if let title = approval.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
-        let label = CompanionChatActivity.toolLabel(approval.toolName)
-        return label.isEmpty ? approval.toolName : label
-    }
-    private static func displaySummary(for approval: CompanionApproval) -> String? {
-        let title = requestTitle(for: approval)
-        guard !approval.summary.isEmpty, approval.summary != title, approval.summary != approval.toolName else { return nil }
-        return approval.summary
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label {
-                Text(approval.map { "\(agentName) asks: \(Self.requestTitle(for: $0))" } ?? "\(agentName) needs your approval")
+                Text(approval.map { "\(agentName) asks: \($0.displayTitle)" } ?? "\(agentName) needs your approval")
                     .fixedSize(horizontal: false, vertical: true)
             } icon: { Image(systemName: "hand.raised.fill") }
                 .font(.headline)
-            if let summary = approval.flatMap(Self.displaySummary(for:)) {
+            if let summary = approval?.displaySummary, !summary.isEmpty {
                 Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(4)
             }
             if let helperPermission, !helperPermission.canAllow {
