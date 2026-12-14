@@ -7,6 +7,9 @@ struct CompanionRootView: View {
     @Environment(\.companionVoiceReturn) private var voiceReturn
     #if DEBUG
     @Environment(\.companionLayoutProbe) private var layoutProbe
+    @Environment(\.companionContentPreviewUsesLocalPresentation) private var contentPreviewUsesLocalPresentation
+    @Environment(\.companionContentPresenterProbe) private var contentPresenterProbe
+    @Environment(\.companionMediaLoadProbe) private var mediaLoadProbe
     #endif
     @Bindable var store: CompanionStore
     var preferences: CompanionPreferences
@@ -47,6 +50,7 @@ struct CompanionRootView: View {
     @State private var detailsTarget: CompanionTarget?
     @State private var review: CompanionReviewLaunch?
     @State private var terminal: CompanionTerminalScope?
+    @State private var contentPreview: CompanionRootContentPreviewRequest?
     @State private var decisionsLifetime: CompanionStateLifetime<CompanionDecisionQueue>
     private var decisions: CompanionDecisionQueue { decisionsLifetime.value }
 
@@ -85,6 +89,15 @@ struct CompanionRootView: View {
             }
             .companionTheme(preferences.sharedTheme(hosts: store.hosts))
             .environment(\.companionVoiceReturn, nil)
+            .environment(\.companionRootContentPreview, nil)
+        }
+        .sheet(item: $contentPreview, onDismiss: resumeDispatcherLaunch) { request in
+            CompanionContentView(reference: request.reference, store: store, target: request.target,
+                                 archiveRoots: request.archiveRoots, loaded: request.loaded) {
+                contentPreview = nil
+            }
+            .companionTheme(preferences.theme(forHost: request.target.hostID, hosts: store.hosts))
+            .interactiveDismissDisabled(false)
         }
         .sheet(item: $spawnLaunch, onDismiss: resumeDispatcherLaunch) { launch in
             CompanionSpawnSheet(store: store, initialProject: launch.project, initialHostID: launch.hostID)
@@ -184,6 +197,26 @@ struct CompanionRootView: View {
         .onChange(of: store.hosts) { previous, hosts in
             updateNavigation(previous: previous, hosts: hosts)
         }
+        .onChange(of: contentPreviewScope) { previous, current in
+            if let previous, let current, previous.id == current.id, previous != current {
+                contentPreview = nil
+            }
+        }
+    }
+
+    private struct ContentPreviewScope: Equatable {
+        let id: UUID
+        let richContentAvailable: Bool
+        let roots: CompanionContentRoots
+        let permissionScope: String?
+    }
+
+    private var contentPreviewScope: ContentPreviewScope? {
+        guard let preview = contentPreview else { return nil }
+        return .init(id: preview.id,
+                     richContentAvailable: store.richContentAvailable(for: preview.target),
+                     roots: preview.archiveRoots ?? store.contentRoots(for: preview.target),
+                     permissionScope: store.host(for: preview.target)?.contentPermissionScope)
     }
 
     private func updateNavigation(previous: [CompanionHost], hosts: [CompanionHost]) {
@@ -243,6 +276,15 @@ struct CompanionRootView: View {
         let wake = CompanionAgentWakeAction(choices: { [store] in store.mayWake($0) ? store.wakeChoices(for: $0) : [] },
             wake: { [store] target, choice in Task { await store.wake(target, choice) } })
         let terminalAction = CompanionTerminalAction(availability: { [store] in store.terminalAvailability($0) }, open: { terminal = $0 })
+        let rootContentPreview: CompanionRootContentPreviewAction? = {
+            #if DEBUG
+            if contentPreviewUsesLocalPresentation { return nil }
+            #endif
+            return CompanionRootContentPreviewAction(
+                open: { contentPreview = $0 },
+                dismissForTarget: { target in if contentPreview?.target == target { contentPreview = nil } }
+            )
+        }()
         return content
         .environment(\.scenePhase, scenePhase)
         .environment(\.dynamicTypeSize, dynamicTypeSize)
@@ -254,9 +296,12 @@ struct CompanionRootView: View {
         .environment(\.companionAgentWake, wake)
         .environment(\.companionOpenReview) { review = $0 }
         .environment(\.companionTerminal, terminalAction)
+        .environment(\.companionRootContentPreview, rootContentPreview)
         .environment(\.companionVoiceReturn, voiceReturn)
         #if DEBUG
         .environment(\.companionLayoutProbe, layoutProbe)
+        .environment(\.companionContentPresenterProbe, contentPresenterProbe)
+        .environment(\.companionMediaLoadProbe, mediaLoadProbe)
         #endif
     }
 
@@ -283,7 +328,10 @@ struct CompanionRootView: View {
     private func updateDispatcherReplies() {
         navigation.dispatcherReplies.update(dispatcherReplyCache, visibleHostID: dispatcherVisibleHostID, followsLatest: dispatcherFollowsLatest)
     }
-    private func closeDispatcher() { navigation.closeDispatcher(); mirrorSelection() }
+    private func closeDispatcher() {
+        if let target = contentPreview?.target, store.isDispatcher(target) { contentPreview = nil }
+        navigation.closeDispatcher(); mirrorSelection()
+    }
     private func dismissDispatcherFromGesture() -> Bool {
         guard navigation.isDispatcherPresented, (navigation.paths[.dispatcher] ?? []).isEmpty else { return false }
         closeDispatcher(); return true
@@ -357,7 +405,7 @@ struct CompanionRootView: View {
         // Retain the handoff until the active presentation's onDismiss. Setting another
         // sheet immediately would consume a request behind an already-presented controller.
         guard result != .waiting else { return }
-        if spawnLaunch != nil || settingsTarget != nil || detailsTarget != nil || review != nil || terminal != nil {
+        if spawnLaunch != nil || settingsTarget != nil || detailsTarget != nil || review != nil || terminal != nil || contentPreview != nil {
             externalLaunchDismissal = true
             clearExternalLaunchPresentations()
             return
@@ -378,7 +426,7 @@ struct CompanionRootView: View {
     }
 
     private func clearExternalLaunchPresentations() {
-        spawnLaunch = nil; settingsTarget = nil; detailsTarget = nil; review = nil; terminal = nil
+        spawnLaunch = nil; settingsTarget = nil; detailsTarget = nil; review = nil; terminal = nil; contentPreview = nil
     }
 
     private func openExternalDispatcher(_ hostID: String) {

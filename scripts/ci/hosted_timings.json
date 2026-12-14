@@ -25,6 +25,7 @@
   "CompanionCosmicV2Tests": 11.1,
   "CompanionDeinitTests": 0.3,
   "CompanionDesktopChipsTests": 0.0,
+  "CompanionDispatcherContentPreviewTests": 14.0,
   "CompanionDispatcherFirstLayoutTests": 11.7,
   "CompanionDispatcherLaunchRecoveryTests": 38.8,
   "CompanionDispatcherLaunchTests": 0.0,
