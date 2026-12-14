@@ -314,6 +314,8 @@ import SwiftUI
         ]
         let helperApproval = CompanionApproval(id: "req-helper", toolName: "Bash", summary: "Run helper check",
                                                title: "Run helper check", options: options)
+        let mcpHelperApproval = CompanionApproval(id: "req-mcp-helper", toolName: "mcp__clubhouse__message_parent",
+                                                  summary: "mcp__clubhouse__message_parent", title: nil, options: options)
         var cutApproval = CompanionApproval(id: "req-cut", toolName: "Bash", summary: "Truncated input",
                                             title: "Run cut check", options: options)
         cutApproval.sourceTruncated = true
@@ -325,6 +327,7 @@ import SwiftUI
                                  projects: [.init(id: "proj", name: "Repo", agents: [normalAgent])])
         host.dispatcherHelperPermissions = [
             .init(hostID: "fixture", agentID: "durable_helper_allow", label: "Helper worker", approval: helperApproval),
+            .init(hostID: "fixture", agentID: "durable_helper_mcp", label: "Helper worker", approval: mcpHelperApproval),
             .init(hostID: "fixture", agentID: "durable_helper_cut", label: "Helper worker", approval: cutApproval)
         ]
 
@@ -351,15 +354,23 @@ import SwiftUI
         // 1. Dispatcher helper with full request: label + title, Allow & Deny, no Open in chat, no raw ID.
         let helper = try await renderCard(agentID: "durable_helper_allow")
         XCTAssertTrue(helper.labels.contains { $0.contains("Helper worker asks: Run helper check") }, "labels=\(helper.labels)")
+        XCTAssertFalse(helper.labels.contains { $0 == "Run helper check" }, "Duplicate summary must be suppressed: \(helper.labels)")
         XCTAssertFalse(helper.labels.contains { $0.contains("durable_helper_allow") }, "Never show raw agent ID: \(helper.labels)")
         XCTAssertTrue(helper.identifiers.contains("voice-approval-allow"), "ids=\(helper.identifiers)")
         XCTAssertTrue(helper.identifiers.contains("voice-approval-deny"), "ids=\(helper.identifiers)")
         XCTAssertFalse(helper.identifiers.contains("voice-approval-open"), "Helpers have no chat: \(helper.identifiers)")
         XCTAssertFalse(helper.identifiers.contains("voice-approval-deny-only"), "ids=\(helper.identifiers)")
 
-        // 2. Dispatcher helper with truncated request: Deny only + reason, no Allow, no Open in chat.
+        // 1b. Dispatcher helper with nil-title MCP tool and duplicate raw summary: humanized title, no raw MCP string.
+        let mcpHelper = try await renderCard(agentID: "durable_helper_mcp")
+        XCTAssertTrue(mcpHelper.labels.contains { $0.contains("Helper worker asks: Clubhouse · message parent") }, "labels=\(mcpHelper.labels)")
+        XCTAssertFalse(mcpHelper.labels.contains { $0.contains("mcp__") || $0.contains("durable_helper_mcp") },
+                       "Never show raw MCP identifier or agent ID: \(mcpHelper.labels)")
+
+        // 2. Dispatcher helper with truncated request: Deny only + reason, distinct summary kept, no Allow, no Open in chat.
         let cut = try await renderCard(agentID: "durable_helper_cut")
         XCTAssertTrue(cut.labels.contains { $0.contains("Helper worker asks: Run cut check") }, "labels=\(cut.labels)")
+        XCTAssertTrue(cut.labels.contains { $0.contains("Truncated input") }, "Distinct summary must stay visible: \(cut.labels)")
         XCTAssertFalse(cut.labels.contains { $0.contains("durable_helper_cut") }, "Never show raw agent ID: \(cut.labels)")
         XCTAssertFalse(cut.identifiers.contains("voice-approval-allow"), "Cut helper requests are deny-only: \(cut.identifiers)")
         XCTAssertTrue(cut.identifiers.contains("voice-approval-deny"), "ids=\(cut.identifiers)")
