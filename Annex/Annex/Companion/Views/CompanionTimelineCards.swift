@@ -682,7 +682,7 @@ struct CompanionApprovalCard: View {
                 }
             }
             if !live { Text(requestTitle).font(.subheadline.weight(.semibold)) }
-            if approval.summary != requestTitle && approval.summary != approval.toolName { Text(approval.summary).font(.body).textSelection(.enabled) }
+            if let summary = approval.displaySummary { Text(summary).font(.body).textSelection(.enabled) }
             if let detail = approval.detail, !detail.isEmpty {
                 DisclosureGroup("Review details", isExpanded: $showDetails) {
                     ScrollView(.horizontal) {

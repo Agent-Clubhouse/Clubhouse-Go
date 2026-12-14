@@ -311,4 +311,36 @@ struct CompanionChatActivityTests {
         #expect(CompanionChatActivity.line(status: .approval, turnStartedAt: nil, items: [.approval(mcp)], friendlyTools: false)
                 == "mcp__clubhouse__message_parent")
     }
+
+    @Test func pendingDecisionAndArchiveSummaryHumanizeMCPToolNames() {
+        let duplicateRaw = CompanionApproval(id: "t1", toolName: "mcp__clubhouse__message_parent",
+                                             summary: "mcp__clubhouse__message_parent", title: nil)
+        #expect(duplicateRaw.displayToolName == "Clubhouse · message parent")
+        #expect(duplicateRaw.displayTitle == "Clubhouse · message parent")
+        #expect(duplicateRaw.displaySummary == nil, "Duplicate raw toolName summary must be suppressed")
+
+        let duplicateFriendly = CompanionApproval(id: "t2", toolName: "mcp__clubhouse__message_parent",
+                                                  summary: "Clubhouse · message parent", title: nil)
+        #expect(duplicateFriendly.displaySummary == nil, "Summary matching displayTitle must be suppressed")
+
+        let withTitleAndDistinctSummary = CompanionApproval(id: "t3", toolName: "mcp__clubhouse__message_parent",
+                                                            summary: "Send status update to parent", title: "Ask parent")
+        #expect(withTitleAndDistinctSummary.displayTitle == "Ask parent")
+        #expect(withTitleAndDistinctSummary.displayToolName == "Clubhouse · message parent")
+        #expect(withTitleAndDistinctSummary.displaySummary == "Send status update to parent")
+
+        let pendingNilTitle = CompanionPendingDecision.approval(duplicateRaw)
+        #expect(pendingNilTitle.summary == "Clubhouse · message parent")
+        #expect(pendingNilTitle.kindLabel == "Clubhouse · message parent")
+
+        let pendingWithTitle = CompanionPendingDecision.approval(withTitleAndDistinctSummary)
+        #expect(pendingWithTitle.summary == "Ask parent")
+        #expect(pendingWithTitle.kindLabel == "Clubhouse · message parent")
+
+        let question = CompanionPendingDecision.question(.init(id: "q1", prompts: [
+            .init(id: "p1", text: "Which option?", options: [], allowsMultiple: false, allowsFreeText: true),
+        ]))
+        #expect(question.summary == "Which option?")
+        #expect(question.kindLabel == "Question")
+    }
 }
