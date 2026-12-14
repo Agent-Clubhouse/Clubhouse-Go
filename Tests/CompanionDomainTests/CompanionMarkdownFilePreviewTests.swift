@@ -124,6 +124,23 @@ import Testing
         }
     }
 
+    @Test func markdownLineTargetHandlesCaseInsensitiveAndRepeatedScans() {
+        let cases: [(CompanionContentReference, CompanionContentReference, Int)] = [
+            (.file("DOCS/README.MD:12"), .file("DOCS/README.MD"), 12),
+            (.link("guide/Intro.MARKDOWN:7:3"), .link("guide/Intro.MARKDOWN"), 7),
+            (.file("notes/Page.MDX#L99-L120"), .file("notes/Page.MDX"), 99),
+            (.link("a/b/c.md#l4"), .link("a/b/c.md"), 4),
+        ]
+        for _ in 0..<2_000 {
+            for (input, expectedRef, expectedLine) in cases {
+                let target = input.markdownLineTarget
+                #expect(target?.reference == expectedRef)
+                #expect(target?.line == expectedLine)
+            }
+            #expect(CompanionContentReference.file("plain/source.swift:42").markdownLineTarget == nil)
+        }
+    }
+
     @Test func duplicateHeadingAnchorsHaveLinearCandidateCost() {
         var checks: [Int] = []
         for count in [8_000, 16_000] {
