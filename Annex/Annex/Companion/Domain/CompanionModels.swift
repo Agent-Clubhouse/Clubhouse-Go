@@ -770,6 +770,12 @@ struct CompanionApproval: Identifiable, Sendable, Equatable {
     /// session or sequence can't have, so a cut request never reads as complete (#512).
     var sourceTruncated = false
     var isIncomplete: Bool { sourceTruncated || eventReference?.truncation != nil || summary.hasPrefix("Incomplete input:") }
+    /// The request's own title, else a readable label for its tool identifier (#1196).
+    nonisolated var displayTitle: String {
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
+        let label = CompanionChatActivity.toolLabel(toolName)
+        return label.isEmpty ? toolName : label
+    }
 }
 
 struct CompanionApprovalOption: Identifiable, Sendable, Equatable {

@@ -309,6 +309,29 @@ import ClubhouseTransport
         XCTAssertEqual(fixture.service.commands, ["answer"])
     }
 
+    /// #1196: resolved approval cards with nil title humanize raw MCP tool identifiers via `CompanionChatActivity.toolLabel`.
+    func testResolvedApprovalCardHumanizesMCPToolNameWhenTitleIsNil() async throws {
+        let approval = CompanionApproval(id: "resolved-mcp", toolName: "mcp__clubhouse__message_parent",
+                                         summary: "mcp__clubhouse__message_parent", title: nil, resolution: .allowed)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let originalKey = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 320)
+        window.rootViewController = UIHostingController(rootView:
+            CompanionApprovalCard(approval: approval, canRespond: false, respond: { _ in })
+                .padding()
+                .background(Color.white)
+                .environment(\.colorScheme, .light))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; originalKey?.makeKey() }
+        try await requireRenderedLabel("Clubhouse", in: window)
+        let text = try renderedText(window)
+        XCTAssertTrue(text.contains("Allowed"), "text=\(text)")
+        XCTAssertTrue(text.contains("message parent"), "text=\(text)")
+        XCTAssertFalse(text.contains("mcp__"), "Resolved card must not display raw MCP identifier: \(text)")
+    }
+
     private func mountTray(_ fixture: ReviewFixture, initialReview: CompanionComposerApprovalReviewSelection? = nil) throws -> (UIWindow, UIHostingController<CompanionConversationPendingDecisions>, UIWindow?) {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })

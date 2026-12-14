@@ -296,4 +296,19 @@ struct CompanionChatActivityTests {
         #expect(CompanionChatActivity.elapsed(3_725) == "62:05")
         #expect(CompanionChatActivity.elapsed(-5) == "0:00")
     }
+
+    @Test func approvalDisplayTitleHumanizesMCPToolNamesWhenTitleIsNil() {
+        let mcp = CompanionApproval(id: "a1", toolName: "mcp__clubhouse__message_parent", summary: "Send update", title: nil)
+        #expect(mcp.displayTitle == "Clubhouse · message parent")
+        let blankTitle = CompanionApproval(id: "a2", toolName: "mcp__clubhouse__message_parent", summary: "Send update", title: "   ")
+        #expect(blankTitle.displayTitle == "Clubhouse · message parent")
+        let explicitTitle = CompanionApproval(id: "a3", toolName: "mcp__clubhouse__message_parent", summary: "Send update", title: "Message parent")
+        #expect(explicitTitle.displayTitle == "Message parent")
+        let plainTool = CompanionApproval(id: "a4", toolName: "Bash", summary: "Run tests", title: nil)
+        #expect(plainTool.displayTitle == "Bash")
+        #expect(CompanionChatActivity.line(status: .approval, turnStartedAt: nil, items: [.approval(mcp)], friendlyTools: true)
+                == "Clubhouse · message parent")
+        #expect(CompanionChatActivity.line(status: .approval, turnStartedAt: nil, items: [.approval(mcp)], friendlyTools: false)
+                == "mcp__clubhouse__message_parent")
+    }
 }

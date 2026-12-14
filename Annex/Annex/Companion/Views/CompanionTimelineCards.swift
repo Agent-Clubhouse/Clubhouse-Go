@@ -682,7 +682,7 @@ struct CompanionApprovalCard: View {
                 }
             }
             if !live { Text(requestTitle).font(.subheadline.weight(.semibold)) }
-            if approval.summary != requestTitle { Text(approval.summary).font(.body).textSelection(.enabled) }
+            if approval.summary != requestTitle && approval.summary != approval.toolName { Text(approval.summary).font(.body).textSelection(.enabled) }
             if let detail = approval.detail, !detail.isEmpty {
                 DisclosureGroup("Review details", isExpanded: $showDetails) {
                     ScrollView(.horizontal) {
@@ -713,8 +713,8 @@ struct CompanionApprovalCard: View {
             .stroke(live ? Color(palette.warning).opacity(0.7) : Color(palette.separator), lineWidth: 1.5))
         .accessibilityElement(children: .contain)
     }
-    /// The request's own title, else the tool asking.
-    private var requestTitle: String { approval.title ?? approval.toolName }
+    /// The request's own title, else a readable label for the tool asking (#1196).
+    private var requestTitle: String { approval.displayTitle }
     private var title: String {
         switch approval.resolution {
         case .pending: requestTitle
