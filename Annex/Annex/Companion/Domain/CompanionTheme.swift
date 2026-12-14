@@ -243,6 +243,9 @@ extension CompanionPalette {
         let nearBlack = CompanionRGB(red: 0.067, green: 0.067, blue: 0.067)
         return nearBlack.contrast(with: fill) >= 4.5 ? nearBlack : .black
     }
+
+    /// Readable foreground for destructive prominent buttons filled with `error`.
+    var onError: CompanionRGB { Self.glyph(on: error) }
 }
 
 extension CompanionDesktopTheme {

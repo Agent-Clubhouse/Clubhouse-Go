@@ -1551,6 +1551,7 @@ struct CompanionArrangeProjectsView: View {
     @Bindable var preferences: CompanionPreferences
     @State private var order: [CompanionProjectEntry]
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(preferences: CompanionPreferences, entries: [CompanionProjectEntry]) {
         self.preferences = preferences
@@ -1561,10 +1562,17 @@ struct CompanionArrangeProjectsView: View {
         NavigationStack {
             List {
                 ForEach(order) { entry in
-                    HStack {
-                        Text(entry.project.name)
-                        Spacer()
-                        Text(entry.machineNames).font(.subheadline).foregroundStyle(.secondary)
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(entry.project.name)
+                            Text(entry.machineNames).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        HStack {
+                            Text(entry.project.name)
+                            Spacer()
+                            Text(entry.machineNames).font(.subheadline).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .onMove { order.move(fromOffsets: $0, toOffset: $1) }
@@ -1878,10 +1886,17 @@ struct CompanionAttentionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 8) {
                 CompanionAgentAvatar(agent: item.agent, size: 26)
-                Text(item.agent.name).font(.subheadline.weight(.semibold))
-                if multipleHosts { CompanionHostTag(name: item.hostName) }
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.agent.name).font(.subheadline.weight(.semibold))
+                        if multipleHosts { CompanionHostTag(name: item.hostName) }
+                    }
+                } else {
+                    Text(item.agent.name).font(.subheadline.weight(.semibold))
+                    if multipleHosts { CompanionHostTag(name: item.hostName) }
+                }
                 Spacer()
             }
             Text(item.cardHeadline).font(.headline).fixedSize(horizontal: false, vertical: true)
@@ -2010,10 +2025,14 @@ struct CompanionHelperRequestActions: View {
     @Bindable var store: CompanionStore
     @State private var confirmingDispose = false
     @Environment(\.companionPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let busy = store.helperRequestsInFlight.contains(request.slot)
         let enabled = store.canAnswer(request)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
         VStack(alignment: .leading, spacing: 8) {
             if let requested = request.requestedRouting {
                 Text(requested.summary).font(.caption).foregroundStyle(Color(palette.secondaryLabel))
@@ -2027,9 +2046,9 @@ struct CompanionHelperRequestActions: View {
                 Text(note).font(.caption).foregroundStyle(Color(palette.secondaryLabel)).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("helper-request-note")
             }
-            HStack(spacing: 8) {
+            layout {
                 Button { Task { await store.answer(request, approve: false) } } label: {
-                    Text("Decline").frame(maxWidth: .infinity)
+                    Text("Decline").fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("helper-request-decline")
@@ -2038,9 +2057,12 @@ struct CompanionHelperRequestActions: View {
                         if request.kind == .dispose { confirmingDispose = true }
                         else { Task { await store.answer(request, approve: true) } }
                     } label: {
-                        Text(busy ? "Sending…" : request.approveLabel).frame(maxWidth: .infinity)
+                        Text(busy ? "Sending…" : request.approveLabel)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent).companionProminentLabel()
+                    .buttonStyle(.borderedProminent)
+                    .companionProminentLabel(on: request.kind == .dispose ? palette.error : nil)
                     .tint(request.kind == .dispose ? Color(palette.error) : nil)
                     .accessibilityIdentifier("helper-request-approve")
                 }
@@ -2124,11 +2146,11 @@ struct CompanionGrantRequestActions: View {
                 if request.update != nil {
                     // Three different-length labels never sit side by side: one full-width stack at every text size,
                     // so the widths and alignment match (#643).
-                    VStack(spacing: 8) { decisions(busy: busy) }
+                    VStack(spacing: 8) { decisions(busy: busy, wraps: true) }
                 } else {
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { decisions(busy: busy) }
-                        VStack(spacing: 8) { decisions(busy: busy) }
+                        HStack(spacing: 8) { decisions(busy: busy, wraps: false) }
+                        VStack(spacing: 8) { decisions(busy: busy, wraps: true) }
                     }
                 }
             }
@@ -2150,16 +2172,16 @@ struct CompanionGrantRequestActions: View {
         }
     }
 
-    @ViewBuilder private func decisions(busy: Bool) -> some View {
+    @ViewBuilder private func decisions(busy: Bool, wraps: Bool = false) -> some View {
         if request.update != nil {
             if request.allowAnswer == .allowOnce {
                 Button { Task { await store.answer(request, with: .allowOnce, updateMode: .now) } } label: {
-                    Text("Restart now").frame(maxWidth: .infinity)
+                    Text("Restart now").fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).companionProminentLabel()
                     .accessibilityIdentifier("app-update-restart-now")
                 Button { Task { await store.answer(request, with: .allowOnce, updateMode: .whenIdle) } } label: {
-                    Text("Restart when idle").frame(maxWidth: .infinity)
+                    Text("Restart when idle").fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                     .accessibilityIdentifier("app-update-restart-when-idle")
@@ -2167,7 +2189,7 @@ struct CompanionGrantRequestActions: View {
             if request.canDecline {
                 // Quietest of the three: same width and target, no fill.
                 Button(role: .cancel) { Task { await store.answer(request, with: .decline) } } label: {
-                    Text("Cancel").frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect)
+                    Text("Cancel").fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect)
                 }
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier("app-update-decline")
@@ -2175,14 +2197,14 @@ struct CompanionGrantRequestActions: View {
         } else {
             if request.canDecline {
                 Button { Task { await store.answer(request, with: .decline) } } label: {
-                    Text("Decline").fixedSize(horizontal: true, vertical: true).frame(maxWidth: .infinity)
+                    Text("Decline").fixedSize(horizontal: !wraps, vertical: true).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("grant-request-decline")
             }
             if let allow = request.allowAnswer {
                 Button { Task { await store.answer(request, with: allow) } } label: {
-                    Text(busy ? "Sending…" : allow.label).fixedSize(horizontal: true, vertical: true).frame(maxWidth: .infinity)
+                    Text(busy ? "Sending…" : allow.label).fixedSize(horizontal: !wraps, vertical: true).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).companionProminentLabel()
                 .accessibilityIdentifier("grant-request-allow")
