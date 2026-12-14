@@ -398,6 +398,7 @@ class ReliableUITestCase: XCTestCase {
             // The floating Latest button can cover the old 65%-of-window drag origin.
             // Start and end inside the unobscured transcript so the scroll view receives the gesture.
             let area = clearTranscriptArea(in: app)
+            guard area.height > 40 else { return row.exists && row.isHittable }
             let origin = app.coordinate(withNormalizedOffset: .zero)
             func point(_ fraction: CGFloat) -> XCUICoordinate {
                 origin.withOffset(CGVector(dx: area.midX - app.frame.minX,
