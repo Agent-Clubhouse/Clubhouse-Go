@@ -166,5 +166,6 @@ struct CompanionDemoBanner: View {
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Circle())
         .accessibilityIdentifier("demo-banner-close")
+        .companionLayoutProbe("demo-banner-close")
     }
 }

@@ -79,42 +79,6 @@ import Vision
         })
     }
 
-    private func accessibilityIdentifier(of element: NSObject) -> String? {
-        if let view = element as? UIView { return view.accessibilityIdentifier }
-        if let acc = element as? UIAccessibilityElement { return acc.accessibilityIdentifier }
-        let selector = NSSelectorFromString("accessibilityIdentifier")
-        if element.responds(to: selector), let value = element.perform(selector)?.takeUnretainedValue() as? String {
-            return value
-        }
-        return nil
-    }
-
-    private func findAccessibilityElements(identifier: String, in root: UIView) -> [NSObject] {
-        var matches: [NSObject] = []
-        var visited: Set<ObjectIdentifier> = []
-
-        func visit(_ element: NSObject) {
-            let oid = ObjectIdentifier(element)
-            guard visited.insert(oid).inserted else { return }
-            if accessibilityIdentifier(of: element) == identifier { matches.append(element) }
-            if let view = element as? UIView {
-                for child in view.subviews { visit(child) }
-            }
-            if let children = element.accessibilityElements as? [NSObject] {
-                for child in children { visit(child) }
-            } else {
-                let count = element.accessibilityElementCount()
-                if count != NSNotFound && count > 0 {
-                    for index in 0..<count {
-                        if let child = element.accessibilityElement(at: index) as? NSObject { visit(child) }
-                    }
-                }
-            }
-        }
-        visit(root)
-        return matches
-    }
-
     func testQRScannerUnavailableHidesCameraPromptAndRendersLegiblyInLightMode() throws {
         for (name, type) in [("large", DynamicTypeSize.large), ("AX5", DynamicTypeSize.accessibility5)] {
             let result = try render(
@@ -198,7 +162,7 @@ import Vision
                        "Presenting SwiftUI host must never flip to dark mode on dismiss: \(log.values)")
     }
 
-    func testDemoBannerStacksCleanlyAtAX5AndMaintains44ptCloseTarget() throws {
+    func testDemoBannerStacksCleanlyAtAX5AndMaintains44ptCloseTarget() async throws {
         let wideMeasure = UIHostingController(rootView: CompanionDemoBanner(onPair: {}, onClose: {})
             .dynamicTypeSize(.large)
             .companionTheme(.clubhouse))
@@ -213,12 +177,17 @@ import Vision
         XCTAssertGreaterThan(narrowSize.height, wideSize.height * 1.3,
                              "AX5 demo banner should stack vertically instead of crushing into a single row")
 
+        var probedFrames: [String: CGRect] = [:]
         let result = try render(
             VStack {
                 Spacer()
                 CompanionDemoBanner(onPair: {}, onClose: {})
                     .padding(.bottom, 24)
-            }.companionBackground(),
+            }
+            .companionBackground()
+            .environment(\.companionLayoutProbe, CompanionLayoutProbe { id, frame in
+                probedFrames[id] = frame
+            }),
             windowSize: CGSize(width: 375, height: 667),
             dynamicType: .accessibility5,
             colorScheme: .light,
@@ -229,15 +198,16 @@ import Vision
         XCTAssertTrue(result.ocrText.contains("Sample"), result.ocrText)
         XCTAssertTrue(result.ocrText.contains("Pair"), result.ocrText)
 
-        let closeElements = findAccessibilityElements(identifier: "demo-banner-close", in: result.rootView)
-        if let close = closeElements.first {
-            let frame = (close as? UIView).map { $0.convert($0.bounds, to: result.rootView) }
-                ?? (close as? UIAccessibilityElement)?.accessibilityFrame
-                ?? .zero
-            if !frame.isEmpty {
-                XCTAssertGreaterThanOrEqual(frame.width, 43.5, "Close demo target width should be at least 44pt")
-                XCTAssertGreaterThanOrEqual(frame.height, 43.5, "Close demo target height should be at least 44pt")
-            }
+        for _ in 0..<25 where probedFrames["demo-banner-close"] == nil {
+            result.rootView.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
         }
+        let frame = try XCTUnwrap(
+            probedFrames["demo-banner-close"],
+            "Expected demo-banner-close layout probe frame in rendered demo banner"
+        )
+        XCTAssertFalse(frame.isEmpty, "Close demo target frame must be non-empty")
+        XCTAssertGreaterThanOrEqual(frame.width, 43.5, "Close demo target width should be at least 44pt")
+        XCTAssertGreaterThanOrEqual(frame.height, 43.5, "Close demo target height should be at least 44pt")
     }
 }
