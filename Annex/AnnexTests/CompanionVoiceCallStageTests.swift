@@ -270,4 +270,113 @@ import SwiftUI
             XCTAssertLessThanOrEqual(worst, 1)
         }
     }
+
+    private static func accessibilityTree(in root: UIView) -> (identifiers: Set<String>, labels: [String]) {
+        var identifiers: Set<String> = []
+        var labels: [String] = []
+        var visited: Set<ObjectIdentifier> = []
+        func identifier(of element: NSObject) -> String? {
+            if let view = element as? UIView { return view.accessibilityIdentifier }
+            if let acc = element as? UIAccessibilityElement { return acc.accessibilityIdentifier }
+            let sel = NSSelectorFromString("accessibilityIdentifier")
+            if element.responds(to: sel), let value = element.perform(sel)?.takeUnretainedValue() as? String { return value }
+            return nil
+        }
+        func visit(_ element: NSObject) {
+            guard visited.insert(ObjectIdentifier(element)).inserted else { return }
+            if let id = identifier(of: element), !id.isEmpty { identifiers.insert(id) }
+            if let label = element.accessibilityLabel, !label.isEmpty { labels.append(label) }
+            if let view = element as? UIView {
+                if let label = view as? UILabel, let text = label.text, !text.isEmpty { labels.append(text) }
+                for child in view.subviews { visit(child) }
+            }
+            if let children = element.accessibilityElements as? [NSObject] {
+                for child in children { visit(child) }
+            } else {
+                let count = element.accessibilityElementCount()
+                if count != NSNotFound && count > 0 {
+                    for index in 0..<count {
+                        if let child = element.accessibilityElement(at: index) as? NSObject { visit(child) }
+                    }
+                }
+            }
+        }
+        visit(root)
+        return (identifiers, labels)
+    }
+
+    /// #1195: voice approval cards never show a raw internal agent ID; Dispatcher helpers show their label,
+    /// approval title and Allow/Deny honouring `canAllow` with no "Open in chat"; normal agents keep all actions.
+    func testApprovalCardCoversHelperUnknownAndNormalAgent() async throws {
+        let options: [CompanionApprovalOption] = [
+            .init(id: "allow", label: "Allow once", kind: .allowOnce),
+            .init(id: "deny", label: "Deny", kind: .rejectOnce)
+        ]
+        let helperApproval = CompanionApproval(id: "req-helper", toolName: "Bash", summary: "Run helper check",
+                                               title: "Run helper check", options: options)
+        var cutApproval = CompanionApproval(id: "req-cut", toolName: "Bash", summary: "Truncated input",
+                                            title: "Run cut check", options: options)
+        cutApproval.sourceTruncated = true
+        let normalApproval = CompanionApproval(id: "req-normal", toolName: "Bash", summary: "Run preview build",
+                                               title: "Run preview build", options: options)
+        let normalTarget = CompanionTarget(hostID: "fixture", projectID: "proj", agentID: "durable_normal_1")
+        let normalAgent = CompanionAgent(id: normalTarget, name: "River", subtitle: "", status: .approval)
+        var host = CompanionHost(id: "fixture", name: "Studio", endpoint: "", connection: .connected,
+                                 projects: [.init(id: "proj", name: "Repo", agents: [normalAgent])])
+        host.dispatcherHelperPermissions = [
+            .init(hostID: "fixture", agentID: "durable_helper_allow", label: "Helper worker", approval: helperApproval),
+            .init(hostID: "fixture", agentID: "durable_helper_cut", label: "Helper worker", approval: cutApproval)
+        ]
+
+        func renderCard(agentID: String) async throws -> (identifiers: Set<String>, labels: [String]) {
+            let voice = await makeVoice()
+            let store = CompanionStore(service: CompanionPreviewService())
+            store.apply(.hosts([host]))
+            await store.load(normalTarget)
+            store.apply(.upsert(normalTarget, .approval(normalApproval), sequence: 1))
+            let item = CompanionVoiceAttention(hostID: "fixture", agentID: agentID)
+            let view = CompanionVoiceApprovalCard(voice: voice, store: store, item: item, openChat: { _ in })
+            let (window, _, close) = try CompanionMediaRouteHarness.host(view, size: CGSize(width: 402, height: 320))
+            defer { close(); voice.shutdown(); store.shutdown() }
+            let ready = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return Self.accessibilityTree(in: window).identifiers.contains("voice-approval-card")
+            }
+            XCTAssertTrue(ready, "Approval card must mount for \(agentID)")
+            try? await Task.sleep(for: .milliseconds(100))
+            window.layoutIfNeeded()
+            return Self.accessibilityTree(in: window)
+        }
+
+        // 1. Dispatcher helper with full request: label + title, Allow & Deny, no Open in chat, no raw ID.
+        let helper = try await renderCard(agentID: "durable_helper_allow")
+        XCTAssertTrue(helper.labels.contains { $0.contains("Helper worker asks: Run helper check") }, "labels=\(helper.labels)")
+        XCTAssertFalse(helper.labels.contains { $0.contains("durable_helper_allow") }, "Never show raw agent ID: \(helper.labels)")
+        XCTAssertTrue(helper.identifiers.contains("voice-approval-allow"), "ids=\(helper.identifiers)")
+        XCTAssertTrue(helper.identifiers.contains("voice-approval-deny"), "ids=\(helper.identifiers)")
+        XCTAssertFalse(helper.identifiers.contains("voice-approval-open"), "Helpers have no chat: \(helper.identifiers)")
+        XCTAssertFalse(helper.identifiers.contains("voice-approval-deny-only"), "ids=\(helper.identifiers)")
+
+        // 2. Dispatcher helper with truncated request: Deny only + reason, no Allow, no Open in chat.
+        let cut = try await renderCard(agentID: "durable_helper_cut")
+        XCTAssertTrue(cut.labels.contains { $0.contains("Helper worker asks: Run cut check") }, "labels=\(cut.labels)")
+        XCTAssertFalse(cut.labels.contains { $0.contains("durable_helper_cut") }, "Never show raw agent ID: \(cut.labels)")
+        XCTAssertFalse(cut.identifiers.contains("voice-approval-allow"), "Cut helper requests are deny-only: \(cut.identifiers)")
+        XCTAssertTrue(cut.identifiers.contains("voice-approval-deny"), "ids=\(cut.identifiers)")
+        XCTAssertTrue(cut.identifiers.contains("voice-approval-deny-only"), "ids=\(cut.identifiers)")
+        XCTAssertFalse(cut.identifiers.contains("voice-approval-open"), "Helpers have no chat: \(cut.identifiers)")
+
+        // 3. Unknown / unlisted agent: generic fallback name, never raw internal ID.
+        let unknown = try await renderCard(agentID: "durable_1793551471435_unlisted")
+        XCTAssertTrue(unknown.labels.contains { $0.contains("An agent needs your approval") }, "labels=\(unknown.labels)")
+        XCTAssertFalse(unknown.labels.contains { $0.contains("durable_1793551471435_unlisted") }, "Never show raw agent ID: \(unknown.labels)")
+
+        // 4. Normal agent: display name + approval title, Allow & Deny, and Open in chat.
+        let normal = try await renderCard(agentID: "durable_normal_1")
+        XCTAssertTrue(normal.labels.contains { $0.contains("River asks: Run preview build") }, "labels=\(normal.labels)")
+        XCTAssertFalse(normal.labels.contains { $0.contains("durable_normal_1") }, "Never show raw agent ID: \(normal.labels)")
+        XCTAssertTrue(normal.identifiers.contains("voice-approval-allow"), "ids=\(normal.identifiers)")
+        XCTAssertTrue(normal.identifiers.contains("voice-approval-deny"), "ids=\(normal.identifiers)")
+        XCTAssertTrue(normal.identifiers.contains("voice-approval-open"), "Normal agents keep Open in chat: \(normal.identifiers)")
+    }
 }

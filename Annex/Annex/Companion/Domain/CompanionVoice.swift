@@ -167,6 +167,38 @@ nonisolated struct CompanionVoiceAttention: Identifiable, Equatable, Sendable {
     var id: String { hostID + "/" + agentID }
     let hostID: String
     let agentID: String
+
+    static let fallbackAgentName = "An agent"
+}
+
+extension CompanionVoiceAttention {
+    /// How the phone presents a voice attention event without exposing raw internal identifiers (#1195).
+    @MainActor struct Resolution: Equatable, Sendable {
+        let target: CompanionTarget?
+        let helperPermission: CompanionDispatcherHelperPermission?
+        let agentName: String
+    }
+
+    @MainActor func resolve(on host: CompanionHost?) -> Resolution {
+        guard let host, host.id == hostID else {
+            return .init(target: nil, helperPermission: nil, agentName: Self.fallbackAgentName)
+        }
+        if let agent = host.allAgents.first(where: { $0.id.agentID == agentID }) {
+            let name = agent.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .init(target: agent.id, helperPermission: nil, agentName: name.isEmpty ? Self.fallbackAgentName : name)
+        }
+        if let permission = host.dispatcherHelperPermissions.first(where: { $0.agentID == agentID }) {
+            let label = permission.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .init(target: nil, helperPermission: permission, agentName: label.isEmpty ? "Dispatcher helper" : label)
+        }
+        if let request = host.helperRequests.first(where: { $0.helperID == agentID }) {
+            let helperName = request.helperName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !helperName.isEmpty {
+                return .init(target: nil, helperPermission: nil, agentName: helperName)
+            }
+        }
+        return .init(target: nil, helperPermission: nil, agentName: Self.fallbackAgentName)
+    }
 }
 
 nonisolated enum CompanionVoiceEvent: Equatable, Sendable {

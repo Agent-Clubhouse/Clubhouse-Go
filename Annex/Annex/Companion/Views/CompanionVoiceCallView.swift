@@ -672,8 +672,8 @@ struct CompanionVoiceFace: View {
     }
 }
 
-/// `voice.attention`: the pending approval for that agent with its one-off Deny / Allow once, answered through
-/// the store's existing tap-only path. Voice never answers it, and answering doesn't touch the call.
+/// `voice.attention`: the pending approval for that agent or Dispatcher helper with its one-off Deny / Allow once,
+/// answered through the store's existing tap-only path. Voice never answers it, and answering doesn't touch the call.
 struct CompanionVoiceApprovalCard: View {
     @Bindable var voice: CompanionVoiceController
     @Bindable var store: CompanionStore
@@ -681,19 +681,25 @@ struct CompanionVoiceApprovalCard: View {
     var openChat: (CompanionTarget) -> Void
     @State private var sending = false
     @State private var outcome: String?
+    @State private var sawHelperPermission = false
 
-    private var target: CompanionTarget? {
-        store.hosts.first { $0.id == item.hostID }?.allAgents.first { $0.id.agentID == item.agentID }?.id
+    private var host: CompanionHost? {
+        store.hosts.first { $0.id == item.hostID }
     }
-    private var agentName: String {
-        target.flatMap { store.agent(for: $0)?.displayName } ?? item.agentID
+    private var resolved: CompanionVoiceAttention.Resolution {
+        item.resolve(on: host)
     }
+    private var target: CompanionTarget? { resolved.target }
+    private var helperPermission: CompanionDispatcherHelperPermission? { resolved.helperPermission }
+    private var agentName: String { resolved.agentName }
     private var approval: CompanionApproval? {
-        guard let target else { return nil }
-        for decision in CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems) {
-            if case .approval(let value) = decision { return value }
+        if let target {
+            for decision in CompanionPendingDecision.pending(in: store.conversationChrome(for: target).decisionItems) {
+                if case .approval(let value) = decision { return value }
+            }
+            return nil
         }
-        return nil
+        return helperPermission?.approval
     }
 
     var body: some View {
@@ -705,6 +711,12 @@ struct CompanionVoiceApprovalCard: View {
                 .font(.headline)
             if let summary = approval?.summary, !summary.isEmpty {
                 Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(4)
+            }
+            if let helperPermission, !helperPermission.canAllow {
+                Text(CompanionDispatcherHelperPermission.denyOnlyReason)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("voice-approval-deny-only")
             }
             if let outcome {
                 Text(outcome).font(.callout).accessibilityIdentifier("voice-approval-outcome")
@@ -724,34 +736,77 @@ struct CompanionVoiceApprovalCard: View {
             // The card needs that agent's current request, not the transcript tail the phone happens to hold.
             if let target { await store.loadOnOpen(target) }
         }
+        .onChange(of: helperPermission != nil, initial: true) { _, present in
+            if present { sawHelperPermission = true }
+        }
         .onChange(of: approval == nil) { _, gone in
             // Answered here, on the computer or in the chat: the card goes away; the call stays.
-            if gone && outcome == nil && target != nil && !sending { voice.clearAttention(item) }
+            if gone && outcome == nil && (target != nil || sawHelperPermission) && !sending { voice.clearAttention(item) }
         }
     }
 
     @ViewBuilder private var actions: some View {
-        if let approval, let target {
-            let options = approval.options.filter { $0.kind == .rejectOnce || $0.kind == .allowOnce }
-                .sorted { $0.kind == .rejectOnce && $1.kind != .rejectOnce }
-            ForEach(options) { option in
-                Button(role: option.allows ? nil : .destructive) { answer(approval, option, target) } label: {
-                    Text(option.label).frame(maxWidth: .infinity, minHeight: 44)
+        if let helperPermission {
+            Button(role: .destructive) { answerHelper(helperPermission, allow: false) } label: {
+                Text(helperPermission.denyLabel).frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10))
+            .tint(.red)
+            .disabled(sending || !store.canAnswer(helperPermission))
+            .accessibilityHint("Answers \(agentName)'s request. The call continues.")
+            .accessibilityIdentifier("voice-approval-deny")
+            if helperPermission.canAllow {
+                Button { answerHelper(helperPermission, allow: true) } label: {
+                    Text(helperPermission.allowLabel).frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10))
-                .tint(option.allows ? .green : .red)
-                .disabled(sending)
+                .tint(.green)
+                .disabled(sending || !store.canAnswer(helperPermission))
                 .accessibilityHint("Answers \(agentName)'s request. The call continues.")
-                .accessibilityIdentifier(option.allows ? "voice-approval-allow" : "voice-approval-deny")
+                .accessibilityIdentifier("voice-approval-allow")
+            }
+        } else {
+            if let approval, let target {
+                let options = approval.options.filter { $0.kind == .rejectOnce || $0.kind == .allowOnce }
+                    .sorted { $0.kind == .rejectOnce && $1.kind != .rejectOnce }
+                ForEach(options) { option in
+                    Button(role: option.allows ? nil : .destructive) { answer(approval, option, target) } label: {
+                        Text(option.label).frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10))
+                    .tint(option.allows ? .green : .red)
+                    .disabled(sending)
+                    .accessibilityHint("Answers \(agentName)'s request. The call continues.")
+                    .accessibilityIdentifier(option.allows ? "voice-approval-allow" : "voice-approval-deny")
+                }
+            }
+            Button { if let target { openChat(target) } } label: {
+                Text("Open in chat").frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10))
+            .disabled(target == nil)
+            .accessibilityHint("Shows the full request. The call continues.")
+            .accessibilityIdentifier("voice-approval-open")
+        }
+    }
+
+    private func answerHelper(_ permission: CompanionDispatcherHelperPermission, allow: Bool) {
+        sending = true
+        Task {
+            await store.answer(permission, allow: allow)
+            sending = false
+            let stillPending = store.hosts.first { $0.id == permission.hostID }?
+                .dispatcherHelperPermissions.contains { $0.slot == permission.slot } == true
+            if !stillPending {
+                outcome = nil
+                voice.clearAttention(item)
+            } else {
+                let action = CompanionDecisionNotice.Action.helper(permission.slot)
+                outcome = store.notices[.helperAnswer(slot: permission.slot)]
+                    ?? store.attentionDecisionNotices.last { $0.hostID == permission.hostID && $0.action == action }?.message
+                    ?? "\(allow ? permission.allowLabel : permission.denyLabel) could not be sent."
             }
         }
-        Button { if let target { openChat(target) } } label: {
-            Text("Open in chat").frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10))
-        .disabled(target == nil)
-        .accessibilityHint("Shows the full request. The call continues.")
-        .accessibilityIdentifier("voice-approval-open")
     }
 
     private func answer(_ approval: CompanionApproval, _ option: CompanionApprovalOption, _ target: CompanionTarget) {
