@@ -33,7 +33,7 @@ nonisolated enum CompanionChatActivity {
             return parts.isEmpty ? "Working" : parts.joined(separator: " · ")
         case .approval:
             let approval = snapshot.approvals.first { $0.resolution == .pending }
-            return approval.map { $0.title ?? $0.toolName } ?? "Waiting for approval"
+            return approval.map { friendlyTools ? $0.displayTitle : ($0.title ?? $0.toolName) } ?? "Waiting for approval"
         case .waiting:
             return "Has a question"
         default:
