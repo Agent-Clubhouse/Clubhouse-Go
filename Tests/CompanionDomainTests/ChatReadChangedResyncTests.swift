@@ -103,24 +103,14 @@ import Testing
     /// that host's next resync or reconnect reloads it.
     @Test func aRefusalWhileOnlyTheCatalogRefreshFailedIsShownWithoutReread() async throws {
         let (h, earlier) = try await Self.startOnEarlierRun()
-        // Keep the earlier page on the chat route while the reconnect's selection reload completes, and pause the
-        // catalog read until that reload finishes so no retired reconnect read is still in flight when we arm `hold`
-        // and take the read baseline (same race as `DeadConnectionHistoryDeferralTests.failCatalogRefresh`, #728).
-        let earlierPage = h.page(reply: "Earlier run reply.", session: "sess_dispatch_earlier")
-        await h.io.override(h.fixture.chatPath, status: 200, body: earlierPage)
+        // Trigger a structural catalog refresh while `/api/v1/projects` fails, leaving the socket live with only
+        // the catalog refresh failed (`catalogRefreshFailed == true && canReadHistory == false`).
         await h.io.hold("/api/v1/projects")
-        await h.io.socket?.close()
-        try await h.wait("reconnecting") { h.host?.connection == .reconnecting }
-        for _ in 0..<6 where !(await h.io.isHeld("/api/v1/projects")) {
-            await h.advance(1)
-            _ = try? await h.wait("projects held", steps: 200) { await h.io.isHeld("/api/v1/projects") }
-        }
+        try await h.io.sendChatFrame(.object([
+            "type": .string("agent:deleted"),
+            "payload": .object(["id": .string("gone")]),
+        ]))
         try await h.wait("projects held") { await h.io.isHeld("/api/v1/projects") }
-        try await h.wait("reconnect reload finished") {
-            let c = h.conversation
-            return h.host?.connection == .synchronizing && h.host?.canReadHistory == true && c.isLoaded && !c.isLoading && !c.requiresResync
-        }
-        await h.io.clearOverride(h.fixture.chatPath)
         await h.io.release("/api/v1/projects", status: 500, body: .object(["error": .string("catalog_failed")]))
         try await h.wait("catalog failed") { h.host?.catalogRefreshFailed == true }
         #expect(h.host?.catalogRefreshFailed == true && h.host?.canReadHistory == false)

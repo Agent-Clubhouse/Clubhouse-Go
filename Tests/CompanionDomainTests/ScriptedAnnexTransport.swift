@@ -136,10 +136,21 @@ actor ScriptedAnnexTransport: AnnexTransporting {
         continuation = pair.continuation
         return pair.stream
     }
+    private var snapshotOnConnect: (@Sendable () -> AnnexEnvelope)?
+    private var provideConnectCapabilities = false
+    private var pendingConnectCaps: AnnexJSON?
+    func setSnapshotOnConnect(_ make: (@Sendable () -> AnnexEnvelope)?) { snapshotOnConnect = make }
+    func setProvideConnectCapabilities(_ enabled: Bool) { provideConnectCapabilities = enabled }
+    func takeConnectCapabilities() async -> AnnexJSON? {
+        defer { pendingConnectCaps = nil }
+        return pendingConnectCaps
+    }
     func connect() throws {
         connectCount += 1
         if !connectErrors.isEmpty { throw connectErrors.removeFirst() }
+        if provideConnectCapabilities { pendingConnectCaps = capabilitiesDocument }
         emit(.connection(.connected))
+        if let make = snapshotOnConnect { emit(.message(make())) }
     }
     func disconnect() { disconnectCount += 1; emit(.connection(.disconnected)) }
     func emit(_ event: AnnexTransportEvent) { continuation?.yield(event) }
