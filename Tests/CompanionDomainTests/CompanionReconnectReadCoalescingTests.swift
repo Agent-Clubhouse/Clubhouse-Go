@@ -709,9 +709,40 @@ import Testing
         #expect(await Self.count("agents", in: transport) == agentsAfterFallback,
                 "Late snapshot must not trigger duplicate REST agents reads")
 
+        // A stale snapshot below revision R (`lastSeq: 0` < `1`) must be rejected and never overwrite the REST catalog.
+        var olderAgentsMap = catalog.agents
+        olderAgentsMap["proj-1"] = .array([
+            .object(["id": .string("agent-1-1"), "name": .string("Agent 1-1 Older"), "status": .string("running")]),
+        ])
+        let olderSnapshotPayload: AnnexJSON = .object([
+            "projects": catalog.projects,
+            "agents": .object(olderAgentsMap),
+            "quickAgents": .object([:]),
+        ])
+        await transport.emit(.message(Self.makeSnapshot(olderSnapshotPayload, lastSeq: 0)))
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(latestHost?.agent(for: recentTarget)?.name == "Agent 1-1 Fresh",
+                "A stale snapshot below revision R must not overwrite the REST catalog")
+
+        // A newer WS snapshot at revision > R (`lastSeq: 2`) must still apply cleanly over the REST catalog.
+        var newerAgentsMap = catalog.agents
+        newerAgentsMap["proj-1"] = .array([
+            .object(["id": .string("agent-1-1"), "name": .string("Agent 1-1 Newer WS"), "status": .string("running")]),
+            .object(["id": .string("agent-1-2"), "name": .string("Agent 1-2"), "status": .string("idle")]),
+        ])
+        let newerSnapshotPayload: AnnexJSON = .object([
+            "projects": catalog.projects,
+            "agents": .object(newerAgentsMap),
+            "quickAgents": .object([:]),
+        ])
+        await transport.emit(.message(Self.makeSnapshot(newerSnapshotPayload, lastSeq: 2)))
+        try await Self.waitUntil { latestHost?.agent(for: recentTarget)?.name == "Agent 1-1 Newer WS" }
+        #expect(await Self.count("projects", in: transport) == projectsAfterFallback,
+                "Newer complete WS snapshot > R applies without issuing a REST projects read")
+
         let reloaded = CompanionPreferences(defaults: defaults, systemDeviceName: "Test Phone")
-        #expect(reloaded.recentAgents == [recentTarget], "Saved recent agents must survive REST fallback + late snapshot")
-        #expect(reloaded.isAgentCollapsed(collapsedTarget), "Saved collapsed agents must survive REST fallback + late snapshot")
+        #expect(reloaded.recentAgents == [recentTarget], "Saved recent agents must survive REST fallback + late/newer snapshots")
+        #expect(reloaded.isAgentCollapsed(collapsedTarget), "Saved collapsed agents must survive REST fallback + late/newer snapshots")
     }
 
     @Test func nilPayloadSnapshotFallsBackToRestCatalogRead() async throws {
