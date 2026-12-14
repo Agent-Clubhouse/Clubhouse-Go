@@ -317,7 +317,7 @@ import Vision
             let store = CompanionStore(service: CompanionPreviewService())
             store.apply(.hosts([host]))
             await store.load(normalTarget)
-            store.apply(.upsert(normalTarget, .approval(normalApproval), sequence: 1))
+            store.apply(.timeline(normalTarget, items: [.approval(normalApproval)], sequence: 1, reset: true, sessionID: "voice-approval-test"))
             let item = CompanionVoiceAttention(hostID: "fixture", agentID: agentID)
             let view = CompanionVoiceApprovalCard(voice: voice, store: store, item: item, openChat: { _ in })
                 .padding()
