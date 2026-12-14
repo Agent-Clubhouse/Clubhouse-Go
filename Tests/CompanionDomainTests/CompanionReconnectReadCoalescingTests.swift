@@ -588,6 +588,132 @@ import Testing
         #expect(reloaded.isAgentCollapsed(collapsedTarget), "Saved collapsed agents must survive cold launch")
     }
 
+    @Test func stalledSnapshotPastBoundFallsBackToRestPreservesPrefsAndLateSnapshotDoesNotRegress() async throws {
+        let suite = "companion.test.stalled-snapshot.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let hostID = LiveServiceHarness.hostID
+        let recentTarget = CompanionTarget(hostID: hostID, projectID: "proj-1", agentID: "agent-1-1")
+        let collapsedTarget = CompanionTarget(hostID: hostID, projectID: "proj-2", agentID: "agent-2-1")
+        let seedPrefs = CompanionPreferences(defaults: defaults, systemDeviceName: "Test Phone")
+        seedPrefs.recordOpenedAgent(recentTarget)
+        seedPrefs.toggleAgentCollapsed(collapsedTarget)
+
+        let prefs = CompanionPreferences(defaults: defaults, systemDeviceName: "Test Phone")
+        #expect(prefs.recentAgents == [recentTarget])
+        #expect(prefs.isAgentCollapsed(collapsedTarget))
+
+        // Build a stalled snapshot with older proj-1 data + snapshot-only `idleDays: 14`, while REST serves fresher rows.
+        let catalog = Self.multiProjectCatalog(projectCount: 6, agentsPerProject: 2)
+        var staleAgentsMap = catalog.agents
+        staleAgentsMap["proj-1"] = .array([
+            .object(["id": .string("agent-1-1"), "name": .string("Agent 1-1 Stale"), "status": .string("running")]),
+            .object(["id": .string("agent-1-2"), "name": .string("Agent 1-2"), "status": .string("idle")]),
+        ])
+        let staleSnapshotPayload: AnnexJSON = .object([
+            "projects": catalog.projects,
+            "agents": .object(staleAgentsMap),
+            "quickAgents": .object([:]),
+            "idleDays": .integer(14),
+        ])
+
+        let transport = await ScriptedAnnexTransport()
+        await transport.setProvideConnectCapabilities(false)
+        await transport.pauseNextRead("capabilities")
+        await transport.setProjects(catalog.projects)
+        for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+        // Fresher REST catalog for proj-1: updated name + an extra agent not in the stalled snapshot.
+        await transport.setAgents(.array([
+            .object(["id": .string("agent-1-1"), "name": .string("Agent 1-1 Fresh"), "status": .string("idle")]),
+            .object(["id": .string("agent-1-2"), "name": .string("Agent 1-2"), "status": .string("idle")]),
+            .object(["id": .string("agent-1-3"), "name": .string("Agent 1-3 Fresh"), "status": .string("running")]),
+        ]), forProject: "proj-1")
+
+        let iconRoot = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("stalled-snap-icons-\(UUID().uuidString)")
+        let service = CompanionLiveService(iconStore: CompanionIconStore(directory: iconRoot))
+        defer {
+            service.remove(hostID: hostID)
+            try? FileManager.default.removeItem(at: iconRoot)
+        }
+
+        var networkGate: CheckedContinuation<Void, Never>?
+        var networkPaused = false
+        service.onNetwork = { _, _ in
+            networkPaused = true
+            await withCheckedContinuation { networkGate = $0 }
+        }
+
+        var sawPrematureConnected = false
+        var latestHost: CompanionHost?
+        let stream = service.events()
+        let observer = Task { @MainActor in
+            for await event in stream {
+                guard case .hosts(let hosts) = event else { continue }
+                prefs.pruneAgentCollapse(hosts: hosts)
+                prefs.pruneRecentAgents(hosts: hosts)
+                if let host = hosts.first(where: { $0.id == hostID }) {
+                    latestHost = host
+                    if host.connection == .connected, (!host.hasLoadedCatalog || host.projects.count != 6) {
+                        sawPrematureConnected = true
+                    }
+                }
+            }
+        }
+        defer { observer.cancel() }
+
+        let networkPayload: AnnexJSON = .object([
+            "version": .integer(1),
+            "joined": .bool(false),
+            "members": .array([]),
+            "removals": .array([]),
+        ])
+        let trusted = try LiveServiceHarness.trustedHost()
+        await service.register(.init(host: trusted, alias: "Stalled Desktop", transport: transport))
+        try await Self.waitUntil { await transport.isReadPaused("capabilities") }
+        await transport.emit(.message(.init(type: "network:changed", payload: networkPayload)))
+        await transport.emit(.message(Self.makeSnapshot(staleSnapshotPayload, lastSeq: 1)))
+
+        try await Self.waitUntil { networkPaused }
+        await transport.resumeRead("capabilities")
+
+        // Keep `onNetwork` blocked past `pendingSnapshotWaitBound` (500 ms) so `refresh(hostID:)` falls back
+        // to REST, applies the REST catalog before `.connected`, and preserves pre-seeded preferences.
+        try await Self.waitUntil { latestHost?.connection == .connected }
+        #expect(!sawPrematureConnected, "REST fallback after bound must never emit .connected with an empty catalog")
+        #expect(latestHost?.hasLoadedCatalog == true)
+        #expect(latestHost?.projects.count == 6)
+        #expect(latestHost?.agent(for: recentTarget)?.name == "Agent 1-1 Fresh")
+        #expect(latestHost?.agent(for: .init(hostID: hostID, projectID: "proj-1", agentID: "agent-1-3"))?.name == "Agent 1-3 Fresh")
+        let projectsAfterFallback = await Self.count("projects", in: transport)
+        let agentsAfterFallback = await Self.count("agents", in: transport)
+        #expect(projectsAfterFallback == 1)
+        #expect(agentsAfterFallback == 6)
+        #expect(prefs.recentAgents == [recentTarget])
+        #expect(prefs.isAgentCollapsed(collapsedTarget))
+
+        // Now release the stalled snapshot late: it must apply snapshot-only metadata (`idleDays`) without
+        // regressing fresher REST rows or triggering a duplicate REST refresh.
+        networkGate?.resume()
+        networkGate = nil
+        try await Self.waitUntil { latestHost?.idleDays == 14 }
+        try await Task.sleep(for: .milliseconds(40))
+
+        #expect(latestHost?.agent(for: recentTarget)?.name == "Agent 1-1 Fresh",
+                "Late snapshot must not regress fresher REST agent rows")
+        #expect(latestHost?.agent(for: .init(hostID: hostID, projectID: "proj-1", agentID: "agent-1-3"))?.name == "Agent 1-3 Fresh",
+                "Late snapshot must not drop agents returned by the fresher REST fallback")
+        #expect(await Self.count("projects", in: transport) == projectsAfterFallback,
+                "Late snapshot must not trigger a duplicate REST projects read")
+        #expect(await Self.count("agents", in: transport) == agentsAfterFallback,
+                "Late snapshot must not trigger duplicate REST agents reads")
+
+        let reloaded = CompanionPreferences(defaults: defaults, systemDeviceName: "Test Phone")
+        #expect(reloaded.recentAgents == [recentTarget], "Saved recent agents must survive REST fallback + late snapshot")
+        #expect(reloaded.isAgentCollapsed(collapsedTarget), "Saved collapsed agents must survive REST fallback + late snapshot")
+    }
+
     @Test func nilPayloadSnapshotFallsBackToRestCatalogRead() async throws {
         let catalog = Self.multiProjectCatalog(projectCount: 3, agentsPerProject: 1)
         let h = try await LiveServiceHarness.start(configure: { transport in

@@ -50,6 +50,12 @@ import ClubhouseTransport
     private var pendingConnectCapabilities: [String: (generation: UUID, value: AnnexJSON)] = [:]
     /// Projects that received patched non-lifecycle status events since the last catalog pass (#1210).
     private var dirtyStatusProjects: [String: Set<String>] = [:]
+    /// Maximum time `refresh(hostID:)` waits for an already-queued or in-flight WebSocket snapshot to finish
+    /// `applyCatalog` before falling back to REST `projects` + `agents` (#1210).
+    /// Chosen to be well above normal `<5 ms` icon-reference updates and brief event-queue stalls (so normal
+    /// connects/reconnects issue zero redundant REST catalog reads) while staying well below connect/test
+    /// timeouts so a stalled icon store or `onNetwork` handler cannot deadlock `.connected`.
+    nonisolated static let pendingSnapshotWaitBound: Duration = .milliseconds(500)
     /// Waiters suspended in `refresh(hostID:)` until an in-flight/queued WebSocket snapshot finishes `applyCatalog` (#1210).
     private var snapshotWaiters: [String: [UUID: AsyncStream<Void>.Continuation]] = [:]
     /// A status event the cached catalog row already shows (see `patchCatalogStatus`) needs no catalog read for the
@@ -2019,19 +2025,33 @@ import ClubhouseTransport
                 guard eventGenerations[hostID] == generation, projectionOrder[hostID]?.token == token, hosts[hostID] != nil else { return }
                 iconCatalog[hostID] = icons
                 hosts[hostID]?.snapshotTruncationNotice = CompanionIconCatalog.omissionNotice(envelope)
-                statusPatches.removeValue(forKey: hostID)
-                let completeCatalog = applyCatalog(payload, hostID: hostID)
-                if completeCatalog {
-                    if let revision = projectionOrder[hostID]?.snapshotRevision {
-                        completeSnapshotRevision[hostID] = revision
+                let currentRevision = projectionOrder[hostID]?.snapshotRevision
+                let alreadyCoveredByRest = currentRevision != nil
+                    && completeSnapshotRevision[hostID] == currentRevision
+                    && hosts[hostID]?.hasLoadedCatalog == true
+                if alreadyCoveredByRest {
+                    // A REST fallback (or forced refresh) already applied a fresher catalog for this
+                    // `snapshotRevision` after the pending-snapshot bound expired; keep those project/agent
+                    // rows intact while refreshing icons and snapshot-only metadata (#1210).
+                    if let existingCatalog = lastCatalog[hostID] {
+                        applyCatalog(existingCatalog, hostID: hostID)
                     }
                     catalogRefreshRequired.remove(hostID)
-                    dirtyStatusProjects.removeValue(forKey: hostID)
-                    lastCatalogPass[hostID] = statusRefreshClock.now()
-                    trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
                 } else {
-                    completeSnapshotRevision.removeValue(forKey: hostID)
-                    scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+                    statusPatches.removeValue(forKey: hostID)
+                    let completeCatalog = applyCatalog(payload, hostID: hostID)
+                    if completeCatalog {
+                        if let currentRevision {
+                            completeSnapshotRevision[hostID] = currentRevision
+                        }
+                        catalogRefreshRequired.remove(hostID)
+                        dirtyStatusProjects.removeValue(forKey: hostID)
+                        lastCatalogPass[hostID] = statusRefreshClock.now()
+                        trailingStatusRefresh.removeValue(forKey: hostID)?.cancel()
+                    } else {
+                        completeSnapshotRevision.removeValue(forKey: hostID)
+                        scheduleRefresh(hostID: hostID, requireCatalogRead: true)
+                    }
                 }
                 // Only the WebSocket snapshot lists helper requests; a REST refresh keeps the last list.
                 if let requests = payload["helperRequests"] { hosts[hostID]?.helperRequests = Self.helperRequests(from: requests, hostID: hostID).filter { !consumedHelperRequests.contains($0.slot) } }
@@ -2350,7 +2370,7 @@ import ClubhouseTransport
             // Never mark the host `.connected` before a queued/in-flight WebSocket snapshot finishes
             // `applyCatalog`, so cold-launch preference pruning and notice reconciliation never see an
             // empty catalog (#1210). Bound the wait so a stalled icon actor falls back to REST cleanly.
-            let snapshotWaitDeadline = ContinuousClock.now + .milliseconds(500)
+            let snapshotWaitDeadline = ContinuousClock.now + Self.pendingSnapshotWaitBound
             while !forceCatalogRead && hasPendingSnapshot(hostID: hostID) {
                 let remaining = snapshotWaitDeadline - ContinuousClock.now
                 guard remaining > .zero else { break }
@@ -2381,8 +2401,9 @@ import ClubhouseTransport
                 let agents = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
                 guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
                 guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
+                let timedOutPendingSnapshot = hasPendingSnapshot(hostID: hostID) && ContinuousClock.now >= snapshotWaitDeadline
                 if projectionOrder[hostID]?.snapshotRevision == snapshotRevision,
-                   (!hasPendingSnapshot(hostID: hostID) || hosts[hostID]?.hasLoadedCatalog != true) {
+                   (!hasPendingSnapshot(hostID: hostID) || hosts[hostID]?.hasLoadedCatalog != true || timedOutPendingSnapshot) {
                     catalogRefreshRequired.remove(hostID)
                     // Status events that arrived during the read are newer than it; older ones it already reflects.
                     let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
@@ -2392,6 +2413,11 @@ import ClubhouseTransport
                         catalog = Self.patching(catalog, agentID: agentID, fields: patch.fields) ?? catalog
                     }
                     applyCatalog(catalog, hostID: hostID)
+                    // Mark this `snapshotRevision` covered by the fresher REST catalog so a late-arriving
+                    // stalled snapshot for the same revision does not regress rows or double-apply (#1210).
+                    if let snapshotRevision, hasPendingSnapshot(hostID: hostID) {
+                        completeSnapshotRevision[hostID] = snapshotRevision
+                    }
                 }
             }
             let helperReadToken: UUID? = (needsCatchUp.contains(hostID) && newCapabilities?.supportsDispatcherHelpers == true) ? UUID() : nil
