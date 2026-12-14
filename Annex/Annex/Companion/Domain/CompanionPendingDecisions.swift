@@ -13,8 +13,14 @@ enum CompanionPendingDecision: Equatable, Identifiable, Sendable {
     }
     var summary: String {
         switch self {
-        case .approval(let value): value.title ?? value.toolName
+        case .approval(let value): value.displayTitle
         case .question(let value): value.prompts.first?.text ?? "The agent has a question"
+        }
+    }
+    var kindLabel: String {
+        switch self {
+        case .approval(let value): value.displayToolName
+        case .question: "Question"
         }
     }
     var isSubmitting: Bool {
