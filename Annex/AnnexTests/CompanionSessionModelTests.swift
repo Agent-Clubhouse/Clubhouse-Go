@@ -39,6 +39,19 @@ import Vision
         reads.append(result)
         return result
     }
+    var dispatcherSettingsReads = 0
+    var refusesDispatcherRead = false
+    var currentDispatcherSettings = CompanionPreviewService.previewDispatcherSettings
+    var onDispatcherSettingsRead: (@MainActor (CompanionDispatcherSettings) -> Void)?
+    func dispatcherSettings(hostID: String) async throws -> CompanionDispatcherSettings {
+        dispatcherSettingsReads += 1
+        if refusesDispatcherRead {
+            throw CompanionServiceError.unavailable("Dispatcher settings refresh failed")
+        }
+        let settings = currentDispatcherSettings
+        onDispatcherSettingsRead?(settings)
+        return settings
+    }
     func updateSettings(_ change: CompanionSettingsChange, target: CompanionTarget, clientCommandID: String) async throws -> CompanionAgentSettings {
         if refusesSave { throw CompanionServiceError.rejected("Save refused by fixture") }
         if let model = change.model { savedModel = model }
@@ -331,6 +344,98 @@ import Vision
             XCTAssertEqual(error.localizedDescription, "Save refused by fixture")
         }
         XCTAssertEqual(store.settingsRevisions[target], second)
+    }
+
+    func testDispatcherComposerReadsDispatcherSettingsOncePerOpenAndRereadsOnRetryAndScopeChange() async throws {
+        let service = SessionModelSettingsService()
+        let store = CompanionStore(service: service)
+        let target = CompanionPreviewService.dispatcherTarget
+        var hosts = CompanionPreviewService.hosts(now: Date(), dispatcher: true)
+        hosts[0].canEditDispatcherSettings = true
+        hosts[0].controlEpoch = "epoch-1"
+        hosts[0].dispatcherSettings = nil
+        store.apply(.hosts(hosts))
+        // Mirror CompanionLiveService.rememberDispatcherSettings: completing the read populates host.dispatcherSettings.
+        service.onDispatcherSettingsRead = { settings in
+            hosts[0].dispatcherSettings = settings
+            store.apply(.hosts(hosts))
+        }
+
+        let agent = try XCTUnwrap(store.agent(for: target))
+        let oldRetryHook = CompanionConversationComposer.BehaviorProbe.onRetryAction
+        let oldDisplayedHook = CompanionConversationComposer.BehaviorProbe.onDisplayedBehavior
+        var retryAction: (@MainActor () -> Void)?
+        var displayedBehaviorValue: String?
+        CompanionConversationComposer.BehaviorProbe.onRetryAction = { retryAction = $0 }
+        CompanionConversationComposer.BehaviorProbe.onDisplayedBehavior = { displayedBehaviorValue = $0 }
+
+        var mountedWindow: UIWindow?
+        var originalWindow: UIWindow?
+        defer {
+            CompanionConversationComposer.BehaviorProbe.onRetryAction = oldRetryHook
+            CompanionConversationComposer.BehaviorProbe.onDisplayedBehavior = oldDisplayedHook
+            mountedWindow?.isHidden = true
+            mountedWindow?.rootViewController = nil
+            originalWindow?.makeKey()
+            store.stop()
+        }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        originalWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        mountedWindow = window
+        window.frame = scene.screen.bounds
+        window.rootViewController = UIHostingController(rootView:
+            CompanionConversationComposer(store: store, agent: agent, memory: CompanionComposerMemory(),
+                focusRequests: 0, confirmCancel: .constant(false), dismissals: 0))
+        window.makeKeyAndVisible()
+
+        func waitForDispatcherReads(_ expected: Int) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while service.dispatcherSettingsReads < expected, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(service.dispatcherSettingsReads, expected)
+        }
+
+        // 1. Initial open populates store.dispatcherSettings and must issue exactly ONE read (not 2).
+        try await waitForDispatcherReads(1)
+        let loadDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while displayedBehaviorValue != "standard", ContinuousClock.now < loadDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(service.dispatcherSettingsReads, 1, "Populating store.dispatcherSettings must not re-trigger loadBehavior()")
+        XCTAssertEqual(displayedBehaviorValue, "standard")
+
+        // 2. An external cache update (e.g. from Settings sheet) syncs displayed behavior without an extra read.
+        var external = try XCTUnwrap(hosts[0].dispatcherSettings)
+        let alternate = try XCTUnwrap(external.behavior.choices.first(where: { $0.id != external.behavior.value })?.id)
+        external.behavior.value = alternate
+        hosts[0].dispatcherSettings = external
+        store.apply(.hosts(hosts))
+        let syncDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while displayedBehaviorValue != alternate, ContinuousClock.now < syncDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(displayedBehaviorValue, alternate)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(service.dispatcherSettingsReads, 1, "External cache update must sync without extra read")
+
+        // 3. Explicit retry still triggers a fresh read.
+        let triggerRetry = try XCTUnwrap(retryAction)
+        triggerRetry()
+        try await waitForDispatcherReads(2)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(service.dispatcherSettingsReads, 2)
+
+        // 4. Scope change (new controlEpoch) still triggers a fresh read.
+        hosts[0].controlEpoch = "epoch-2"
+        store.apply(.hosts(hosts))
+        try await waitForDispatcherReads(3)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(service.dispatcherSettingsReads, 3)
     }
 
     private func waitForRead(_ service: SessionModelSettingsService, after count: Int) async throws {
