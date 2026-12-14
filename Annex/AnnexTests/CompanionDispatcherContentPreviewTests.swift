@@ -30,6 +30,7 @@ import AVKit
             CompanionRootView(store: store, preferences: preferences, onPair: {}, onSettings: {},
                               pairedHostIDs: Set(store.hosts.map(\.id)), externalLaunchReady: true)
                 .background(Color.clear.opacity(Double(tick % 2) * 0.001))
+                .environment(\.scenePhase, .active)
                 .environment(\.companionContentPreviewUsesLocalPresentation, usesLocalPresentation)
                 .environment(\.companionContentPresenterProbe, presenterProbe)
                 .environment(\.companionMediaLoadProbe, mediaProbe)
@@ -69,7 +70,10 @@ import AVKit
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let preferences = CompanionPreferences(defaults: defaults)
         preferences.lastTab = .dispatcher
-        teardown.append { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        teardown.append {
+            store.shutdown()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
         return (service, store, preferences, hosts)
     }
 
