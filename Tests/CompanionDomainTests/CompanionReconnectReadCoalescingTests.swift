@@ -845,6 +845,117 @@ import Testing
         try await h.waitUntil { h.host?.agent(for: agent1)?.isSleepingOnDesktop == true }
     }
 
+    @Test func forcedRefreshWhileSnapshotPendingAppliesNewAgentAndStaleSnapshotDoesNotRemoveIt() async throws {
+        let catalog = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1, status: "running")
+        var networkGate: CheckedContinuation<Void, Never>?
+        var networkPaused = false
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setProvideConnectCapabilities(true)
+            await transport.addCommands(["agent.create"])
+            await transport.setFeature("createOptions", .object(["version": .integer(1)]))
+            await transport.setProjects(catalog.projects)
+            for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+            await transport.setSnapshotOnConnect {
+                Self.makeSnapshot(catalog.snapshotPayload, lastSeq: 1)
+            }
+        }, prepare: { service in
+            service.onNetwork = { _, _ in
+                networkPaused = true
+                await withCheckedContinuation { networkGate = $0 }
+            }
+        })
+        defer {
+            networkGate?.resume()
+            h.stop()
+        }
+
+        try await h.waitUntil { h.host?.connection == .connected && h.host?.hasLoadedCatalog == true && h.host?.projects.count == 2 }
+        #expect(await Self.count("projects", in: h.transport) == 0)
+
+        let proj1 = CompanionProjectTarget(hostID: LiveServiceHarness.hostID, projectID: "proj-1")
+        let networkPayload: AnnexJSON = .object([
+            "version": .integer(1),
+            "joined": .bool(false),
+            "members": .array([]),
+            "removals": .array([]),
+        ])
+
+        // Sub-case A: Pre-command snapshot is queued behind a stalled drain (> 500 ms bound) when create() runs.
+        // REST catalog containing `agent-created-1` must still be applied, and the stale pre-command snapshot
+        // must not remove `agent-created-1` when it later finishes draining.
+        let preCommandSnapshot1: AnnexJSON = .object([
+            "projects": catalog.projects,
+            "agents": .object(catalog.agents),
+            "quickAgents": .object([:]),
+            "idleDays": .integer(9),
+        ])
+        await h.transport.emit(.message(.init(type: "network:changed", payload: networkPayload)))
+        await h.transport.emit(.message(Self.makeSnapshot(preCommandSnapshot1, lastSeq: 2)))
+        try await h.waitUntil { networkPaused }
+
+        await h.transport.setAgents(.array([
+            .object(["id": .string("agent-1-1"), "name": .string("Agent 1-1"), "status": .string("running")]),
+            .object(["id": .string("agent-created-1"), "name": .string("Created One"), "status": .string("sleeping")]),
+        ]), forProject: "proj-1")
+        await h.transport.enqueue(.completed(.object([
+            "agentId": .string("agent-created-1"),
+            "projectId": .string("proj-1"),
+            "state": .string("sleeping"),
+        ])))
+        let created1 = try await h.service.create(.init(
+            project: proj1, name: "Created One", color: "indigo", orchestrator: nil, model: nil,
+            useWorktree: false, mcpIDs: nil, clientCommandID: "cmd-create-pending-1"
+        ))
+        try await h.waitUntil { h.host?.agent(for: created1.target)?.name == "Created One" }
+
+        // Release the stale pre-command snapshot after create() applied REST; it must not remove `agent-created-1`.
+        networkPaused = false
+        networkGate?.resume()
+        networkGate = nil
+        try await h.waitUntil { h.host?.idleDays == 9 }
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(h.host?.agent(for: created1.target)?.name == "Created One",
+                "Stale pre-command snapshot draining after forced REST refresh must not remove the newly created agent")
+
+        // Sub-case B: Pre-command snapshot is pending (< 500 ms) when create() runs; forced refresh waits for
+        // it to drain for ordering, then still runs and applies the REST catalog containing `agent-created-2`.
+        let preCommandSnapshot2: AnnexJSON = .object([
+            "projects": catalog.projects,
+            "agents": .object(catalog.agents),
+            "quickAgents": .object([:]),
+            "idleDays": .integer(12),
+        ])
+        await h.transport.emit(.message(.init(type: "network:changed", payload: networkPayload)))
+        await h.transport.emit(.message(Self.makeSnapshot(preCommandSnapshot2, lastSeq: 3)))
+        try await h.waitUntil { networkPaused }
+
+        await h.transport.setAgents(.array([
+            .object(["id": .string("agent-1-1"), "name": .string("Agent 1-1"), "status": .string("running")]),
+            .object(["id": .string("agent-created-1"), "name": .string("Created One"), "status": .string("sleeping")]),
+            .object(["id": .string("agent-created-2"), "name": .string("Created Two"), "status": .string("sleeping")]),
+        ]), forProject: "proj-1")
+        await h.transport.enqueue(.completed(.object([
+            "agentId": .string("agent-created-2"),
+            "projectId": .string("proj-1"),
+            "state": .string("sleeping"),
+        ])))
+        let createTask = Task { @MainActor in
+            try await h.service.create(.init(
+                project: proj1, name: "Created Two", color: "teal", orchestrator: nil, model: nil,
+                useWorktree: false, mcpIDs: nil, clientCommandID: "cmd-create-pending-2"
+            ))
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        networkPaused = false
+        networkGate?.resume()
+        networkGate = nil
+        let created2 = try await createTask.value
+        try await h.waitUntil { h.host?.idleDays == 12 && h.host?.agent(for: created2.target)?.name == "Created Two" }
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(h.host?.agent(for: created2.target)?.name == "Created Two",
+                "Forced refresh after brief pending snapshot must apply the REST catalog containing the new agent")
+    }
+
     @Test func agentStateFailureAndLivePermissionRequestRacingCatchUp() async throws {
         let catalog = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1, status: "running")
         let seq = AtomicSeqCounter()

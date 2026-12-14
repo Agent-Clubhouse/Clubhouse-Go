@@ -2373,9 +2373,10 @@ import ClubhouseTransport
             refreshToken = projectionOrder[hostID]?.token
             // Never mark the host `.connected` before a queued/in-flight WebSocket snapshot finishes
             // `applyCatalog`, so cold-launch preference pruning and notice reconciliation never see an
-            // empty catalog (#1210). Bound the wait so a stalled icon actor falls back to REST cleanly.
+            // empty catalog (#1210). Also wait on forced reads so pre-command snapshots drain first,
+            // bounded by `pendingSnapshotWaitBound` so a stalled icon actor falls back to REST cleanly.
             let snapshotWaitDeadline = ContinuousClock.now + Self.pendingSnapshotWaitBound
-            while !forceCatalogRead && hasPendingSnapshot(hostID: hostID) {
+            while hasPendingSnapshot(hostID: hostID) {
                 let remaining = snapshotWaitDeadline - ContinuousClock.now
                 guard remaining > .zero else { break }
                 await waitForPendingSnapshot(hostID: hostID, generation: generation, timeout: remaining)
@@ -2408,7 +2409,7 @@ import ClubhouseTransport
                 guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
                 let timedOutPendingSnapshot = hasPendingSnapshot(hostID: hostID) && ContinuousClock.now >= snapshotWaitDeadline
                 if projectionOrder[hostID]?.snapshotRevision == snapshotRevision,
-                   (!hasPendingSnapshot(hostID: hostID) || hosts[hostID]?.hasLoadedCatalog != true || timedOutPendingSnapshot) {
+                   (forceCatalogRead || !hasPendingSnapshot(hostID: hostID) || hosts[hostID]?.hasLoadedCatalog != true || timedOutPendingSnapshot) {
                     catalogRefreshRequired.remove(hostID)
                     // Status events that arrived during the read are newer than it; older ones it already reflects.
                     let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
