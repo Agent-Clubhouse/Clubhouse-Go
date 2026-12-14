@@ -176,6 +176,51 @@ import UIKit
         }
     }
 
+    /// #462: normal (non-repaired) native-top arrival must also release a stale bottom ScrollPosition
+    /// so a subsequent streaming chunk cannot see an explicit bottom target while UIKit is at the top.
+    @Test func nativeTopArrivalSynchronizesBottomScrollPositionBeforeNextChunk() async throws {
+        let f = try await Fixture()
+        defer { f.close() }
+        let target = f.agents[0].id
+        var samples: [CompanionReadingOpeningProbe.Sample] = []
+        CompanionReadingOpeningProbe.record = { if $0.target == target { samples.append($0) } }
+        f.mount()
+        let viewport = f.store.readingBookmark(for: target).viewport
+        try await f.wait { viewport.hasInitialized && viewport.metrics?.isAtTrueBottom == true }
+        let scroll = try #require(transcript(f.window))
+        let before = try #require(samples.last { $0.phase == .geometry })
+        let nativeBefore = scroll.contentOffset.y + scroll.adjustedContentInset.top
+        #expect(nativeBefore > 500)
+        #expect(before.requestedBottom && !before.positionedByUser, "Start from an explicit bottom-edge ScrollPosition")
+
+        #expect(scroll.delegate?.scrollViewShouldScrollToTop?(scroll) == true)
+        #expect(viewport.isScrollingToTop)
+        // Drive UIKit's native scroll-to-top directly so it reaches 0 without stalling into the repair callback.
+        scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: true)
+        try await f.wait(detail: { "scrollingToTop=\(viewport.isScrollingToTop) offset=\(viewport.metrics?.normalizedOffset ?? -1)" }) {
+            !viewport.isScrollingToTop && abs(viewport.metrics?.normalizedOffset ?? -1) <= 1
+        }
+        let heightBeforeChunk = scroll.contentSize.height
+        f.store.apply(.upsert(target, .message(.init(id: "reading-stream-462", role: .assistant,
+            text: String(repeating: "A streaming chunk after normal native-top arrival. ", count: 80),
+            isStreaming: true)), sequence: nil))
+        try await f.wait { scroll.contentSize.height > heightBeforeChunk && abs((viewport.metrics?.contentHeight ?? 0) - scroll.contentSize.height) < 1 }
+        let after = try #require(samples.last { $0.phase == .geometry })
+        let nativeAfter = scroll.contentOffset.y + scroll.adjustedContentInset.top
+        #expect(abs(nativeAfter) <= 1, "Next streaming chunk must leave native top at 0")
+        if !after.positionedByUser {
+            if let point = after.pointY {
+                #expect(abs(point - nativeAfter) <= 1, "Completed native-top must not retain a stale numeric target")
+            } else if after.requestedTop {
+                #expect(abs(nativeAfter) <= 1)
+            } else if after.requestedBottom {
+                let metrics = try #require(viewport.metrics)
+                #expect(abs(nativeAfter - metrics.maximumOffset) <= 1,
+                        "Completed native-top must release the stale bottom-edge ScrollPosition")
+            }
+        }
+    }
+
     @Test func pausedFirstBodyStartsAtItsCanonicalBookmarkWithoutAnIdentityRequest() async throws {
         let f = try await Fixture()
         defer { f.close() }
