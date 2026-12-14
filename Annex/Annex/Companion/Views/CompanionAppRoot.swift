@@ -5,12 +5,86 @@ import FramebriarUI
 import ClubhouseTransport
 #endif
 
+#if DEBUG
+@MainActor enum CompanionAppRootBuildProbe {
+    static var recordRootBody: (@MainActor () -> Void)?
+    static var recordVoiceHostBody: (@MainActor () -> Void)?
+}
+#endif
+
+/// Narrowly observed root preferences (#1204).
+/// SwiftUI's `@AppStorage` falls back to unfiltered `UserDefaults.didChangeNotification` for
+/// dot-separated keys, invalidating `CompanionAppRoot` and `CompanionVoiceHost` on every
+/// unrelated `UserDefaults.standard` write (such as per-keystroke draft journaling). This reader
+/// listens once and mutates a stored property only when its own value actually changes.
+@MainActor @Observable final class CompanionRootSettings {
+    nonisolated deinit {
+        Task { @MainActor [observerCleanup] in
+            observerCleanup?()
+        }
+    }
+
+    static let welcomeDoneKey = "companion.welcomeDone"
+
+    @ObservationIgnored private let defaults: UserDefaults
+    // Assigned once synchronously during MainActor init; cleared on MainActor stop before release.
+    // Final release copies the closure by value into Task @MainActor without capturing self.
+    @ObservationIgnored nonisolated(unsafe) private var observerCleanup: (@MainActor @Sendable () -> Void)?
+
+    private(set) var shakeFeedbackEnabled: Bool
+    private(set) var shakeAttachesScreenshot: Bool
+    private(set) var voiceEnabled: Bool
+    private(set) var voiceGroupEnabled: Bool
+    private(set) var welcomeDone: Bool
+
+    init(defaults: UserDefaults = .standard, notifications: NotificationCenter = .default) {
+        self.defaults = defaults
+        self.shakeFeedbackEnabled = Self.bool(in: defaults, forKey: CompanionFeedback.shakePreferenceKey, default: true)
+        self.shakeAttachesScreenshot = Self.bool(in: defaults, forKey: CompanionFeedback.shakeScreenshotPreferenceKey, default: true)
+        self.voiceEnabled = CompanionVoiceSetting.isEnabled(in: defaults)
+        self.voiceGroupEnabled = defaults.bool(forKey: CompanionVoiceGroupSetting.key)
+        self.welcomeDone = defaults.bool(forKey: Self.welcomeDoneKey)
+        let observer = notifications.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncFromDefaults() }
+        }
+        observerCleanup = { notifications.removeObserver(observer) }
+    }
+
+    func stop() {
+        observerCleanup?()
+        observerCleanup = nil
+    }
+
+    func markWelcomeDone() {
+        defaults.set(true, forKey: Self.welcomeDoneKey)
+        if !welcomeDone { welcomeDone = true }
+    }
+
+    func syncFromDefaults() {
+        let shake = Self.bool(in: defaults, forKey: CompanionFeedback.shakePreferenceKey, default: true)
+        if shakeFeedbackEnabled != shake { shakeFeedbackEnabled = shake }
+        let screenshot = Self.bool(in: defaults, forKey: CompanionFeedback.shakeScreenshotPreferenceKey, default: true)
+        if shakeAttachesScreenshot != screenshot { shakeAttachesScreenshot = screenshot }
+        let voice = CompanionVoiceSetting.isEnabled(in: defaults)
+        if voiceEnabled != voice { voiceEnabled = voice }
+        let group = defaults.bool(forKey: CompanionVoiceGroupSetting.key)
+        if voiceGroupEnabled != group { voiceGroupEnabled = group }
+        let welcome = defaults.bool(forKey: Self.welcomeDoneKey)
+        if welcomeDone != welcome { welcomeDone = welcome }
+    }
+
+    private static func bool(in defaults: UserDefaults, forKey key: String, default fallback: Bool) -> Bool {
+        defaults.object(forKey: key) == nil ? fallback : defaults.bool(forKey: key)
+    }
+}
+
 @MainActor @Observable final class CompanionRuntime {
     nonisolated deinit {
         // Keep owned subtrees alive until a real main-actor task, avoiding the iOS 26.0
         // isolated-deinit task-local runtime bug during UIKit's deferred root destruction.
-        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle, voice, groupCall, terminationCleanup] in
+        Task { @MainActor [feedback, appTelemetry, feedbackPresenter, store, service, lifecycle, voice, groupCall, rootSettings, terminationCleanup] in
             terminationCleanup?()
+            rootSettings.stop()
             groupCall.shutdown()
             voice.shutdown()
             feedbackPresenter.stop()
@@ -18,7 +92,7 @@ import ClubhouseTransport
             appTelemetry?.stop()
             await lifecycle.settle()
             await service.shutdown()
-            withExtendedLifetime((feedback, appTelemetry, feedbackPresenter, store, lifecycle, voice, groupCall)) {}
+            withExtendedLifetime((feedback, appTelemetry, feedbackPresenter, store, lifecycle, voice, groupCall, rootSettings)) {}
         }
     }
 
@@ -35,6 +109,8 @@ import ClubhouseTransport
     let registry: AnnexTransportRegistry
     let lifecycle: CompanionLifecycle
     let preferences: CompanionPreferences
+    /// Narrowly observed root preferences (#1204); avoids unfiltered `@AppStorage` invalidations.
+    let rootSettings: CompanionRootSettings
     /// Voice calls (#1024). Idle unless the person starts a call from the Dispatcher composer.
     let voice: CompanionVoiceController
     /// Group calls (#5189): adds a Dispatcher to the live call. Owns only the added leg; idle until Add.
@@ -118,9 +194,10 @@ import ClubhouseTransport
     private var deferredNetworkReapplyRequested = false
     private let isProtectedDataAvailable: @MainActor () -> Bool
 
-    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, voiceAvailability: CompanionVoiceAvailability? = nil, terminationNotifications: NotificationCenter = .default, isProtectedDataAvailable: (@MainActor () -> Bool)? = nil) {
+    init(registry: AnnexTransportRegistry = AnnexTransportRegistry(pairings: KeychainAnnexPairingStore()), persistsDrafts: Bool = true, voice: CompanionVoiceController? = nil, voiceAvailability: CompanionVoiceAvailability? = nil, terminationNotifications: NotificationCenter = .default, isProtectedDataAvailable: (@MainActor () -> Bool)? = nil, rootSettings: CompanionRootSettings? = nil) {
         self.terminationNotifications = terminationNotifications
         self.isProtectedDataAvailable = isProtectedDataAvailable ?? { UIApplication.shared.isProtectedDataAvailable }
+        self.rootSettings = rootSettings ?? CompanionRootSettings(defaults: .standard)
         let telemetryExporter = AnnexOTLPExporter()
         self.telemetryExporter = telemetryExporter
         self.telemetryPump = CompanionTelemetryPump(exporter: telemetryExporter, backgroundTasks: CompanionUIKitBackgroundTasks())
@@ -260,7 +337,7 @@ import ClubhouseTransport
 
     /// SwiftUI can retain presentation values after the root is unmounted. Those values own the
     /// call graph, but must not extend the app runtime's lifetime or keep its feedback/transport work alive.
-    func makeVoiceHost(enabled: Bool) -> CompanionVoiceHost {
+    func makeVoiceHost(enabled: Bool, groupEnabled: Bool = false) -> CompanionVoiceHost {
         CompanionVoiceHost(voice: voice, store: store, enabled: enabled,
                            target: Binding(get: { [weak self] in self?.voiceTarget },
                                            set: { [weak self] in self?.voiceTarget = $0 }),
@@ -269,7 +346,8 @@ import ClubhouseTransport
                            availability: voiceAvailability,
                            willStart: { [weak self] in self?.voiceWillStart() },
                            didGoLive: { [weak self] in self?.voiceDidGoLive() },
-                           group: groupCall)
+                           group: groupCall,
+                           groupEnabled: groupEnabled)
     }
 
     private func wireVoice() {
@@ -652,17 +730,33 @@ import ClubhouseTransport
     }
 }
 
+/// Isolates `CompanionRootView.init`'s synchronous reads of `store.hosts` and `preferences` from
+/// `CompanionAppRoot.body` so host/agent status updates do not invalidate `CompanionAppRoot` or
+/// `CompanionVoiceHost` (#1204).
+private struct CompanionAppRootHost: View {
+    let store: CompanionStore
+    let preferences: CompanionPreferences
+    let onPair: () -> Void
+    let onSettings: () -> Void
+    let pairedHostIDs: Set<String>?
+    let externalLaunchReady: Bool
+    let externalLaunchRestoreFailed: Bool
+
+    var body: some View {
+        CompanionRootView(store: store, preferences: preferences,
+                          onPair: onPair, onSettings: onSettings,
+                          pairedHostIDs: pairedHostIDs,
+                          externalLaunchReady: externalLaunchReady,
+                          externalLaunchRestoreFailed: externalLaunchRestoreFailed)
+    }
+}
+
 struct CompanionAppRoot: View {
     let runtimeLifetime: CompanionStateLifetime<CompanionRuntime>
     private var runtime: CompanionRuntime { runtimeLifetime.value }
     @State private var showPairing = false
     @State private var settingsCapture: CompanionFeedbackSettingsCapture?
     @State private var diagnostics = AnnexDiagnosticSettings.shared
-    @AppStorage(CompanionFeedback.shakePreferenceKey) private var shakeFeedbackEnabled = true
-    @AppStorage(CompanionFeedback.shakeScreenshotPreferenceKey) private var shakeAttachesScreenshot = true
-    @AppStorage(CompanionVoiceSetting.key) private var voiceEnabled = CompanionVoiceSetting.defaultValue
-    /// Set once someone moves past the welcome screen; deleting the app shows it again.
-    @AppStorage("companion.welcomeDone") private var welcomeDone = false
     @State private var showDemo = false
     @State private var externalLaunchDismissal = false
     private var showsWelcome = true
@@ -689,26 +783,31 @@ struct CompanionAppRoot: View {
         #endif
     }
     var body: some View {
+        #if DEBUG
+        let _ = CompanionAppRootBuildProbe.recordRootBody?()
+        #endif
+        let settings = runtime.rootSettings
         ZStack {
-            CompanionRootView(store: runtime.store, preferences: runtime.preferences,
-                              onPair: { [showPairing = $showPairing] in showPairing.wrappedValue = true },
-                              onSettings: { [settingsCapture = $settingsCapture.releasingFeedbackScreenshot] in
-                                  settingsCapture.wrappedValue = CompanionFeedbackSettingsCapture(window: CompanionFeedbackPresenter.keyWindow())
-                              }, pairedHostIDs: runtime.restoredHostIDs,
-                              externalLaunchReady: runtime.externalLaunchRestorationReady
-                                && settingsCapture == nil && !showPairing && !showDemo && !externalLaunchDismissal,
-                              externalLaunchRestoreFailed: runtime.externalLaunchRestorationFailed)
+            CompanionAppRootHost(store: runtime.store, preferences: runtime.preferences,
+                                 onPair: { [showPairing = $showPairing] in showPairing.wrappedValue = true },
+                                 onSettings: { [settingsCapture = $settingsCapture.releasingFeedbackScreenshot] in
+                                     settingsCapture.wrappedValue = CompanionFeedbackSettingsCapture(window: CompanionFeedbackPresenter.keyWindow())
+                                 }, pairedHostIDs: runtime.restoredHostIDs,
+                                 externalLaunchReady: runtime.externalLaunchRestorationReady
+                                   && settingsCapture == nil && !showPairing && !showDemo && !externalLaunchDismissal,
+                                 externalLaunchRestoreFailed: runtime.externalLaunchRestorationFailed)
                 .environment(\.companionDispatcherLaunchDiagnostics, runtime.externalLaunchDiagnosticJSON)
-                .modifier(runtime.makeVoiceHost(enabled: voiceEnabled || Self.voiceMockEnabled))
+                .modifier(runtime.makeVoiceHost(enabled: settings.voiceEnabled || Self.voiceMockEnabled,
+                                                groupEnabled: settings.voiceGroupEnabled))
                 .companionFeedbackEntryPoints(runtime.feedbackPresenter)
-            if showsWelcome && !welcomeDone && runtime.store.hosts.isEmpty && !runtime.isRestoring {
-                CompanionWelcomeView(onPair: { welcomeDone = true; showPairing = true }, onDemo: { showDemo = true })
+            if showsWelcome && !settings.welcomeDone && !runtime.store.hasHosts && !runtime.isRestoring {
+                CompanionWelcomeView(onPair: { settings.markWelcomeDone(); showPairing = true }, onDemo: { showDemo = true })
                     .companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
                     .transition(.opacity)
             }
         }
             .fullScreenCover(isPresented: $showDemo, onDismiss: { externalLaunchDismissal = false }) {
-                CompanionDemoView(onPair: { showDemo = false; welcomeDone = true; showPairing = true }, onClose: { showDemo = false })
+                CompanionDemoView(onPair: { showDemo = false; settings.markWelcomeDone(); showPairing = true }, onClose: { showDemo = false })
                     .companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
             .sheet(isPresented: $showPairing, onDismiss: { runtime.cancelInvitation(); runtime.pairingLinkNeedsUpdate = false; externalLaunchDismissal = false }) {
@@ -730,13 +829,13 @@ struct CompanionAppRoot: View {
                 CompanionSettingsSheet(runtime: runtime, initialCapture: capture, pair: { $settingsCapture.releasingFeedbackScreenshot.wrappedValue = nil; showPairing = true })
                     .companionTheme(runtime.preferences.sharedTheme(hosts: runtime.store.hosts))
             }
-            .companionFeedbackShake(runtime.feedbackPresenter, enabled: shakeFeedbackEnabled,
+            .companionFeedbackShake(runtime.feedbackPresenter, enabled: settings.shakeFeedbackEnabled,
                                     suppressed: showPairing || runtime.restoreError != nil || runtime.networkError != nil || runtime.isRestoring,
-                                    captureScreen: shakeAttachesScreenshot)
+                                    captureScreen: settings.shakeAttachesScreenshot)
             .overlay(alignment: .top) {
                 // Cached computers, or a cached Dispatcher on the visible Dispatch tab, already show their own state;
                 // over them the capsule only covers the screen title (#1010).
-                if CompanionRestoreNotice.shows(isRestoring: runtime.isRestoring, hasHosts: !runtime.store.hosts.isEmpty,
+                if CompanionRestoreNotice.shows(isRestoring: runtime.isRestoring, hasHosts: runtime.store.hasHosts,
                                                 tab: runtime.preferences.lastTab,
                                                 hasCachedDispatcher: runtime.isRestoring && runtime.preferences.dispatcherDesktops?.isEmpty == false) {
                     ProgressView("Restoring computers…")

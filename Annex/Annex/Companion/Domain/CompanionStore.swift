@@ -8,8 +8,14 @@ import Observation
     // Concrete service/persistence ownership is reviewed in docs/isolated-deinit.md.
     nonisolated deinit {}
     var hosts: [CompanionHost] = [] {
-        didSet { reconcileFileStatHosts(previous: oldValue); rebuildProjectCatalog() }
+        didSet {
+            let present = !hosts.isEmpty
+            if hasHosts != present { hasHosts = present }
+            reconcileFileStatHosts(previous: oldValue); rebuildProjectCatalog()
+        }
     }
+    /// Narrow presence flag so root overlays do not re-evaluate on every agent status or catalog update (#1204).
+    private(set) var hasHosts: Bool = false
     /// Initial empty storage is unknown; an actual empty report is authoritative.
     private(set) var hasReceivedHostReport = false
     @ObservationIgnored private(set) var cachedProjectCatalog: CompanionProjectCatalog = .init()

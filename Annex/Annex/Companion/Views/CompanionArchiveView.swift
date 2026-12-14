@@ -162,12 +162,7 @@ private struct CompanionArchivedSessionView: View {
             CompanionToolCard(tool: tool, expansion: store.transcriptExpansion(for: target, sessionID: session.id).state(key: "tool:\(tool.id)"))
             CompanionContentLinks(references: CompanionContentReference.references(in: item))
         case .approval(let approval):
-            VStack(alignment: .leading, spacing: 8) {
-                Label(approval.title ?? approval.toolName, systemImage: "hand.raised").font(.headline)
-                Text(approval.summary)
-                if let detail = approval.detail { CompanionRichText(text: detail) }
-                Text("Approval recorded in this session").font(.caption).foregroundStyle(.secondary)
-            }
+            CompanionArchiveApprovalRow(approval: approval)
         case .question(let question):
             VStack(alignment: .leading, spacing: 8) {
                 Label("Agent question", systemImage: "questionmark.bubble").font(.headline)
@@ -186,5 +181,18 @@ private struct CompanionArchivedSessionView: View {
     private func archived(_ item: CompanionTimelineItem) -> CompanionTimelineItem {
         guard case .message(let message) = item else { return item }
         return .message(archived(message))
+    }
+}
+
+struct CompanionArchiveApprovalRow: View {
+    let approval: CompanionApproval
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(approval.displayTitle, systemImage: "hand.raised").font(.headline)
+            if let summary = approval.displaySummary { Text(summary) }
+            if let detail = approval.detail { CompanionRichText(text: detail) }
+            Text("Approval recorded in this session").font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
