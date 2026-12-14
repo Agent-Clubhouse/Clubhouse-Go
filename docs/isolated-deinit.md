@@ -408,3 +408,5 @@ hooks that capture it weakly). It is not an isolated path, so the counts stay 54
 task retains it and calls `groupCall.shutdown()` before `voice.shutdown()`: any Add sheet is cancelled, the added
 leg's peer is closed exactly once, its timers are cancelled and its hooks cleared, before the 1:1 call's own
 shutdown releases the primary leg, CallKit and audio. Only CompanionRuntime's reviewed surface and deinit body change.
+
+Narrowly observed root settings (#1204) add `CompanionRootSettings` (`main_actor_task`: five `Bool` values, `UserDefaults`, and an optional `nonisolated(unsafe)` MainActor Sendable `observerCleanup` closure written once in `init` and cleared in `stop()`; its nonisolated `deinit` transfers `observerCleanup` by value into `Task { @MainActor in ... }` to remove its `NotificationCenter` observer without capturing `self`). `CompanionRuntime` adds `rootSettings` and retains it in its deferred MainActor cleanup task, calling `rootSettings.stop()` right after `terminationCleanup?()` before any await. `CompanionStore` adds one value-only `Bool` (`hasHosts`).
