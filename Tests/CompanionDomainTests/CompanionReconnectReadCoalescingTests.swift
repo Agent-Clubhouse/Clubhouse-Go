@@ -435,6 +435,428 @@ import Testing
         #expect(h.host?.connection == .connected)
         #expect(await Self.count("projects", in: h.transport) == 1)
     }
+
+    @Test func slowPendingSnapshotHoldsConnectedAndPreservesRecentsAndCollapsePrefs() async throws {
+        let suite = "companion.test.slow-snapshot.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let hostID = LiveServiceHarness.hostID
+        let recentTarget = CompanionTarget(hostID: hostID, projectID: "proj-1", agentID: "agent-1-1")
+        let collapsedTarget = CompanionTarget(hostID: hostID, projectID: "proj-2", agentID: "agent-2-1")
+        let seedPrefs = CompanionPreferences(defaults: defaults, systemDeviceName: "Test Phone")
+        seedPrefs.recordOpenedAgent(recentTarget)
+        seedPrefs.toggleAgentCollapsed(collapsedTarget)
+
+        // Simulate a cold launch loading previously persisted recents and collapse prefs.
+        let prefs = CompanionPreferences(defaults: defaults, systemDeviceName: "Test Phone")
+        #expect(prefs.recentAgents == [recentTarget])
+        #expect(prefs.isAgentCollapsed(collapsedTarget))
+
+        let catalog = Self.multiProjectCatalog(projectCount: 6, agentsPerProject: 2)
+        let transport = await ScriptedAnnexTransport()
+        await transport.setProvideConnectCapabilities(true)
+        await transport.setProjects(catalog.projects)
+        for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+
+        let iconRoot = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("slow-snap-icons-\(UUID().uuidString)")
+        let service = CompanionLiveService(iconStore: CompanionIconStore(directory: iconRoot))
+        defer {
+            service.remove(hostID: hostID)
+            try? FileManager.default.removeItem(at: iconRoot)
+        }
+
+        // Hold the serial event drain queue ahead of the complete snapshot using `network:changed` -> `onNetwork`.
+        var networkGate: CheckedContinuation<Void, Never>?
+        var networkPaused = false
+        service.onNetwork = { _, _ in
+            networkPaused = true
+            await withCheckedContinuation { networkGate = $0 }
+        }
+
+        var sawPrematureConnected = false
+        var sawConnectedWithCatalog = false
+        var latestHost: CompanionHost?
+        let stream = service.events()
+        let observer = Task { @MainActor in
+            for await event in stream {
+                guard case .hosts(let hosts) = event else { continue }
+                // Mirror CompanionRootView's cold-launch preference pruning on every hosts emission.
+                prefs.pruneAgentCollapse(hosts: hosts)
+                prefs.pruneRecentAgents(hosts: hosts)
+                if let host = hosts.first(where: { $0.id == hostID }) {
+                    latestHost = host
+                    if host.connection == .connected {
+                        if !host.hasLoadedCatalog || host.projects.count != 6 {
+                            sawPrematureConnected = true
+                        } else {
+                            sawConnectedWithCatalog = true
+                        }
+                    }
+                }
+            }
+        }
+        defer { observer.cancel() }
+
+        let networkPayload: AnnexJSON = .object([
+            "version": .integer(1),
+            "joined": .bool(false),
+            "members": .array([]),
+            "removals": .array([]),
+        ])
+        await transport.setSnapshotOnConnect {
+            Self.makeSnapshot(catalog.snapshotPayload, lastSeq: 1)
+        }
+        let trusted = try LiveServiceHarness.trustedHost()
+        await service.register(.init(host: trusted, alias: "Desktop", transport: transport))
+        // Immediately queue a blocking `network:changed` ahead of a second snapshot on a fresh connect cycle
+        // AND verify the initial connect also never emitted `.connected` before `hasLoadedCatalog`.
+        try await Self.waitUntil { sawConnectedWithCatalog }
+        #expect(!sawPrematureConnected, "Initial connect must never emit .connected before catalog loads")
+
+        // Force a fresh cold-launch service where `capabilities` is held while `network:changed` + `snapshot` arrive
+        // and `onNetwork` deterministically blocks the drain queue ahead of the snapshot. Once `capabilities` resumes,
+        // `refresh(hostID:)` runs straight into the pending-snapshot wait before `applyCatalog` can run.
+        let coldTransport = await ScriptedAnnexTransport()
+        await coldTransport.setProvideConnectCapabilities(false)
+        await coldTransport.pauseNextRead("capabilities")
+        await coldTransport.setProjects(catalog.projects)
+        for (pid, rows) in catalog.agents { await coldTransport.setAgents(rows, forProject: pid) }
+        let coldService = CompanionLiveService(iconStore: CompanionIconStore(directory: iconRoot))
+        defer { coldService.remove(hostID: hostID) }
+
+        var coldGate: CheckedContinuation<Void, Never>?
+        var coldPaused = false
+        coldService.onNetwork = { _, _ in
+            coldPaused = true
+            await withCheckedContinuation { coldGate = $0 }
+        }
+        var coldPrematureConnected = false
+        var coldConnectedWithCatalog = false
+        var coldHost: CompanionHost?
+        let coldStream = coldService.events()
+        let coldObserver = Task { @MainActor in
+            for await event in coldStream {
+                guard case .hosts(let hosts) = event else { continue }
+                prefs.pruneAgentCollapse(hosts: hosts)
+                prefs.pruneRecentAgents(hosts: hosts)
+                if let host = hosts.first(where: { $0.id == hostID }) {
+                    coldHost = host
+                    if host.connection == .connected {
+                        if !host.hasLoadedCatalog || host.projects.count != 6 {
+                            coldPrematureConnected = true
+                        } else {
+                            coldConnectedWithCatalog = true
+                        }
+                    }
+                }
+            }
+        }
+        defer { coldObserver.cancel() }
+
+        await coldService.register(.init(host: trusted, alias: "Cold Desktop", transport: coldTransport))
+        try await Self.waitUntil { await coldTransport.isReadPaused("capabilities") }
+        await coldTransport.emit(.message(.init(type: "network:changed", payload: networkPayload)))
+        await coldTransport.emit(.message(Self.makeSnapshot(catalog.snapshotPayload, lastSeq: 1)))
+
+        try await Self.waitUntil { coldPaused }
+        await coldTransport.resumeRead("capabilities")
+        // Let refresh(hostID:) run all the way to the pending-snapshot wait while the snapshot is still blocked.
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(coldHost?.connection != .connected, "Must not emit .connected while connect snapshot is still pending")
+        #expect(!coldPrematureConnected)
+        #expect(prefs.recentAgents == [recentTarget])
+        #expect(prefs.isAgentCollapsed(collapsedTarget))
+
+        // Release the blocked drain queue so the pending snapshot applies its catalog.
+        coldGate?.resume()
+        coldGate = nil
+        try await Self.waitUntil { coldConnectedWithCatalog }
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(!coldPrematureConnected, "Cold launch must never emit .connected before applyCatalog finishes")
+        #expect(coldHost?.hasLoadedCatalog == true)
+        #expect(coldHost?.projects.count == 6)
+        #expect(await Self.count("projects", in: coldTransport) == 0, "Still skips REST projects once pending snapshot applies")
+        #expect(await Self.count("agents", in: coldTransport) == 0, "Still skips REST agents once pending snapshot applies")
+        _ = (latestHost, networkPaused, networkGate)
+
+        // Verify persisted preferences in UserDefaults survived intact across cold launch.
+        let reloaded = CompanionPreferences(defaults: defaults, systemDeviceName: "Test Phone")
+        #expect(reloaded.recentAgents == [recentTarget], "Saved recent agents must survive cold launch")
+        #expect(reloaded.isAgentCollapsed(collapsedTarget), "Saved collapsed agents must survive cold launch")
+    }
+
+    @Test func nilPayloadSnapshotFallsBackToRestCatalogRead() async throws {
+        let catalog = Self.multiProjectCatalog(projectCount: 3, agentsPerProject: 1)
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setProvideConnectCapabilities(true)
+            await transport.setProjects(catalog.projects)
+            for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+            await transport.setSnapshotOnConnect {
+                var envelope = AnnexEnvelope(type: "snapshot", payload: nil, lastSeq: 1, epoch: "stream-1")
+                envelope.controlEpoch = "epoch"
+                return envelope
+            }
+        })
+        defer { h.stop() }
+
+        try await h.waitUntil {
+            h.host?.connection == .connected
+                && h.host?.hasLoadedCatalog == true
+                && h.host?.projects.count == 3
+        }
+        #expect(await Self.count("projects", in: h.transport) >= 1, "Nil-payload snapshot must fall back to REST projects")
+        #expect(await Self.count("agents", in: h.transport) >= 3, "Nil-payload snapshot must fall back to REST agents")
+    }
+
+    @Test func directRefreshCallersForceRestCatalogReadAfterCompleteSnapshot() async throws {
+        let catalog = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1, status: "running")
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setProvideConnectCapabilities(true)
+            await transport.addCommands(["agent.create", "agent.spawn", "agent.stop"])
+            await transport.setFeature("createOptions", .object(["version": .integer(1)]))
+            await transport.setProjects(catalog.projects)
+            for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+            await transport.setSnapshotOnConnect {
+                Self.makeSnapshot(catalog.snapshotPayload, lastSeq: 1)
+            }
+        })
+        defer { h.stop() }
+
+        try await h.waitUntil { h.host?.connection == .connected && h.host?.projects.count == 2 }
+        #expect(await Self.count("projects", in: h.transport) == 0, "Complete snapshot active with 0 initial REST catalog reads")
+
+        let proj1 = CompanionProjectTarget(hostID: LiveServiceHarness.hostID, projectID: "proj-1")
+        let agent1 = CompanionTarget(hostID: LiveServiceHarness.hostID, projectID: "proj-1", agentID: "agent-1-1")
+
+        // 1. create() must force a REST catalog read so the new durable agent exists before create returns.
+        await h.transport.setAgents(.array([
+            .object(["id": .string("agent-1-1"), "name": .string("Agent 1-1"), "status": .string("running")]),
+            .object(["id": .string("agent-created"), "name": .string("Created"), "status": .string("sleeping")]),
+        ]), forProject: "proj-1")
+        await h.transport.enqueue(.completed(.object([
+            "agentId": .string("agent-created"),
+            "projectId": .string("proj-1"),
+            "state": .string("sleeping"),
+        ])))
+        let beforeCreate = await Self.count("projects", in: h.transport)
+        let created = try await h.service.create(.init(
+            project: proj1, name: "Created", color: "indigo", orchestrator: nil, model: nil,
+            useWorktree: false, mcpIDs: nil, clientCommandID: "cmd-create-1"
+        ))
+        #expect(await Self.count("projects", in: h.transport) == beforeCreate + 1, "create() must force REST catalog read")
+        try await h.waitUntil { h.host?.agent(for: created.target)?.name == "Created" }
+
+        // 2. spawn() must force a REST catalog read so the spawned quick agent is reconciled from REST.
+        await h.transport.setAgents(.array([
+            .object(["id": .string("agent-1-1"), "name": .string("Agent 1-1"), "status": .string("running")]),
+            .object(["id": .string("agent-created"), "name": .string("Created"), "status": .string("sleeping")]),
+            .object(["id": .string("quick-1"), "name": .string("Quick 1"), "kind": .string("quick"), "status": .string("running")]),
+        ]), forProject: "proj-1")
+        await h.transport.enqueue(.completed(.object([
+            "id": .string("quick-1"), "name": .string("Quick 1"), "state": .string("running"),
+        ])))
+        let beforeSpawn = await Self.count("projects", in: h.transport)
+        let spawned = try await h.service.spawn(.init(project: proj1, prompt: "Inspect", clientCommandID: "cmd-spawn-1"))
+        #expect(await Self.count("projects", in: h.transport) == beforeSpawn + 1, "spawn() must force REST catalog read")
+        let spawnedTarget = try #require(spawned.agentTarget)
+        try await h.waitUntil { h.host?.agent(for: spawnedTarget) != nil }
+
+        // 3. wake() must force a REST catalog read so the woken agent's running status is reflected immediately.
+        await h.transport.setRead("chat", LiveServiceHarness.chatSnapshot(
+            fields: ["state": .string("sleeping"), "readOnly": .bool(true), "canStart": .bool(true)]
+        ))
+        _ = try await h.service.history(for: agent1)
+        await h.transport.setAgents(.array([
+            .object(["id": .string("agent-1-1"), "name": .string("Agent 1-1"), "status": .string("running")]),
+        ]), forProject: "proj-1")
+        await h.transport.enqueue(.completed(nil))
+        let beforeWake = await Self.count("projects", in: h.transport)
+        try await h.service.wake(agent1, resume: true, clientCommandID: "cmd-wake-1")
+        #expect(await Self.count("projects", in: h.transport) == beforeWake + 1, "wake() must force REST catalog read")
+        try await h.waitUntil { h.host?.agent(for: agent1)?.isSleepingOnDesktop == false }
+
+        // 4. refreshSleepState() must force a REST catalog read so fresh sleep state is observed.
+        await h.transport.setAgents(.array([
+            .object(["id": .string("agent-1-1"), "name": .string("Agent 1-1"), "status": .string("sleeping")]),
+        ]), forProject: "proj-1")
+        let beforeSleep = await Self.count("projects", in: h.transport)
+        try await h.service.refreshSleepState(agent1)
+        #expect(await Self.count("projects", in: h.transport) == beforeSleep + 1, "refreshSleepState() must force REST catalog read")
+        try await h.waitUntil { h.host?.agent(for: agent1)?.isSleepingOnDesktop == true }
+    }
+
+    @Test func agentStateFailureAndLivePermissionRequestRacingCatchUp() async throws {
+        let catalog = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1, status: "running")
+        let seq = AtomicSeqCounter()
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setProvideConnectCapabilities(true)
+            await transport.setProjects(catalog.projects)
+            for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+            await transport.setFeature("agentState", .object([
+                "version": .integer(1),
+                "dispatcherHelpers": .object(["version": .integer(1)]),
+            ]))
+            await transport.setRead("agentState", Self.helperState(agentID: "agent-1-1", status: "running", helperRequestID: "req-initial"))
+            await transport.setSnapshotOnConnect {
+                Self.makeSnapshot(catalog.snapshotPayload, lastSeq: seq.next())
+            }
+        })
+        defer { h.stop() }
+
+        try await h.waitUntil {
+            h.host?.connection == .connected && h.host?.dispatcherHelperPermissions.first?.requestID == "req-initial"
+        }
+        // Load chat history so cached projection exists and `catchUp` runs on every reconnect.
+        let target = CompanionTarget(hostID: LiveServiceHarness.hostID, projectID: "proj-1", agentID: "agent-1-1")
+        await h.transport.setRead("chat", LiveServiceHarness.chatSnapshot(events: [
+            LiveServiceHarness.chatEvent("s1", sequence: 2, type: "session_started", data: [:]),
+        ], fields: ["state": .string("running")]))
+        await h.store.load(target, force: true)
+        try await h.waitUntil { h.store.agent(for: target)?.status == .working }
+
+        // Part A: `agentState` failure during reconnect keeps the host connected, avoids a redundant second read
+        // in the same pass, preserves prior helper permissions, and retries `needsCatchUp` on the next reconnect.
+        let stateReadsBeforeFail = await Self.count("agentState", in: h.transport)
+        await h.transport.failNextRead("agentState", .disconnected)
+        await h.service.suspend()
+        try await h.waitUntil { h.host?.connection == .offline }
+        await h.service.resume()
+        try await h.waitUntil { h.host?.connection == .connected }
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(await Self.count("agentState", in: h.transport) - stateReadsBeforeFail == 1,
+                "Failed catchUp agentState read must not double-fail with a second read in the same pass")
+        #expect(h.host?.dispatcherHelperPermissions.first?.requestID == "req-initial",
+                "Failed agentState read must not wipe prior helper permissions")
+
+        // Next reconnect succeeds and retries catch-up cleanly.
+        await h.transport.setRead("agentState", Self.helperState(agentID: "agent-1-1", status: "running", helperRequestID: "req-recovered"))
+        await h.service.suspend()
+        try await h.waitUntil { h.host?.connection == .offline }
+        await h.service.resume()
+        try await h.waitUntil {
+            h.host?.connection == .connected && h.host?.dispatcherHelperPermissions.first?.requestID == "req-recovered"
+        }
+
+        // Part B: A live `permission:request` read racing an in-flight `catchUp` agentState read must win and
+        // never be overwritten or cleared when `catchUp`'s older read later finishes.
+        await h.transport.holdNextRead(
+            "agentState",
+            returning: Self.helperState(agentID: "agent-1-1", status: "running", helperRequestID: "req-stale")
+        )
+        await h.service.suspend()
+        try await h.waitUntil { h.host?.connection == .offline }
+        await h.service.resume()
+        try await h.waitUntil { await h.transport.isReadPaused("agentState") }
+
+        // While catchUp's read is suspended with `"req-stale"`, a live `permission:request` arrives and reads `"req-live"`.
+        await h.transport.setRead("agentState", Self.helperState(agentID: "agent-1-1", status: "running", helperRequestID: "req-live"))
+        await h.transport.emit(.message(.init(type: "permission:request", payload: .object([
+            "agentId": .string("helper-1"),
+        ]))))
+        try await h.waitUntil { h.host?.dispatcherHelperPermissions.first?.requestID == "req-live" }
+
+        // Now resume catchUp's stale read; its stale token must not overwrite or clear `"req-live"`.
+        await h.transport.resumeRead("agentState")
+        try await h.waitUntil { h.host?.connection == .connected }
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(h.host?.dispatcherHelperPermissions.first?.requestID == "req-live",
+                "Stale catchUp agentState must not overwrite a newer live permission:request read")
+    }
+
+    @Test func dispatcherOnlyNonConnectedAndAgentsMetaPruneStatusFallbacks() async throws {
+        let catalog = Self.multiProjectCatalog(projectCount: 2, agentsPerProject: 1, status: "running")
+        let seq = AtomicSeqCounter()
+        let snapshotWithDispatcherAndMeta: AnnexJSON = .object([
+            "projects": catalog.projects,
+            "agents": .object(catalog.agents),
+            "quickAgents": .object([:]),
+            "agentsMeta": .object([
+                "agent-1-1": .object(["executionMode": .string("pty")]),
+            ]),
+            "dispatcher": .object([
+                "projectId": .string("__dispatcher__"),
+                "agent": .object([
+                    "id": .string("disp-1"),
+                    "name": .string("Dispatcher"),
+                    "status": .string("running"),
+                ]),
+            ]),
+        ])
+        let manual = AnnexManualClock()
+        let base = ContinuousClock.now, origin = manual.now
+        let h = try await LiveServiceHarness.start(configure: { transport in
+            await transport.setProvideConnectCapabilities(true)
+            await transport.setFeature("dispatcher", .object(["version": .integer(1), "enabled": .bool(true)]))
+            await transport.setProjects(catalog.projects)
+            for (pid, rows) in catalog.agents { await transport.setAgents(rows, forProject: pid) }
+            await transport.setSnapshotOnConnect {
+                Self.makeSnapshot(snapshotWithDispatcherAndMeta, lastSeq: seq.next())
+            }
+        }, prepare: { service in
+            service.statusRefreshInterval = .seconds(30)
+            service.statusRefreshClock = .init(now: { base + .seconds(manual.now.timeIntervalSince(origin)) }, timer: manual.clock)
+        })
+        defer { h.stop() }
+
+        let agent1 = CompanionTarget(hostID: LiveServiceHarness.hostID, projectID: "proj-1", agentID: "agent-1-1")
+        try await h.waitUntil {
+            h.host?.connection == .connected
+                && h.host?.dispatcher?.agent?.id.agentID == "disp-1"
+                && h.host?.agent(for: agent1)?.executionMode == "pty"
+        }
+        #expect(await Self.count("projects", in: h.transport) == 0)
+
+        // Part A: Targeted dirty-project refresh prunes stale snapshot `agentsMeta` for refreshed projects.
+        await h.transport.setAgents(.array([
+            .object(["id": .string("agent-1-1"), "name": .string("Agent 1-1"), "status": .string("idle")]),
+        ]), forProject: "proj-1")
+        await h.transport.emit(.message(.init(type: "agent:status", payload: .object([
+            "id": .string("agent-1-1"), "status": .string("idle"),
+        ]))))
+        try await h.waitUntil { manual.sleeperCount == 1 }
+        manual.advance(by: .seconds(31))
+        try await h.waitUntil { h.host?.agent(for: agent1)?.executionMode == nil }
+        #expect(await Self.count("projects", in: h.transport) == 0, "Targeted refresh must not read projects")
+        #expect(await h.transport.agentsReadOrder == ["proj-1"], "Only dirty proj-1 should be read")
+
+        // Part B: Dispatcher-only patched status event falls back to a full REST catalog refresh.
+        let projectsBeforeDisp = await Self.count("projects", in: h.transport)
+        await h.transport.emit(.message(.init(type: "agent:status", payload: .object([
+            "id": .string("disp-1"), "status": .string("idle"),
+        ]))))
+        try await h.waitUntil { manual.sleeperCount == 1 }
+        manual.advance(by: .seconds(31))
+        try await h.waitUntil { await Self.count("projects", in: h.transport) > projectsBeforeDisp }
+        #expect(await Self.count("projects", in: h.transport) == projectsBeforeDisp + 1,
+                "Dispatcher-only status event must fall back to full REST refresh")
+
+        // Part C: Non-connected status fallback (`.failed` after a failed full refresh) must fall back to a
+        // full REST catalog refresh instead of a targeted dirty-project read, recovering `.connected`.
+        await h.transport.failNextRead("projects", .disconnected)
+        await h.transport.emit(.message(.init(type: "agent:status", payload: .object([
+            "id": .string("disp-1"), "status": .string("running"),
+        ]))))
+        try await h.waitUntil { manual.sleeperCount == 1 }
+        manual.advance(by: .seconds(31))
+        try await h.waitUntil {
+            if case .failed = h.host?.connection { return true }
+            return false
+        }
+        // While non-connected, emit a patched agent status event for proj-2 and advance past statusRefreshInterval.
+        // `triggerStatusRefresh` must see `connection != .connected` and fall back to a full REST pass.
+        let projectsBeforeFallback = await Self.count("projects", in: h.transport)
+        await h.transport.emit(.message(.init(type: "agent:status", payload: .object([
+            "id": .string("agent-2-1"), "status": .string("idle"),
+        ]))))
+        try await h.waitUntil { manual.sleeperCount == 1 }
+        manual.advance(by: .seconds(31))
+        try await h.waitUntil { h.host?.connection == .connected }
+        #expect(await Self.count("projects", in: h.transport) == projectsBeforeFallback + 1,
+                "Non-connected status fallback must run a full REST catalog refresh and recover .connected")
+    }
 }
 
 private final class AtomicSeqCounter: @unchecked Sendable {

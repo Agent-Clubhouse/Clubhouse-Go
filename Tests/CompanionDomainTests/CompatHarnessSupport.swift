@@ -296,7 +296,7 @@ actor CompatIO: AnnexIO {
     var conversation: CompanionConversation { store.conversation(for: target) }
     func catalogComplete() async -> Bool {
         guard let host, host.connection == .connected else { return false }
-        return host.hasLoadedCatalog
+        return host.hasLoadedCatalog && host.projects.count == 14
     }
     func chatReads() async -> Int { await io.count(fixture.chatPath) }
     func catalogPasses() async -> Int { await io.count("/api/v1/projects") }
