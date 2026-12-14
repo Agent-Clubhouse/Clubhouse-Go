@@ -2456,7 +2456,7 @@ import ClubhouseTransport
                 for oldRow in agentsMap[projectID].arrayValue {
                     if let id = oldRow["id"]?.string { refreshedAgentIDs.insert(id) }
                 }
-                for newRow in rows.arrayValue {
+                for newRow in Optional(rows).arrayValue {
                     if let id = newRow["id"]?.string { refreshedAgentIDs.insert(id) }
                 }
                 agentsMap[projectID] = rows

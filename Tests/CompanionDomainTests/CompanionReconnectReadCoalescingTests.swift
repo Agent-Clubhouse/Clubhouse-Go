@@ -777,6 +777,7 @@ import Testing
                 "agent-1-1": .object(["executionMode": .string("pty")]),
             ]),
             "dispatcher": .object([
+                "enabled": .bool(true),
                 "projectId": .string("__dispatcher__"),
                 "agent": .object([
                     "id": .string("disp-1"),
