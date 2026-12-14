@@ -4,12 +4,12 @@ import Vision
 @testable import ClubhouseGo
 
 @MainActor final class CompanionPairingAndDemoLayoutTests: XCTestCase {
-    @Observable private final class PresentationState {
+    @Observable final class PresentationState {
         nonisolated deinit {}
         var scanning = false
     }
 
-    private final class SchemeLog {
+    final class SchemeLog {
         nonisolated deinit {}
         var values: [ColorScheme] = []
     }
@@ -177,6 +177,8 @@ import Vision
 
         let duringText = try capture("1200 scanner light host during")
         XCTAssertTrue(duringText.contains("Camera unavailable"), duringText)
+        XCTAssertTrue(duringText.contains("Pair manually"),
+                      "Pair manually button must stay legible over the black scanner ground in Light Mode: \(duringText)")
         XCTAssertEqual(hosting.traitCollection.userInterfaceStyle, .light,
                        "Presenting controller must stay Light while scanner is presented")
         XCTAssertFalse(log.values.contains(.dark),

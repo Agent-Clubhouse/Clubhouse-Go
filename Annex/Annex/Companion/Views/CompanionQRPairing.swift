@@ -31,6 +31,7 @@ struct CompanionQRScannerView: View {
                             onCancel()
                         }
                         .labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44)
+                        .foregroundStyle(.white)
                         .buttonStyle(.glass).buttonBorderShape(.circle)
                         .accessibilityIdentifier("qr-scanner-cancel")
                     }
@@ -61,6 +62,7 @@ struct CompanionQRScannerView: View {
                         CompanionUIActions.record(.enterPairingAddress, on: .pairing)
                         onCancel()
                     }
+                    .foregroundStyle(.white)
                     .buttonStyle(.glass).controlSize(.large)
                     .accessibilityIdentifier("qr-scanner-pair-manually")
                 }

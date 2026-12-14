@@ -122,14 +122,19 @@ struct CompanionDemoBanner: View {
 
     private var stackedLayout: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                Label("Sample computer", systemImage: "sparkles")
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "sparkles")
                     .font(.subheadline.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
                     .padding(.leading, 4)
                 Spacer(minLength: 8)
                 closeButton
             }
+            Text("Sample computer")
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
             pairButton(wraps: true, fullWidth: true)
         }
         .padding(12)
