@@ -130,6 +130,21 @@ struct CompanionThemeContrastTests {
         }
     }
 
+    @Test func destructiveProminentLabelContrastsWithErrorFillInEveryBuiltinThemeAndAppearance() throws {
+        // Destructive prominent buttons (e.g. helper Dispose) fill with palette.error and must use palette.onError (#1198).
+        for record in try builtins() {
+            let theme = try #require(CompanionDesktopTheme.transported(record.colors, gradient: record.gradient))
+            for dark in [false, true] {
+                let palette = CompanionPalette(theme: theme, dark: dark)
+                #expect(palette.onError.contrast(with: palette.error) >= 4.5, "\(record.id), dark: \(dark), onError")
+            }
+        }
+        for dark in [false, true] {
+            let palette = CompanionPalette(theme: .clubhouse, dark: dark)
+            #expect(palette.onError.contrast(with: palette.error) >= 4.5, "default, dark: \(dark), onError")
+        }
+    }
+
     @Test func terminalSendArrowIsDarkOnItsGreenDisc() throws {
         let palette = CompanionPalette(theme: try terminalTheme(), dark: true)
         #expect(palette.tint == CompanionRGB(hex: "#00ff00"))

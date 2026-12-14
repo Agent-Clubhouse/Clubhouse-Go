@@ -364,18 +364,23 @@ struct CompanionChips<Value: Hashable>: View {
     }
 }
 
-/// Text on system prominent buttons defaults to white, which is unreadable on the lighter tint used in dark mode.
+/// Text on system prominent buttons defaults to white, which is unreadable on the lighter tint used in dark mode,
+/// or on bright status fills like a destructive error tint.
 private struct CompanionProminentLabel: ViewModifier {
+    var fill: CompanionRGB?
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.companionPalette) private var palette
     func body(content: Content) -> some View {
-        content.foregroundStyle(Color(isEnabled ? palette.onTint : palette.secondaryLabel))
+        let active = fill.map(CompanionPalette.glyph(on:)) ?? palette.onTint
+        content.foregroundStyle(Color(isEnabled ? active : palette.secondaryLabel))
     }
 }
 
 extension View {
-    /// Use after `.borderedProminent` or `.glassProminent` on buttons filled with the theme tint.
-    func companionProminentLabel() -> some View { modifier(CompanionProminentLabel()) }
+    /// Use after `.borderedProminent` or `.glassProminent` on buttons filled with the theme tint or a custom `fill`.
+    func companionProminentLabel(on fill: CompanionRGB? = nil) -> some View {
+        modifier(CompanionProminentLabel(fill: fill))
+    }
 }
 
 /// Toolbar controls use the theme's label color; tint is reserved for the primary action.
