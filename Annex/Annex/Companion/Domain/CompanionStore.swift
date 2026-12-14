@@ -600,17 +600,25 @@ import Observation
         let items = conversation(for: target).items
         if replacement || Self.fileStatToolsChanged(previous, items) { advanceFileStats(for: target) }
     }
+    private static func fileStatToolChanged(previous: CompanionTool?, incoming: CompanionTool) -> Bool {
+        if incoming.state == .completed { return previous?.state != .completed }
+        if incoming.state == .running {
+            if previous?.state == .running,
+               (previous?.output ?? "").utf8.elementsEqual((incoming.output ?? "").utf8) {
+                return false
+            }
+            let before = previous.map { Self.filePaths(in: [.tool($0)], completed: false) } ?? []
+            return before != Self.filePaths(in: [.tool(incoming)], completed: false)
+        }
+        return false
+    }
     private static func fileStatToolsChanged(_ previous: [CompanionTimelineItem], _ next: [CompanionTimelineItem]) -> Bool {
         let old = Dictionary(previous.compactMap { item -> (String, CompanionTool)? in
             guard case .tool(let tool) = item else { return nil }; return (tool.id, tool)
         }, uniquingKeysWith: { _, newer in newer })
         for item in next {
             guard case .tool(let tool) = item else { continue }
-            if tool.state == .completed && old[tool.id]?.state != .completed { return true }
-            if tool.state == .running {
-                let before = old[tool.id].map { Self.filePaths(in: [.tool($0)], completed: false) } ?? []
-                if before != Self.filePaths(in: [item], completed: false) { return true }
-            }
+            if fileStatToolChanged(previous: old[tool.id], incoming: tool) { return true }
         }
         return false
     }
@@ -2658,7 +2666,7 @@ import Observation
             let previousRevision = (assistant ?? tool).flatMap { conversations[$0.0]?.itemsRevision }
             let statToolChange: CompanionTarget? = {
                 guard case .upsert(let target, .tool(let incoming), _) = event,
-                      Self.fileStatToolsChanged(conversation(for: target).items, [.tool(incoming)]) else { return nil }
+                      Self.fileStatToolChanged(previous: conversations[target]?.tool(withID: incoming.id), incoming: incoming) else { return nil }
                 return target
             }()
             let selectedHostBefore: CompanionHost?? = if case .hosts = event { .some(selection.flatMap(host(for:))) } else { nil }
@@ -3063,6 +3071,10 @@ import Observation
             }
             conversations[target, default: .init()].upsertAssistant(message)
             narrowConversationUpdate = nil
+            return
+        }
+        if case .tool(let tool) = incoming {
+            conversations[target, default: .init()].upsertTool(tool)
             return
         }
         var items = conversation(for: target).items

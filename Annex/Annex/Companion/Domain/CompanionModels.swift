@@ -894,6 +894,7 @@ struct CompanionConversation: Equatable, Sendable {
     // Both ends preserve the existing first-match delta / last-match assistant-upsert semantics.
     // This is derived value storage; immutable public snapshots retain their own array and index.
     private var messageIndices: [String: (first: Int, last: Int)] = [:]
+    private var toolIndices: [String: (first: Int, last: Int)] = [:]
     private var editingIndexedMessage = false
 
     init(itemsRevision: UUID = UUID(), historyRevision: UUID = UUID(), items: [CompanionTimelineItem] = [],
@@ -908,12 +909,36 @@ struct CompanionConversation: Equatable, Sendable {
 
     private mutating func rebuildMessageIndices() {
         messageIndices = [:]
+        toolIndices = [:]
         for (index, item) in items.enumerated() {
-            if case .message(let message) = item {
+            switch item {
+            case .message(let message):
                 CompanionStreamWork.record?(.messageIDComparison)
                 let first = messageIndices[message.id]?.first ?? index
                 messageIndices[message.id] = (first, index)
+            case .tool(let tool):
+                let first = toolIndices[tool.id]?.first ?? index
+                toolIndices[tool.id] = (first, index)
+            default:
+                break
             }
+        }
+    }
+
+    /// The latest tool with this id, without scanning unrelated history (Refs #1241).
+    func tool(withID id: String) -> CompanionTool? {
+        guard let index = toolIndices[id]?.last, case .tool(let tool) = items[index] else { return nil }
+        return tool
+    }
+
+    mutating func upsertTool(_ tool: CompanionTool) {
+        editingIndexedMessage = true
+        defer { editingIndexedMessage = false }
+        if let index = toolIndices[tool.id]?.first { items[index] = .tool(tool) }
+        else {
+            let index = items.count
+            items.append(.tool(tool))
+            toolIndices[tool.id] = (index, index)
         }
     }
 
