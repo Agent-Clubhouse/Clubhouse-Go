@@ -397,11 +397,26 @@ struct CompanionConversationComposer: View {
     }
 
     /// Keep configuration collapsed while reading as well as editing, independent of the running turn.
+    /// Tests can observe the composer's behavior retry action and displayed behavior without mutating production state (#1224).
+    #if DEBUG
+    @MainActor enum BehaviorProbe {
+        static var onRetryAction: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
+        static var onDisplayedBehavior: (@MainActor (String?) -> Void)?
+    }
+    #endif
+
     @ViewBuilder private var chatControls: some View {
         if store.isDispatcher(target) ? showsDispatcherBehaviorControl : (agent.chatControls != nil || isAsleep) {
             let hasCurrentSettings = loadedModelSettingsKey == modelSettingsKey
             let receipt = modelSettingsIdentity == modelSettingsIdentityKey ? contextReceipt : nil
             let settings = receipt ?? (hasCurrentSettings ? modelSettings : nil)
+            let retryBehaviorAction: @MainActor () -> Void = { behaviorRetry += 1 }
+            #if DEBUG
+            let _ = {
+                BehaviorProbe.onRetryAction?(retryBehaviorAction)
+                BehaviorProbe.onDisplayedBehavior?(displayedBehavior?.value)
+            }()
+            #endif
             CompanionChatControlsBar(agentName: agent.name, controls: composerChatControls(settings: settings),
                 enabled: store.canChangeChatControls(target) && !isAsleep && !savingContext,
                 setLevel: { level in Task { await store.setLevel(level, target: target) } },
@@ -410,7 +425,7 @@ struct CompanionConversationComposer: View {
                 dispatcherBehavior: displayedBehavior, canSetBehavior: canSetBehavior,
                 behaviorLoading: behaviorLoading, behaviorError: behaviorScope == dispatcherBehaviorScope ? behaviorError : nil,
                 setBehavior: { value in Task { await saveBehavior(value) } },
-                retryBehavior: { behaviorRetry += 1 },
+                retryBehavior: retryBehaviorAction,
                 compact: true, availableHeight: permissionMenuAvailableHeight,
                 keyboardVisible: permissionMenuKeyboardVisible, requestLevel: { pendingLevel = $0 },
                 modelDifference: agent.modelDifference(from: settings),
@@ -428,6 +443,12 @@ struct CompanionConversationComposer: View {
                 .equatable()
                 .task(id: isPrewarming ? nil : modelSettingsKey) { if !isPrewarming { await loadModelSettings() } }
                 .task(id: isPrewarming ? nil : behaviorReadKey) { if !isPrewarming { await loadBehavior() } }
+                .onChange(of: store.dispatcherSettings(hostID: target.hostID)?.behavior) { _, updated in
+                    if let updated, behaviorScope == dispatcherBehaviorScope, !behaviorSaving {
+                        behavior = updated
+                        behaviorError = nil
+                    }
+                }
                 #if DEBUG
                 .background {
                     if CompanionComposerInputFixture.enabled {
@@ -454,13 +475,15 @@ struct CompanionConversationComposer: View {
                 String(store.canEditDispatcherSettings(hostID: target.hostID))]
     }
 
-    private struct BehaviorReadKey: Equatable {
+    /// Key for `.task(id:)` driving `loadBehavior()` (#1224). Deliberately omits the cached
+    /// `store.dispatcherSettings?.behavior` output so populating the cache does not immediately
+    /// trigger a second identical read; external cache updates sync via `.onChange` instead.
+    struct BehaviorReadKey: Equatable {
         var scope: [String]?
-        var cached: CompanionDispatcherSettings.Behavior?
         var retry: Int
     }
     private var behaviorReadKey: BehaviorReadKey {
-        .init(scope: dispatcherBehaviorScope, cached: store.dispatcherSettings(hostID: target.hostID)?.behavior, retry: behaviorRetry)
+        .init(scope: dispatcherBehaviorScope, retry: behaviorRetry)
     }
     private var displayedBehavior: CompanionDispatcherSettings.Behavior? {
         guard dispatcherBehaviorScope != nil else { return nil }
