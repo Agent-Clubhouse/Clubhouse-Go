@@ -27,16 +27,27 @@ struct CompanionVoiceGroupSettingToggle: View {
     var body: some View {
         Toggle(isOn: $enabled) {
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text("Group calls")
-                    Text("Experimental").font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.quaternary, in: .capsule)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        Text("Group calls").fixedSize(horizontal: true, vertical: true)
+                        experimentalBadge.fixedSize(horizontal: true, vertical: true)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Group calls").fixedSize(horizontal: false, vertical: true)
+                        experimentalBadge.fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Text("Adds an Add button to a call, to bring in one more Dispatcher. You confirm where your audio goes first.")
                     .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityIdentifier("settings-voice-group-calls")
+    }
+
+    private var experimentalBadge: some View {
+        Text("Experimental").font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2)
+            .background(.quaternary, in: .capsule)
     }
 }
 

@@ -152,7 +152,7 @@ struct CompanionPairingSheet: View {
                         remember = $0
                     }))
                 } header: { Text("Connect") } footer: {
-                    Text("Pairing lets this device control Clubhouse agents on your computer. " + (remember ? "Remembering saves access in this device's Keychain and keeps this device paired on computer." : "This device keeps access in memory until the app closes. End the pairing in Computers & settings to revoke computer session trust; otherwise it remains until computer disconnect or Annex stops."))
+                    Text("Pairing lets this device control Clubhouse agents on your computer. " + (remember ? "Remembering saves access in this device's Keychain and keeps this device paired on your computer." : "This device keeps access in memory until the app closes. End the pairing in Computers & settings to revoke computer session trust; otherwise it remains until the computer disconnects or Annex stops."))
                 }
                 if let error { Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) } }
             }

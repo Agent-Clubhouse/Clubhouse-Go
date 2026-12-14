@@ -8,4 +8,20 @@ enum CompanionDeviceKind: Sendable {
         case .other: "This device"
         }
     }
+
+    var displayName: String {
+        switch self {
+        case .phone: "iPhone"
+        case .tablet: "iPad"
+        case .other: "this device"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .phone: "iphone"
+        case .tablet: "ipad"
+        case .other: "ipad.and.iphone"
+        }
+    }
 }
