@@ -2167,7 +2167,10 @@ import ClubhouseTransport
         for continuation in waiters.values { continuation.finish() }
     }
 
-    private func waitForPendingSnapshot(hostID: String, generation: UUID) async {
+    /// Waits for queued/in-flight WebSocket snapshot work to settle before deciding whether a REST catalog
+    /// read is needed, bounded by `timeout` so a stalled icon store or `onNetwork` callback falls back to
+    /// REST instead of blocking `.connected` indefinitely (#1210).
+    private func waitForPendingSnapshot(hostID: String, generation: UUID, timeout: Duration) async {
         guard hasPendingSnapshot(hostID: hostID), eventGenerations[hostID] == generation, !isSuspended else { return }
         let id = UUID()
         let stream = AsyncStream<Void> { continuation in
@@ -2182,6 +2185,11 @@ import ClubhouseTransport
             snapshotWaiters[hostID]?.removeValue(forKey: id)?.finish()
             return
         }
+        let timer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            self?.snapshotWaiters[hostID]?.removeValue(forKey: id)?.finish()
+        }
+        defer { timer.cancel() }
         for await _ in stream {}
     }
 
@@ -2341,9 +2349,12 @@ import ClubhouseTransport
             refreshToken = projectionOrder[hostID]?.token
             // Never mark the host `.connected` before a queued/in-flight WebSocket snapshot finishes
             // `applyCatalog`, so cold-launch preference pruning and notice reconciliation never see an
-            // empty catalog (#1210).
+            // empty catalog (#1210). Bound the wait so a stalled icon actor falls back to REST cleanly.
+            let snapshotWaitDeadline = ContinuousClock.now + .milliseconds(500)
             while !forceCatalogRead && hasPendingSnapshot(hostID: hostID) {
-                await waitForPendingSnapshot(hostID: hostID, generation: generation)
+                let remaining = snapshotWaitDeadline - ContinuousClock.now
+                guard remaining > .zero else { break }
+                await waitForPendingSnapshot(hostID: hostID, generation: generation, timeout: remaining)
                 guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
                 guard projectionOrder[hostID]?.token == refreshToken else {
                     fullRefreshRequested.insert(hostID)
@@ -2370,7 +2381,8 @@ import ClubhouseTransport
                 let agents = try await Self.readAgents(Optional(projects).arrayValue, transport: transport)
                 guard !Task.isCancelled, eventGenerations[hostID] == generation, !isSuspended else { return }
                 guard projectionOrder[hostID]?.token == refreshToken else { fullRefreshRequested.insert(hostID); refreshAgain.insert(hostID); return }
-                if projectionOrder[hostID]?.snapshotRevision == snapshotRevision, !hasPendingSnapshot(hostID: hostID) {
+                if projectionOrder[hostID]?.snapshotRevision == snapshotRevision,
+                   (!hasPendingSnapshot(hostID: hostID) || hosts[hostID]?.hasLoadedCatalog != true) {
                     catalogRefreshRequired.remove(hostID)
                     // Status events that arrived during the read are newer than it; older ones it already reflects.
                     let newer = (statusPatches[hostID] ?? [:]).filter { $0.value.sequence > patchMark }
