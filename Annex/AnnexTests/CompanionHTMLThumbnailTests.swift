@@ -1,6 +1,7 @@
 import XCTest
 import WebKit
 import SwiftUI
+import ClubhouseTransport
 @testable import ClubhouseGo
 
 @MainActor final class CompanionHTMLThumbnailTests: XCTestCase {
@@ -122,5 +123,129 @@ import SwiftUI
         XCTAssertFalse(view.configuration.defaultWebpagePreferences.allowsContentJavaScript)
         XCTAssertFalse(view.configuration.preferences.javaScriptCanOpenWindowsAutomatically)
         XCTAssertFalse(view.configuration.websiteDataStore.isPersistent)
+    }
+
+    func testFullEventPresenterEqualityUsesStableActionSource() {
+        let store = CompanionStore(service: CompanionPreviewService())
+        defer { store.stop() }
+        let targetA = CompanionTarget(hostID: "h", projectID: "p", agentID: "a")
+        let targetB = CompanionTarget(hostID: "h", projectID: "p", agentID: "b")
+        let id = UUID()
+        let first = CompanionFullEventPresenter(
+            actionSource: .init(presentationID: id, storeIdentity: ObjectIdentifier(store), target: targetA),
+            open: { _ in }, canApprove: { _ in true }, reason: { _ in nil })
+        let second = CompanionFullEventPresenter(
+            actionSource: .init(presentationID: id, storeIdentity: ObjectIdentifier(store), target: targetA),
+            open: { _ in }, canApprove: { _ in true }, reason: { _ in nil })
+        let differentTarget = CompanionFullEventPresenter(
+            actionSource: .init(presentationID: id, storeIdentity: ObjectIdentifier(store), target: targetB),
+            open: { _ in }, canApprove: { _ in true }, reason: { _ in nil })
+        let differentPresentation = CompanionFullEventPresenter(
+            actionSource: .init(presentationID: UUID(), storeIdentity: ObjectIdentifier(store), target: targetA),
+            open: { _ in }, canApprove: { _ in true }, reason: { _ in nil })
+        let unkeyed = CompanionFullEventPresenter(open: { _ in }, canApprove: { _ in true }, reason: { _ in nil })
+
+        XCTAssertEqual(first, second)
+        XCTAssertNotEqual(first, differentTarget)
+        XCTAssertNotEqual(first, differentPresentation)
+        XCTAssertNotEqual(unkeyed, unkeyed)
+        XCTAssertNotEqual(first, unkeyed)
+    }
+
+    func testStreamingDeltasAndUnrelatedHostUpdatesDoNotRebuildContentPreviewsOrFullEventButton() async throws {
+        let service = CompanionPreviewService()
+        let store = CompanionStore(service: service)
+        defer { store.stop() }
+        let host = CompanionHost(id: "host-a", name: "Desktop A", endpoint: "127.0.0.1:8443", connection: .connected, projects: [
+            .init(id: "proj-0", name: "Project 0", agents: [
+                .init(id: .init(hostID: "host-a", projectID: "proj-0", agentID: "worker"), name: "Worker", subtitle: "Agent", status: .working),
+                .init(id: .init(hostID: "host-a", projectID: "proj-0", agentID: "other"), name: "Other", subtitle: "Agent", status: .idle)
+            ])
+        ], richContentAvailable: true, canStatFiles: true)
+        let target = CompanionTarget(hostID: "host-a", projectID: "proj-0", agentID: "worker")
+        store.apply(.hosts([host]))
+        let tools: [CompanionTimelineItem] = (0..<60).map { idx in
+            .tool(.init(id: "tool-\(idx)", name: "Edit", summary: "edit",
+                        output: "Updated `Sources/File\(idx).swift`", state: .completed))
+        }
+        store.apply(.timeline(target, items: tools, sequence: 60, reset: true, sessionID: "sess"))
+
+        var reply = CompanionMessage(id: "live-1", role: .assistant, text: "", isStreaming: true)
+        reply.appendStreamingText("Initial ")
+        store.apply(.upsert(target, .message(reply), sequence: 61))
+
+        let ref = try XCTUnwrap(CompanionEventReference(event: .object([
+            "type": .string("tool_call_update"),
+            "sessionId": .string("sess"),
+            "seq": .integer(60),
+            "truncation": .object(["output": .bool(true)])
+        ])))
+
+        let approval = CompanionApproval(id: "appr-1", toolName: "Bash", summary: "swift test",
+                                         title: "Run tests", detail: nil, options: [
+                                            .init(id: "allow", label: "Allow once", kind: .allowOnce),
+                                            .init(id: "deny", label: "Deny", kind: .rejectOnce)
+                                         ])
+        var previewBodies = 0
+        var fullEventButtonBodies = 0
+        var approvalCardBodies = 0
+        CompanionConversationBuildProbe.recordContentPreviews = { if $0 == target { previewBodies += 1 } }
+        CompanionConversationBuildProbe.recordFullEventButton = { fullEventButtonBodies += 1 }
+        CompanionConversationBuildProbe.recordApprovalCard = { if $0 == "appr-1" { approvalCardBodies += 1 } }
+        defer {
+            CompanionConversationBuildProbe.recordContentPreviews = nil
+            CompanionConversationBuildProbe.recordFullEventButton = nil
+            CompanionConversationBuildProbe.recordApprovalCard = nil
+        }
+
+        let root = VStack {
+            CompanionFullEventButton(reference: ref)
+            CompanionApprovalCard(approval: approval, queuePosition: "1 of 1", canRespond: true,
+                                  actionsArePinned: true, persistentApprovals: false) { _ in }
+        }
+        .companionContentPreviews(store: store, target: target)
+        let controller = UIHostingController(rootView: root)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(150))
+
+        // Reset after initial mount + cachedLinkAction seeding.
+        previewBodies = 0
+        fullEventButtonBodies = 0
+        approvalCardBodies = 0
+
+        // 1. Streaming assistant chunks into an active reply must never rebuild ContentPreviews, FullEventButton, or ApprovalCard.
+        for step in 1...20 {
+            reply.appendStreamingText("Chunk \(step) ")
+            store.apply(.upsert(target, .message(reply), sequence: 61 + step))
+            controller.view.layoutIfNeeded()
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(previewBodies, 0, "Streaming chunks must not re-evaluate CompanionContentPreviews")
+        XCTAssertEqual(fullEventButtonBodies, 0, "Streaming chunks must not rebuild CompanionFullEventButton")
+        XCTAssertEqual(approvalCardBodies, 0, "Streaming chunks must not rebuild CompanionApprovalCard")
+
+        // 2. Updating an existing completed tool's output in place notifies CompanionContentPreviews via completedToolFilePaths
+        //    without altering conversationChrome, proving Equatable FullEventPresenter + stable OpenURLAction shield descendants.
+        let updatedTool = CompanionTool(id: "tool-0", name: "Edit", summary: "edit",
+                                        output: "Updated `report.html`", state: .completed)
+        store.apply(.upsert(target, .tool(updatedTool), sequence: 82))
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertGreaterThan(previewBodies, 0, "Updated completed tool should notify CompanionContentPreviews")
+        XCTAssertEqual(fullEventButtonBodies, 0, "Equatable CompanionFullEventPresenter must not invalidate CompanionFullEventButton")
+        XCTAssertEqual(approvalCardBodies, 0, "Equatable CompanionFullEventPresenter + stable OpenURLAction must not invalidate CompanionApprovalCard")
+
+        // 3. Unrelated sibling agent status update may re-run CompanionContentPreviews via store.hosts,
+        //    but Equatable CompanionFullEventPresenter must still shield CompanionFullEventButton.
+        var updatedHost = host
+        updatedHost.projects[0].agents[1].status = .working
+        store.apply(.hosts([updatedHost]))
+        controller.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fullEventButtonBodies, 0, "Equatable CompanionFullEventPresenter must not invalidate CompanionFullEventButton on sibling status update")
     }
 }

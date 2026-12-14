@@ -104,10 +104,24 @@ private struct CompanionContentPreviews: ViewModifier {
     @State private var htmlState = CompanionHTMLThumbnailState()
     @State private var detailsLoading = false
     @State private var detailsEpoch = UUID()
+    @State private var presentationID = UUID()
     @State private var fullEvent: CompanionEventReference?
+    @State private var cachedLinkAction: OpenURLAction?
+    private struct LinkActionKey: Equatable {
+        let storeIdentity: ObjectIdentifier
+        let target: CompanionTarget
+        let archiveRoots: CompanionContentRoots?
+        let usesRootPreview: Bool
+    }
+    private var linkActionKey: LinkActionKey {
+        LinkActionKey(storeIdentity: ObjectIdentifier(store), target: target, archiveRoots: archiveRoots,
+                      usesRootPreview: rootPreview != nil)
+    }
     // The presenters are typed helpers: built inline, `body(content:)` took seconds to type-check.
     private var fullEventPresenter: CompanionFullEventPresenter {
-        CompanionFullEventPresenter(open: { (reference: CompanionEventReference) -> Void in fullEvent = reference },
+        CompanionFullEventPresenter(
+            actionSource: .init(presentationID: presentationID, storeIdentity: ObjectIdentifier(store), target: target),
+            open: { (reference: CompanionEventReference) -> Void in fullEvent = reference },
             canApprove: { (approval: CompanionApproval) -> Bool in store.canApprove(approval, target: target) },
             reason: { (approval: CompanionApproval) -> String? in store.fullReviewReason(approval, target: target) })
     }
@@ -119,11 +133,26 @@ private struct CompanionContentPreviews: ViewModifier {
             selected = reference
         }
     }
-    private func linkAction(roots: CompanionContentRoots) -> OpenURLAction {
-        OpenURLAction { (url: URL) -> OpenURLAction.Result in
+    private func makeLinkAction() -> OpenURLAction {
+        let store = self.store
+        let target = self.target
+        let archiveRoots = self.archiveRoots
+        let openExternalURL = self.openExternalURL
+        let rootPreview = self.rootPreview
+        let selection = $selected
+        let rememberLoaded: @MainActor (CompanionContent, CompanionContentReference) async -> Void = { content, reference in
+            await remember(content, for: reference)
+        }
+        return OpenURLAction { (url: URL) -> OpenURLAction.Result in
             let reference = CompanionContentReference.link(url.absoluteString)
-            if !CompanionContentReference.linkPaths(url.absoluteString, windows: roots.windows).isEmpty {
-                openPreview(reference)
+            let windows = (archiveRoots ?? store.contentRoots(for: target)).windows
+            if !CompanionContentReference.linkPaths(url.absoluteString, windows: windows).isEmpty {
+                if let rootPreview {
+                    rootPreview.open(.init(reference: reference, target: target, archiveRoots: archiveRoots,
+                                           loaded: { await rememberLoaded($0, reference) }))
+                } else {
+                    selection.wrappedValue = reference
+                }
                 return .handled
             }
             // External web/mail links keep their system behavior. Anchors,
@@ -180,6 +209,9 @@ private struct CompanionContentPreviews: ViewModifier {
             htmlReady: htmlState.ready, htmlRevision: htmlState.revision, computerName: computerName, loadImage: loadImage)
     }
     func body(content: Content) -> some View {
+        #if DEBUG
+        let _ = CompanionConversationBuildProbe.recordContentPreviews?(target)
+        #endif
         let roots = archiveRoots ?? store.contentRoots(for: target)
         let scope = store.fileStatScope(for: target, roots: archiveRoots, sessionID: archiveSessionID)
         // Chip tasks are keyed by this presenter's htmlRevision; their loads carry the same revision.
@@ -191,8 +223,11 @@ private struct CompanionContentPreviews: ViewModifier {
         return content
             .companionMarkdownBlockPreviews()
             .environment(\.companionFullEventPresenter, fullEventPresenter)
-            .environment(\.openURL, linkAction(roots: roots))
+            .environment(\.openURL, cachedLinkAction ?? makeLinkAction())
             .environment(\.companionContentPresenter, presenter)
+            .onChange(of: linkActionKey, initial: true) { _, _ in
+                cachedLinkAction = makeLinkAction()
+            }
             #if DEBUG
             .overlay(alignment: .topTrailing) {
                 if CompanionContentAcceptanceFixture.enabled && ProcessInfo.processInfo.arguments.contains("--companion-preview-file-stat") {
@@ -211,16 +246,17 @@ private struct CompanionContentPreviews: ViewModifier {
                 store.retireFileStatScope(previous)
             }
             .onChange(of: completedHTMLPaths) { previous, current in
+                var keys: [String] = []
                 for (event, paths) in current where previous[event] != paths {
                     for path in paths {
                         for reference in [CompanionContentReference.file(path), .link(path)] {
                             for dark in [false, true] {
-                                let key = reference.id + ":" + String(dark)
-                                htmlState.invalidate([key])
+                                keys.append(reference.id + ":" + String(dark))
                             }
                         }
                     }
                 }
+                if !keys.isEmpty { htmlState.invalidate(keys) }
             }
             .onChange(of: target) { _, _ in invalidateDetails() }
             .onChange(of: store.host(for: target)?.contentPermissionScope) { _, _ in invalidateDetails() }
@@ -236,7 +272,7 @@ private struct CompanionContentPreviews: ViewModifier {
             }
     }
     private var completedHTMLPaths: [String: [String]] {
-        CompanionHTMLThumbnailState.completedPaths(in: store.conversation(for: target).items)
+        store.conversationState(for: target).completedToolFilePaths
     }
     private func invalidateDetails() {
         htmlState.reset()

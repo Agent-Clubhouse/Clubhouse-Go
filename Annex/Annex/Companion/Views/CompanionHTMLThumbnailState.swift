@@ -64,11 +64,8 @@ struct CompanionHTMLThumbnailState {
     static func completedPaths(in items: [CompanionTimelineItem]) -> [String: [String]] {
         var result: [String: [String]] = [:]
         for item in items {
-            guard case .tool(let tool) = item, tool.state == .completed else { continue }
-            let paths = CompanionContentReference.references(in: item).compactMap { reference -> String? in
-                guard case .file(let path) = reference else { return nil }
-                return path
-            }
+            guard case .tool(let tool) = item else { continue }
+            let paths = CompanionConversationState.completedFilePaths(for: tool)
             if !paths.isEmpty { result[tool.id] = paths }
         }
         return result

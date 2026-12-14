@@ -6,6 +6,8 @@ nonisolated enum CompanionStreamWork {
         case parsedBytes(Int), scannedBytes(Int), messageIDComparison, fallback
         /// Timeline items walked, and conversations re-read, by a store write.
         case historyItemsRead(Int), conversationSync
+        /// A completed tool's output scanned for content file paths.
+        case completedToolPathScan
     }
     @TaskLocal static var record: (@Sendable (Event) -> Void)? = nil
 }
