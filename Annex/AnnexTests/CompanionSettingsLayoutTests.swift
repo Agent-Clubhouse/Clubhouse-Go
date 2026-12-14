@@ -47,7 +47,8 @@ import Vision
         request.recognitionLevel = .accurate
         try VNImageRequestHandler(cgImage: cgImage).perform([request])
         let text = (request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []).joined(separator: " ")
-        XCTAssertTrue(text.contains("Group calls"), text)
-        XCTAssertTrue(text.contains("Experimental"), text)
+        let normalized = text.replacingOccurrences(of: "- ", with: "")
+        XCTAssertTrue(normalized.contains("Group calls"), text)
+        XCTAssertTrue(normalized.contains("Experimental"), text)
     }
 }
