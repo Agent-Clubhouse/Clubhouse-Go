@@ -94,10 +94,42 @@ import ClubhouseTransport
         let savedDrafts = standard.object(forKey: "clubhouse.companion.drafts.v1")
         let savedLastTab = standard.object(forKey: "companion.lastTab")
         let savedDesktops = standard.object(forKey: "companion.dispatcherDesktops")
-        let savedLastHost = standard.object(forKey: "companion.lastHost")
-        let savedLastDisp = standard.object(forKey: "companion.lastDispatcherHost")
+        let savedLastHost = standard.object(forKey: "companion.lastHostID")
+        let savedLastDisp = standard.object(forKey: "companion.lastDispatcherHostID")
         let target = CompanionPreviewService.dispatcherTarget
         let beforeJournalKeys = Set(standard.dictionaryRepresentation().keys.filter { $0.hasPrefix("clubhouse.companion.draft-edit.v1.") })
+
+        let previousMake = CompanionSceneTestSupport.makeStoreAndPreferences
+        let previousRestore = CompanionSceneTestSupport.restoreRegistrations
+        let oldRootProbe = CompanionAppRootBuildProbe.recordRootBody
+        let oldVoiceProbe = CompanionAppRootBuildProbe.recordVoiceHostBody
+
+        var mountedWindow: UIWindow?
+        var previousKeyWindow: UIWindow?
+        var storeToShutdown: CompanionStore?
+
+        defer {
+            CompanionAppRootBuildProbe.recordRootBody = oldRootProbe
+            CompanionAppRootBuildProbe.recordVoiceHostBody = oldVoiceProbe
+            CompanionSceneTestSupport.makeStoreAndPreferences = previousMake
+            CompanionSceneTestSupport.restoreRegistrations = previousRestore
+            if let mountedWindow {
+                mountedWindow.isHidden = true
+                mountedWindow.rootViewController = nil
+            }
+            previousKeyWindow?.makeKeyAndVisible()
+            storeToShutdown?.shutdown()
+            if let savedVoice { standard.set(savedVoice, forKey: CompanionVoiceSetting.key) } else { standard.removeObject(forKey: CompanionVoiceSetting.key) }
+            if let savedWelcome { standard.set(savedWelcome, forKey: CompanionRootSettings.welcomeDoneKey) } else { standard.removeObject(forKey: CompanionRootSettings.welcomeDoneKey) }
+            if let savedDrafts { standard.set(savedDrafts, forKey: "clubhouse.companion.drafts.v1") } else { standard.removeObject(forKey: "clubhouse.companion.drafts.v1") }
+            if let savedLastTab { standard.set(savedLastTab, forKey: "companion.lastTab") } else { standard.removeObject(forKey: "companion.lastTab") }
+            if let savedDesktops { standard.set(savedDesktops, forKey: "companion.dispatcherDesktops") } else { standard.removeObject(forKey: "companion.dispatcherDesktops") }
+            if let savedLastHost { standard.set(savedLastHost, forKey: "companion.lastHostID") } else { standard.removeObject(forKey: "companion.lastHostID") }
+            if let savedLastDisp { standard.set(savedLastDisp, forKey: "companion.lastDispatcherHostID") } else { standard.removeObject(forKey: "companion.lastDispatcherHostID") }
+            for key in standard.dictionaryRepresentation().keys where key.hasPrefix("clubhouse.companion.draft-edit.v1.") && !beforeJournalKeys.contains(key) {
+                standard.removeObject(forKey: key)
+            }
+        }
 
         standard.set(true, forKey: CompanionRootSettings.welcomeDoneKey)
         standard.set(true, forKey: CompanionVoiceSetting.key)
@@ -105,54 +137,31 @@ import ClubhouseTransport
         var hosts = CompanionPreviewService.hosts(now: .now, dispatcher: true)
         let service = CompanionPreviewService(showsDispatcher: true)
         let store = CompanionStore(service: service, draftPersistence: CompanionLocalDrafts(defaults: standard))
+        storeToShutdown = store
         store.apply(.hosts(hosts))
         await store.load(target)
 
-        let previousMake = CompanionSceneTestSupport.makeStoreAndPreferences
-        let previousRestore = CompanionSceneTestSupport.restoreRegistrations
         let preferences = CompanionPreferences(defaults: standard)
         CompanionSceneTestSupport.makeStoreAndPreferences = { (store, preferences) }
         CompanionSceneTestSupport.restoreRegistrations = { [] }
 
         let lifetime = CompanionStateLifetime {
-            CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: true)
+            CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false)
         }
         let runtime = lifetime.value
 
         var rootBodies = 0
         var voiceHostBodies = 0
-        let oldRootProbe = CompanionAppRootBuildProbe.recordRootBody
-        let oldVoiceProbe = CompanionAppRootBuildProbe.recordVoiceHostBody
         CompanionAppRootBuildProbe.recordRootBody = { rootBodies += 1 }
         CompanionAppRootBuildProbe.recordVoiceHostBody = { voiceHostBodies += 1 }
 
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let previousKey = scene.windows.first(where: \.isKeyWindow)
+        previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
+        mountedWindow = window
         window.frame = scene.screen.bounds
         window.rootViewController = UIHostingController(rootView: CompanionAppRoot(runtimeLifetime: lifetime))
         window.makeKeyAndVisible()
-
-        defer {
-            CompanionAppRootBuildProbe.recordRootBody = oldRootProbe
-            CompanionAppRootBuildProbe.recordVoiceHostBody = oldVoiceProbe
-            CompanionSceneTestSupport.makeStoreAndPreferences = previousMake
-            CompanionSceneTestSupport.restoreRegistrations = previousRestore
-            window.isHidden = true
-            window.rootViewController = nil
-            previousKey?.makeKeyAndVisible()
-            store.shutdown()
-            if let savedVoice { standard.set(savedVoice, forKey: CompanionVoiceSetting.key) } else { standard.removeObject(forKey: CompanionVoiceSetting.key) }
-            if let savedWelcome { standard.set(savedWelcome, forKey: CompanionRootSettings.welcomeDoneKey) } else { standard.removeObject(forKey: CompanionRootSettings.welcomeDoneKey) }
-            if let savedDrafts { standard.set(savedDrafts, forKey: "clubhouse.companion.drafts.v1") } else { standard.removeObject(forKey: "clubhouse.companion.drafts.v1") }
-            if let savedLastTab { standard.set(savedLastTab, forKey: "companion.lastTab") } else { standard.removeObject(forKey: "companion.lastTab") }
-            if let savedDesktops { standard.set(savedDesktops, forKey: "companion.dispatcherDesktops") } else { standard.removeObject(forKey: "companion.dispatcherDesktops") }
-            if let savedLastHost { standard.set(savedLastHost, forKey: "companion.lastHost") } else { standard.removeObject(forKey: "companion.lastHost") }
-            if let savedLastDisp { standard.set(savedLastDisp, forKey: "companion.lastDispatcherHost") } else { standard.removeObject(forKey: "companion.lastDispatcherHost") }
-            for key in standard.dictionaryRepresentation().keys where key.hasPrefix("clubhouse.companion.draft-edit.v1.") && !beforeJournalKeys.contains(key) {
-                standard.removeObject(forKey: key)
-            }
-        }
 
         func settle() async throws {
             var last = (-1, -1)
