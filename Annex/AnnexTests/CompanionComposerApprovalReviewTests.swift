@@ -309,6 +309,87 @@ import ClubhouseTransport
         XCTAssertEqual(fixture.service.commands, ["answer"])
     }
 
+    /// #1196: resolved approval cards with nil title humanize raw MCP tool identifiers via `CompanionChatActivity.toolLabel`.
+    func testResolvedApprovalCardHumanizesMCPToolNameWhenTitleIsNil() async throws {
+        let approval = CompanionApproval(id: "resolved-mcp", toolName: "mcp__clubhouse__message_parent",
+                                         summary: "mcp__clubhouse__message_parent", title: nil, resolution: .allowed)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let originalKey = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 320)
+        window.rootViewController = UIHostingController(rootView:
+            CompanionApprovalCard(approval: approval, canRespond: false, respond: { _ in })
+                .padding()
+                .background(Color.white)
+                .environment(\.colorScheme, .light))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; originalKey?.makeKey() }
+        try await requireRenderedLabel("Clubhouse", in: window)
+        let text = try renderedText(window)
+        XCTAssertTrue(text.contains("Allowed"), "text=\(text)")
+        XCTAssertTrue(text.contains("message parent"), "text=\(text)")
+        XCTAssertFalse(text.contains("mcp__") || text.contains("mcp_"), "Resolved card must not display raw MCP identifier: \(text)")
+    }
+
+    /// #1196: pinned pending-decision tray humanizes raw MCP tool names in both title and subtitle.
+    func testPendingDecisionTrayHumanizesMCPToolNameInTitleAndSubtitle() async throws {
+        let nilTitle = CompanionApproval(id: "pending-mcp", toolName: "mcp__clubhouse__message_parent",
+                                         summary: "mcp__clubhouse__message_parent", title: nil,
+                                         options: [.init(id: "allow-mcp", label: "Allow once", kind: .allowOnce)])
+        let fixture = ReviewFixture([nilTitle], selected: nilTitle.id)
+        defer { fixture.tearDown() }
+        let (window, _, originalKey) = try mountTray(fixture)
+        defer { window.isHidden = true; window.rootViewController = nil; originalKey?.makeKey() }
+        try await requireRenderedLabel("Clubhouse", in: window)
+        let nilTitleText = try renderedText(window)
+        XCTAssertTrue(nilTitleText.contains("message parent"), "text=\(nilTitleText)")
+        XCTAssertTrue(nilTitleText.contains("1 of 1 waiting"), "text=\(nilTitleText)")
+        XCTAssertFalse(nilTitleText.contains("mcp__") || nilTitleText.contains("mcp_"),
+                       "Pending tray must not display raw MCP identifier: \(nilTitleText)")
+
+        let explicitTitle = CompanionApproval(id: "pending-mcp-titled", toolName: "mcp__clubhouse__message_parent",
+                                              summary: "Send update", title: "Ask parent",
+                                              options: [.init(id: "allow-mcp", label: "Allow once", kind: .allowOnce)])
+        fixture.publish([explicitTitle])
+        try await requireRenderedLabel("Ask parent", in: window)
+        let titledText = try renderedText(window)
+        XCTAssertTrue(titledText.contains("Clubhouse"), "Subtitle must humanize toolName even when title is explicit: \(titledText)")
+        XCTAssertTrue(titledText.contains("message parent"), "text=\(titledText)")
+        XCTAssertFalse(titledText.contains("mcp__") || titledText.contains("mcp_"),
+                       "Pending tray subtitle must not display raw MCP identifier: \(titledText)")
+    }
+
+    /// #1196: archive approval rows humanize raw MCP tool names and suppress summaries duplicating the raw tool name.
+    func testArchiveApprovalRowHumanizesMCPToolNameAndSuppressesDuplicateSummary() async throws {
+        let duplicate = CompanionApproval(id: "archived-mcp", toolName: "mcp__clubhouse__message_parent",
+                                          summary: "mcp__clubhouse__message_parent", title: nil, resolution: .allowed)
+        let distinct = CompanionApproval(id: "archived-distinct", toolName: "mcp__clubhouse__message_parent",
+                                         summary: "Send status update to parent", title: nil, resolution: .allowed)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let originalKey = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 420)
+        window.rootViewController = UIHostingController(rootView:
+            VStack(alignment: .leading, spacing: 20) {
+                CompanionArchiveApprovalRow(approval: duplicate)
+                CompanionArchiveApprovalRow(approval: distinct)
+            }
+            .padding()
+            .background(Color.white)
+            .environment(\.colorScheme, .light))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; originalKey?.makeKey() }
+        try await requireRenderedLabel("Send status update to parent", in: window)
+        let text = try renderedText(window)
+        XCTAssertTrue(text.contains("Clubhouse"), "text=\(text)")
+        XCTAssertTrue(text.contains("message parent"), "text=\(text)")
+        XCTAssertTrue(text.contains("Approval recorded in this session"), "text=\(text)")
+        XCTAssertFalse(text.contains("mcp__") || text.contains("mcp_"),
+                       "Archive row must not display raw MCP identifier: \(text)")
+    }
+
     private func mountTray(_ fixture: ReviewFixture, initialReview: CompanionComposerApprovalReviewSelection? = nil) throws -> (UIWindow, UIHostingController<CompanionConversationPendingDecisions>, UIWindow?) {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })

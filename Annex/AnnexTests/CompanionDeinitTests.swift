@@ -226,6 +226,25 @@ private enum DeinitTestLocal { @TaskLocal static var marker = 0 }
         XCTAssertFalse(remaining, "The retired compiled rule list is removed")
     }
 
+    /// #1144: isolated deinit aborts on iOS 26.0 when released without a current task inside a task-local scope.
+    func testHeaderReflowRecorderReleasedWithoutACurrentTaskInvalidatesDisplayLink() async throws {
+        var recorder: CompanionHeaderReflowRecorder? = CompanionHeaderReflowRecorder()
+        recorder?.beginPhase()
+        weak var link = recorder?.displayLink
+        XCTAssertNotNil(link, "beginPhase installs a display link")
+        weak var released = recorder
+        await withCheckedContinuation { done in
+            DispatchQueue.main.async {
+                XCTAssertFalse(withUnsafeCurrentTask { $0 != nil })
+                DeinitTestLocal.$marker.withValue(1) { recorder = nil }
+                done.resume()
+            }
+        }
+        XCTAssertNil(released)
+        let invalidated = await CompanionMediaRouteHarness.waitUntil(timeout: .seconds(5)) { link == nil }
+        XCTAssertTrue(invalidated, "deinit invalidates and releases the display link on MainActor")
+    }
+
     @inline(never) private static func releaseHolders(includeProviderFlow: Bool = false) {
         let queue = CompanionDecisionQueue { _ in .attempted }
         let transcript = CompanionTranscriptExpansion()

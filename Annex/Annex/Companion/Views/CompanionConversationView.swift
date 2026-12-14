@@ -1015,6 +1015,11 @@ private struct CompanionConversationTranscript<Header: View, Entry: View>: View,
                 if readingViewport.isScrollingToTop {
                     guard metrics.normalizedOffset <= 1 else { return }
                     readingViewport.isScrollingToTop = false
+                    // Pair completed native-top arrival with SwiftUI's target so a stale bottom/bookmark
+                    // ScrollPosition cannot reclaim the viewport on a subsequent streaming chunk (#462, #777).
+                    if !readingScrollPosition.isPositionedByUser, readingScrollPosition.edge != .top {
+                        readingScrollPosition.scrollTo(edge: .top)
+                    }
                 }
                 if readingViewport.isInteracting && readingViewport.gesture.movedUp(to: metrics.normalizedOffset) { setFollowing(false, reason: .gesture) }
                 // Rotation can reflow the rows and resize the inset viewport in separate passes.
