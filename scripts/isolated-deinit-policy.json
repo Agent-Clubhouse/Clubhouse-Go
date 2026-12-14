@@ -1255,9 +1255,49 @@
       "reason": "Injected CompanionService and two callbacks retain synthesized MainActor destruction, as V1. Production callbacks capture Store weakly and target values; no UI owner is captured. Store.shutdown explicitly releases providerV2Flows inside Runtime’s real MainActor task before any await. Other fields are target, runtime Strings, Bool, optional typed Sendable preview/receipt/transition structs; no deinit work or resend queue."
     },
     "CompanionHeaderReflowRecorder": {
-      "policy": "main_actor",
+      "policy": "main_actor_task",
       "source": "Annex/Annex/Companion/Views/CompanionHeaderReflowRecorder.swift",
-      "reason": "DEBUG-only fixture owner of a CADisplayLink, weak-view wrappers, value phase measurements and Observation storage. Phase completion and fixture disappearance invalidate the link on MainActor. Preserve main-thread destruction of the link and Observation graph."
+      "reason": "DEBUG-only fixture owner of a CADisplayLink, ARC-only weak-view wrappers, value phase measurements and Observation storage. Phase completion and fixture disappearance invalidate the link on MainActor. The deinit fallback must not be isolated: iOS 26.0 aborts releasing an isolated-deinit class inside a task-local scope with no current task (#1144). A nonisolated deinit moves only the optional CADisplayLink into a real MainActor Task, which invalidates and releases it there. The task captures no self. Exact fields and deinit body are gated.",
+      "surface": {
+        "bases": [],
+        "nestedValueProperties": {
+          "CompanionHeaderReflowRecorder.Phase": {
+            "firstViolations": "[ String ]",
+            "missing": "Int",
+            "ranges": "[ String : Range ]",
+            "samples": "Int",
+            "streamedChunks": "Int",
+            "violations": "Int"
+          },
+          "CompanionHeaderReflowRecorder.Range": {
+            "maxWidth": "CGFloat",
+            "maxX": "CGFloat",
+            "minWidth": "CGFloat",
+            "minX": "CGFloat"
+          },
+          "CompanionHeaderReflowRecorder.Report": {
+            "disturbances": "Int",
+            "finished": "Bool",
+            "phases": "[ Phase ]",
+            "ranges": "[ String : Range ]"
+          }
+        },
+        "properties": {
+          "beganAt": "CFTimeInterval",
+          "chunks": "[ Set < Int > ]",
+          "completedPhases": "Int",
+          "displayLink": "CADisplayLink ?",
+          "isRecording": "Bool",
+          "phases": "[ Phase ]",
+          "seenFull": "Bool",
+          "streamedChunk": "Int",
+          "views": "[ Part : WeakView ]"
+        },
+        "storageMacros": [
+          "@ Observable"
+        ]
+      },
+      "deinit": "<conditional> nonisolated deinit { Task { @ MainActor [ displayLink ] in displayLink ? . invalidate ( ) } }"
     },
     "CompanionHeaderReflowRecorder.WeakView": {
       "policy": "arc_only",
