@@ -503,14 +503,26 @@ extension CompanionNetworkTests {
         return window
     }
 
-    private func mountRuntime(_ owner: CompanionStateLifetime<CompanionRuntime>) throws -> UIWindow {
+    private func mountRuntime(_ owner: CompanionStateLifetime<CompanionRuntime>,
+                              file: StaticString = #filePath, line: UInt = #line) async throws -> UIWindow {
         let runtime = owner.value
-        return try mount(CompanionAppRoot(runtimeLifetime: owner).environment(\.scenePhase, .active)) {
+        let appeared = MountAppearanceLatch()
+        let window = try mount(
+            CompanionAppRoot(runtimeLifetime: owner)
+                .environment(\.scenePhase, .active)
+                .onAppear { appeared.appeared = true }
+        ) {
             runtime.store.shutdown()
             await runtime.lifecycle.settle()
             await runtime.service.shutdown()
             await runtime.registry.disconnectAll()
         }
+        // Separate cold SwiftUI root appearance from the subsequent recovery-handoff timeout:
+        // the first CompanionAppRoot mount in a hosted shard can stall >10 s on a loaded runner (#1225).
+        try await waitUntil(timeout: 30, file: file, line: line, diagnostics: {
+            "mount appearance (appeared=\(appeared.appeared), isKey=\(window.isKeyWindow), hasRoot=\(window.rootViewController != nil), isRestoring=\(runtime.isRestoring), hasRestoreError=\(runtime.restoreError != nil))"
+        }) { appeared.appeared }
+        return window
     }
 
     /// OCR of the mounted window. `ready` only gates when OCR starts, so synchronous main-thread OCR passes do not
@@ -566,8 +578,8 @@ extension CompanionNetworkTests {
         runtime.preferences.lastTab = tab
         var restore: CheckedContinuation<[AnnexTransportRegistry.Registration], any Error>?
         CompanionSceneTestSupport.restoreRegistrations = { try await withCheckedThrowingContinuation { restore = $0 } }
-        let window = try mountRuntime(owner)
         defer { restore?.resume(returning: []); restore = nil }
+        let window = try await mountRuntime(owner)
         try await waitUntil { restore != nil && runtime.isRestoring }
         XCTAssertTrue(runtime.store.hosts.isEmpty, "Restore holds before any computer is known")
         if visible {
@@ -603,8 +615,8 @@ extension CompanionNetworkTests {
         if let pending = inbox.pending { inbox.consume(pending.id) }
         inbox.submit(.appIntent)
         let request = try XCTUnwrap(inbox.pending)
-        _ = try mountRuntime(owner)
         defer { restore?.resume(returning: []); restore = nil }
+        _ = try await mountRuntime(owner)
         try await waitUntil { restore != nil && runtime.isRestoring && runtime.store.selection == cached.dispatcher?.agent?.id }
         // A bounded observation window includes the initial empty service report and SwiftUI effects.
         try await Task.sleep(for: .milliseconds(200))
@@ -626,7 +638,7 @@ extension CompanionNetworkTests {
         if let pending = inbox.pending { inbox.consume(pending.id) }
         inbox.submit(.appIntent)
         let request = try XCTUnwrap(inbox.pending)
-        let window = try mountRuntime(owner)
+        let window = try await mountRuntime(owner)
         try await waitUntil { runtime.restoreError != nil && !runtime.isRestoring && runtime.store.selection == cached.dispatcher?.agent?.id }
         XCTAssertNil(runtime.restoredHostIDs)
         XCTAssertEqual(runtime.launchKeychainDiagnostic?.restoreKind, "persistenceFailed")
@@ -658,7 +670,7 @@ extension CompanionNetworkTests {
         let runtime = owner.value
         try seed(runtime, host: cachedHost())
         CompanionSceneTestSupport.restoreRegistrations = { [] }
-        _ = try mountRuntime(owner)
+        _ = try await mountRuntime(owner)
         try await waitUntil { runtime.restoredHostIDs == [] && runtime.preferences.dispatcherDesktops == [] && runtime.preferences.lastTab == .home }
         XCTAssertFalse(runtime.externalLaunchRestorationFailed)
         XCTAssertNil(runtime.store.selection)
@@ -667,7 +679,7 @@ extension CompanionNetworkTests {
     func testRuntimeSuspendAndReconnectKeepVerifiedPairingAuthority() async throws {
         let fixture = try pairingFixture(), runtime = fixture.owner.value
         CompanionSceneTestSupport.restoreRegistrations = { [] }
-        _ = try mountRuntime(fixture.owner)
+        _ = try await mountRuntime(fixture.owner)
         try await waitUntil { runtime.restoredHostIDs == [] && !runtime.isRestoring }
         try await runtime.pair(host: fixture.host, pin: "123456", name: "Studio", remember: true)
         try await waitUntil { runtime.store.hosts.first?.dispatcher?.agent != nil && runtime.preferences.dispatcherDesktops?.first?.id == fixture.host.hostID }
@@ -693,7 +705,7 @@ extension CompanionNetworkTests {
     func testRuntimeForgetPrunesThePreviouslyVerifiedDispatcherThroughAppRoot() async throws {
         let fixture = try pairingFixture(), runtime = fixture.owner.value
         CompanionSceneTestSupport.restoreRegistrations = { [] }
-        _ = try mountRuntime(fixture.owner)
+        _ = try await mountRuntime(fixture.owner)
         try await waitUntil { runtime.restoredHostIDs == [] && !runtime.isRestoring }
         try await runtime.pair(host: fixture.host, pin: "123456", name: "Studio", remember: true)
         try await waitUntil { runtime.store.hosts.first?.dispatcher?.agent != nil && runtime.preferences.dispatcherDesktops?.first?.id == fixture.host.hostID }
@@ -749,8 +761,10 @@ extension CompanionNetworkTests {
         let inbox = CompanionDispatcherLaunchInbox.shared
         if let pending = inbox.pending { inbox.consume(pending.id) }
         CompanionSceneTestSupport.restoreRegistrations = { throw AnnexTransportError.persistenceFailed(-34018) }
-        let window = try mountRuntime(owner)
-        try await waitUntil { runtime.restoreError != nil && !runtime.isRestoring }
+        let window = try await mountRuntime(owner)
+        try await waitUntil(diagnostics: {
+            "restoreError=\(runtime.restoreError ?? "nil"), isRestoring=\(runtime.isRestoring), restoredHostIDs=\(String(describing: runtime.restoredHostIDs))"
+        }) { runtime.restoreError != nil && !runtime.isRestoring }
         XCTAssertNil(runtime.restoredHostIDs)
         XCTAssertFalse(runtime.externalLaunchRestorationReady, "The visible alert fences the external request")
         // This is the same action invoked by AppRoot's alert button and dismissal binding.
@@ -796,10 +810,19 @@ extension CompanionNetworkTests {
         }
     }
 
-    private func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        _ = try XCTUnwrap(condition() ? true : nil, "The actual runtime and mounted root must advance the recovery handoff", file: file, line: line)
+    private func waitUntil(timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line,
+                           diagnostics: (() -> String)? = nil, _ condition: @MainActor () -> Bool) async throws {
+        if condition() { return }
+        let start = ContinuousClock.now
+        let outcome = await withoutActuallyEscaping(condition) { condition in
+            await MainQueueConditionPoll.run(timeout: timeout) { condition() }
+        }
+        if outcome == .met { return }
+        let elapsedMS = Int((ContinuousClock.now - start) / .milliseconds(1))
+        let detail = diagnostics.map { "; \($0())" } ?? ""
+        _ = try XCTUnwrap(nil as Bool?,
+                          "The actual runtime and mounted root must advance the recovery handoff (\(outcome) after \(elapsedMS) ms, timeout \(Int(timeout)) s\(detail))",
+                          file: file, line: line)
     }
 }
 
@@ -840,7 +863,7 @@ extension CompanionDispatcherLaunchRecoveryTests {
         let owner = CompanionStateLifetime { CompanionRuntime(registry: registry, persistsDrafts: false) }
         let runtime = owner.value
         CompanionSceneTestSupport.restoreRegistrations = { [] }
-        let window = try mountRuntime(owner)
+        let window = try await mountRuntime(owner)
         try await waitUntil { !runtime.isRestoring && runtime.restoredHostIDs != nil }
         try await runtime.pair(host: member.trustedHost(), pin: "123456", name: "Studio", remember: true)
         XCTAssertNil(runtime.networkError)
@@ -884,7 +907,7 @@ extension CompanionDispatcherLaunchRecoveryTests {
         let owner = CompanionStateLifetime { CompanionRuntime(registry: AnnexTransportRegistry(), persistsDrafts: false) }
         let runtime = owner.value
         CompanionSceneTestSupport.restoreRegistrations = { [] }
-        let window = try mountRuntime(owner)
+        let window = try await mountRuntime(owner)
         try await waitUntil { !runtime.isRestoring && runtime.restoredHostIDs != nil }
         return (runtime, window)
     }
@@ -1373,4 +1396,9 @@ private struct TaggedRuntimeSocket: AnnexWebSocket {
 @MainActor private final class ChromeRenderLatch {
     var at: ContinuousClock.Instant?
     var gateChecks = 0
+}
+
+/// Tracks whether a mounted `CompanionAppRoot` completed its initial SwiftUI appearance (#1225).
+@MainActor private final class MountAppearanceLatch {
+    var appeared = false
 }
