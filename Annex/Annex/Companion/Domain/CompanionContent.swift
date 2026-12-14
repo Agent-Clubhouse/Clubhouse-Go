@@ -132,23 +132,21 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
         return true
     }
     /// What a timeline item could open on the desktop, once each, in a stable order.
-    /// Cached per item ID + exact text so settled transcript rows are not re-scanned on every streaming delta (#1223).
-    static func references(in item: CompanionTimelineItem) -> [Self] {
+    /// Cached per item ID + exact raw UTF-8 text so settled transcript rows are not re-scanned on every streaming delta (#1223).
+    static func references(in item: CompanionTimelineItem, cache: CompanionContentReferenceCache = referenceCache) -> [Self] {
         switch item {
         case .message(let message) where message.role == .assistant:
-            return referenceCache.references(key: "msg:\(message.id)", text: message.text, images: [], streaming: message.isStreaming) {
+            return cache.references(key: "msg:\(message.id)", text: message.text, images: [], streaming: message.isStreaming) {
                 unique(files(in: message.text))
             }
         case .tool(let tool):
             let output = tool.output ?? ""
-            return referenceCache.references(key: "tool:\(tool.id)", text: output, images: tool.images, streaming: false) {
+            return cache.references(key: "tool:\(tool.id)", text: output, images: tool.images, streaming: false) {
                 unique(tool.images + files(in: output))
             }
         default: return []
         }
     }
-    static func resetReferenceCache() { referenceCache.clear() }
-    static var referenceCacheStats: (entries: Int, bytes: Int, hits: Int, misses: Int) { referenceCache.stats }
     static func references(in row: CompanionTimelineRow) -> [Self] {
         switch row {
         case .item(let item): references(in: item)
@@ -246,9 +244,10 @@ enum CompanionContentReference: Hashable, Sendable, Identifiable {
     }
 }
 
-/// Bounded per-item cache of `CompanionContentReference.references(in:)` results (#1223).
+/// Bounded LRU per-item cache of `CompanionContentReference.references(in:)` results (#1223).
 /// Stores only Sendable value entries behind an `NSLock` so settled transcript rows are scanned once
-/// rather than on every streaming update; exact UTF-8/string equality guards against same-ID text reuse.
+/// rather than on every streaming update; exact UTF-8 byte equality guards against same-ID text reuse
+/// and canonical-equivalence collisions.
 nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
     nonisolated deinit {}
     private struct Entry {
@@ -257,10 +256,11 @@ nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
         var references: [CompanionContentReference]
         var streaming: Bool
         var cost: Int
+        var lastAccess: UInt64
     }
     private let lock: NSLock = NSLock()
     private var entries: [String: Entry] = [:]
-    private var order: [String] = []
+    private var accessClock: UInt64 = 0
     private var retainedBytes: Int = 0
     private var hits: Int = 0
     private var misses: Int = 0
@@ -279,20 +279,47 @@ nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
     func clear() {
         lock.withLock {
             entries.removeAll()
-            order.removeAll()
+            accessClock = 0
             retainedBytes = 0
             hits = 0
             misses = 0
         }
     }
 
+    private static func referenceBytes(_ reference: CompanionContentReference) -> Int {
+        switch reference {
+        case .image(let value), .file(let value), .link(let value), .localImage(let value):
+            value.utf8.count
+        }
+    }
+
+    private static func sameReferences(_ lhs: [CompanionContentReference], _ rhs: [CompanionContentReference]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            switch (a, b) {
+            case (.image(let x), .image(let y)),
+                 (.file(let x), .file(let y)),
+                 (.link(let x), .link(let y)),
+                 (.localImage(let x), .localImage(let y)):
+                guard x.utf8.elementsEqual(y.utf8) else { return false }
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
     func references(key: String, text: String, images: [CompanionContentReference], streaming: Bool,
                     compute: () -> [CompanionContentReference]) -> [CompanionContentReference] {
         if let cached = lock.withLock({ () -> [CompanionContentReference]? in
-            guard let existing = entries[key],
+            guard var existing = entries[key],
                   existing.text.utf8.count == text.utf8.count,
-                  existing.images == images,
-                  existing.text == text else { return nil }
+                  existing.text.utf8.elementsEqual(text.utf8),
+                  Self.sameReferences(existing.images, images) else { return nil }
+            accessClock &+= 1
+            existing.lastAccess = accessClock
+            existing.streaming = streaming
+            entries[key] = existing
             hits += 1
             return existing.references
         }) {
@@ -300,23 +327,26 @@ nonisolated final class CompanionContentReferenceCache: @unchecked Sendable {
         }
         let computed = compute()
         let cost = key.utf8.count + text.utf8.count
-            + (images.count + computed.count) * 64
+            + images.reduce(0) { $0 + Self.referenceBytes($1) }
+            + computed.reduce(0) { $0 + Self.referenceBytes($1) }
         lock.withLock {
             misses += 1
             if let old = entries.removeValue(forKey: key) {
                 retainedBytes -= old.cost
-                order.removeAll { $0 == key }
             }
             guard maxEntries > 0, cost <= maxBytes else { return }
-            while !order.isEmpty && (entries.count >= maxEntries || retainedBytes + cost > maxBytes) {
-                let candidate = order.first { entries[$0]?.streaming != true } ?? order.first
-                guard let oldest = candidate else { break }
-                order.removeAll { $0 == oldest }
+            while !entries.isEmpty && (entries.count >= maxEntries || retainedBytes + cost > maxBytes) {
+                let nonStreamingVictim = entries.lazy
+                    .filter { !$0.value.streaming }
+                    .min { $0.value.lastAccess < $1.value.lastAccess }?.key
+                let victim = nonStreamingVictim ?? entries.min { $0.value.lastAccess < $1.value.lastAccess }?.key
+                guard let oldest = victim else { break }
                 retainedBytes -= entries.removeValue(forKey: oldest)?.cost ?? 0
             }
             if entries.count < maxEntries && retainedBytes + cost <= maxBytes {
-                entries[key] = Entry(text: text, images: images, references: computed, streaming: streaming, cost: cost)
-                order.append(key)
+                accessClock &+= 1
+                entries[key] = Entry(text: text, images: images, references: computed,
+                                     streaming: streaming, cost: cost, lastAccess: accessClock)
                 retainedBytes += cost
             }
         }

@@ -108,6 +108,11 @@ import Testing
         "Mixed backslashes and slashes: src\\components/Button.tsx:120, `\\\\?\\C:\\file.txt`, `//host/share/a.txt`.",
         "Duplicate references: `src/a.swift` and `src/a.swift:10` and src/a.swift and [link](docs/guide.md) and [again](docs/guide.md).",
         "Commit hashes deadbeef1234567890 and issue refs #1223, PR #1214, Agent-Clubhouse/Clubhouse-Go#1223.",
+        "Paths with spaces: `docs/my notes/file name.md:12`, `src/Final Report (v2).pdf`, and [design notes](docs/my%20notes/file%20name.md#L5).",
+        "Odd schemes: a:foo, C:relative.txt, `C:relative.txt`, foo_bar:123, `foo_bar:123`, café:foo/bar.txt, `café:foo/bar.txt`, cafe\u{0301}:foo/bar.txt, `docs/cafe\u{0301}/file.md`.",
+        "Over-1024-char backtick span: `" + String(repeating: "a/", count: 520) + "file.swift` and valid `src/short.swift`.",
+        "Over-1024-char bare token: " + String(repeating: "seg/", count: 270) + "end.swift and valid src/after_long.swift.",
+        "Past 64 KiB cap: `src/before_cap.swift` " + String(repeating: "plain prose padding ", count: 3500) + " `src/after_cap.swift`",
         """
         Summary of changes across the repository:
         - Fixed `Annex/Annex/Companion/Views/CompanionAppRoot.swift:200` and `Annex/AnnexTests/CompanionAppRootIsolationTests.swift:97-155`.
@@ -125,42 +130,105 @@ import Testing
         }
     }
 
-    @Test func cacheHitsSettledMessagesInvalidatesOnSameIDTextChangeAndRespectsBounds() {
-        CompanionContentReference.resetReferenceCache()
+    @Test func cacheHitsSettledMessagesInvalidatesOnSameIDOrRawUTF8ChangeAndRespectsBounds() {
+        let cache = CompanionContentReferenceCache()
         let settled = CompanionMessage(id: "m-1", role: .assistant, text: "Check `src/App.swift` and `README.md:5`.", timestamp: .now, isStreaming: false)
-        let first = CompanionContentReference.references(in: .message(settled))
-        let statsAfterFirst = CompanionContentReference.referenceCacheStats
-        #expect(statsAfterFirst.misses == 1 && statsAfterFirst.hits == 0)
+        let first = CompanionContentReference.references(in: .message(settled), cache: cache)
+        #expect(cache.stats.misses == 1 && cache.stats.hits == 0)
 
-        // Second lookup with the same message hits the cache.
-        let second = CompanionContentReference.references(in: .message(settled))
+        // Second lookup with the same message hits the private cache.
+        let second = CompanionContentReference.references(in: .message(settled), cache: cache)
         #expect(second == first)
-        let statsAfterSecond = CompanionContentReference.referenceCacheStats
-        #expect(statsAfterSecond.hits == 1 && statsAfterSecond.misses == 1)
+        #expect(cache.stats.hits == 1 && cache.stats.misses == 1)
 
         // Same ID with different text must recompute and never return stale references.
         let updated = CompanionMessage(id: "m-1", role: .assistant, text: "Now look at `docs/NewGuide.md:10`.", timestamp: .now, isStreaming: false)
-        let third = CompanionContentReference.references(in: .message(updated))
+        let third = CompanionContentReference.references(in: .message(updated), cache: cache)
         #expect(third == [.file("docs/NewGuide.md:10")])
-        #expect(CompanionContentReference.referenceCacheStats.misses == 2)
+        #expect(cache.stats.misses == 2)
+
+        // Exact raw UTF-8 comparison: NFC vs NFD canonically equivalent paths under the same ID must not alias.
+        let nfc = CompanionMessage(id: "m-utf8", role: .assistant, text: "See `docs/caf\u{00E9}.md`.", timestamp: .now, isStreaming: false)
+        let nfd = CompanionMessage(id: "m-utf8", role: .assistant, text: "See `docs/cafe\u{0301}.md`.", timestamp: .now, isStreaming: false)
+        let nfcRefs = CompanionContentReference.references(in: .message(nfc), cache: cache)
+        let missesAfterNFC = cache.stats.misses
+        let nfdRefs = CompanionContentReference.references(in: .message(nfd), cache: cache)
+        #expect(cache.stats.misses == missesAfterNFC + 1, "Canonically equivalent NFD text must miss and recompute raw UTF-8 path")
+        #expect(nfcRefs.first?.id.utf8.elementsEqual("file:docs/caf\u{00E9}.md".utf8) == true)
+        #expect(nfdRefs.first?.id.utf8.elementsEqual("file:docs/cafe\u{0301}.md".utf8) == true)
 
         // Tool items include images and recompute if images or output change.
         let img = CompanionContentReference.image(String(repeating: "a", count: 64) + ".png")
         let tool1 = CompanionTool(id: "t-1", name: "Bash", summary: "", output: "Wrote `out/result.txt`", state: .completed, images: [])
         let tool2 = CompanionTool(id: "t-1", name: "Bash", summary: "", output: "Wrote `out/result.txt`", state: .completed, images: [img])
-        #expect(CompanionContentReference.references(in: .tool(tool1)) == [.file("out/result.txt")])
-        #expect(CompanionContentReference.references(in: .tool(tool2)) == [.file("out/result.txt"), img])
+        #expect(CompanionContentReference.references(in: .tool(tool1), cache: cache) == [.file("out/result.txt")])
+        #expect(CompanionContentReference.references(in: .tool(tool2), cache: cache) == [.file("out/result.txt"), img])
+    }
 
-        // Explicit cache bounds keep entry count and bytes bounded without evicting a live streaming message.
-        let small = CompanionContentReferenceCache(maxBytes: 4096, maxEntries: 3)
-        _ = small.references(key: "stream", text: "live `src/a.swift`", images: [], streaming: true) { [.file("src/a.swift")] }
-        for i in 0..<10 {
-            _ = small.references(key: "settled-\(i)", text: "msg \(i) `src/f\(i).swift`", images: [], streaming: false) { [.file("src/f\(i).swift")] }
+    @Test func cacheLRUStreamingTransitionMaxBytesAndOversizedRejection() {
+        // 1. Streaming protection + streaming -> settled transition on a cache hit unpins the entry.
+        let lru = CompanionContentReferenceCache(maxBytes: 16_384, maxEntries: 3)
+        _ = lru.references(key: "stream", text: "live `src/a.swift`", images: [], streaming: true) { [.file("src/a.swift")] }
+        for i in 0..<5 {
+            _ = lru.references(key: "settled-\(i)", text: "msg \(i) `src/f\(i).swift`", images: [], streaming: false) { [.file("src/f\(i).swift")] }
         }
-        #expect(small.stats.entries <= 3 && small.stats.bytes <= 4096)
-        let hitsBefore = small.stats.hits
-        _ = small.references(key: "stream", text: "live `src/a.swift`", images: [], streaming: true) { [.file("src/a.swift")] }
-        #expect(small.stats.hits == hitsBefore + 1, "Settled insertions must not evict an active streaming entry")
+        #expect(lru.stats.entries == 3)
+        // Touch `stream` with identical text and `streaming: false` -> must be a cache HIT and unpin it.
+        let hitsBeforeFinish = lru.stats.hits
+        _ = lru.references(key: "stream", text: "live `src/a.swift`", images: [], streaming: false) {
+            Issue.record("Finishing streaming with identical text must hit the cache")
+            return [.file("src/a.swift")]
+        }
+        #expect(lru.stats.hits == hitsBeforeFinish + 1)
+
+        // 2. Real LRU order: insert 3 settled entries; touch the oldest (`settled-a`), then insert a 4th (`settled-d`).
+        //    `settled-b` (least recently used) must be evicted, while `settled-a` survives.
+        let realLRU = CompanionContentReferenceCache(maxBytes: 16_384, maxEntries: 3)
+        _ = realLRU.references(key: "settled-a", text: "a `src/a.swift`", images: [], streaming: false) { [.file("src/a.swift")] }
+        _ = realLRU.references(key: "settled-b", text: "b `src/b.swift`", images: [], streaming: false) { [.file("src/b.swift")] }
+        _ = realLRU.references(key: "settled-c", text: "c `src/c.swift`", images: [], streaming: false) { [.file("src/c.swift")] }
+        // Refresh `settled-a` via a cache hit.
+        _ = realLRU.references(key: "settled-a", text: "a `src/a.swift`", images: [], streaming: false) { [.file("src/a.swift")] }
+        // Insert `settled-d` -> must evict `settled-b`, keeping `settled-a`.
+        _ = realLRU.references(key: "settled-d", text: "d `src/d.swift`", images: [], streaming: false) { [.file("src/d.swift")] }
+        let hitsBeforeA = realLRU.stats.hits
+        _ = realLRU.references(key: "settled-a", text: "a `src/a.swift`", images: [], streaming: false) { [.file("src/a.swift")] }
+        #expect(realLRU.stats.hits == hitsBeforeA + 1, "LRU hit on settled-a must keep it ahead of untouched settled-b")
+        let missesBeforeB = realLRU.stats.misses
+        _ = realLRU.references(key: "settled-b", text: "b `src/b.swift`", images: [], streaming: false) { [.file("src/b.swift")] }
+        #expect(realLRU.stats.misses == missesBeforeB + 1, "Untouched settled-b must have been evicted as LRU")
+
+        // Unpinned `stream` from `lru` above can now be evicted once newer settled entries arrive.
+        for i in 10..<14 {
+            _ = lru.references(key: "settled-\(i)", text: "msg \(i) `src/f\(i).swift`", images: [], streaming: false) { [.file("src/f\(i).swift")] }
+        }
+        let missesBeforeStreamRecheck = lru.stats.misses
+        _ = lru.references(key: "stream", text: "live `src/a.swift`", images: [], streaming: false) { [.file("src/a.swift")] }
+        #expect(lru.stats.misses == missesBeforeStreamRecheck + 1,
+                "Entry transitioned from streaming to settled on hit must become evictable")
+
+        // 3. `maxBytes` eviction (actual UTF-8 byte accounting, well below `maxEntries`) and oversized entry rejection.
+        let byteBounded = CompanionContentReferenceCache(maxBytes: 120, maxEntries: 50)
+        // Entry 1: key(2) + text(50) + ref(10) = 62 bytes.
+        let text1 = String(repeating: "x", count: 50)
+        _ = byteBounded.references(key: "k1", text: text1, images: [], streaming: false) { [.file("0123456789")] }
+        #expect(byteBounded.stats.entries == 1 && byteBounded.stats.bytes == 62)
+
+        // Entry 2: key(2) + text(50) + ref(10) = 62 bytes -> 62 + 62 = 124 > 120 -> must evict k1 by maxBytes!
+        let text2 = String(repeating: "y", count: 50)
+        _ = byteBounded.references(key: "k2", text: text2, images: [], streaming: false) { [.file("abcdefghij")] }
+        #expect(byteBounded.stats.entries == 1 && byteBounded.stats.bytes == 62,
+                "maxBytes limit must evict k1 even when maxEntries has ample headroom")
+
+        // Oversized entry: cost > 120 -> must be rejected without evicting k2, and still return computed refs.
+        let hugeText = String(repeating: "z", count: 200)
+        let hugeResult = byteBounded.references(key: "huge", text: hugeText, images: [], streaming: false) { [.file("huge/file.swift")] }
+        #expect(hugeResult == [.file("huge/file.swift")])
+        #expect(byteBounded.stats.entries == 1 && byteBounded.stats.bytes == 62,
+                "Oversized entry must be rejected without evicting valid cached entries")
+        let hitsBeforeK2 = byteBounded.stats.hits
+        _ = byteBounded.references(key: "k2", text: text2, images: [], streaming: false) { [.file("abcdefghij")] }
+        #expect(byteBounded.stats.hits == hitsBeforeK2 + 1, "k2 must remain cached after oversized entry rejection")
     }
 
     @Test func transcriptStreamingBenchmarkShowsColdAndCachedSpeedup() {
@@ -192,19 +260,19 @@ import Testing
         }
         let coldMs = (ContinuousClock.now - coldStart).milliseconds
 
-        // 3. New precompiled regexes + bounded per-item cache (realistic 30 streaming frames over 150 settled + 1 live tail).
-        CompanionContentReference.resetReferenceCache()
+        // 3. New precompiled regexes + isolated bounded per-item cache (realistic 30 streaming frames over 150 settled + 1 live tail).
+        let privateCache = CompanionContentReferenceCache()
         let cachedStart = ContinuousClock.now
         var cachedTotal = 0
         for pass in 0..<passes {
             for msg in settledMessages {
-                cachedTotal += CompanionContentReference.references(in: .message(msg)).count
+                cachedTotal += CompanionContentReference.references(in: .message(msg), cache: privateCache).count
             }
             let live = CompanionMessage(id: "bench-live", role: .assistant, text: "\(baseSample) chunk \(pass) `src/Live.swift`", timestamp: .now, isStreaming: true)
-            cachedTotal += CompanionContentReference.references(in: .message(live)).count
+            cachedTotal += CompanionContentReference.references(in: .message(live), cache: privateCache).count
         }
         let cachedMs = (ContinuousClock.now - cachedStart).milliseconds
-        let stats = CompanionContentReference.referenceCacheStats
+        let stats = privateCache.stats
 
         print(String(format: "CONTENT_REF_BENCH legacyMs=%.2f coldRegexMs=%.2f cachedMs=%.2f hits=%d misses=%d",
                      legacyMs, coldMs, cachedMs, stats.hits, stats.misses))
