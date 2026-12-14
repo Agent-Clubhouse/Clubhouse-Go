@@ -13,59 +13,85 @@ struct CompanionQRScannerView: View {
     @Environment(\.companionPalette) private var palette
 
     var body: some View {
+        let canScan = access == .authorized && DataScannerViewController.isSupported
+        let waitingForPermission = access == .notDetermined && DataScannerViewController.isSupported
         ZStack {
             Color.black.ignoresSafeArea()
-            if access == .authorized && DataScannerViewController.isSupported {
+            if canScan {
                 CompanionCodeScanner { handle($0) }.ignoresSafeArea()
-            } else if access == .notDetermined && DataScannerViewController.isSupported {
+            } else if waitingForPermission {
                 ProgressView().tint(.white)
-            } else {
-                ContentUnavailableView {
-                    Label("Camera unavailable", systemImage: "camera")
-                } description: {
-                    Text(DataScannerViewController.isSupported
-                         ? "Allow camera access for Clubhouse Go in Settings, or pair manually."
-                         : "This device can't scan codes. Pair manually instead.")
-                } actions: {
-                    if DataScannerViewController.isSupported, let url = URL(string: UIApplication.openSettingsURLString) {
-                        Link("Open Settings", destination: url).buttonStyle(.glassProminent).companionProminentLabel()
-                    }
-                }
-                .foregroundStyle(.white)
             }
             GlassEffectContainer(spacing: 4) {
-                VStack {
+                VStack(spacing: 16) {
                     HStack {
                         Spacer()
                         Button("Cancel", systemImage: "xmark") {
                             CompanionUIActions.record(.cancel, on: .pairing)
                             onCancel()
                         }
-                            .labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44)
-                            .buttonStyle(.glass).buttonBorderShape(.circle)
+                        .labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44)
+                        .foregroundStyle(.white)
+                        .buttonStyle(.glass).buttonBorderShape(.circle)
+                        .accessibilityIdentifier("qr-scanner-cancel")
                     }
-                    Spacer()
-                    VStack(spacing: 6) {
-                        Text("Point at the code on your computer").font(.title3.bold())
-                        Text(message ?? "In Clubhouse, open Settings → Annex.").font(.subheadline)
+                    if canScan || waitingForPermission {
+                        Spacer()
+                        if canScan {
+                            VStack(spacing: 6) {
+                                Text("Point at the code on your computer").font(.title3.bold())
+                                Text(message ?? "In Clubhouse, open Settings → Annex.").font(.subheadline)
+                            }
+                            .foregroundStyle(Color(palette.label)).multilineTextAlignment(.center)
+                            .padding(.horizontal, 20).padding(.vertical, 14)
+                            .companionFloatingSurface()
+                            .accessibilityIdentifier("qr-scanner-instructions")
+                        }
+                    } else {
+                        ViewThatFits(in: .vertical) {
+                            unavailableContent
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            ScrollView {
+                                unavailableContent
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                        }
                     }
-                    .foregroundStyle(Color(palette.label)).multilineTextAlignment(.center)
-                    .padding(.horizontal, 20).padding(.vertical, 14)
-                    .companionFloatingSurface()
                     Button("Pair manually") {
                         CompanionUIActions.record(.enterPairingAddress, on: .pairing)
                         onCancel()
-                    }.buttonStyle(.glass).controlSize(.large).padding(.top, 12)
+                    }
+                    .foregroundStyle(.white)
+                    .buttonStyle(.glass).controlSize(.large)
+                    .accessibilityIdentifier("qr-scanner-pair-manually")
                 }
                 .padding(20)
             }
         }
+        .environment(\.colorScheme, .dark)
         .task {
             // A device that can't scan has no use for the camera, so it isn't asked for.
             guard access == .notDetermined, DataScannerViewController.isSupported else { return }
             _ = await AVCaptureDevice.requestAccess(for: .video)
             access = AVCaptureDevice.authorizationStatus(for: .video)
         }
+    }
+
+    private var unavailableContent: some View {
+        ContentUnavailableView {
+            Label("Camera unavailable", systemImage: "camera")
+        } description: {
+            Text(DataScannerViewController.isSupported
+                 ? "Allow camera access for Clubhouse Go in Settings, or pair manually."
+                 : "This device can't scan codes. Pair manually instead.")
+        } actions: {
+            if DataScannerViewController.isSupported, let url = URL(string: UIApplication.openSettingsURLString) {
+                Link("Open Settings", destination: url).buttonStyle(.glassProminent).companionProminentLabel()
+            }
+        }
+        .foregroundStyle(.white)
+        .accessibilityIdentifier("qr-scanner-unavailable")
     }
 
     private func handle(_ payload: String) {
@@ -142,9 +168,9 @@ struct CompanionInvitationView: View {
                          ? "Continue only if you scanned this code from Clubhouse on the computer you intend to pair. A code alone doesn't verify who owns the computer."
                          : "Compare these fingerprints with Settings → Annex on the computer you intend to pair. The name and address in this invitation are unverified.")
                         .font(.caption)
-                    Text("Identity").font(.caption)
+                    Text("Identity").font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     Text(invitation.identityFingerprint).font(.caption.monospaced()).textSelection(.enabled).accessibilityIdentifier("invitation-identity")
-                    Text("Certificate SHA-256").font(.caption)
+                    Text("Certificate SHA-256").font(.caption).foregroundStyle(Color(palette.secondaryLabel))
                     Text(invitation.certificateFingerprint).font(.caption.monospaced()).textSelection(.enabled).accessibilityIdentifier("invitation-certificate")
                     if invitation.origin == .externalLink {
                         Toggle("I compared both fingerprints on my computer", isOn: Binding(get: { invitation.comparisonConfirmed }, set: {

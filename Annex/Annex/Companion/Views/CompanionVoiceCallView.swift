@@ -1148,7 +1148,7 @@ struct CompanionVoiceHost: ViewModifier {
     var didGoLive: () -> Void = {}
     /// Group calls (#5189). Nil leaves the call screen exactly as before.
     var group: CompanionGroupCallController? = nil
-    @AppStorage(CompanionVoiceGroupSetting.key) private var groupEnabled = false
+    var groupEnabled: Bool = false
     @State private var coverShown = false
 
     private var name: String {
@@ -1156,6 +1156,9 @@ struct CompanionVoiceHost: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        #if DEBUG
+        let _ = CompanionAppRootBuildProbe.recordVoiceHostBody?()
+        #endif
         content
             .environment(\.companionVoiceStart, enabled ? CompanionVoiceStartAction(availability: availability) { requested in
                 guard !voice.phase.holdsMicrophone else { minimized = false; return }
